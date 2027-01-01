@@ -99,3 +99,42 @@ failure precondition, "precondition failed"
 failure postcondition, "postcondition failed"
 failure invariant, "loop invariant failed"
 failure assertion, "assertion failed"
+
+failure byte_range, "byte out of range"
+failure text_bounds, "text index out of bounds"
+
+.global read_byte
+read_byte:
+    push 0
+.Lread:
+    xor eax, eax
+    xor edi, edi
+    mov rsi, rsp
+    mov edx, 1
+    syscall
+    cmp rax, -4
+    je .Lread
+    test rax, rax
+    js .Lfailed
+    pop rax
+    jnz .Lhave_byte
+    mov rax, -1
+.Lhave_byte:
+    ret
+
+.global write_byte
+write_byte:
+    push rax
+    mov edi, 1
+    mov rsi, rsp
+    mov edx, 1
+    call .Lwrite
+    add rsp, 8
+    ret
+
+.global print_text
+print_text:
+    lea rsi, [rax + 8]
+    mov rdx, [rax]
+    mov edi, 1
+    jmp .Lwrite

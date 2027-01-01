@@ -124,3 +124,37 @@ fn native_frames_keep_arguments_locals_and_contracts_separate() {
         );
     }
 }
+
+#[test]
+fn native_byte_streams_and_text_include_embedded_zeros() {
+    result(
+        r#"fn echo(label: str) {
+        io::print(label);
+        let mut ch = io::read();
+        while ch != -1 {
+            io::write(ch);
+            ch = io::read();
+        }
+        io::println("");
+        return;
+    }
+    fn main()->i64 {
+        echo("字\0");
+        io::println(text::len("字"));
+        io::write(text::byte("abc", 2));
+        io::print(-2);
+        return 42;
+    }"#,
+        b"a\0\xff",
+        b"\xe5\xad\x97\0a\0\xff\n3\nc-242\n",
+    );
+    for body in [
+        "io::write(256);",
+        "io::write(-1);",
+        "io::write(text::byte(\"\", 0));",
+    ] {
+        let out = execute(&format!("fn main(){{ {body} return; }}"), b"");
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!out.stderr.is_empty());
+    }
+}

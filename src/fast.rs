@@ -15,6 +15,7 @@ impl Program {
             bytes: vec![0; elf::PREFIX],
             function,
             calls: Vec::new(),
+            literals: Vec::new(),
             returns: Vec::new(),
         };
         code.bytes.extend_from_slice(rt::CODE);
@@ -34,6 +35,11 @@ impl Program {
         for (site, id) in std::mem::take(&mut code.calls) {
             code.patch(site, starts[id]);
         }
+        for (site, text) in std::mem::take(&mut code.literals) {
+            code.patch(site, code.bytes.len());
+            code.bytes.extend((text.len() as u64).to_le_bytes());
+            code.bytes.extend_from_slice(text.as_bytes());
+        }
         elf::finish(code.bytes, entry)
     }
 }
@@ -41,6 +47,7 @@ impl Program {
 struct Emitter<'a> {
     function: &'a Function,
     calls: Vec<(usize, usize)>,
+    literals: Vec<(usize, std::sync::Arc<str>)>,
     returns: Vec<usize>,
     bytes: Vec<u8>,
 }
@@ -192,6 +199,11 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Str(text) => {
+                let site = self.branch(&[0x48, 0x8d, 0x05]); // lea rax, [rip + literal]
+                self.literals.push((site, text.clone()));
+            }
+            Kind::Builtin(builtin, args) => self.builtin(*builtin, args, expr.pos)?,
             Kind::Int(value) => {
                 self.bytes.extend([0x48, 0xb8]); // movabs rax, value
                 self.bytes.extend(value.to_le_bytes());
@@ -228,6 +240,50 @@ impl Emitter<'_> {
                 return Err(Diagnostic::new(
                     expr.pos,
                     "unsupported expression in ELF backend",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn builtin(&mut self, builtin: Builtin, args: &[Expr], pos: usize) -> Result<(), Diagnostic> {
+        use Builtin::*;
+        match builtin {
+            Read => self.runtime(rt::READ_BYTE),
+            Write => {
+                self.expr(&args[0])?;
+                self.bytes.extend([0x48, 0x3d, 0xff, 0, 0, 0]); // cmp rax, 255
+                self.trap(0x87, pos, rt::BYTE_RANGE);
+                self.runtime(rt::WRITE_BYTE);
+            }
+            Print | Println => {
+                self.expr(&args[0])?;
+                if args[0].ty == Ty::Str {
+                    self.runtime(rt::PRINT_TEXT);
+                    if builtin == Println {
+                        self.bytes.extend([0xb8, 10, 0, 0, 0]);
+                        self.runtime(rt::WRITE_BYTE);
+                    }
+                } else {
+                    self.print_number(builtin == Println);
+                }
+            }
+            TextLen => {
+                self.expr(&args[0])?;
+                self.bytes.extend([0x48, 0x8b, 0x00]);
+            }
+            TextByte => {
+                self.expr(&args[0])?;
+                self.bytes.push(0x50);
+                self.expr(&args[1])?;
+                self.bytes.extend([0x59, 0x48, 0x3b, 0x01]); // pop rcx / cmp rax, [rcx]
+                self.trap(0x83, pos, rt::TEXT_BOUNDS);
+                self.bytes.extend([0x0f, 0xb6, 0x44, 0x01, 8]); // movzx eax, [rcx+rax+8]
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    pos,
+                    "unsupported vector operation in ELF backend",
                 ));
             }
         }
