@@ -41,6 +41,12 @@ class BenchTests(unittest.TestCase):
             for stage in ("cold", "unchanged", "edit", "restore"):
                 self.assertEqual(len(result[lang][stage + "_ms"]), 1)
 
+    def test_stage_timings_are_separate_from_process_totals(self):
+        row = self.invoke("stages", "--sizes", "4")["results"]["4"]
+        for stage in ("read", "check", "elf", "wasm", "c"):
+            self.assertEqual(len(row[stage + "_ms"]), 1)
+            self.assertGreater(row["median_ms"][stage], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

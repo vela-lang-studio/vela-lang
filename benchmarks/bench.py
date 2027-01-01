@@ -290,13 +290,33 @@ pub fn base(x: i64) -> i64 {{ return private(x); }}
     return times
 
 
+def stage_cases(opts):
+    cargo = tool("cargo")
+    cmd = [cargo, "build", "--offline", "--locked", "--release", "--example", "compiler-stages",
+           "--message-format=json"]
+    messages = [json.loads(line) for line in run(cmd)[1].splitlines()]
+    tool_path = next(msg["executable"] for msg in messages if msg.get("executable"))
+    rows = {}
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "main.vela"
+        for size in opts.sizes:
+            path.write_text(functions(size)[0]["vela"])
+            rows[size] = {}
+            for timed, _ in orders(opts, ("vela",)):
+                for line in run([tool_path, path])[1].decode().splitlines():
+                    stage, ns = line.split()
+                    record(rows[size], stage, int(ns)/1e6, timed)
+    return finish(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--warmups", type=int, default=2)
     cases = parser.add_subparsers(dest="mode", required=True)
-    comp = cases.add_parser("compile")
-    comp.add_argument("--sizes", type=int, nargs="+", default=[64, 512, 2048])
+    for mode in ("compile", "stages"):
+        comp = cases.add_parser(mode)
+        comp.add_argument("--sizes", type=int, nargs="+", default=[64, 512, 2048])
     runtime = cases.add_parser("run")
     runtime.add_argument("--scale", type=int, default=100)
     project = cases.add_parser("project")
@@ -304,6 +324,8 @@ def main():
     opts = parser.parse_args()
     if opts.samples < 1 or opts.warmups < 0:
         parser.error("samples must be positive and warmups nonnegative")
+    if any(n <= 0 for n in getattr(opts, "sizes", [])) or min(getattr(opts, "size", 1), getattr(opts, "scale", 1)) <= 0:
+        parser.error("sizes and scale must be positive")
     if not VELA.is_file():
         parser.error("run cargo build --release --locked first or set VELA")
     data = {
@@ -315,12 +337,15 @@ def main():
         "rustc": version(RUSTC, "--version"),
         "cc": version(CC, "--version"),
         "commit": version("git", "rev-parse", "HEAD"),
-        "seeds": SEEDS,
+        "seeds": [21] if opts.mode == "project" else SEEDS,
+        "cargo": version(tool("cargo"), "--version"),
     }
     if opts.mode == "compile":
         data["results"] = {n: compile_case(opts, n) for n in opts.sizes}
     elif opts.mode == "project":
         data["results"] = project_case(opts)
+    elif opts.mode == "stages":
+        data["results"] = stage_cases(opts)
     elif opts.mode == "run":
         data["results"] = {name: runtime_case(opts, n, src, expected)
                            for name, n, src, expected in workloads(opts.scale)}

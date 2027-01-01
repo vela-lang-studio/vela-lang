@@ -19,3 +19,7 @@ sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
+
+[[example]]
+name = "compiler-stages"
+path = "benchmarks/stages.rs"
