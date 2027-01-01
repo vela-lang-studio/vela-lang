@@ -306,3 +306,20 @@ fn imported_arity_errors_identify_the_function_and_call_site() {
         "{rendered}"
     );
 }
+
+#[test]
+fn c_symbols_share_a_single_link_namespace_across_packages() {
+    let api = r#"pub extern "C" fn v_shared() -> i64 { return 42; }"#;
+    let project = packages(api, api, "fn main() { return; }");
+    let err = project.compile().unwrap_err();
+    assert!(
+        err.message.contains("duplicate C symbol 'v_shared'"),
+        "{err:?}"
+    );
+    let project = packages(
+        api,
+        "pub fn value() -> i64 { return units::v_shared(); }",
+        MAIN,
+    );
+    assert_eq!(output(&project), b"42\n");
+}

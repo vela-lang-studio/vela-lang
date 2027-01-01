@@ -74,7 +74,14 @@ fn compile_modules<'s>(
     modules: impl IntoIterator<Item = parse::Module<'s>>,
 ) -> Result<Program, Diagnostic> {
     let program = parse::program(modules)?;
+    let mut symbols = std::collections::HashSet::new();
     for function in &program.functions {
+        if function.abi != Abi::Vela && !symbols.insert(&function.name) {
+            return Err(Diagnostic::new(
+                function.pos,
+                format!("duplicate C symbol '{}'", function.name),
+            ));
+        }
         ownership::check(function)?;
     }
     Ok(program)
