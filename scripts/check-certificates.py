@@ -8,17 +8,29 @@ import tempfile
 from pathlib import Path
 
 
-def code(path, name):
+def instructions(path, name):
     result = subprocess.check_output(
         ["objdump", f"--disassemble={name}", "--insn-width=16", path], text=True
     )
     if f"<{name}>:" not in result:
         raise SystemExit(f"missing {name} symbol in {path}")
-    return b"".join(
-        bytes.fromhex(line.split("\t")[1])
+    return {
+        int(line.split(":")[0], 16): bytes.fromhex(line.split("\t")[1])
         for line in result.splitlines()
         if line.count("\t") >= 2
-    )
+    }
+
+
+def code(path, name):
+    return b"".join(instructions(path, name).values())
+
+
+def verify_jump(boundaries, before, after, displacement):
+    end = displacement + 4
+    for text in (before, after):
+        delta = int.from_bytes(text[displacement:end], "little", signed=True)
+        if end + delta not in boundaries:
+            raise SystemExit("branch must target an instruction in the same function")
 
 
 def certify(vela, examples, tmp, name):
@@ -45,7 +57,8 @@ def main(vela, tmp):
     examples = Path(__file__).resolve().parents[1] / "proof/examples"
     cases = {
         name: certify(vela, examples, tmp, name)
-        for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder")
+        for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
+                     "advance_by", "quota_grant")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -85,11 +98,26 @@ def main(vela, tmp):
         ("magnitude", "48 89 84 24 00 00 00 00", 4, 8),  # write above the local
         ("magnitude", "4d 85 db 0f 85", 4, 1),             # jnz -> jz
         ("batch_remainder", "48 89 84 24 00 00 00 00 e9", 9, 1),  # off by one on return to header
+        ("advance_by", "48 89 84 24 08 00 00 00", 4, 8),  # store consumed into remaining
+        ("advance_by", "48 89 84 24 00 00 00 00 e9", 4, 8),  # overwrite consumed
+        # Reading after a PUSH needs +16 to see the just-updated consumed.
+        ("advance_by", "48 89 84 24 08 00 00 00 48 89 f0 50 48 8b 84 24 10", 16, 0x18),
+        # Both altered targets are valid instruction boundaries.
+        ("quota_grant", "0f 84 4a 00 00 00", 2, 0x16),  # jump past the else arm
+        ("quota_grant", "e9 12 00 00 00 48 b8", 1, 0x12),  # enter else after then
     ]:
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
         edited = bytearray(text)
-        edited[text.index(bytes.fromhex(sequence)) + offset] ^= mask
+        site = text.index(bytes.fromhex(sequence))
+        edited[site + offset] ^= mask
+        if name == "quota_grant":
+            starts = instructions(obj, name)
+            base = min(starts)
+            boundaries = {address - base for address in starts}
+            if site not in boundaries:
+                raise SystemExit("expected a branch at this offset")
+            verify_jump(boundaries, text, edited, site + offset)
         changed.write_bytes(obj.read_bytes().replace(text, edited, 1))
         reject("certified object mismatch", examples / f"{name}.vela", changed,
                examples / f"{name}.lean")
@@ -100,7 +128,8 @@ def main(vela, tmp):
         )
         if checked.returncode <= 0 or "rfl" not in checked.stdout:
             raise SystemExit(f"expected Lean to reject a changed instruction: {checked}")
-    print("changed code, stale source, proof hole, wrong stack write, branch and loop back edge rejected")
+    print("changed code, stale source, proof hole, wrong stack reads and writes, "
+          "branch targets and loop back edge rejected")
 
 
 if __name__ == "__main__":

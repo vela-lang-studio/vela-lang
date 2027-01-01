@@ -144,7 +144,13 @@ impl Session {
 
     fn reject_bytes(&self, source: &[u8], reason: &str) {
         let out = self.run("stage2", source);
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected a compiler rejection for {}: {}",
+            String::from_utf8_lossy(source),
+            String::from_utf8_lossy(&out.stderr),
+        );
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if let Format::Elf = self.format {
             // Even late errors must not publish part of an executable.
@@ -199,6 +205,10 @@ fn check_programs(session: Session) {
     scalar_expressions(&session);
     contracts(&session);
     sequence_contracts(&session);
+    entry_values(&session);
+    entry_order(&session);
+    entry_scope(&session);
+    entry_rejections(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -510,6 +520,226 @@ fn contracts(session: &Session) {
         "calls are not allowed",
     );
     session.reject("fn main() requires 1; {return;}", "expected boolean");
+}
+
+fn entry_values(session: &Session) {
+    session.expect(include_str!("../examples/verified/take.vela"), b"", b"42\n");
+    session.expect(
+        r#"fn old(old:i64)->i64
+            ensures result == old(old) + 1;
+            ensures text::len(old("old(0);")) == 7;
+        {return old + 1;}
+        fn main()->i64 {
+            let old=41;
+            assert old(old)==42;
+            return old(old);
+        }"#,
+        b"",
+        b"42\n",
+    );
+}
+
+fn entry_order(session: &Session) {
+    let source = "fn inspect(xs:&mut Vec<i64>, min:i64, k:i64, d:i64, want:i64)->i64
+        requires vec::len(xs)>=min;
+        requires want!=0;
+        ensures true || old(vec::get(xs,k))==result;
+        ensures true || old(42/d)==result;
+        ensures result==old(vec::len(xs));
+        ensures vec::get(xs,old(vec::len(xs)))==old(want);
+    {
+        io::write(65);
+        let n=vec::len(xs);
+        vec::push(xs,1);
+        return n;
+    }
+    fn main()->i64 {
+        let mut xs=vec::new();
+        vec::push(&mut xs,20);
+        vec::push(&mut xs,22);
+        return inspect(&mut xs,io::read(),io::read()-1,io::read(),io::read());
+    }";
+    let program = session.compile_program(source);
+    for (input, reason, body_output) in [
+        ([3, 0, 0, 1], "precondition failed", ""),
+        ([2, 0, 0, 0], "precondition failed", ""),
+        ([2, 0, 0, 1], "vector index out of bounds", ""),
+        ([2, 3, 0, 1], "vector index out of bounds", ""),
+        ([2, 1, 0, 1], "division by zero", ""),
+        ([2, 2, 1, 2], "postcondition failed", "A"),
+        ([2, 2, 1, 1], "", "A2\n"),
+    ] {
+        let out = session.compare(source, &program, &input);
+        assert_eq!(out.stdout, body_output.as_bytes(), "{input:?}");
+        assert_eq!(out.status.success(), reason.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
+}
+
+fn entry_scope(session: &Session) {
+    let scoped = "fn keep(xs:Vec<i64>, n:i64)->i64
+        requires vec::len(&xs)==1;
+        ensures result==old(vec::get(&xs,0));
+        ensures old(n)==2;
+    {
+        let mut i=0;
+        while i<n {
+            let before=i;
+            let mut scratch=vec::new();
+            vec::push(&mut scratch,before);
+            if i==0 {
+                let moved=scratch;
+                let copy=vec::get(&moved,0);
+                assert copy==i;
+            }
+            i=i+1;
+        }
+        return vec::get(&xs,0);
+    }
+    fn main()->i64 {
+        let mut data=vec::new();
+        vec::push(&mut data,42);
+        return keep(data,2);
+    }";
+    session.expect(scoped, b"", b"42\n");
+    let moved = scoped.replace("let moved=scratch;", "let moved=xs;");
+    session.reject_at_seed_offset(&moved, "vector may have moved on a previous iteration");
+    session.expect(
+        "fn check(n:u64)->u64
+            ensures true || u64(1)/u64(0)==old(n);
+            ensures old(n)==result && ~result==u64(0);
+        {return n;}
+        fn main()->i64 {
+            assert check(u64(0xffff_ffff_ffff_ffff)) > u64(0);
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn preserve(xs:Vec<i64>, early:bool)->Vec<i64>
+            ensures vec::len(&result)==old(vec::len(&xs));
+            ensures old(vec::len(&xs)==0 || vec::get(&xs,0)==42);
+            ensures old(vec::len(&xs)!=0 && vec::get(&xs,0)==42)==(vec::len(&result)>0);
+        {
+            if early {return xs;}
+            let moved=xs;
+            return moved;
+        }
+        fn main()->i64 {
+            let mut xs=preserve(vec::new(),true);
+            vec::push(&mut xs,42);
+            let ys=preserve(xs,false);
+            return vec::get(&ys,0);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn total(xs:&mut Vec<i64>)->i64
+            ensures result==old(vec::len(xs))*7;
+            ensures vec::len(xs)==0;
+            decreases vec::len(xs);
+        {
+            if vec::len(xs)==0 {return 0;}
+            let x=vec::pop(xs);
+            return x+total(xs);
+        }
+        fn build(xs:&mut Vec<i64>, n:i64)
+            ensures vec::len(xs)==old(vec::len(xs))+old(n);
+        {
+            let mut i=0;
+            while i<n invariant i<=n; {
+                let step=i+1;
+                vec::push(xs,7);
+                i=step;
+            }
+            return;
+        }
+        fn main()->i64 {
+            let mut xs=vec::new();
+            build(&mut xs,2);
+            build(&mut xs,4);
+            return total(&mut xs);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        r#"fn label(s:str, tag:u64)->str
+            ensures text::len(old(s))==text::len(result);
+            ensures text::byte(old(s),2)==0;
+            ensures old(tag)==u64(0xffff_ffff_ffff_ffff);
+            ensures old(i8(-7))==i8(-7);
+        {return s;}
+        fn main()->i64 {
+            let s=label("é\0*",u64(0xffff_ffff_ffff_ffff));
+            return text::byte(s,3);
+        }"#,
+        b"",
+        b"42\n",
+    );
+    session.trap(
+        "fn main() ensures true || old(u8(255)+u8(1))==u8(0); {io::write(65);return;}",
+        "integer overflow",
+    );
+}
+
+fn entry_rejections(session: &Session) {
+    session.reject_at_seed_offset(
+        "fn main() ensures old(true) && old; {return;}",
+        "unknown local",
+    );
+    session.reject_at_seed_offset(
+        "fn f(xs:&mut Vec<i64>)
+            ensures old(vec::get(xs, vec::len(xs)-1));
+        {return;} fn main(){return;}",
+        "expected boolean",
+    );
+    for (value, reason) in [
+        ("&owned", "old needs a copyable value"),
+        ("owned", "old needs a copyable value"),
+        ("xs", "old needs a copyable value"),
+        ("&xs", "old needs a copyable value"),
+        ("&mut xs", "old needs a copyable value"),
+        ("result", "result is unavailable at entry"),
+        ("&result", "result is unavailable at entry"),
+        ("vec::pop(xs)", "calls are not allowed"),
+        ("io::read()", "calls are not allowed"),
+        ("old(1)", "old is only allowed in a postcondition"),
+        ("vec::get(xs, vec::len(xs) - 1)", "conflicting borrow"),
+        ("body_local", "unknown local"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn f(xs:&mut Vec<i64>, owned:Vec<i64>)->i64
+                ensures old({value}) == 1;
+            {{let body_local=1; return body_local;}} fn main(){{return;}}"
+            ),
+            reason,
+        );
+    }
+    for body in [
+        "requires old(0)==0; {return;}",
+        "decreases old(0); {return;}",
+        "{while false invariant old(0)==0; {} return;}",
+        "{while false decreases old(0); {} return;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn old(n:i64)->i64{{return n;}} fn main() {body}"),
+            "old is only allowed in a postcondition",
+        );
+    }
+    let sum = std::iter::repeat_n("1", 127)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    session.reject_at_seed_offset(
+        &format!("fn main() ensures 127 == old({sum}); {{return;}}"),
+        "expression complexity limit exceeded",
+    );
 }
 
 fn sequence_contracts(session: &Session) {

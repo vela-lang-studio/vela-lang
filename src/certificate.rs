@@ -66,7 +66,11 @@ fn build(
         (
             reflect_loop(body, function.params, pos)?,
             "Loop.",
-            include_str!("../proof/Loop.lean"),
+            concat!(
+                include_str!("../proof/Loop.lean"),
+                "\n",
+                include_str!("../proof/Steps.lean")
+            ),
         )
     } else {
         (reflect_block(body, 256, function.params)?, "", "")
@@ -93,26 +97,22 @@ fn build(
             r#"
 theorem user_contract : {scope}Meets subject := inputProof r{delimiter}"{term}"{delimiter}
 
-set_option maxRecDepth 8192 in
+set_option maxRecDepth 16384 in
 theorem object_correct : {scope}Certified subject text :=
   {scope}link ({scope}translation subject text (by rfl)) user_contract"#
         )
     } else {
-        if loop_pos.is_some() {
-            program.verify_total()?;
-        } else {
-            program.verify()?;
-        }
+        program.verify_total()?;
         format!(
-            "set_option maxRecDepth 8192 in
+            "set_option maxRecDepth 16384 in
 theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
         )
     };
-    let lean = format!(
-        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n#print axioms Vela.object_correct\n",
+    let mut lean = format!(
+        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
         model = include_str!("../proof/Compiler.lean")
     );
-    lean::check(&lean)?;
+    lean::check(&mut lean, loop_pos.is_some())?;
     Ok(Certificate {
         object,
         lean,
@@ -121,21 +121,40 @@ theorem object_correct : {scope}Preserves subject text := {scope}translation sub
 }
 
 fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diagnostic> {
+    let placement = || Diagnostic::new(pos, "unsupported certified loop placement");
     let [
-        Stmt::Let(slot, initial),
+        declarations @ ..,
         Stmt::While(test, invariants, inner),
         Stmt::Return(result),
     ] = body
     else {
-        return Err(Diagnostic::new(pos, "unsupported certified loop placement"));
+        return Err(placement());
     };
-    let unsupported = || Diagnostic::new(test.pos, "unsupported certified loop body");
-    let [Stmt::Assign(id, value)] = &inner.stmts[..] else {
-        return Err(unsupported());
-    };
-    if slot != id || initial.ty != Ty::I64 {
-        return Err(unsupported());
+    let mut budget = 256usize
+        .checked_sub(body.len())
+        .ok_or_else(|| Diagnostic::new(pos, "certificate statement depth exceeds 256"))?;
+    let mut locals = String::new();
+    for declaration in declarations {
+        let Stmt::Let(id, value) = declaration else {
+            return Err(placement());
+        };
+        if value.ty != Ty::I64 {
+            return Err(Diagnostic::new(
+                value.pos,
+                "certified loop locals must be i64",
+            ));
+        }
+        let init = reflect(value, params)?;
+        locals = if locals.is_empty() {
+            format!(".first {id} ({init})")
+        } else {
+            format!(".more ({locals}) {id} ({init})")
+        };
     }
+    if locals.is_empty() {
+        return Err(placement());
+    }
+    let changes = reflect_updates(&inner.stmts, params, pos, &mut budget)?;
     if invariants.is_empty() {
         return Err(Diagnostic::new(
             test.pos,
@@ -147,14 +166,44 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
         .as_deref()
         .ok_or_else(|| Diagnostic::new(test.pos, "missing loop decreases clause"))?;
     Ok(format!(
-        "{slot}, ({}), [{}], ({}), ({}), ({}), ({})",
-        reflect(initial, params)?,
+        "({locals}), [{}], ({}), ({}), ({changes}), ({})",
         reflect_predicates(invariants, params)?,
         reflect(measure, params)?,
         reflect(test, params)?,
-        reflect(value, params)?,
         reflect(result, params)?,
     ))
+}
+
+// Both arms consume the same budget. A continuation appears once after the join.
+fn reflect_updates(
+    body: &[Stmt],
+    params: usize,
+    pos: usize,
+    budget: &mut usize,
+) -> Result<String, Diagnostic> {
+    *budget = budget
+        .checked_sub(body.len())
+        .ok_or_else(|| Diagnostic::new(pos, "certificate statement depth exceeds 256"))?;
+    let mut term = String::new();
+    for stmt in body {
+        match stmt {
+            Stmt::Assign(id, value) if *id >= params && value.ty == Ty::I64 => {
+                term.push_str(&format!(".write {id} ({}) (", reflect(value, params)?));
+            }
+            Stmt::If(test, yes, no) => {
+                term.push_str(&format!(
+                    ".choose ({}) ({}) ({}) (",
+                    reflect(test, params)?,
+                    reflect_updates(&yes.stmts, params, test.pos, budget)?,
+                    reflect_updates(&no.stmts, params, test.pos, budget)?,
+                ));
+            }
+            _ => return Err(Diagnostic::new(pos, "unsupported certified loop body")),
+        }
+    }
+    term.push_str(".done");
+    term.push_str(&")".repeat(body.len()));
+    Ok(term)
 }
 
 fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, Diagnostic> {

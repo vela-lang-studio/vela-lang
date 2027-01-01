@@ -194,3 +194,131 @@ fn a_hand_proof_cannot_drop_the_ghost_decrease_or_repeat_the_same_state() {
         );
     }
 }
+
+#[test]
+fn later_initializers_and_assignments_read_the_current_value_of_earlier_slots() {
+    let source = include_str!("../proof/examples/advance_by.vela");
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t advance_by(int64_t, int64_t);
+        int main(void) {
+            if (advance_by(INT64_MAX, 0) != INT64_MAX) return 1;
+            if (advance_by(INT64_MAX - 1, 1) != INT64_MAX) return 2;
+            if (advance_by(INT64_MIN, 13) != INT64_MIN + 13) return 3;
+            if (advance_by(-90001, 100003) != 10002) return 4;
+            for (int64_t start = -10; start <= 10; ++start)
+                for (int64_t count = 0; count < 64; ++count)
+                    if (advance_by(start, count) != start + count) return 5;
+            return 0;
+        }
+    "#,
+    );
+}
+
+#[test]
+fn repeated_writes_use_current_values_and_keep_read_only_slots_intact() {
+    let source = r#"pub extern "C" fn select_tag(n:i64, seed:i64, key:i64) -> i64
+        requires n >= 0;
+        ensures (n == 0 && result == seed) || (n > 0 && result == key);
+    {
+        let mask = key;
+        let mut left = n;
+        let mut tag = seed;
+        let mut saved = tag;
+        while left > 0
+            invariant 0 <= left && left <= n;
+            invariant (left == n && tag == seed) || (left < n && tag == mask);
+            invariant saved == tag;
+            decreases left;
+        {
+            tag = tag ^ mask;
+            saved = saved ^ tag;
+            tag = saved;
+            left = left - 1;
+        }
+        return tag;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t select_tag(int64_t, int64_t, int64_t);
+        int main(void) {
+            const int64_t tags[] = {INT64_MIN, -1, 0, 17, INT64_MAX};
+            for (int64_t n = 0; n < 16; ++n)
+                for (unsigned i = 0; i < 5; ++i)
+                    for (unsigned j = 0; j < 5; ++j)
+                        if (select_tag(n, tags[i], tags[j]) != (n ? tags[j] : tags[i])) return 1;
+            return 0;
+        }
+    "#,
+    );
+}
+
+#[test]
+fn branches_reuse_the_current_slots_and_carry_writes_into_the_next_iteration() {
+    let source = include_str!("../proof/examples/quota_grant.vela");
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t quota_grant(int64_t, int64_t);
+        int main(void) {
+            if (quota_grant(INT64_MAX, 0) != 0) return 1;
+            if (quota_grant(INT64_MAX, 23) != 23) return 2;
+            if (quota_grant(100001, INT64_MAX) != 100001) return 3;
+            for (int64_t request = 0; request < 64; ++request)
+                for (int64_t cap = 0; cap < 64; ++cap)
+                    if (quota_grant(request, cap) != (request < cap ? request : cap)) return 4;
+            return 0;
+        }
+    "#,
+    );
+}
+
+#[test]
+fn nested_arms_and_an_omitted_else_share_the_following_updates() {
+    let source = r#"pub extern "C" fn toggle(n: i64, seed: i64) -> i64
+        requires n >= 0;
+    {
+        let mut left = n;
+        let mut bits = seed;
+        let mut mask = 0;
+        while left > 0
+            invariant left >= 0;
+            decreases left;
+        {
+            if left == 1 {
+                mask = 1;
+            } else {
+                mask = 2;
+                if left > 2 { mask = 4; }
+            }
+            bits = bits ^ mask;
+            left = left - 1;
+        }
+        return bits;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t toggle(int64_t, int64_t);
+        int main(void) {
+            const int64_t seeds[] = {INT64_MIN, -1, 0, 27, INT64_MAX};
+            for (int64_t n = 0; n < 256; ++n) {
+                int64_t toggled = n == 0 ? 0 : n == 1 ? 1 : n % 2 ? 7 : 3;
+                for (unsigned i = 0; i < sizeof(seeds) / sizeof(*seeds); ++i)
+                    if (toggle(n, seeds[i]) != (seeds[i] ^ toggled)) return 1;
+            }
+            return 0;
+        }
+    "#,
+    );
+}
