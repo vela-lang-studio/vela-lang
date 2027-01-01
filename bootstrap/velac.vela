@@ -970,7 +970,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     }
     if eat(s, state, "if") {
         let condition = value(out, s, functions, state);
-        check(type_of(condition) == 2, pos, "expected boolean");
+        check(type_of(condition) == 2, vec::get(state, 4), "expected boolean");
         let mut done = begin_if(out, condition);
         let before = path(state);
         let yes = block(out, s, functions, state, ret);
@@ -991,7 +991,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let head = begin_loop(out);
         let outer = start_loop_inputs(state);
         let condition = loop_test(out, s, functions, state);
-        check(type_of(condition) == 2, pos, "expected boolean");
+        check(type_of(condition) == 2, vec::get(state, 4), "expected boolean");
         let done = emit_loop_test(out, condition);
         let exit = path(state);
         let complete = block(out, s, functions, state, ret);
@@ -1002,7 +1002,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     if eat(s, state, "return") {
         if ret != 0 {
             let id = value(out, s, functions, state);
-            check(type_of(id) == ret, pos, "return type mismatch");
+            check(type_of(id) == ret, vec::get(state, 4), "return type mismatch");
             emit_return_value(out, id);
         }
         let start = locals_start(state);
@@ -1020,9 +1020,10 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         }
         expect(s, state, "=");
         let id = value(out, s, functions, state);
-        check(id != 0, name, "cannot bind empty value");
-        check(!is_borrow(type_of(id)), name, "cannot store a borrow");
-        check(ty == 0 || ty == type_of(id), name, "binding type mismatch");
+        let initial = vec::get(state, 4);
+        check(id != 0, initial, "cannot bind empty value");
+        check(!is_borrow(type_of(id)), initial, "cannot store a borrow");
+        check(ty == 0 || ty == type_of(id), initial, "binding type mismatch");
         let i = vec::len(state);
         bind(s, state, name, type_of(id), mutable);
         emit_assign(out, state, i, id, true);
@@ -1036,7 +1037,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         check(vec::get(state, i + 2) == 1, name, "immutable local");
         expect(s, state, "=");
         let id = value(out, s, functions, state);
-        check(type_of(id) == vec::get(state, i + 1), name, "assignment type mismatch");
+        check(type_of(id) == vec::get(state, i + 1), vec::get(state, 4), "assignment type mismatch");
         if type_of(id) == 4 {
             emit_drop(out, state, i);
             vec::set(state, i + 3, 0);

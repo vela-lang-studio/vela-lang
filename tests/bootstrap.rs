@@ -660,6 +660,33 @@ fn returned_vector_contracts(session: &Session) {
 }
 
 fn sequence_diagnostics(session: &Session) {
+    for keyword in ["if", "while"] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let xs=vec::new(); {keyword} vec::len(&xs) {{}} return;}}"),
+            "expected boolean",
+        );
+    }
+    for (source, reason) in [
+        ("fn main()->i64 { return u8(7); }", "return type mismatch"),
+        (
+            "fn main(){ let a:i64 = (true || false); return; }",
+            "binding type mismatch",
+        ),
+        (
+            "fn main(){ let mut n=0; n=u8(1); return; }",
+            "assignment type mismatch",
+        ),
+        (
+            "fn main(){ let a=main(); return; }",
+            "cannot bind empty value",
+        ),
+        (
+            "fn main(){ let xs=vec::new(); let a=&xs; return; }",
+            "cannot store a borrow",
+        ),
+    ] {
+        session.reject_at_seed_offset(source, reason);
+    }
     for owner in ["xs", "result"] {
         session.reject_at_seed_offset(
             &format!(
