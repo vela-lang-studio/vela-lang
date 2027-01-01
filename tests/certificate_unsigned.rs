@@ -94,3 +94,33 @@ fn unsigned_comparisons_order_both_halves_of_the_word_as_c_does() {
         "#,
     );
 }
+
+#[path = "support/axioms.rs"]
+mod axioms;
+
+const PROOF: &str = include_str!("../proof/examples/cap_size.lean");
+
+#[test]
+fn hand_proof_covers_all_unsigned_values_and_rejects_signed_substitutions() {
+    let cert = certify(CAP, Some(PROOF)).unwrap();
+    let checks = include_str!("../proof/examples/cap_size_scope.lean");
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Checks.lean"),
+        format!("{}\n{checks}", cert.lean),
+    )
+    .unwrap();
+    let checked = Command::new("lean")
+        .current_dir(dir.path())
+        .args(["-DwarningAsError=true", "Checks.lean"])
+        .output()
+        .unwrap();
+    axioms::check(
+        checked,
+        &[
+            "Vela.object_correct",
+            "Vela.cannotCompareSigned",
+            "Vela.cannotAssertSignedBound",
+        ],
+    );
+}
