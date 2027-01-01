@@ -73,3 +73,24 @@ fn both_modes_reject_narrow_signatures_and_unmodeled_conversions() {
         }
     }
 }
+
+const CAP: &str = include_str!("../proof/examples/cap_size.vela");
+
+#[test]
+fn unsigned_comparisons_order_both_halves_of_the_word_as_c_does() {
+    let cert = certify(CAP, None).unwrap();
+    run_c(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        uint64_t cap_size(uint64_t, uint64_t);
+        int main(void) {
+            const uint64_t values[] = {0, 1, INT64_MAX, UINT64_C(1)<<63, UINT64_MAX-1, UINT64_MAX};
+            for (unsigned i = 0; i < 6; ++i)
+                for (unsigned j = 0; j < 6; ++j)
+                    if (cap_size(values[i], values[j]) != values[i < j ? i : j]) return 1;
+            return 0;
+        }
+        "#,
+    );
+}

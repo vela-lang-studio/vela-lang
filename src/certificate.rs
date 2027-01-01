@@ -437,15 +437,22 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
         Kind::Binary(op, a, b) => {
             let left = reflect(a, f)?;
             let right = reflect(b, f)?;
-            if a.ty == Ty::U64
-                && !matches!(op, Op::Eq | Op::Ne | Op::BitAnd | Op::BitOr | Op::BitXor)
-            {
-                return Err(Diagnostic::new(
-                    expr.pos,
-                    "unsupported certified unsigned operation",
-                ));
-            }
             let name = match op {
+                Op::BitAnd => "logic .band",
+                Op::BitOr => "logic .bor",
+                Op::BitXor => "logic .bxor",
+                Op::Eq => "cmp .eq",
+                Op::Ne => "cmp .ne",
+                Op::Lt if a.ty == Ty::U64 => "ucmp .lt",
+                Op::Le if a.ty == Ty::U64 => "ucmp .le",
+                Op::Gt if a.ty == Ty::U64 => "ucmp .gt",
+                Op::Ge if a.ty == Ty::U64 => "ucmp .ge",
+                _ if a.ty == Ty::U64 => {
+                    return Err(Diagnostic::new(
+                        expr.pos,
+                        "unsupported certified unsigned operation",
+                    ));
+                }
                 Op::Add => "arith .add",
                 Op::Sub => "arith .sub",
                 Op::Mul => "arith .mul",
@@ -453,13 +460,8 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::Rem => "div .rem",
                 Op::Shl => "shift .left",
                 Op::Shr => "shift .right",
-                Op::BitAnd => "logic .band",
-                Op::BitOr => "logic .bor",
-                Op::BitXor => "logic .bxor",
                 Op::Lt => "cmp .lt",
                 Op::Le => "cmp .le",
-                Op::Eq => "cmp .eq",
-                Op::Ne => "cmp .ne",
                 Op::Gt => "cmp .gt",
                 Op::Ge => "cmp .ge",
                 _ => return Err(Diagnostic::new(expr.pos, "unsupported certified operation")),

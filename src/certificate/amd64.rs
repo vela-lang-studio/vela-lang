@@ -257,7 +257,7 @@ impl Emitter {
             Kind::Bool(value) => self.immediate(i64::from(*value)),
             Kind::Neg(v) | Kind::Not(v) if matches!(v.ty, Ty::I64 | Ty::Bool) => {
                 self.immediate(0);
-                self.binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v)?;
+                self.binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v.ty, v)?;
             }
             Kind::Binary(Op::And, a, b) => self.select(
                 a,
@@ -277,7 +277,7 @@ impl Emitter {
             )?,
             Kind::Binary(op, a, b) => {
                 self.expr(a)?;
-                self.binary(*op, b)?;
+                self.binary(*op, a.ty, b)?;
             }
             _ => {
                 return Err(Diagnostic::new(
@@ -312,7 +312,7 @@ impl Emitter {
         self.bytes.extend(n.to_le_bytes());
     }
 
-    fn binary(&mut self, op: Op, b: &Expr) -> Result<(), Diagnostic> {
+    fn binary(&mut self, op: Op, lhs: Ty, b: &Expr) -> Result<(), Diagnostic> {
         self.push(None);
         self.expr(b)?;
         self.stack.pop();
@@ -322,6 +322,10 @@ impl Emitter {
                 let cmov = match op {
                     Op::Eq => 0x44,
                     Op::Ne => 0x45,
+                    Op::Lt if lhs == Ty::U64 => 0x42,
+                    Op::Ge if lhs == Ty::U64 => 0x43,
+                    Op::Le if lhs == Ty::U64 => 0x46,
+                    Op::Gt if lhs == Ty::U64 => 0x47,
                     Op::Lt => 0x4c,
                     Op::Ge => 0x4d,
                     Op::Le => 0x4e,

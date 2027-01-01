@@ -1,0 +1,8 @@
+pub extern "C" fn cap_size(request:u64, capacity:u64) -> u64
+    ensures result <= capacity;
+    ensures request < capacity || result == capacity;
+    ensures request >= capacity || result == request;
+{
+    if request > capacity { return capacity; }
+    return request;
+}

@@ -74,6 +74,44 @@ theorem compareCorrect (x y : Word) (c : CC) :
   cases c <;> simp only [CC.holds, CC.eval, h.1, h.2, eq] <;>
     apply Bool.eq_iff_iff.mpr <;> simp <;> omega
 
+-- CMP sets both the signed condition flags and CF for an unsigned borrow.
+def subtractFlags (x y : Word) : Flags :=
+  {flagsAfter (x-y) (x.toInt-y.toInt) with carry := decide (x.toNat < y.toNat)}
+
+theorem signedComparison (x y : Word) (c : CC) :
+    c.holds (subtractFlags x y) = c.eval x.toInt y.toInt := by
+  rw [← compareCorrect]
+  cases c <;> rfl
+
+theorem sameBits (x y : Word) : x.toInt = y.toInt ↔ x.toNat = y.toNat := by
+  rw [BitVec.toInt_inj]
+  exact ⟨congrArg BitVec.toNat, BitVec.eq_of_toNat_eq⟩
+
+-- Equal and not-equal already use the same ZF regardless of interpretation.
+inductive UCC where
+  | lt | le | gt | ge
+
+def UCC.eval (x y : Nat) : UCC → Bool
+  | .lt => decide (x < y)
+  | .le => decide (x ≤ y)
+  | .gt => decide (x > y)
+  | .ge => decide (x ≥ y)
+
+def UCC.holds (f : Flags) : UCC → Bool
+  | .lt => f.carry
+  | .le => f.carry || f.zero
+  | .gt => !f.carry && !f.zero
+  | .ge => !f.carry
+
+theorem unsignedComparison (x y : Word) (c : UCC) :
+    c.holds (subtractFlags x y) = c.eval x.toNat y.toNat := by
+  have eq : (subtractFlags x y).zero = decide (x.toNat = y.toNat) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [subtractFlags, (compareFlags x y).1, decide_eq_true_eq, sameBits]
+  have cf : (subtractFlags x y).carry = decide (x.toNat < y.toNat) := rfl
+  cases c <;> simp only [UCC.holds, UCC.eval, eq, cf] <;>
+    apply Bool.eq_iff_iff.mpr <;> simp <;> omega
+
 inductive Logic where
   | band | bor | bxor
 
@@ -104,6 +142,7 @@ inductive Op where
   | div (op : Division)
   | logic (op : Logic)
   | cmp (cc : CC)
+  | ucmp (cc : UCC)
 
 def Op.eval (x y : Word) : Op → Option Word
   | .div op => op.eval x.toInt y.toInt
@@ -111,6 +150,7 @@ def Op.eval (x y : Word) : Op → Option Word
   | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
   | .arith op => checked (op.math x.toInt y.toInt)
   | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
+  | .ucmp cc => some (if cc.eval x.toNat y.toNat then 1 else 0)
 
 abbrev Bindings (α : Type) := Nat → Option α
 
@@ -153,7 +193,7 @@ inductive Inst where
   | cmpCount | jb | pushCX | setCX | shift (op : Shift) | popCX
   | alu (op : Bin)
   | logic (op : Logic)
-  | cmp | one | cmov (cc : CC)
+  | cmp | one | cmov (cc : CC) | cmovu (cc : UCC)
   | jno | ud2
   | saveResult | readResult | test | jnz
   | jz (bytes : Nat) | jump (bytes : Nat)
@@ -164,7 +204,7 @@ def Inst.width : Inst → Nat
   | .popRight | .jb | .jno | .jnz | .ud2 | .cqo => 2
   | .loadArg _ | .saveRight | .saveResult | .readResult | .setCX | .logic _
   | .cmp | .test | .testRight | .alu .add | .alu .sub | .shift _ | .idiv => 3
-  | .alu .mul | .cmpCount | .cmov _ => 4
+  | .alu .mul | .cmpCount | .cmov _ | .cmovu _ => 4
   | .jump _ | .dropStack => 5
   | .one | .zeroRight | .jz _ | .jnzFar _ => 6
   | .readStack _ | .writeStack _ => 8
@@ -181,6 +221,7 @@ def Op.code : Op → List Inst
   | .logic op => [.logic op]
   | .arith op => [.alu op, .jno, .ud2]
   | .cmp cc => [.cmp, .movabs 0, .one, .cmov cc]
+  | .ucmp cc => [.cmp, .movabs 0, .one, .cmovu cc]
 
 def branch (yes no : List Inst) : List Inst :=
   let first := yes ++ [.jump (span no)]
@@ -252,6 +293,10 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 76 :: 49 :: 216 :: t => prepend _ t (.logic .bxor) rfl (decodeSized t)
   | 76 :: 57 :: 216 :: t => prepend _ t .cmp rfl (decodeSized t)
   | 65 :: 187 :: 1 :: 0 :: 0 :: 0 :: t => prepend _ t .one rfl (decodeSized t)
+  | 73 :: 15 :: 66 :: 195 :: t => prepend _ t (.cmovu .lt) rfl (decodeSized t)
+  | 73 :: 15 :: 67 :: 195 :: t => prepend _ t (.cmovu .ge) rfl (decodeSized t)
+  | 73 :: 15 :: 70 :: 195 :: t => prepend _ t (.cmovu .le) rfl (decodeSized t)
+  | 73 :: 15 :: 71 :: 195 :: t => prepend _ t (.cmovu .gt) rfl (decodeSized t)
   | 73 :: 15 :: 68 :: 195 :: t => prepend _ t (.cmov .eq) rfl (decodeSized t)
   | 73 :: 15 :: 69 :: 195 :: t => prepend _ t (.cmov .ne) rfl (decodeSized t)
   | 73 :: 15 :: 76 :: 195 :: t => prepend _ t (.cmov .lt) rfl (decodeSized t)
@@ -409,9 +454,10 @@ def perform (s : CPU) : Inst → Except Stop CPU
       let result := op.machine s.rax s.r11
       let full := op.math s.rax.toInt s.r11.toInt
       .ok {s with rax := result, flags := flagsAfter result full}
-    | .cmp => .ok {s with flags := flagsAfter (s.rax - s.r11) (s.rax.toInt - s.r11.toInt)}
+    | .cmp => .ok {s with flags := subtractFlags s.rax s.r11}
     | .one => .ok {s with r11 := 1}
     | .cmov c => .ok {s with rax := if c.holds s.flags then s.r11 else s.rax}
+    | .cmovu c => .ok {s with rax := if c.holds s.flags then s.r11 else s.rax}
     | .saveResult => .ok {s with r10 := s.rax}
     | .readResult => .ok {s with rax := s.r10}
     | .test => .ok {s with flags := flagsAfter s.rax s.rax.toInt}
@@ -564,8 +610,11 @@ theorem operation (op : Op) (s : CPU) (ready : s.skip = 0) :
     exact ⟨s.r11, flagsAfter result result.toInt,
       by rw [← bits]; simp [Op.code, run, step, perform, ready, result]⟩
   | cmp cc =>
-    exact ⟨1, flagsAfter (s.rax-s.r11) (s.rax.toInt-s.r11.toInt),
-      by simp [Op.code, run, step, perform, ready, compareCorrect]⟩
+    exact ⟨1, subtractFlags s.rax s.r11,
+      by simp [Op.code, run, step, perform, ready, signedComparison]⟩
+  | ucmp cc =>
+    exact ⟨1, subtractFlags s.rax s.r11,
+      by simp [Op.code, run, step, perform, ready, unsignedComparison]⟩
 
 theorem pastElse (yes no : List Inst) (s : CPU) (result : Option Word)
     (done : Computed s result (run yes s)) :
