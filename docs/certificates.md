@@ -44,7 +44,7 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 
 [取绝对值的程序](../proof/examples/magnitude.vela)让两个分支写回同一个局部变量，再共同执行一次 `return`。[手写证明](../proof/examples/magnitude.lean)先排除无法安全取负的最小整数，对任意候选结果检查后置条件的求值安全，再分别证明两个分支留下的值。把负数分支中的 `value = -x;` 改成 `value = x;` 时，原证明无法通过。[分支测试](../tests/certificate_joins.rs)还用真实 C 调用检查边界和连续输入。
 
-`--proof` 接受单个证明项，不能在文件中声明函数、替换待证命题或自行提供机器码。[证明模型末尾](../proof/Compiler.lean)列出了允许的策略。编译器把原文封入独立的字符串，由 Lean 解析并按固定的 `Meets subject` 检查，拒绝额外命令、空洞和不支持的策略。生成文件末尾是固定的 `Vela.object_correct`。编译器要求 Lean 成功退出、错误流为空，并按 [Lean 的复核方法](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)核对 `#print axioms`，只允许 `propext`、`Classical.choice`、`Quot.sound`，不允许 `sorryAx` 或新增公理。为便于内核归约较长的机器码，最终定理局部使用 `maxRecDepth 8192`。证书路径最多嵌套 256 个语句节点，连续断言和提前返回也占用该预算。[Lean 调用器](../src/certificate/lean.rs)在独立进程组内运行检查，等待上限为 30 秒，标准输出和标准错误各限 64 KiB。超时、输出过量、工具不可用、超出语句预算或 Lean 的计算与递归预算都会拒绝证书。单独调用 `lean` 重放文件时使用该工具自身的资源限制。
+`--proof` 接受单个证明项，不能在文件中声明函数、替换待证命题或自行提供机器码。[证明模型末尾](../proof/Compiler.lean)列出了允许的策略。编译器把原文封入独立的字符串，由 Lean 解析并按固定的 `Meets subject` 检查，拒绝额外命令、空洞和不支持的策略。生成文件末尾是固定的 `Vela.object_correct`。编译器要求 Lean 成功退出、错误流为空，并按 [Lean 的复核方法](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)核对 `#print axioms`，只允许 `propext`、`Classical.choice`、`Quot.sound`，不允许 `sorryAx` 或新增公理。循环程序同时复核[计数、上界和停止稳定性](certificate-steps.md)的四项定理，逐项匹配报告。为便于内核归约较长的机器码，最终定理局部使用 `maxRecDepth 16384`。证书路径最多嵌套 256 个语句节点，连续断言和提前返回也占用该预算。[Lean 调用器](../src/certificate/lean.rs)在独立进程组内运行检查，等待上限为 30 秒，标准输出和标准错误各限 64 KiB。超时、输出过量、工具不可用、超出语句预算或 Lean 的计算与递归预算都会拒绝证书。单独调用 `lean` 重放文件时使用该工具自身的资源限制。
 
 ## 证明怎样绑定实际产物
 
