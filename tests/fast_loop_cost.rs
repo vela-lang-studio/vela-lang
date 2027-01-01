@@ -201,3 +201,114 @@ fn the_nonempty_guard_does_not_cover_two_pops_a_different_vector_or_a_call() {
         &[],
     );
 }
+
+#[test]
+fn append_loops_can_reuse_length_even_across_multiple_mapping_growths() {
+    let bytes = |length: &str| {
+        compare(
+            &format!(
+                "fn fill(v:&mut Vec<i64>, x:i64)->i64 {{
+                while {length}<4097 {{vec::push(v,x);}}
+                return vec::len(v);
+            }}
+            fn main()->i64 {{
+                let mut a=vec::new();
+                let count=fill(&mut a,13);
+                assert count==vec::len(&a);
+                if count>0 {{return vec::get(&a,4096);}}
+                return count;
+            }}"
+            ),
+            &[],
+        )
+    };
+    let literal = bytes("4097");
+    let current = bytes("vec::len(v)");
+    assert!(
+        current <= literal,
+        "using the current length cost {current} bytes vs {literal}"
+    );
+}
+
+#[test]
+fn growth_reload_keeps_old_values_recursion_and_scalar_temporaries_distinct() {
+    compare(
+        "fn fill(v:&mut Vec<i64>, n:i64)
+            ensures vec::len(v)==old(vec::len(v))+n;
+        {
+            let mut i=0;
+            while i<n {
+                vec::push(v, (i*17+n)%65521);
+                i=i+1;
+            }
+            return;
+        }
+        fn visit(v:&mut Vec<i64>,depth:i64)->i64 {
+            let a=depth+1; let b=depth+2; let c=depth+3; let d=depth+4;
+            if depth==0 {fill(v,0);return vec::len(v);}
+            fill(v,510);
+            let n=visit(v,depth-1);
+            assert a+b+c+d==depth*4+10;
+            return n;
+        }
+        fn main()->i64 {
+            let mut a=vec::new(); let n=visit(&mut a,9);
+            let mut b=a;
+            assert n==4590;
+            let mut i=0;
+            while vec::len(&b)>0 {
+                assert vec::pop(&mut b)==(509-i%510)*17+510;
+                i=i+1;
+            }
+            return i;
+        }",
+        &[],
+    );
+    compare(
+        "fn main()->i64 {
+            let mut v=vec::new(); let mut i=0;
+            while i<511 {vec::push(&mut v,9223372036854775298+i);i=i+1;}
+            return vec::len(&v);
+        }",
+        &[],
+    );
+}
+
+#[test]
+fn calls_and_slice_updates_in_a_vector_loop_keep_the_original_order() {
+    compare(
+        "struct Data { slot:[i64;2] }
+        fn tick(s:&mut [i64])->i64 {
+            s[0]=s[0]+1;
+            io::write(s[0]);
+            return s[0];
+        }
+        fn fill(v:&mut Vec<i64>,s:&mut [i64]){
+            let mut i=0;
+            while i<4 {
+                vec::push(v,tick(s));
+                s[1]=vec::len(v);
+                i=i+1;
+            }
+            return;
+        }
+        fn main()->i64{
+            let mut data=Data {slot:[64,0]};
+            let mut a=vec::new();
+            fill(&mut a,&mut data.slot);
+            assert data.slot[0]==68 && data.slot[1]==4;
+            return vec::pop(&mut a);
+        }",
+        &[],
+    );
+    compare(
+        "fn main()->i64 {
+            let mut v=vec::new();
+            while vec::len(&v)<3 invariant vec::len(&v)<2; {
+                vec::push(&mut v,io::read());
+            }
+            return vec::len(&v);
+        }",
+        &[1, 2, 3],
+    );
+}
