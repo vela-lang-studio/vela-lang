@@ -337,6 +337,7 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+ "toml_parser",
  "wasm-encoder",
 ]
 

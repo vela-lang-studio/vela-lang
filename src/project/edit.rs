@@ -13,6 +13,48 @@ pub enum DependencyEdit<'a> {
     Remove,
 }
 
+fn comments(text: &str) -> impl Iterator<Item = &str> {
+    let source = toml_parser::Source::new(text);
+    source
+        .lex()
+        .filter(|token| token.kind() == toml_parser::lexer::TokenKind::Comment)
+        .filter_map(move |token| source.get(token.span()).map(|raw| raw.as_str()))
+}
+
+// Removing a TOML key also removes its attached comments. Keep those as notes.
+fn render(doc: &DocumentMut, original: &str) -> String {
+    let mut text = doc.to_string();
+    let mut notes = String::new();
+    let mut retained = std::collections::BTreeMap::new();
+    for note in comments(&text) {
+        *retained.entry(note).or_insert(0) += 1;
+    }
+    for comment in comments(original) {
+        if let Some(n) = retained.get_mut(comment)
+            && *n > 0
+        {
+            *n -= 1;
+        } else {
+            notes.push_str(comment);
+            notes.push('\n');
+        }
+    }
+    if original.starts_with('\u{feff}') && !text.starts_with('\u{feff}') {
+        text.insert(0, '\u{feff}');
+    }
+    if !notes.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&notes);
+    if !original.ends_with('\n') && text.ends_with('\n') {
+        text.pop();
+    }
+    if original.contains("\r\n") {
+        text = text.replace('\n', "\r\n");
+    }
+    text
+}
+
 pub fn edit_dependency(
     manifest: &Path,
     name: &str,
@@ -54,7 +96,7 @@ pub fn edit_dependency(
             dependencies.insert(name, value(req));
         }
     };
-    let edited = doc.to_string();
+    let edited = render(&doc, &original);
     let (_, next) = resolve::plan(&root, &edited, previous.as_ref(), LockMode::Default)?;
 
     let permissions = fs::metadata(&manifest)

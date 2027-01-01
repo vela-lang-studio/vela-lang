@@ -142,3 +142,48 @@ fn removing_a_direct_dependency_keeps_shared_transitive_packages_and_prunes_orph
     assert!(root.join("scale/src/lib.vela").is_file());
     assert!(root.join("vendor/units/1.0.0/src/lib.vela").is_file());
 }
+
+#[test]
+fn editing_crlf_and_inline_manifests_preserves_unrelated_text_and_notes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    vela::project::init(root, "app").unwrap();
+    library(&root.join("vendor/units/1.2.3"), "units", "1.2.3", "");
+    library(&root.join("vendor/scale/1.2.3"), "scale", "1.2.3", "");
+    let config = root.join("Vela.toml");
+    for original in [
+        "# heading\r\n[package]\r\nname='app'\r\nversion='0.1.0'\r\n[dependencies]\r\n# local note\r\nunits='1' # units\r\n",
+        "dependencies = { units='1' } # local note\n[package]\nname='app'\nversion='0.1.0'\n",
+        "package.name='app'\npackage.version='0.1.0'\n# local note\ndependencies.units='1'\n",
+    ] {
+        fs::write(&config, original).unwrap();
+        ok(root, &["add", "scale@1"]);
+        ok(root, &["remove", "scale"]);
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        ok(root, &["remove", "units"]);
+        assert!(
+            fs::read_to_string(&config)
+                .unwrap()
+                .contains("# local note")
+        );
+        assert_eq!(ok(root, &["tree", "--locked"]), "app 0.1.0\n");
+    }
+}
+
+#[test]
+fn removing_a_dependency_keeps_bom_and_notes_but_never_uses_hashes_inside_strings() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    vela::project::init(root, "app").unwrap();
+    let path = root.join("Vela.toml");
+    let original = "\u{feff}# heading\n[package]\nname='app'\nversion='0.1.0'\n# note\n[dependencies.old] # address\npath='missing#part' # note";
+    fs::write(&path, original).unwrap();
+    ok(root, &["remove", "old"]);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("\u{feff}# heading\n"), "{text:?}");
+    assert_eq!(text.matches("# note").count(), 2);
+    assert_eq!(text.matches("# address").count(), 1);
+    assert!(!text.contains("#part"));
+    assert!(!text.ends_with('\n'));
+    ok(root, &["tree", "--locked"]);
+}
