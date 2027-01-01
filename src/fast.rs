@@ -84,6 +84,24 @@ fn local_register(f: &Function, id: usize) -> Option<u8> {
     (id >= f.params && (ty.is_integer() || ty == Ty::Bool)).then_some(reg)
 }
 
+// The low four bits select the same condition for Jcc and SETcc.
+fn comparison(op: Op, ty: Ty) -> Option<u8> {
+    use Op::*;
+    Some(match op {
+        Eq => 4,
+        Ne => 5,
+        Lt if !ty.signed() => 2,
+        Le if !ty.signed() => 6,
+        Gt if !ty.signed() => 7,
+        Ge if !ty.signed() => 3,
+        Lt => 12,
+        Le => 14,
+        Gt => 15,
+        Ge => 13,
+        _ => return None,
+    })
+}
+
 impl<'a> Emitter<'a> {
     fn functions(
         &mut self,
@@ -150,10 +168,23 @@ impl<'a> Emitter<'a> {
         self.runtime_at(site, handler);
     }
 
-    fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
+    fn false_branch(&mut self, expr: &Expr) -> Result<u8, Diagnostic> {
+        if let Kind::Binary(op, left, right) = &expr.kind
+            && let Some(cc) = comparison(*op, left.ty)
+        {
+            self.expr(left)?;
+            self.right_operand(right)?;
+            self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
+            return Ok(0x80 | (cc ^ 1));
+        }
         self.expr(expr)?;
         self.bytes.extend([0x48, 0x85, 0xc0]);
-        Ok(self.branch(&[0x0f, 0x84]))
+        Ok(0x84)
+    }
+
+    fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
+        let branch = self.false_branch(expr)?;
+        Ok(self.branch(&[0x0f, branch]))
     }
 
     fn call(&mut self, id: usize, args: &[Expr]) -> Result<(), Diagnostic> {
@@ -208,9 +239,8 @@ impl<'a> Emitter<'a> {
     }
 
     fn check(&mut self, expr: &Expr, handler: usize) -> Result<(), Diagnostic> {
-        self.expr(expr)?;
-        self.bytes.extend([0x48, 0x85, 0xc0]);
-        self.trap(0x84, expr.pos, handler);
+        let branch = self.false_branch(expr)?;
+        self.trap(branch, expr.pos, handler);
         Ok(())
     }
 
@@ -554,19 +584,7 @@ impl<'a> Emitter<'a> {
                 return;
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
-                let set = match op {
-                    Eq => 0x94,
-                    Ne => 0x95,
-                    Lt if !ty.signed() => 0x92,
-                    Le if !ty.signed() => 0x96,
-                    Gt if !ty.signed() => 0x97,
-                    Ge if !ty.signed() => 0x93,
-                    Lt => 0x9c,
-                    Le => 0x9e,
-                    Gt => 0x9f,
-                    Ge => 0x9d,
-                    _ => unreachable!(),
-                };
+                let set = 0x90 | comparison(op, ty).unwrap();
                 self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
                 self.bytes.extend([0x0f, set, 0xc0, 0x0f, 0xb6, 0xc0]); // setcc al / movzx eax, al
                 return;

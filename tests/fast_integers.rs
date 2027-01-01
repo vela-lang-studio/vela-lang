@@ -89,3 +89,39 @@ fn compact_scalar_updates_survive_calls_recursion_and_early_returns() {
         &[100, 2, 3, 1],
     );
 }
+
+#[test]
+fn branch_comparisons_use_the_operand_flags_and_preserve_read_order() {
+    let size = |test: &str| {
+        compare(
+            &format!(
+                "fn choose(x:i64,y:i64,flag:bool)->i64 {{
+             if {test} {{return x;}} return y;
+         }}
+         fn main()->i64{{return choose(io::read(),io::read(),true);}}"
+            ),
+            &[3, 7],
+        )
+    };
+    let flag = size("flag");
+    for op in ["==", "!=", "<", "<=", ">", ">="] {
+        let added = size(&format!("x {op} y")) - flag;
+        assert!(added <= 5, "comparison {op} added {added} bytes");
+        compare(
+            &format!(
+                "fn main()->i64 {{
+            if io::read() {op} io::read() {{return 1;}} return 2;
+        }}"
+            ),
+            &[2, 1],
+        );
+        compare(
+            &format!(
+                "fn main()->i64 {{
+            if u64(1)<<63 {op} u64(io::read()) {{return 1;}} return 2;
+        }}"
+            ),
+            &[2],
+        );
+    }
+}
