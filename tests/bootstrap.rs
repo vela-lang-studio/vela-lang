@@ -206,6 +206,8 @@ fn check_programs(session: Session) {
     contracts(&session);
     sequence_contracts(&session);
     entry_values(&session);
+    entry_order(&session);
+    entry_scope(&session);
     entry_rejections(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
@@ -534,6 +536,116 @@ fn entry_values(session: &Session) {
         }"#,
         b"",
         b"42\n",
+    );
+}
+
+fn entry_order(session: &Session) {
+    let source = "fn inspect(xs:&mut Vec<i64>, min:i64, k:i64, d:i64, want:i64)->i64
+        requires vec::len(xs)>=min;
+        requires want!=0;
+        ensures true || old(vec::get(xs,k))==result;
+        ensures true || old(42/d)==result;
+        ensures result==old(vec::len(xs));
+        ensures vec::get(xs,old(vec::len(xs)))==old(want);
+    {
+        io::write(65);
+        let n=vec::len(xs);
+        vec::push(xs,1);
+        return n;
+    }
+    fn main()->i64 {
+        let mut xs=vec::new();
+        vec::push(&mut xs,20);
+        vec::push(&mut xs,22);
+        return inspect(&mut xs,io::read(),io::read()-1,io::read(),io::read());
+    }";
+    let program = session.compile_program(source);
+    for (input, reason, body_output) in [
+        ([3, 0, 0, 1], "precondition failed", ""),
+        ([2, 0, 0, 0], "precondition failed", ""),
+        ([2, 0, 0, 1], "vector index out of bounds", ""),
+        ([2, 3, 0, 1], "vector index out of bounds", ""),
+        ([2, 1, 0, 1], "division by zero", ""),
+        ([2, 2, 1, 2], "postcondition failed", "A"),
+        ([2, 2, 1, 1], "", "A2\n"),
+    ] {
+        let out = session.compare(source, &program, &input);
+        assert_eq!(out.stdout, body_output.as_bytes(), "{input:?}");
+        assert_eq!(out.status.success(), reason.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
+}
+
+fn entry_scope(session: &Session) {
+    session.expect(
+        "fn preserve(xs:Vec<i64>, early:bool)->Vec<i64>
+            ensures vec::len(&result)==old(vec::len(&xs));
+            ensures old(vec::len(&xs)==0 || vec::get(&xs,0)==42);
+            ensures old(vec::len(&xs)!=0 && vec::get(&xs,0)==42)==(vec::len(&result)>0);
+        {
+            if early {return xs;}
+            let moved=xs;
+            return moved;
+        }
+        fn main()->i64 {
+            let mut xs=preserve(vec::new(),true);
+            vec::push(&mut xs,42);
+            let ys=preserve(xs,false);
+            return vec::get(&ys,0);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn total(xs:&mut Vec<i64>)->i64
+            ensures result==old(vec::len(xs))*7;
+            ensures vec::len(xs)==0;
+            decreases vec::len(xs);
+        {
+            if vec::len(xs)==0 {return 0;}
+            let x=vec::pop(xs);
+            return x+total(xs);
+        }
+        fn build(xs:&mut Vec<i64>, n:i64)
+            ensures vec::len(xs)==old(vec::len(xs))+old(n);
+        {
+            let mut i=0;
+            while i<n invariant i<=n; {
+                let step=i+1;
+                vec::push(xs,7);
+                i=step;
+            }
+            return;
+        }
+        fn main()->i64 {
+            let mut xs=vec::new();
+            build(&mut xs,2);
+            build(&mut xs,4);
+            return total(&mut xs);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        r#"fn label(s:str, tag:u64)->str
+            ensures text::len(old(s))==text::len(result);
+            ensures text::byte(old(s),2)==0;
+            ensures old(tag)==u64(0xffff_ffff_ffff_ffff);
+            ensures old(i8(-7))==i8(-7);
+        {return s;}
+        fn main()->i64 {
+            let s=label("é\0*",u64(0xffff_ffff_ffff_ffff));
+            return text::byte(s,3);
+        }"#,
+        b"",
+        b"42\n",
+    );
+    session.trap(
+        "fn main() ensures true || old(u8(255)+u8(1))==u8(0); {io::write(65);return;}",
+        "integer overflow",
     );
 }
 
