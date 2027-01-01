@@ -9,6 +9,7 @@ mod native;
 mod ownership;
 mod parse;
 pub mod project;
+mod stdlib;
 mod verify;
 mod wasm;
 use ir::*;
@@ -30,6 +31,14 @@ impl Diagnostic {
     }
 
     fn render_at(&self, file: &str, source: &str, offset: usize) -> String {
+        let (file, source, offset) = if offset > source.len()
+            && let Some((base, lib)) = stdlib::sources(source.len() + 1)
+                .find(|(base, lib)| (*base..=*base + lib.text.len()).contains(&offset))
+        {
+            (lib.path, lib.text, offset - base)
+        } else {
+            (file, source, offset)
+        };
         let at = source.floor_char_boundary(offset.min(source.len()));
         let prefix = &source[..at];
         let number = prefix.bytes().filter(|&c| c == b'\n').count() + 1;
@@ -63,9 +72,10 @@ impl Diagnostic {
 
 #[derive(Debug)]
 pub struct Program {
+    records: Vec<Record>,
     functions: Vec<Function>,
     main: Option<usize>,
-    is_project: bool,
+    exported: std::ops::Range<usize>,
 }
 
 impl Program {
@@ -77,7 +87,7 @@ impl Program {
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
     compile_modules([parse::Module {
-        name: None,
+        package: None,
         dependencies: &[],
         source,
         base: 0,
@@ -88,6 +98,11 @@ fn compile_modules<'s>(
     modules: impl IntoIterator<Item = parse::Module<'s>>,
 ) -> Result<Program, Diagnostic> {
     let program = parse::program(modules)?;
+    check(&program)?;
+    Ok(program)
+}
+
+fn check(program: &Program) -> Result<(), Diagnostic> {
     let mut symbols = std::collections::HashSet::new();
     for function in &program.functions {
         if function.abi != Abi::Vela && !symbols.insert(&function.name) {
@@ -98,5 +113,5 @@ fn compile_modules<'s>(
         }
         ownership::check(function)?;
     }
-    Ok(program)
+    Ok(())
 }

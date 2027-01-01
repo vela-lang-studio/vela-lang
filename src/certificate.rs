@@ -28,7 +28,7 @@ fn build(
     proof: Option<&str>,
 ) -> Result<Certificate, Diagnostic> {
     let program = compile(source)?;
-    let [function] = &program.functions[..] else {
+    let [function] = &program.functions[program.exported.clone()] else {
         return Err(Diagnostic::tool("expected one function"));
     };
     let unsupported = || Diagnostic::new(function.pos, "unsupported certified function");
@@ -97,38 +97,50 @@ theorem object_correct : Preserves subject text := translation subject text (by 
     })
 }
 
-fn otherwise<'a>(block: &'a Block, rest: &'a [Stmt]) -> Result<&'a [Stmt], Diagnostic> {
-    if block.stmts.is_empty() {
-        Ok(rest)
-    } else if rest.is_empty() {
-        Ok(&block.stmts)
-    } else {
-        Err(Diagnostic::tool("unsupported certified fallthrough"))
-    }
-}
-
 fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, Diagnostic> {
+    if body.is_empty() {
+        return Ok(".fallthrough".into());
+    }
     let next = budget
         .checked_sub(1)
         .ok_or_else(|| Diagnostic::tool("certificate statement depth exceeds 256"))?;
+    let block = |stmts| reflect_block(stmts, next, params);
     match body {
-        [Stmt::Return(v)] => reflect(v, params),
-        [Stmt::Let(id, value) | Stmt::Assign(id, value), rest @ ..] => Ok(format!(
+        [Stmt::Return(v)] => Ok(format!(".ret ({})", reflect(v, params)?)),
+        [Stmt::Let(id, value), rest @ ..] => Ok(format!(
             ".bind {id} ({}) ({})",
             reflect(value, params)?,
-            reflect_block(rest, next, params)?
+            block(rest)?
+        )),
+        [Stmt::Assign(id, value), rest @ ..] => Ok(format!(
+            ".write {id} ({}) ({})",
+            reflect(value, params)?,
+            block(rest)?
         )),
         [Stmt::Assert(c), rest @ ..] => Ok(format!(
             ".choose ({}) ({}) .trap",
             reflect(c, params)?,
-            reflect_block(rest, next, params)?
+            block(rest)?
         )),
-        [Stmt::If(c, yes, no), rest @ ..] => Ok(format!(
-            ".choose ({}) ({}) ({})",
-            reflect(c, params)?,
-            reflect_block(&yes.stmts, next, params)?,
-            reflect_block(otherwise(no, rest)?, next, params)?
-        )),
+        [Stmt::If(c, yes, no), rest @ ..] => {
+            // An immediately returning arm leaves exactly one path to the suffix.
+            let (other, tail) = if yes.returns && no.stmts.is_empty() {
+                (rest, &[][..])
+            } else {
+                (&no.stmts[..], rest)
+            };
+            let branch = format!(
+                ".choose ({}) ({}) ({})",
+                reflect(c, params)?,
+                block(&yes.stmts)?,
+                block(other)?
+            );
+            if tail.is_empty() {
+                Ok(branch)
+            } else {
+                Ok(format!(".seq ({branch}) ({})", block(tail)?))
+            }
+        }
         _ => Err(Diagnostic::tool("unsupported certified function body")),
     }
 }

@@ -191,6 +191,10 @@ fn check_programs(session: Session) {
 }
 
 fn functions_and_control_flow(session: &Session) {
+    session.reject(
+        "fn struct() { return; } fn main() { return; }",
+        "expected identifier",
+    );
     for name in ["i8", "u8", "i16", "u16", "i32", "u32", "u64"] {
         session.reject(
             &format!("fn {name}(x:i64)->i64 {{return x;}} fn main()->i64 {{return {name}(256);}}"),
@@ -917,4 +921,17 @@ fn fixed_width_bits(session: &Session) {
         let source = format!("fn main() {{let x={expr};return;}}");
         session.reject(&source, "expected integer operands");
     }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn the_c_backend_built_by_stage_two_reconstructs_the_native_fixed_point() {
+    let output = Command::new("scripts/bootstrap-native.sh")
+        .arg("--cross")
+        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("C and direct ELF paths agree"), "{stdout}");
 }

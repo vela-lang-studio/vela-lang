@@ -1,4 +1,8 @@
+mod link;
+mod records;
+
 use super::{Diagnostic, Program, ir::*};
+pub(super) use link::{Group, Module, bind, program};
 use std::collections::{HashMap, HashSet};
 
 // C11 keywords, generated symbols, and names used by the C headers and runtime.
@@ -34,6 +38,7 @@ fn reserved_c_symbol(name: &str) -> bool {
 pub(super) fn is_identifier(name: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "fn",
+        "struct",
         "return",
         "if",
         "else",
@@ -54,16 +59,18 @@ pub(super) fn is_identifier(name: &str) -> bool {
         "decreases",
         "assert",
     ];
+    identifier_spelling(name) && !KEYWORDS.contains(&name) && Ty::integer(name).is_none()
+}
+
+pub(super) fn identifier_spelling(name: &str) -> bool {
     matches!(
         name.as_bytes().first(),
         Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
     ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        && !KEYWORDS.contains(&name)
-        && Ty::integer(name).is_none()
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {
-    matches!(name, "io" | "vec" | "text" | "math" | "std")
+    matches!(name, "io" | "vec" | "text" | "std") || crate::stdlib::reserved(name)
 }
 
 #[derive(Clone, Copy)]
@@ -198,27 +205,26 @@ enum Mode {
     Post,
 }
 
-pub(super) struct Module<'s> {
-    pub name: Option<&'s str>,
-    pub dependencies: &'s [String],
-    pub source: &'s str,
-    pub base: usize,
-}
-
 struct Binding {
     id: usize,
     public: bool,
 }
 
-type Namespace<'s> = HashMap<&'s str, Binding>;
+#[derive(Default)]
+struct Namespace<'s> {
+    functions: HashMap<&'s str, Binding>,
+    records: HashMap<&'s str, usize>,
+}
 
 struct Parser<'s, 'm> {
+    package: Option<&'s str>,
     mode: Mode,
     remaining: usize,
     tokens: Vec<Token<'s>>,
     at: usize,
     functions: &'m mut Vec<Function>,
     ids: Namespace<'s>,
+    records: &'m mut Vec<Record>,
     imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
     scope: HashMap<String, usize>,
@@ -272,6 +278,18 @@ impl<'s> Parser<'s, '_> {
         } else if let Some(ty) = Ty::integer(self.peek().text) {
             self.at += 1;
             Ok(ty)
+        } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "::") {
+            let module = self.ident()?;
+            self.expect("::")?;
+            let name = self.ident()?;
+            Ok(Ty::Record(self.imported_record(
+                module.text,
+                name.text,
+                module.pos,
+            )?))
+        } else if let Some(&id) = self.ids.records.get(self.peek().text) {
+            self.at += 1;
+            Ok(Ty::Record(id))
         } else if self.eat("str") {
             Ok(Ty::Str)
         } else if self.eat("bool") {
@@ -299,6 +317,7 @@ impl<'s> Parser<'s, '_> {
         }
         if self
             .ids
+            .functions
             .insert(
                 name.text,
                 Binding {
@@ -333,13 +352,32 @@ impl<'s> Parser<'s, '_> {
             }
         }
         let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
-        if abi != Abi::Vela
-            && ((ret != Ty::Unit && !ret.is_integer()) || locals.iter().any(|p| !p.ty.is_integer()))
+        if public
+            && locals
+                .iter()
+                .map(|l| l.ty)
+                .chain([ret])
+                .any(|t| matches!(t, Ty::Record(id) if !self.records[id].public))
         {
             return Err(Diagnostic::new(
                 name.pos,
-                "C ABI requires integer parameters and an integer or unit return",
+                "public signature uses a private struct",
             ));
+        }
+        if abi != Abi::Vela {
+            for ty in locals.iter().map(|p| p.ty).chain([ret]) {
+                match ty {
+                    Ty::Record(id) => self.expose_record(id, name.pos)?,
+                    Ty::Unit => {}
+                    t if t.is_integer() => {}
+                    _ => {
+                        return Err(Diagnostic::new(
+                            name.pos,
+                            "C ABI requires integer parameters or public structs and a compatible or unit return",
+                        ));
+                    }
+                }
+            }
         }
         if ret.is_borrow() {
             return Err(Diagnostic::new(
@@ -353,7 +391,13 @@ impl<'s> Parser<'s, '_> {
                 "expected fn main() or fn main() -> i64",
             ));
         }
+        let uses_records = locals
+            .iter()
+            .map(|l| l.ty)
+            .chain([ret])
+            .any(|ty| matches!(ty, Ty::Record(_)));
         self.functions.push(Function {
+            uses_records,
             abi,
             name: name.text.into(),
             pos: name.pos,
@@ -370,12 +414,18 @@ impl<'s> Parser<'s, '_> {
             return Ok(body);
         }
         while matches!(self.peek().text, "requires" | "ensures" | "decreases") {
-            while !self.eat(";") {
-                if matches!(self.peek().text, "" | "{" | "}") {
-                    return Err(Diagnostic::new(
-                        self.peek().pos,
-                        "expected ';' after contract",
-                    ));
+            let mut braces = 0;
+            while braces != 0 || !self.eat(";") {
+                match self.peek().text {
+                    "{" => braces += 1,
+                    "}" if braces > 0 => braces -= 1,
+                    "" | ";" | "}" => {
+                        return Err(Diagnostic::new(
+                            self.peek().pos,
+                            "expected ';' after contract",
+                        ));
+                    }
+                    _ => {}
                 }
                 self.at += 1;
             }
@@ -409,11 +459,29 @@ impl<'s> Parser<'s, '_> {
 
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
+        if self.peek().text == "{"
+            && let Some(&id) = self.ids.records.get(text)
+            && !self.scope.contains_key(text)
+        {
+            return self.construct(id, pos);
+        }
         let module = self.eat("::");
         let name = if module { self.ident()?.text } else { text };
+        if module && self.peek().text == "{" {
+            let id = self.imported_record(text, name, pos)?;
+            return self.construct(id, pos);
+        }
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            if self.mode != Mode::Code {
+            if module && text == "mem" && matches!(name, "size_of" | "align_of" | "offset_of") {
+                return self.layout_query(name, pos);
+            }
+            let observation = module
+                && matches!(
+                    (text, name),
+                    ("vec", "len" | "get") | ("text", "len" | "byte")
+                );
+            if self.mode != Mode::Code && !observation {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
             let mut args = Vec::new();
@@ -441,7 +509,7 @@ impl<'s> Parser<'s, '_> {
                     ),
                 ))
             };
-            if module && builtin_module(text) {
+            if module && builtin_module(text) && !self.imports.contains_key(text) {
                 let (builtin, params, ty) =
                     Builtin::lookup(text, name, &args).ok_or_else(|| {
                         Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
@@ -460,7 +528,7 @@ impl<'s> Parser<'s, '_> {
                 let namespace = self.imports.get(text).ok_or_else(|| {
                     Diagnostic::new(pos, format!("'{text}' is not a direct dependency"))
                 })?;
-                let binding = namespace.get(name).ok_or_else(|| {
+                let binding = namespace.functions.get(name).ok_or_else(|| {
                     Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
                 })?;
                 if !binding.public {
@@ -472,6 +540,7 @@ impl<'s> Parser<'s, '_> {
                 binding.id
             } else {
                 self.ids
+                    .functions
                     .get(text)
                     .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?
                     .id
@@ -479,7 +548,7 @@ impl<'s> Parser<'s, '_> {
             let function = &self.functions[id];
             check_arity(function.params)?;
             for (arg, param) in args.iter().zip(&function.locals) {
-                arg.require(param.ty)?;
+                self.require(arg, param.ty)?;
             }
             Ok(Expr {
                 kind: Kind::Call(id, args),
@@ -520,6 +589,19 @@ impl<'s> Parser<'s, '_> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
+        } else if self.mode == Mode::Post
+            && first.text == "&"
+            && self.tokens[self.at + 1].text == "result"
+        {
+            if self.functions[self.current].ret != Ty::Vector {
+                return Err(Diagnostic::new(pos, "expected a returned vector to borrow"));
+            }
+            self.at += 2;
+            Expr {
+                kind: Kind::Result,
+                ty: Ty::Shared,
+                pos,
+            }
         } else if self.eat("&") {
             let exclusive = self.eat("mut");
             let name = self.ident()?;
@@ -527,6 +609,12 @@ impl<'s> Parser<'s, '_> {
             let local = &self.functions[self.current].locals[id];
             if local.ty != Ty::Vector && !local.ty.is_borrow() {
                 return Err(Diagnostic::new(pos, "expected vector to borrow"));
+            }
+            if self.mode == Mode::Post && local.ty == Ty::Vector {
+                return Err(Diagnostic::new(
+                    pos,
+                    "postconditions cannot borrow owned vector parameters",
+                ));
             }
             if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
                 return Err(Diagnostic::new(
@@ -618,6 +706,18 @@ impl<'s> Parser<'s, '_> {
         } else {
             self.named()?
         };
+        if matches!(lhs.ty, Ty::Record(_)) {
+            self.functions[self.current].uses_records = true;
+        }
+        while self.eat(".") {
+            let field = self.ident()?;
+            let (index, ty) = self.member(lhs.ty, field)?;
+            lhs = Expr {
+                kind: Kind::Field(Box::new(lhs), index),
+                ty,
+                pos: field.pos,
+            };
+        }
         while let Some((op, precedence)) = Op::parse(self.peek().text) {
             if precedence < min {
                 break;
@@ -708,7 +808,7 @@ impl<'s> Parser<'s, '_> {
                     return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
                 }
                 if let Some(ty) = annotation {
-                    value.require(ty)?;
+                    self.require(&value, ty)?;
                 }
                 self.expect(";")?;
                 let locals = &mut self.functions[self.current].locals;
@@ -731,7 +831,7 @@ impl<'s> Parser<'s, '_> {
                     }
                 } else {
                     let value = self.expression()?;
-                    value.require(ret)?;
+                    self.require(&value, ret)?;
                     value
                 };
                 self.expect(";")?;
@@ -743,23 +843,43 @@ impl<'s> Parser<'s, '_> {
                 .is_some_and(|t| matches!(t.text, "(" | "::"))
             {
                 let value = self.expression()?;
-                value.require(Ty::Unit)?;
+                self.require(&value, Ty::Unit)?;
                 self.expect(";")?;
                 Stmt::Eval(value)
             } else {
                 let name = self.ident()?;
                 let id = self.local(name)?;
+                let ty = self.functions[self.current].locals[id].ty;
+                let field = if self.eat(".") {
+                    Some(self.field_path(ty)?)
+                } else {
+                    None
+                };
                 self.expect("=")?;
                 let value = self.expression()?;
-                let binding = &self.functions[self.current].locals[id];
-                if !binding.mutable {
+                if !self.functions[self.current].locals[id].mutable {
                     return Err(Diagnostic::new(
                         name.pos,
                         "cannot assign to immutable binding",
                     ));
                 }
-                value.require(binding.ty)?;
                 self.expect(";")?;
+                let value = if let Some((path, expected)) = field {
+                    self.require(&value, expected)?;
+                    let base = Expr {
+                        kind: Kind::Local(id),
+                        ty,
+                        pos: name.pos,
+                    };
+                    Expr {
+                        kind: Kind::Update(Box::new(base), path, Box::new(value)),
+                        ty,
+                        pos: name.pos,
+                    }
+                } else {
+                    self.require(&value, ty)?;
+                    value
+                };
                 Stmt::Assign(id, value)
             };
             block.stmts.push(statement);
@@ -783,88 +903,69 @@ impl<'s> Parser<'s, '_> {
     }
 }
 
-pub(super) fn program<'s>(
-    modules: impl IntoIterator<Item = Module<'s>>,
-) -> Result<Program, Diagnostic> {
-    let mut functions = Vec::new();
-    let mut namespaces = HashMap::new();
-    let mut main = None;
-    let mut modules = modules.into_iter().peekable();
-    while let Some(module) = modules.next() {
-        let mut imports = HashMap::new();
-        for name in module.dependencies {
-            let namespace = namespaces.get(name.as_str()).ok_or_else(|| {
-                Diagnostic::new(module.base, format!("missing dependency '{name}'"))
-            })?;
-            imports.insert(name.as_str(), namespace);
-        }
-        let first = functions.len();
-        let mut parser = Parser {
-            mode: Mode::Code,
-            remaining: 0,
-            tokens: lex(module.source, module.base)?,
-            at: 0,
-            functions: &mut functions,
-            ids: HashMap::new(),
-            imports,
-            current: first,
-            scope: HashMap::new(),
-        };
-        let mut starts = Vec::new();
-        while !parser.peek().text.is_empty() {
+fn definitions<'s>(
+    package: Option<&'s str>,
+    tokens: Vec<Token<'s>>,
+    functions: &mut Vec<Function>,
+    records: &mut Vec<Record>,
+    imports: HashMap<&'s str, &Namespace<'s>>,
+    signatures_only: bool,
+) -> Result<Namespace<'s>, Diagnostic> {
+    let first = functions.len();
+    let mut parser = Parser {
+        package,
+        mode: Mode::Code,
+        remaining: 0,
+        tokens,
+        at: 0,
+        functions,
+        ids: Namespace::default(),
+        records,
+        imports,
+        current: first,
+        scope: HashMap::new(),
+    };
+    let mut starts = Vec::new();
+    while !parser.peek().text.is_empty() {
+        if parser.peek().text == "struct"
+            || (parser.peek().text == "pub" && parser.tokens[parser.at + 1].text == "struct")
+        {
+            parser.record()?;
+        } else {
             starts.push(parser.header()?);
         }
-        main = parser.ids.get("main").map(|binding| binding.id);
-        if modules.peek().is_some()
-            && let Some(id) = main
-        {
+    }
+    if signatures_only {
+        return Ok(parser.ids);
+    }
+    for (offset, start) in starts.into_iter().enumerate() {
+        let id = first + offset;
+        if parser.functions[id].abi == Abi::ImportC {
+            continue;
+        }
+        parser.current = id;
+        parser.at = start;
+        parser.scope.clear();
+        for (id, local) in parser.functions[id].locals.iter().enumerate() {
+            parser.scope.insert(local.name.clone(), id);
+        }
+        while parser.eat("requires") {
+            let pre = parser.clause(Mode::Spec, Ty::Bool)?;
+            parser.functions[id].requires.push(pre);
+        }
+        while parser.eat("ensures") {
+            let post = parser.clause(Mode::Post, Ty::Bool)?;
+            parser.functions[id].ensures.push(post);
+        }
+        let body = parser.ranked_block()?;
+        let function = &mut parser.functions[id];
+        if !body.returns {
             return Err(Diagnostic::new(
-                parser.functions[id].pos,
-                "a library cannot define main",
+                function.pos,
+                "missing explicit return on some paths",
             ));
         }
-        if modules.peek().is_none() && module.name.is_some() && main.is_none() {
-            return Err(Diagnostic::new(module.base, "missing main function"));
-        }
-        if starts.is_empty() {
-            return Err(Diagnostic::new(module.base, "expected a function"));
-        }
-        for (offset, start) in starts.into_iter().enumerate() {
-            let id = first + offset;
-            if parser.functions[id].abi == Abi::ImportC {
-                continue;
-            }
-            parser.current = id;
-            parser.at = start;
-            parser.scope.clear();
-            for (id, local) in parser.functions[id].locals.iter().enumerate() {
-                parser.scope.insert(local.name.clone(), id);
-            }
-            while parser.eat("requires") {
-                let pre = parser.clause(Mode::Spec, Ty::Bool)?;
-                parser.functions[id].requires.push(pre);
-            }
-            while parser.eat("ensures") {
-                let post = parser.clause(Mode::Post, Ty::Bool)?;
-                parser.functions[id].ensures.push(post);
-            }
-            let body = parser.ranked_block()?;
-            let function = &mut parser.functions[id];
-            if !body.returns {
-                return Err(Diagnostic::new(
-                    function.pos,
-                    "missing explicit return on some paths",
-                ));
-            }
-            function.body = body;
-        }
-        if let Some(name) = module.name {
-            namespaces.insert(name, parser.ids);
-        }
+        function.body = body;
     }
-    Ok(Program {
-        main,
-        functions,
-        is_project: !namespaces.is_empty(),
-    })
+    Ok(parser.ids)
 }

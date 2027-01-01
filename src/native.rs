@@ -2,6 +2,7 @@ use crate::{Diagnostic, Program, ir::*};
 use std::fmt::Write;
 
 mod build;
+mod records;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTarget {
@@ -10,8 +11,9 @@ pub enum NativeTarget {
     Freestanding,
 }
 
-fn c_type(ty: Ty) -> &'static str {
+fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
     match ty {
+        Ty::Record(id) => return program.records[id].c_type(id).into(),
         Ty::Unit => "void",
         Ty::I8 => "int8_t",
         Ty::U8 => "uint8_t",
@@ -27,6 +29,7 @@ fn c_type(ty: Ty) -> &'static str {
         Ty::Shared => "const vela_rt_vec *",
         Ty::Exclusive => "vela_rt_vec *",
     }
+    .into()
 }
 
 fn symbol(id: usize, function: &Function) -> String {
@@ -37,7 +40,7 @@ fn symbol(id: usize, function: &Function) -> String {
     }
 }
 
-fn signature(id: usize, function: &Function) -> String {
+fn signature(program: &Program, id: usize, function: &Function) -> String {
     let linkage = if function.abi == Abi::Vela {
         "static "
     } else {
@@ -45,7 +48,7 @@ fn signature(id: usize, function: &Function) -> String {
     };
     let mut sig = format!(
         "{linkage}{} {}(",
-        c_type(function.ret),
+        c_type(program, function.ret),
         symbol(id, function)
     );
     if function.params == 0 {
@@ -55,7 +58,7 @@ fn signature(id: usize, function: &Function) -> String {
         if index > 0 {
             sig.push_str(", ");
         }
-        write!(sig, "{} vela_rt_v{index}", c_type(param.ty)).unwrap();
+        write!(sig, "{} vela_rt_v{index}", c_type(program, param.ty)).unwrap();
     }
     sig.push(')');
     sig
@@ -64,9 +67,13 @@ fn signature(id: usize, function: &Function) -> String {
 impl Program {
     pub fn c_header(&self) -> String {
         let mut header = String::from("#include <stdint.h>\n");
+        if self.records.iter().any(|r| r.c_abi) {
+            header.push_str("#include <stddef.h>\n");
+            self.declare_records(&mut header, true);
+        }
         for (id, function) in self.functions.iter().enumerate() {
             if function.abi != Abi::Vela {
-                writeln!(header, "{};", signature(id, function)).unwrap();
+                writeln!(header, "{};", signature(self, id, function)).unwrap();
             }
         }
         header
@@ -106,14 +113,18 @@ impl Program {
             out.push_str("#define vela_rt_freestanding 1\n");
         }
         out.push_str(include_str!("native/runtime.h"));
+        if target == NativeTarget::Freestanding && !self.records.is_empty() {
+            out.push_str(include_str!("native/record_copy.h"));
+        }
+        self.declare_records(&mut out, false);
         for (id, function) in self.functions.iter().enumerate() {
-            writeln!(out, "{};", signature(id, function)).unwrap();
+            writeln!(out, "{};", signature(self, id, function)).unwrap();
         }
         for (id, function) in self.functions.iter().enumerate() {
             if function.abi == Abi::ImportC {
                 continue;
             }
-            writeln!(out, "\n{} {{", signature(id, function)).unwrap();
+            writeln!(out, "\n{} {{", signature(self, id, function)).unwrap();
             let mut emitter = Emitter {
                 program: self,
                 function,
@@ -167,7 +178,10 @@ impl Emitter<'_> {
             }
         }
         if function.ret != Ty::Unit {
-            self.line(format_args!("{} vela_rt_result;", c_type(function.ret)));
+            self.line(format_args!(
+                "{} vela_rt_result;",
+                c_type(self.program, function.ret)
+            ));
         }
         for cond in &function.requires {
             self.check(cond, "precondition")?;
@@ -209,7 +223,10 @@ impl Emitter<'_> {
                 }
                 Stmt::Let(id, expr) => {
                     let value = self.expr(expr)?;
-                    self.line(format_args!("{} vela_rt_v{id} = {value};", c_type(expr.ty)));
+                    self.line(format_args!(
+                        "{} vela_rt_v{id} = {value};",
+                        c_type(self.program, expr.ty)
+                    ));
                 }
                 Stmt::Assign(id, expr) => {
                     let value = self.expr(expr)?;
@@ -277,7 +294,10 @@ impl Emitter<'_> {
             String::new()
         } else {
             let value = self.temp();
-            self.line(format_args!("{} {value} = {name}({args});", c_type(ty)));
+            self.line(format_args!(
+                "{} {value} = {name}({args});",
+                c_type(self.program, ty)
+            ));
             value
         }
     }
@@ -318,6 +338,42 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
+            Kind::Record(fields) => {
+                let record = self.program.record(expr.ty);
+                let result = self.temp();
+                self.line(format_args!("{} {result};", c_type(self.program, expr.ty)));
+                for (index, field) in fields {
+                    let value = self.expr(field)?;
+                    self.line(format_args!(
+                        "{result}.{} = {value};",
+                        record.c_field(*index)
+                    ));
+                }
+                result
+            }
+            Kind::Field(base, index) => {
+                let value = self.expr(base)?;
+                format!("{value}.{}", self.program.record(base.ty).c_field(*index))
+            }
+            Kind::Update(base, path, expr) => {
+                let original = self.expr(base)?;
+                let value = self.expr(expr)?;
+                let result = self.temp();
+                let mut ty = base.ty;
+                let mut target = result.clone();
+                for &index in &path.indices {
+                    let record = self.program.record(ty);
+                    write!(target, ".{}", record.c_field(index)).unwrap();
+                    ty = record.fields[index].ty;
+                }
+                self.line(format_args!(
+                    "{} {result} = {original};",
+                    c_type(self.program, base.ty)
+                ));
+                self.line(format_args!("{target} = {value};"));
+                result
+            }
+            Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),
             Kind::Result => "vela_rt_result".into(),
             Kind::Builtin(op, args) => self.builtin(*op, args, expr)?,
             Kind::Str(text) => {
@@ -409,7 +465,7 @@ impl Emitter<'_> {
             return Ok(self.checked(operation, &a, &b, left.ty, pos));
         }
         let value = self.temp();
-        let ty = c_type(left.ty);
+        let ty = c_type(self.program, left.ty);
         if matches!(op, Op::Shl | Op::Shr) {
             let count = self.temp();
             let bits = left.ty.bits();
@@ -461,7 +517,7 @@ impl Emitter<'_> {
 
     fn checked(&mut self, op: &str, a: &str, b: &str, ty: Ty, pos: usize) -> String {
         let value = self.temp();
-        self.line(format_args!("{} {value};", c_type(ty)));
+        self.line(format_args!("{} {value};", c_type(self.program, ty)));
         self.line(format_args!("if (__builtin_{op}_overflow({a}, {b}, &{value})) vela_rt_fail({pos}, \"integer overflow\");"));
         value
     }

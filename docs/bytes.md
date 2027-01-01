@@ -1,0 +1,57 @@
+# 按字节序读写整数
+
+[bytes](../std/bytes.vela) 用 Vela 编写，在一段 `Vec<i64>` 中读写[定宽无符号整数](integers.md)。每个向量元素存放一个逻辑字节。偏移从零开始，允许非对齐访问。函数按指定字节序拼接或拆分整数，与执行平台的字节序无关。
+
+[计数器示例](../examples/verified/byte_order.vela)把一字节版本号之后的八字节小端计数器转换成网络字节序。输入的 `2a 00 13 70 ff 00 56 80` 表示 `0x8056_00ff_7013_002a`。写回后，高两字节为 `80 56`，低两字节为 `00 2a`。
+
+```rust
+let counter = bytes::read_u64_le(&record, 1);
+bytes::write_u64_be(&mut record, 1, counter);
+assert bytes::read_u64_be(&record, 1) == counter;
+return i64(bytes::read_u16_be(&record, 7));
+```
+
+## 接口与契约
+
+| 字段 | 读取 | 原地写入 |
+| --- | --- | --- |
+| 2 字节大端 | `bytes::read_u16_be` | `bytes::write_u16_be` |
+| 2 字节小端 | `bytes::read_u16_le` | `bytes::write_u16_le` |
+| 4 字节大端 | `bytes::read_u32_be` | `bytes::write_u32_be` |
+| 4 字节小端 | `bytes::read_u32_le` | `bytes::write_u32_le` |
+| 8 字节大端 | `bytes::read_u64_be` | `bytes::write_u64_be` |
+| 8 字节小端 | `bytes::read_u64_le` | `bytes::write_u64_le` |
+
+读取使用共享借用 `buf: &Vec<i64>` 和偏移 `at: i64`，返回函数名中的整数类型。写入使用独占借用 `buf: &mut Vec<i64>`、偏移 `at: i64` 和该类型的 `value`，无返回值。调用借用和所有权规则见[标准库](standard-library.md)。
+
+- 对宽度为 `n` 的字段，调用方须保证 `0 <= at && at <= vec::len(buf) - n`。先从非负长度中减去固定宽度，可安全拒绝极大偏移和短缓冲区。
+- 读取只要求字段内各元素在 0 至 255 之间。条件 `byte & ~0xff == 0` 排除负数和高位非零的值。大端从最高有效字节开始，小端从最低有效字节开始。后置条件逐字节规定结果的位与输入的对应关系。
+- 写入逐个替换已有元素，允许被覆盖的旧值超出字节范围。后置条件保证字段仍在范围内，并逐字节给出写入值。函数体保存入口长度，返回前断言长度相等。它只在目标区间调用 `vec::set`。
+- 普通执行会检查前置条件，违反条件时不会进入函数体或改写缓冲区。验证时，调用方须证明前置条件，反例定位到调用点。
+
+单文件和项目都可直接使用此模块。种子编译器把 `bytes` 保留为模块名，原来同名的包需要改名并刷新锁文件。单文件自举编译器尚不支持这些整数类型和库函数。
+
+## 验证与执行
+
+```sh
+set -eu
+cargo build --locked
+vela="${CARGO_TARGET_DIR:-target}/debug/vela"
+d=$(mktemp -d)
+for source in std/bytes.vela examples/verified/byte_order.vela; do
+    smt="$d/$(basename "$source").smt2"
+    "$vela" verify "$source" --total --emit-smt "$smt"
+    sed -n 's/^; .*expect //p' "$smt" > "$d/expected"
+    z3 "$smt" > "$d/actual"
+    diff -u "$d/expected" "$d/actual"
+done
+"$vela" run examples/verified/byte_order.vela
+CC=gcc cargo test --locked --test bytes
+CC=clang cargo test --locked --test bytes adjacent_fields
+```
+
+Z3 5.5.0 独立重放整份库的 734 条查询，12 个函数入口可满足，另外 722 条未找到反例。计数器示例为 606 条查询，分别有 6 个 `sat` 和 600 个 `unsat`。在 Linux x86-64 上，解释器、JIT、独立 Node、直接 ELF、GCC 和 Clang 构建的示例均输出 `42`。
+
+[回归测试](../tests/bytes.rs)在六种组合上分别证明，任意合法偏移写入任意同宽无符号值，按相同端序读回必然得到原值。还检查错误调用、跨端序读取及含相邻哨兵的 35 字节完整输出。
+
+[序列规格](heap-proof.md)暂不能引用入口旧值或使用量词。写入前后等长已在函数体内证明，调用方只能从公开后置条件推导出长度下界和字段内容。字段外元素保持不变由实际输出对照检查。证明范围限于带类型的 IR，依赖前端、验证器、Z3 和充足的执行资源。向量按 `i64` 元素存储，这里的字节序没有规定紧凑内存布局、分配器行为或通用后端机器码的等价性。

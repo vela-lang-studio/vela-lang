@@ -655,3 +655,90 @@ fn unsigned_wasm_operations_match_unbounded_arithmetic() {
          }",
     );
 }
+
+#[test]
+fn implicit_math_dependencies_are_private_even_beside_a_same_named_export() {
+    in_engine(
+        "fn min(a:i64, b:i64) -> i64 { return math::min(a, b); }",
+        "assert.equal(api.min(42n, 50n), 42n);
+         assert.deepEqual(Object.keys(api).filter(k => typeof api[k] === 'function'), ['min']);",
+    );
+}
+
+#[test]
+fn wasm_result_contracts_can_observe_a_vector_before_the_caller_reads_it() {
+    let src = include_str!("../examples/verified/returned.vela");
+    in_engine(src, "assert.equal(api.main(), 42n);");
+    in_engine(
+        &src.replace("values, value", "values, 0"),
+        "assert.throws(() => api.main(), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn wasm_keeps_records_private_and_preserves_old_values_on_field_updates() {
+    in_engine(
+        include_str!("../examples/verified/counter.vela"),
+        "assert.equal(api.advance, undefined); assert.equal(api.main(), 42n);",
+    );
+}
+
+#[test]
+fn record_initializers_read_each_operand_once_in_source_order_with_vectors() {
+    let program = compile(include_str!("../examples/record_io.vela")).unwrap();
+    let mut out = Vec::new();
+    program.run_jit(&mut &[2, 39][..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+    check_module(
+        include_str!("../examples/record_io.vela"),
+        "
+        let data=[2,39];
+        const api = new WebAssembly.Instance(mod, {vela:{read:()=>data.shift()}}).exports;
+        assert.equal(api.main(),42n);
+        assert.equal(data.length,0);
+    ",
+    );
+}
+
+#[test]
+fn nested_immutable_record_values_are_rebuilt_only_along_the_updated_path() {
+    in_engine(
+        include_str!("../examples/verified/packet.vela"),
+        "assert.equal(api.main(),42n);",
+    );
+}
+
+fn wide_record() -> String {
+    let fields = (0..10_001).map(|i| format!("x{i}:u8,")).collect::<String>();
+    format!("struct Huge {{ {fields} }}")
+}
+
+#[test]
+fn a_layout_query_uses_no_gc_types_even_alongside_a_live_struct() {
+    let source = format!(
+        "{} struct Small {{ value:i64 }}
+        fn main()->i64 {{
+            let s = Small {{ value:mem::size_of(Huge) }};
+            return s.value;
+        }}",
+        wide_record()
+    );
+    in_engine(&source, "assert.equal(api.main(), 10001n);");
+}
+
+#[test]
+fn oversized_runtime_structs_have_a_diagnostic_before_writing_wasm() {
+    let source = format!(
+        "{} struct Outer {{ nested:Huge }}
+        fn inspect(h:Outer)->i64 {{ return i64(h.nested.x0); }}",
+        wide_record()
+    );
+    let program = compile(&source).unwrap();
+    let Err(error) = program.emit_wasm() else {
+        panic!("Wasm unexpectedly emitted");
+    };
+    assert!(
+        error.message.contains("Huge") && error.message.contains("10000"),
+        "{error:?}"
+    );
+}

@@ -1,5 +1,9 @@
 //! Direct, position-independent Linux x86-64 code generation for development builds.
 mod elf;
+mod fragment;
+mod records;
+
+pub(crate) use fragment::Fragment;
 
 mod rt {
     include!(concat!(env!("OUT_DIR"), "/symbols.rs"));
@@ -10,12 +14,22 @@ use crate::{Diagnostic, Program, ir::*};
 
 impl Program {
     pub fn emit_elf(&self) -> Result<Vec<u8>, Diagnostic> {
+        self.link([])
+    }
+
+    pub(crate) fn link(
+        &self,
+        modules: impl IntoIterator<Item = (crate::parse::Group, Fragment)>,
+    ) -> Result<Vec<u8>, Diagnostic> {
         self.require_vela_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
+            program: self,
+            frame_size: 0,
             bytes: vec![0; elf::PREFIX],
             function,
             calls: Vec::new(),
+            relocations: None,
             literals: Vec::new(),
             returns: Vec::new(),
         };
@@ -28,11 +42,14 @@ impl Program {
         code.bytes
             .extend([0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]); // exit(0)
         let mut starts = Vec::with_capacity(self.functions.len());
-        for function in &self.functions {
-            starts.push(code.bytes.len());
-            code.function = function;
-            code.emit_function()?;
+        for (group, fragment) in modules {
+            code.functions(
+                &self.functions[starts.len()..group.range.start],
+                &mut starts,
+            )?;
+            fragment.emit(&mut code, &self.functions, &mut starts, &group)?;
         }
+        code.functions(&self.functions[starts.len()..], &mut starts)?;
         for (site, id) in std::mem::take(&mut code.calls) {
             code.patch(site, starts[id]);
         }
@@ -46,14 +63,30 @@ impl Program {
 }
 
 struct Emitter<'a> {
+    program: &'a Program,
+    frame_size: u32,
     function: &'a Function,
     calls: Vec<(usize, usize)>,
     literals: Vec<(usize, std::sync::Arc<str>)>,
     returns: Vec<usize>,
     bytes: Vec<u8>,
+    relocations: Option<fragment::Relocations>,
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
+    fn functions(
+        &mut self,
+        functions: &'a [Function],
+        starts: &mut Vec<usize>,
+    ) -> Result<(), Diagnostic> {
+        for function in functions {
+            starts.push(self.bytes.len());
+            self.function = function;
+            self.emit_function()?;
+        }
+        Ok(())
+    }
+
     fn branch(&mut self, opcode: &[u8]) -> usize {
         self.bytes.extend_from_slice(opcode);
         let site = self.bytes.len();
@@ -68,12 +101,26 @@ impl Emitter<'_> {
 
     fn runtime(&mut self, offset: usize) {
         let site = self.branch(&[0xe8]);
+        self.runtime_at(site, offset);
+    }
+
+    fn runtime_at(&mut self, site: usize, offset: usize) {
+        if let Some(relocations) = &mut self.relocations {
+            relocations.runtime.push(site);
+        }
         self.patch(site, elf::PREFIX + offset);
+    }
+
+    fn source_position(&mut self, pos: usize) {
+        if let Some(relocations) = &mut self.relocations {
+            relocations.positions.push(self.bytes.len());
+        }
+        self.bytes.extend((pos as u32).to_le_bytes());
     }
 
     fn io(&mut self, handler: usize, pos: usize) {
         self.bytes.extend([0x41, 0xbc]); // mov r12d, source offset
-        self.bytes.extend((pos as u32).to_le_bytes());
+        self.source_position(pos);
         self.runtime(handler);
     }
 
@@ -87,9 +134,9 @@ impl Emitter<'_> {
     fn trap(&mut self, condition: u8, pos: usize, handler: usize) {
         // mov preserves the flags from the operation being checked.
         self.bytes.push(0xbf);
-        self.bytes.extend((pos as u32).to_le_bytes());
+        self.source_position(pos);
         let site = self.branch(&[0x0f, condition]);
-        self.patch(site, elf::PREFIX + handler);
+        self.runtime_at(site, handler);
     }
 
     fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
@@ -99,15 +146,23 @@ impl Emitter<'_> {
     }
 
     fn call(&mut self, id: usize, args: &[Expr]) -> Result<(), Diagnostic> {
+        let mut slots = args.len();
+        if let Ty::Record(record) = self.program.functions[id].ret {
+            // The first push is the address of caller-owned return storage.
+            let target = self.storage(self.program.records[record].size)?;
+            self.address(target);
+            self.bytes.push(0x50);
+            slots += 1;
+        }
         for arg in args {
             self.expr(arg)?;
             self.bytes.push(0x50);
         }
         let site = self.branch(&[0xe8]);
         self.calls.push((site, id));
-        if !args.is_empty() {
+        if slots > 0 {
             self.bytes.extend([0x48, 0x81, 0xc4]); // add rsp, argument bytes
-            self.bytes.extend(((args.len() * 8) as u32).to_le_bytes());
+            self.bytes.extend(((slots * 8) as u32).to_le_bytes());
         }
         Ok(())
     }
@@ -140,15 +195,21 @@ impl Emitter<'_> {
         }
         self.bytes.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp / mov rbp, rsp
         let slots = result - f.params + 1;
-        if slots <= 4 {
+        self.frame_size = slots as u32 * 8;
+        let mut frame_count = None;
+        if slots <= 4 && !f.uses_records {
             for _ in 0..slots {
                 self.bytes.extend([0x6a, 0]);
             }
         } else {
             self.bytes.push(0xb9);
+            frame_count = Some(self.bytes.len());
             self.bytes.extend((slots as u32).to_le_bytes());
             self.bytes
                 .extend([0x31, 0xc0, 0x50, 0xff, 0xc9, 0x75, 0xfb]); // zero and touch every slot
+        }
+        if f.uses_records {
+            self.record_slots()?;
         }
         for condition in &f.requires {
             self.check(condition, rt::PRECONDITION)?;
@@ -167,6 +228,9 @@ impl Emitter<'_> {
         }
         self.slot(0x8b, result);
         self.bytes.extend([0xc9, 0xc3]); // leave / ret
+        if let Some(site) = frame_count {
+            self.bytes[site..site + 4].copy_from_slice(&(self.frame_size / 8).to_le_bytes());
+        }
         Ok(())
     }
 
@@ -183,7 +247,7 @@ impl Emitter<'_> {
                 }
                 Stmt::Return(expr) => {
                     self.expr(expr)?;
-                    self.slot(0x89, self.function.locals.len());
+                    self.store(self.function.locals.len(), expr.ty);
                     let site = self.branch(&[0xe9]);
                     self.returns.push(site);
                 }
@@ -196,7 +260,7 @@ impl Emitter<'_> {
                         self.drop_vector(*id);
                         self.bytes.push(0x58);
                     }
-                    self.slot(0x89, *id);
+                    self.store(*id, value.ty);
                 }
                 Stmt::While(cond, invariants, body) => {
                     let head = self.bytes.len();
@@ -226,6 +290,12 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Record(fields) => self.construct(expr.ty, fields)?,
+            Kind::Field(base, index) => {
+                self.expr(base)?;
+                self.get_field(base.ty, *index);
+            }
+            Kind::Update(base, path, value) => self.update(base, path, value)?,
             Kind::Str(text) => {
                 let site = self.branch(&[0x48, 0x8d, 0x05]); // lea rax, [rip + literal]
                 self.literals.push((site, text.clone()));
@@ -279,6 +349,7 @@ impl Emitter<'_> {
                 let owner = self.function.locals[*id].ty == Ty::Vector;
                 self.slot(if owner { 0x8d } else { 0x8b }, *id);
             }
+            Kind::Result if expr.ty == Ty::Shared => self.slot(0x8d, self.function.locals.len()),
             Kind::Result => self.slot(0x8b, self.function.locals.len()),
         }
         Ok(())
@@ -328,7 +399,7 @@ impl Emitter<'_> {
                 self.bytes
                     .extend([0x5f, 0x5e, 0x5a][..args.len()].iter().rev());
                 self.bytes.push(0xb9);
-                self.bytes.extend((pos as u32).to_le_bytes());
+                self.source_position(pos);
                 self.runtime(match builtin {
                     VecLen => rt::VEC_LEN,
                     VecPop => rt::VEC_POP,

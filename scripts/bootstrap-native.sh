@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+cross=false
+if [ "$#" -eq 1 ] && [ "$1" = --cross ]; then
+    cross=true
+    host_cc=${CC:-cc}
+elif [ "$#" -ne 0 ]; then
+    echo "usage: $0 [--cross]" >&2
+    exit 2
+fi
+
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/vela-bootstrap-native.XXXXXXXX")
 work=$(CDPATH= cd -- "$work" && pwd)
@@ -96,3 +105,14 @@ reject changed 'fn helper(){return;}' 'missing bootstrap entry'
 PATH=/nonexistent ./changed < compiler.vela > restored
 cmp stage3 restored
 echo "Native ELF fixed point, independent programs, rejections and source mutation passed"
+
+if [ "$cross" = true ]; then
+    # Rebuild the C emitter using only the native compiler, then reverse roles.
+    PATH=/nonexistent ./stage2 < "$root/bootstrap/velac.vela" > emit-c
+    chmod +x emit-c
+    PATH=/nonexistent ./emit-c < compiler.vela > native.c
+    "$host_cc" -std=c11 -O3 -I"$root/src/native" -x c - -o via-c < native.c
+    PATH=/nonexistent ./via-c < compiler.vela > cross-compiled
+    cmp stage2 cross-compiled
+    echo "C and direct ELF paths agree"
+fi

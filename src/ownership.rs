@@ -7,13 +7,21 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
         .iter()
         .any(|local| local.ty == Ty::Vector || local.ty.is_borrow())
     {
-        State {
+        let mut state = State {
             function,
             path: Path::default(),
             loop_inputs: None,
             loans: Vec::new(),
+        };
+        for spec in function
+            .requires
+            .iter()
+            .chain(&function.ensures)
+            .chain(function.body.decreases.as_deref())
+        {
+            state.expr(spec)?;
         }
-        .block(&function.body)?;
+        state.block(&function.body)?;
     }
     Ok(())
 }
@@ -56,7 +64,7 @@ impl State<'_> {
                         self.path.written.retain(|id| yes_out.written.contains(id));
                     }
                 }
-                Stmt::While(test, _, body) => self.loop_body(test, body)?,
+                Stmt::While(test, invariants, body) => self.loop_body(test, invariants, body)?,
             }
         }
         for id in block.owned_vectors() {
@@ -74,10 +82,18 @@ impl State<'_> {
         }
     }
 
-    fn loop_body(&mut self, test: &Expr, body: &Block) -> Result<(), Diagnostic> {
+    fn loop_body(
+        &mut self,
+        test: &Expr,
+        invariants: &[Expr],
+        body: &Block,
+    ) -> Result<(), Diagnostic> {
         // A vector used before a definite write must still be available on every back edge.
         let outer = self.loop_inputs.replace(HashMap::new());
         let outer_writes = std::mem::take(&mut self.path.written);
+        for spec in invariants.iter().chain(body.decreases.as_deref()) {
+            self.expr(spec)?;
+        }
         self.expr(test)?;
         let exit = self.path.moved.clone();
         self.block(body)?;
@@ -142,8 +158,13 @@ impl State<'_> {
                 }
                 self.loans.truncate(base);
             }
-            Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
-            Kind::Binary(_, left, right) => {
+            Kind::Record(fields) => {
+                for (_, field) in fields {
+                    self.expr(field)?;
+                }
+            }
+            Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
+            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;
             }

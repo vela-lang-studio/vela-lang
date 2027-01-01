@@ -1,6 +1,8 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
 mod calls;
+mod records;
 mod scalar;
+mod sequence;
 mod solver;
 use crate::{Diagnostic, Program, ir::*};
 use std::fmt::Write;
@@ -9,11 +11,31 @@ use std::fmt::Write;
 pub struct Verification {
     pub obligations: usize,
     pub smt2: String,
+    /// Whether the queries model vectors or UTF-8 text.
+    pub uses_sequences: bool,
+    pub uses_records: bool,
+}
+
+impl Verification {
+    pub fn scope(&self) -> &'static str {
+        Self::model(self.uses_sequences, self.uses_records).1
+    }
+
+    fn model(sequences: bool, records: bool) -> (&'static str, &'static str) {
+        match (sequences, records) {
+            (true, true) => ("QF_AUFBV", "scalar, struct and sequence IR"),
+            (true, false) => ("QF_AUFBV", "scalar and sequence IR"),
+            (false, true) => ("QF_BV", "scalar and struct IR"),
+            (false, false) => ("QF_BV", "scalar IR"),
+        }
+    }
 }
 
 struct Goal<'a> {
+    records: &'a [Record],
     function: &'a Function,
     callee: Option<&'a str>,
+    access: Option<[String; 2]>,
     pos: usize,
     label: &'static str,
     expected: &'static str,
@@ -31,6 +53,8 @@ struct State {
 struct Proof<'a> {
     program: &'a Program,
     total: bool,
+    uses_sequences: bool,
+    uses_text: bool,
     entry_measure: Option<String>,
     current: usize,
     next: usize,
@@ -40,55 +64,35 @@ struct Proof<'a> {
 }
 
 impl Program {
-    /// Prove scalar safety and partial correctness without requiring termination.
+    /// Prove safety and partial correctness for scalars, vectors and UTF-8 text.
     pub fn verify(&self) -> Result<Verification, Diagnostic> {
-        self.verify_scalar(false)
+        self.verify_ir(false)
     }
 
-    /// Also prove termination under the scalar IR semantics, assuming sufficient resources.
+    /// Also prove termination under the modeled IR semantics, assuming sufficient resources.
     pub fn verify_total(&self) -> Result<Verification, Diagnostic> {
-        self.verify_scalar(true)
+        self.verify_ir(true)
     }
 
-    fn verify_scalar(&self, total: bool) -> Result<Verification, Diagnostic> {
+    fn verify_ir(&self, total: bool) -> Result<Verification, Diagnostic> {
         if let Some(import) = self.first_c_import() {
             return Err(Diagnostic::new(
                 import.pos,
                 "unsupported C import in verification",
             ));
         }
-        for function in &self.functions {
-            let types = function
-                .locals
-                .iter()
-                .map(|local| local.ty)
-                .chain([function.ret]);
-            for ty in types {
-                if !ty.is_integer() && !matches!(ty, Ty::Bool | Ty::Unit) {
-                    return Err(Diagnostic::new(
-                        function.pos,
-                        format!(
-                            "unsupported type '{}' in scalar verification of '{}'",
-                            ty.name(),
-                            function.name
-                        ),
-                    ));
-                }
-            }
-        }
         let mut proof = Proof {
             program: self,
             total,
+            uses_sequences: false,
+            uses_text: false,
             entry_measure: None,
             current: 0,
             next: 0,
             component: calls::components(&self.functions, total)?,
-            script: "(set-logic QF_BV)\n(set-option :produce-models true)\n".into(),
+            script: String::new(),
             goals: vec![],
         };
-        if total {
-            proof.script.push_str("; total correctness of scalar IR\n");
-        }
         for (i, f) in self.functions.iter().enumerate() {
             proof.current = i;
             proof.function(f)?;
@@ -97,16 +101,18 @@ impl Program {
     }
 }
 
-fn sort(ty: Ty) -> &'static str {
+fn sort(records: &[Record], ty: Ty) -> std::borrow::Cow<'static, str> {
     match ty {
-        Ty::Bool => "Bool",
-        Ty::I8 | Ty::U8 => "(_ BitVec 8)",
-        Ty::I16 | Ty::U16 => "(_ BitVec 16)",
-        Ty::I32 | Ty::U32 => "(_ BitVec 32)",
-        Ty::I64 | Ty::U64 => "(_ BitVec 64)",
-        _ => {
-            unreachable!("expected a scalar proof term")
+        Ty::Bool => "Bool".into(),
+        Ty::Record(id) => format!("(_ BitVec {})", records[id].size * 8).into(),
+        Ty::I8 | Ty::U8 => "(_ BitVec 8)".into(),
+        Ty::I16 | Ty::U16 => "(_ BitVec 16)".into(),
+        Ty::I32 | Ty::U32 => "(_ BitVec 32)".into(),
+        Ty::I64 | Ty::U64 => "(_ BitVec 64)".into(),
+        Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => {
+            "(Array (_ BitVec 64) (_ BitVec 64))".into()
         }
+        Ty::Unit => unreachable!("unit has no proof term"),
     }
 }
 
@@ -121,13 +127,37 @@ impl<'a> Proof<'a> {
             return String::new();
         }
         let name = self.name();
-        writeln!(self.script, "(declare-const {name} {})", sort(ty)).unwrap();
+        self.declare(&name, ty);
         name
+    }
+
+    fn declare(&mut self, name: &str, ty: Ty) {
+        writeln!(
+            self.script,
+            "(declare-const {name} {})",
+            sort(&self.program.records, ty)
+        )
+        .unwrap();
+        if matches!(ty, Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str) {
+            self.uses_sequences = true;
+            self.uses_text |= ty == Ty::Str;
+            let len = sequence::LENGTH;
+            writeln!(
+                self.script,
+                "(assert (bvsge (select {name} {len}) #x0000000000000000))"
+            )
+            .unwrap();
+        }
     }
 
     fn bind(&mut self, ty: Ty, term: String) -> String {
         let name = self.name();
-        writeln!(self.script, "(define-fun {name} () {} {term})", sort(ty)).unwrap();
+        writeln!(
+            self.script,
+            "(define-fun {name} () {} {term})",
+            sort(&self.program.records, ty)
+        )
+        .unwrap();
         name
     }
 
@@ -138,7 +168,7 @@ impl<'a> Proof<'a> {
     fn function(&mut self, f: &'a Function) -> Result<(), Diagnostic> {
         writeln!(self.script, "(push 1)\n; {}", f.name).unwrap();
         for (i, param) in f.locals[..f.params].iter().enumerate() {
-            writeln!(self.script, "(declare-const p{i} {})", sort(param.ty)).unwrap();
+            self.declare(&format!("p{i}"), param.ty);
         }
         let mut state = State {
             assume_defined: false,
@@ -165,7 +195,7 @@ impl<'a> Proof<'a> {
         if !f.ensures.is_empty() {
             // Specifications must be safe for an arbitrary result, even if the body diverges.
             let mut spec = state.clone();
-            spec.result = self.fresh(f.ret);
+            self.freshen_outputs(&mut spec, f);
             for cond in &f.ensures {
                 let post = self.expr(&mut spec, cond)?;
                 self.assume(&mut spec, &post);
@@ -174,6 +204,15 @@ impl<'a> Proof<'a> {
         self.block(&mut state, &f.body)?;
         self.script.push_str("(pop 1)\n");
         Ok(())
+    }
+
+    fn freshen_outputs(&mut self, state: &mut State, f: &Function) {
+        state.result = self.fresh(f.ret);
+        for (id, param) in f.locals[..f.params].iter().enumerate() {
+            if param.ty == Ty::Exclusive {
+                state.locals[id] = self.fresh(param.ty);
+            }
+        }
     }
 
     fn block(&mut self, state: &mut State, block: &Block) -> Result<(), Diagnostic> {
@@ -207,12 +246,7 @@ impl<'a> Proof<'a> {
                     self.block(&mut a, yes)?;
                     self.assume(state, &format!("(not {cond})"));
                     self.block(state, no)?;
-                    for (id, b) in state.locals.iter_mut().enumerate() {
-                        let x = &a.locals[id];
-                        if !x.is_empty() && !b.is_empty() && x != b {
-                            *b = self.bind(f.locals[id].ty, format!("(ite {cond} {x} {b})"));
-                        }
-                    }
+                    self.merge_locals(state, &a, &cond);
                     state.path = self.bind(Ty::Bool, format!("(or {} {})", a.path, state.path));
                 }
                 Stmt::While(test, invariants, body) => {
@@ -228,7 +262,7 @@ impl<'a> Proof<'a> {
                         self.measure(state, expr)?;
                     }
                     // An arbitrary iteration may start with any values for the written locals.
-                    self.freshen_writes(state, body);
+                    self.freshen_writes(state, test, body)?;
                     self.invariants(state, invariants, None)?;
                     let rank = if let Some(expr) = measure {
                         // Definedness and nonnegativity hold initially and on every back edge.
@@ -264,20 +298,33 @@ impl<'a> Proof<'a> {
         Ok(())
     }
 
-    fn freshen_writes(&mut self, state: &mut State, block: &Block) {
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Assign(id, value) if !state.locals[*id].is_empty() => {
-                    state.locals[*id] = self.fresh(value.ty);
-                }
-                Stmt::If(_, yes, no) => {
-                    self.freshen_writes(state, yes);
-                    self.freshen_writes(state, no);
-                }
-                Stmt::While(_, _, body) => self.freshen_writes(state, body),
-                _ => {}
+    fn merge_locals(&mut self, state: &mut State, taken: &State, cond: &str) {
+        let f = &self.program.functions[self.current];
+        for (id, b) in state.locals.iter_mut().enumerate() {
+            let x = &taken.locals[id];
+            if !x.is_empty() && !b.is_empty() && x != b {
+                *b = self.bind(f.locals[id].ty, format!("(ite {cond} {x} {b})"));
             }
         }
+    }
+
+    fn freshen_writes(
+        &mut self,
+        state: &mut State,
+        test: &Expr,
+        body: &Block,
+    ) -> Result<(), Diagnostic> {
+        let functions = &self.program.functions;
+        let f = &functions[self.current];
+        let mut freshen = |effect| {
+            if let calls::Effect::Write(id) = effect
+                && !state.locals[id].is_empty()
+            {
+                state.locals[id] = self.fresh(f.locals[id].ty);
+            }
+        };
+        calls::expression(functions, test, &mut freshen)?;
+        calls::block(functions, body, &mut freshen)
     }
 
     fn measure(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
@@ -311,22 +358,32 @@ impl<'a> Proof<'a> {
 
     fn expr(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
         match &expr.kind {
-            Kind::Builtin(_, _) | Kind::Str(_) | Kind::Borrow(_) => Err(Diagnostic::new(
-                expr.pos,
-                "unsupported operation in scalar verification",
-            )),
+            Kind::Builtin(op, args) => self.builtin(state, *op, args, expr.pos),
+            Kind::Str(text) => Ok(self.literal(text)),
             Kind::Unit => Ok(String::new()),
             Kind::Bool(b) => Ok(b.to_string()),
             Kind::Not(inner) => {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
+            Kind::Record(fields) => self.construct(state, expr.ty, fields),
+            Kind::Update(base, path, value) => {
+                let original = self.expr(state, base)?;
+                let update = self.expr(state, value)?;
+                let record = self.program.record(base.ty);
+                Ok(self.bind(expr.ty, records::replace(record, path, original, update)))
+            }
+            Kind::Field(base, index) => {
+                let value = self.expr(state, base)?;
+                let record = self.program.record(base.ty);
+                Ok(self.bind(expr.ty, records::select(&record.fields[*index], &value)))
+            }
             Kind::Int(n) => Ok(scalar::literal(expr.ty, *n)),
             Kind::Cast(inner) => {
                 let value = self.expr(state, inner)?;
                 Ok(self.cast(state, expr, inner.ty, value))
             }
-            Kind::Local(i) => Ok(state.locals[*i].clone()),
+            Kind::Local(i) | Kind::Borrow(i) => Ok(state.locals[*i].clone()),
             Kind::Result => Ok(state.result.clone()),
             Kind::Neg(inner) => {
                 let a = self.expr(state, inner)?;
@@ -336,16 +393,19 @@ impl<'a> Proof<'a> {
                 use Op::*;
                 let a = self.expr(state, left)?;
                 let b = if matches!(op, And | Or) {
-                    let original = state.path.clone();
+                    let mut taken = state.clone();
                     let test = if *op == And {
                         a.clone()
                     } else {
                         format!("(not {a})")
                     };
-                    self.assume(state, &test);
-                    let rhs = self.expr(state, right)?;
-                    state.path =
-                        self.bind(Ty::Bool, format!("(ite {test} {} {original})", state.path));
+                    self.assume(&mut taken, &test);
+                    let rhs = self.expr(&mut taken, right)?;
+                    self.merge_locals(state, &taken, &test);
+                    state.path = self.bind(
+                        Ty::Bool,
+                        format!("(ite {test} {} {})", taken.path, state.path),
+                    );
                     rhs
                 } else {
                     self.expr(state, right)?
@@ -362,7 +422,7 @@ impl<'a> Proof<'a> {
                     assume_defined: false,
                     path: state.path.clone(),
                     locals,
-                    result: self.fresh(f.ret),
+                    result: String::new(),
                 };
                 let first_clause = self.goals.len();
                 for cond in &f.requires {
@@ -386,6 +446,10 @@ impl<'a> Proof<'a> {
                         &format!("(bvslt {after} {before})"),
                     );
                 }
+                self.freshen_outputs(&mut call, f);
+                calls::updates(f, args, |i, slot| {
+                    state.locals[slot] = call.locals[i].clone();
+                })?;
                 for cond in &f.ensures {
                     let post = self.expr(&mut call, cond)?;
                     self.assume(&mut call, &post);
@@ -425,8 +489,10 @@ impl<'a> Proof<'a> {
         )
         .unwrap();
         self.goals.push(Goal {
+            records: &self.program.records,
             function,
             callee: None,
+            access: None,
             pos,
             label,
             expected,
@@ -435,11 +501,26 @@ impl<'a> Proof<'a> {
         self.script.push_str("(pop 1)\n");
     }
 
-    fn check(self) -> Result<Verification, Diagnostic> {
+    fn check(mut self) -> Result<Verification, Diagnostic> {
+        let uses_records = !self.program.records.is_empty();
+        let (logic, scope) = Verification::model(self.uses_sequences, uses_records);
+        let mut prelude = format!("(set-logic {logic})\n(set-option :produce-models true)\n");
+        if self.total {
+            writeln!(prelude, "; total correctness of {scope}").unwrap();
+        }
+        if self.uses_text {
+            prelude.push_str(include_str!("verify/utf8.smt2"));
+        }
+        for goal in &mut self.goals {
+            goal.end += prelude.len();
+        }
+        self.script.insert_str(0, &prelude);
         solver::check(&self.script, &self.goals)?;
         Ok(Verification {
             obligations: self.goals.len(),
             smt2: self.script,
+            uses_sequences: self.uses_sequences,
+            uses_records,
         })
     }
 }
