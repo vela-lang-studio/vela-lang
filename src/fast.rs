@@ -176,7 +176,13 @@ impl<'a> Emitter<'a> {
         if let Kind::Binary(op, left, right) = &expr.kind
             && let Some(cc) = comparison(*op, left.ty)
         {
-            if matches!(right.kind, Kind::Int(0) | Kind::Bool(false)) {
+            if let Kind::Local(id) = left.kind
+                && let Some(reg) = local_register(self.function, id)
+                && let Kind::Int(n) = right.kind
+                && let Ok(bound) = i32::try_from(n)
+            {
+                self.signed_immediate(0x81, 0xf8, reg, bound); // cmp reg, imm
+            } else if matches!(right.kind, Kind::Int(0) | Kind::Bool(false)) {
                 self.expr(left)?;
                 self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
             } else {
@@ -222,6 +228,11 @@ impl<'a> Emitter<'a> {
     // The caller pushes arguments left-to-right. Owned locals and the result sit below rbp.
     fn slot(&mut self, opcode: u8, id: usize) {
         self.frame(opcode, id, 0);
+    }
+
+    fn borrow(&mut self, id: usize, reg: u8) {
+        let owner = self.function.locals[id].ty == Ty::Vector;
+        self.frame(if owner { 0x8d } else { 0x8b }, id, reg);
     }
 
     fn frame(&mut self, opcode: u8, id: usize, reg: u8) {
@@ -349,25 +360,28 @@ impl<'a> Emitter<'a> {
                 Stmt::Assert(test) => self.check(test, rt::ASSERTION)?,
                 Stmt::Eval(expr) => self.expr(expr)?,
                 Stmt::Update(id, _, path, value) => self.update(*id, path, value)?,
-                Stmt::Let(id, value) | Stmt::Assign(id, value) => {
+                Stmt::Let(id, value) => {
                     self.expr(value)?;
-                    if value.ty == Ty::Vector && matches!(stmt, Stmt::Assign(..)) {
-                        self.bytes.push(0x50);
-                        self.drop_vector(*id);
-                        self.bytes.push(0x58);
-                    }
                     self.store(*id, value.ty);
                 }
+                Stmt::Assign(id, value) => self.assign(*id, value)?,
                 Stmt::While(cond, invariants, body) => {
-                    let head = self.bytes.len();
+                    // Enter at the test, then take only one branch per iteration.
+                    let enter = self.branch(&[0xe9]);
+                    let start = self.bytes.len();
+                    self.block(body)?;
+                    self.patch(enter, self.bytes.len());
                     for inv in invariants {
                         self.check(inv, rt::INVARIANT)?;
                     }
-                    let end = self.test(cond)?;
-                    self.block(body)?;
-                    let back = self.branch(&[0xe9]);
-                    self.patch(back, head);
-                    self.patch(end, self.bytes.len());
+                    let repeat = self.false_branch(cond)? ^ 1;
+                    let distance = start as i64 - self.bytes.len() as i64 - 2;
+                    if let Ok(short) = i8::try_from(distance) {
+                        self.bytes.extend([repeat - 0x10, short as u8]);
+                    } else {
+                        let back = self.branch(&[0x0f, repeat]);
+                        self.patch(back, start);
+                    }
                 }
             }
             self.frame_size = fixed;
@@ -377,6 +391,37 @@ impl<'a> Emitter<'a> {
                 self.drop_vector(id);
             }
         }
+        Ok(())
+    }
+
+    fn assign(&mut self, id: usize, value: &Expr) -> Result<(), Diagnostic> {
+        if let Kind::Binary(op @ (Op::Add | Op::Sub), left, right) = &value.kind
+            && matches!(left.kind, Kind::Local(slot) if slot == id)
+            && matches!(value.ty, Ty::I64 | Ty::U64)
+            && let Some(reg) = local_register(self.function, id)
+        {
+            // A scalar cannot be mutated through the right operand.
+            // ADD and SUB use the same opcode difference in both forms.
+            let mode = if *op == Op::Add { 0 } else { 0x28 };
+            if let Kind::Int(n) = right.kind
+                && let Ok(n) = i32::try_from(n)
+            {
+                self.signed_immediate(0x81, 0xc0 | mode, reg, n);
+            } else {
+                self.expr(right)?;
+                self.bytes
+                    .extend([0x48 | reg >> 3, 0x01 | mode, 0xc0 | (reg & 7)]);
+            }
+            self.check_arithmetic(value.ty, value.pos);
+            return Ok(());
+        }
+        self.expr(value)?;
+        if value.ty == Ty::Vector {
+            self.bytes.push(0x50);
+            self.drop_vector(id);
+            self.bytes.push(0x58);
+        }
+        self.store(id, value.ty);
         Ok(())
     }
 
@@ -471,10 +516,7 @@ impl<'a> Emitter<'a> {
                 self.bytes.extend([0x48, 0xc7, 0x01, 0, 0, 0, 0]); // clear the moved-from owner
             }
             Kind::Local(id) => self.slot(0x8b, *id),
-            Kind::Borrow(id) => {
-                let owner = self.function.locals[*id].ty == Ty::Vector;
-                self.slot(if owner { 0x8d } else { 0x8b }, *id);
-            }
+            Kind::Borrow(id) => self.borrow(*id, 0),
             Kind::Result if expr.ty == Ty::Shared => self.slot(0x8d, self.function.locals.len()),
             Kind::Result => self.slot(0x8b, self.function.locals.len()),
         }
@@ -499,10 +541,16 @@ impl<'a> Emitter<'a> {
             Op::Mul => (0x69, 0xc0), // imul rax, rax, n
             _ => unreachable!(),
         };
+        self.signed_immediate(opcode, modrm, 0, n);
+    }
+
+    fn signed_immediate(&mut self, opcode: u8, mode: u8, reg: u8, n: i32) {
+        let rex = 0x48 | (reg >> 3);
+        let modrm = mode | (reg & 7);
         if let Ok(short) = i8::try_from(n) {
-            self.bytes.extend([0x48, opcode | 2, modrm, short as u8]);
+            self.bytes.extend([rex, opcode | 2, modrm, short as u8]);
         } else {
-            self.bytes.extend([0x48, opcode, modrm]);
+            self.bytes.extend([rex, opcode, modrm]);
             self.bytes.extend(n.to_le_bytes());
         }
     }

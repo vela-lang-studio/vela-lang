@@ -7,6 +7,7 @@ extern int64_t magnitude(int64_t);
 extern int64_t batch_remainder(int64_t, int64_t);
 extern int64_t advance_by(int64_t, int64_t);
 extern int64_t quota_grant(int64_t, int64_t);
+extern int64_t tail_room(int64_t, int64_t);
 
 int main(void) {
     const int64_t values[] = {INT64_MIN, -1, 0, 41, INT64_MAX - 1, INT64_MAX};
@@ -34,5 +35,10 @@ int main(void) {
     for (int64_t n = 0; n < 128; ++n)
         for (int64_t cap = 0; cap < 64; ++cap)
             if (quota_grant(n, cap) != (n < cap ? n : cap)) return 13;
+    if (tail_room(0, INT64_MAX) != INT64_MAX - 1) return 14;
+    if (tail_room(INT64_MAX - 1, INT64_MAX) != 0) return 15;
+    for (int64_t capacity = 1; capacity <= 256; ++capacity)
+        for (int64_t used = 0; used < capacity; ++used)
+            if (tail_room(used, capacity) != capacity - (used + 1)) return 16;
     return 0;
 }
