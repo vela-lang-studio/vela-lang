@@ -1,0 +1,58 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+use vela::compile;
+
+fn compare(source: &str, input: &[u8]) -> usize {
+    let program = compile(source).unwrap_or_else(|e| panic!("{}", e.render("input", source)));
+    let mut expected = Vec::new();
+    let status = program.run(&mut &input[..], &mut expected);
+    let bytes = program.emit_elf().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("test");
+    let stdin = dir.path().join("input");
+    fs::write(&stdin, input).unwrap();
+    let output = {
+        static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = START.lock().unwrap();
+        fs::write(&executable, &bytes).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        Command::new(executable)
+            .stdin(fs::File::open(stdin).unwrap())
+            .output()
+            .unwrap()
+    };
+    assert_eq!(output.stdout, expected, "{source}");
+    match status {
+        Ok(()) => {
+            assert!(output.status.success(), "{source}\n{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
+        Err(d) => {
+            assert_eq!(output.status.code(), Some(1), "{source}\n{output:?}");
+            let reason = format!("error at byte {}: {}\n", d.offset.unwrap(), d.message);
+            assert_eq!(String::from_utf8_lossy(&output.stderr), reason, "{source}");
+        }
+    }
+    bytes.len()
+}
+
+#[test]
+fn a_checked_addition_to_a_leaf_operand_has_a_small_code_footprint() {
+    let size = |expr: &str| {
+        compare(
+            &format!(
+                "fn add(a:i64,b:i64)->i64 {{return {expr};}}
+         fn main()->i64{{return add(9223372036854775806,io::read());}}"
+            ),
+            &[2],
+        )
+    };
+    let base = size("a");
+    for expr in ["a + 1", "a + b", "a + 2147483647"] {
+        let added = size(expr) - base;
+        assert!(added <= 19, "{expr} added {added} bytes to the ELF");
+    }
+}

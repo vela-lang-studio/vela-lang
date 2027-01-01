@@ -169,6 +169,10 @@ impl<'a> Emitter<'a> {
 
     // The caller pushes arguments left-to-right. Owned locals and the result sit below rbp.
     fn slot(&mut self, opcode: u8, id: usize) {
+        self.frame(opcode, id, 0);
+    }
+
+    fn frame(&mut self, opcode: u8, id: usize, reg: u8) {
         let params = self.function.params as i32;
         let distance = params - id as i32;
         let offset = if distance > 0 {
@@ -176,8 +180,14 @@ impl<'a> Emitter<'a> {
         } else {
             distance - 1
         };
-        self.bytes.extend([0x48, opcode, 0x85]);
-        self.bytes.extend((offset * 8).to_le_bytes());
+        let displacement = offset * 8;
+        if let Ok(short) = i8::try_from(displacement) {
+            self.bytes
+                .extend([0x48, opcode, 0x45 | reg << 3, short as u8]);
+        } else {
+            self.bytes.extend([0x48, opcode, 0x85 | reg << 3]);
+            self.bytes.extend(displacement.to_le_bytes());
+        }
     }
 
     fn check(&mut self, expr: &Expr, handler: usize) -> Result<(), Diagnostic> {
@@ -313,10 +323,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.check_width(expr.ty, expr.pos);
             }
-            Kind::Int(value) => {
-                self.bytes.extend([0x48, 0xb8]); // movabs rax, value
-                self.bytes.extend(value.to_le_bytes());
-            }
+            Kind::Int(value) => self.immediate(0, *value),
             Kind::Bool(value) => self.bytes.extend([0xb8, *value as u8, 0, 0, 0]),
             Kind::Not(value) => {
                 self.expr(value)?;
@@ -330,9 +337,7 @@ impl<'a> Emitter<'a> {
                     self.expr(right)?;
                     self.patch(end, self.bytes.len());
                 } else {
-                    self.bytes.push(0x50); // push rax
-                    self.expr(right)?;
-                    self.bytes.extend([0x48, 0x89, 0xc1, 0x58]); // mov rcx, rax / pop rax
+                    self.right_operand(right)?;
                     self.binary(*op, left.ty, expr.pos);
                 }
             }
@@ -355,6 +360,32 @@ impl<'a> Emitter<'a> {
             }
             Kind::Result if expr.ty == Ty::Shared => self.slot(0x8d, self.function.locals.len()),
             Kind::Result => self.slot(0x8b, self.function.locals.len()),
+        }
+        Ok(())
+    }
+
+    fn immediate(&mut self, reg: u8, value: i64) {
+        if let Ok(n) = u32::try_from(value) {
+            self.bytes.push(0xb8 | reg); // mov r32, imm32 zero-extends
+            self.bytes.extend(n.to_le_bytes());
+        } else {
+            self.bytes.extend([0x48, 0xb8 | reg]);
+            self.bytes.extend(value.to_le_bytes());
+        }
+    }
+
+    fn right_operand(&mut self, right: &Expr) -> Result<(), Diagnostic> {
+        // Scalar leaves can go straight to rcx without disturbing the left value in rax.
+        match right.kind {
+            Kind::Int(n) => self.immediate(1, n),
+            Kind::Bool(b) => self.immediate(1, i64::from(b)),
+            Kind::Local(id) => self.frame(0x8b, id, 1),
+            Kind::Result => self.frame(0x8b, self.function.locals.len(), 1),
+            _ => {
+                self.bytes.push(0x50); // push rax
+                self.expr(right)?;
+                self.bytes.extend([0x48, 0x89, 0xc1, 0x58]); // mov rcx, rax / pop rax
+            }
         }
         Ok(())
     }
