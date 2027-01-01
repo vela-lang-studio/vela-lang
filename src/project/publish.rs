@@ -25,6 +25,11 @@ impl<'a> Change<'a> {
             if meta.permissions().readonly() {
                 return Err(format!("{} is read-only", path.display()));
             }
+            // Renaming over a file only requires directory write access.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
             staged
                 .as_file()
                 .set_permissions(meta.permissions())

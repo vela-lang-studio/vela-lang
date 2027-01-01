@@ -256,6 +256,11 @@ fn read_only_files_are_not_replaced_and_read_only_projects_still_run_locked() {
         let path = root.join(file);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
         rejected(root, &["add", "lib", "--path", "lib"], "read-only");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o464)).unwrap();
+        // The owner cannot write even when group members can. Root may override it.
+        if fs::OpenOptions::new().write(true).open(&path).is_err() {
+            rejected(root, &["add", "lib", "--path", "lib"], "cannot write");
+        }
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     }
     ok(root, &["add", "lib", "--path", "lib"]);
