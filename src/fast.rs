@@ -1,0 +1,277 @@
+//! Direct, position-independent Linux x86-64 code generation for development builds.
+mod elf;
+
+mod rt {
+    include!(concat!(env!("OUT_DIR"), "/symbols.rs"));
+    pub const CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.bin"));
+}
+
+use crate::{Diagnostic, Program, ir::*};
+
+impl Program {
+    pub fn emit_elf(&self) -> Result<Vec<u8>, Diagnostic> {
+        let function = &self.functions[self.entry()?];
+        let mut code = Emitter {
+            bytes: vec![0; elf::PREFIX],
+            function,
+            calls: Vec::new(),
+            returns: Vec::new(),
+        };
+        code.bytes.extend_from_slice(rt::CODE);
+        let entry = code.bytes.len();
+        code.call(self.entry()?, &[])?;
+        if function.ret == Ty::I64 {
+            code.print_number(true);
+        }
+        code.bytes
+            .extend([0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]); // exit(0)
+        let mut starts = Vec::with_capacity(self.functions.len());
+        for function in &self.functions {
+            starts.push(code.bytes.len());
+            code.function = function;
+            code.emit_function()?;
+        }
+        for (site, id) in std::mem::take(&mut code.calls) {
+            code.patch(site, starts[id]);
+        }
+        elf::finish(code.bytes, entry)
+    }
+}
+
+struct Emitter<'a> {
+    function: &'a Function,
+    calls: Vec<(usize, usize)>,
+    returns: Vec<usize>,
+    bytes: Vec<u8>,
+}
+
+impl Emitter<'_> {
+    fn branch(&mut self, opcode: &[u8]) -> usize {
+        self.bytes.extend_from_slice(opcode);
+        let site = self.bytes.len();
+        self.bytes.extend([0; 4]);
+        site
+    }
+
+    fn patch(&mut self, site: usize, target: usize) {
+        let delta = target as i64 - (site + 4) as i64;
+        self.bytes[site..site + 4].copy_from_slice(&(delta as i32).to_le_bytes());
+    }
+
+    fn runtime(&mut self, offset: usize) {
+        let site = self.branch(&[0xe8]);
+        self.patch(site, elf::PREFIX + offset);
+    }
+
+    fn print_number(&mut self, newline: bool) {
+        self.bytes.extend([0x48, 0x89, 0xc7]); // mov rdi, rax
+        self.bytes.extend([0xbe, newline as u8, 0, 0, 0]);
+        self.bytes.extend([0xba, 1, 0, 0, 0]);
+        self.runtime(rt::PRINT_I64);
+    }
+
+    fn trap(&mut self, condition: u8, pos: usize, handler: usize) {
+        // mov preserves the flags from the operation being checked.
+        self.bytes.push(0xbf);
+        self.bytes.extend((pos as u32).to_le_bytes());
+        let site = self.branch(&[0x0f, condition]);
+        self.patch(site, elf::PREFIX + handler);
+    }
+
+    fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
+        self.expr(expr)?;
+        self.bytes.extend([0x48, 0x85, 0xc0]);
+        Ok(self.branch(&[0x0f, 0x84]))
+    }
+
+    fn call(&mut self, id: usize, args: &[Expr]) -> Result<(), Diagnostic> {
+        for arg in args {
+            self.expr(arg)?;
+            self.bytes.push(0x50);
+        }
+        let site = self.branch(&[0xe8]);
+        self.calls.push((site, id));
+        if !args.is_empty() {
+            self.bytes.extend([0x48, 0x81, 0xc4]); // add rsp, argument bytes
+            self.bytes.extend(((args.len() * 8) as u32).to_le_bytes());
+        }
+        Ok(())
+    }
+
+    // The caller pushes arguments left-to-right. Owned locals and the result sit below rbp.
+    fn slot(&mut self, opcode: u8, id: usize) {
+        let params = self.function.params as i32;
+        let distance = params - id as i32;
+        let offset = if distance > 0 {
+            distance + 1
+        } else {
+            distance - 1
+        };
+        self.bytes.extend([0x48, opcode, 0x85]);
+        self.bytes.extend((offset * 8).to_le_bytes());
+    }
+
+    fn check(&mut self, expr: &Expr, handler: usize) -> Result<(), Diagnostic> {
+        self.expr(expr)?;
+        self.bytes.extend([0x48, 0x85, 0xc0]);
+        self.trap(0x84, expr.pos, handler);
+        Ok(())
+    }
+
+    fn emit_function(&mut self) -> Result<(), Diagnostic> {
+        let f = self.function;
+        let result = f.locals.len();
+        if result > (i32::MAX / 8 - 2) as usize {
+            return Err(Diagnostic::new(f.pos, "native frame too large"));
+        }
+        self.bytes.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp / mov rbp, rsp
+        let slots = result - f.params + 1;
+        if slots <= 4 {
+            for _ in 0..slots {
+                self.bytes.extend([0x6a, 0]);
+            }
+        } else {
+            self.bytes.push(0xb9);
+            self.bytes.extend((slots as u32).to_le_bytes());
+            self.bytes
+                .extend([0x31, 0xc0, 0x50, 0xff, 0xc9, 0x75, 0xfb]); // zero and touch every slot
+        }
+        for condition in &f.requires {
+            self.check(condition, rt::PRECONDITION)?;
+        }
+        self.block(&f.body)?;
+        while let Some(site) = self.returns.pop() {
+            self.patch(site, self.bytes.len());
+        }
+        for condition in &f.ensures {
+            self.check(condition, rt::POSTCONDITION)?;
+        }
+        self.slot(0x8b, result);
+        self.bytes.extend([0xc9, 0xc3]); // leave / ret
+        Ok(())
+    }
+
+    fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::If(cond, yes, no) => {
+                    let otherwise = self.test(cond)?;
+                    self.block(yes)?;
+                    let end = self.branch(&[0xe9]);
+                    self.patch(otherwise, self.bytes.len());
+                    self.block(no)?;
+                    self.patch(end, self.bytes.len());
+                }
+                Stmt::Return(expr) => {
+                    self.expr(expr)?;
+                    self.slot(0x89, self.function.locals.len());
+                    let site = self.branch(&[0xe9]);
+                    self.returns.push(site);
+                }
+                Stmt::Assert(test) => self.check(test, rt::ASSERTION)?,
+                Stmt::Eval(expr) => self.expr(expr)?,
+                Stmt::Let(id, value) | Stmt::Assign(id, value) => {
+                    self.expr(value)?;
+                    self.slot(0x89, *id);
+                }
+                Stmt::While(cond, invariants, body) => {
+                    let head = self.bytes.len();
+                    for inv in invariants {
+                        self.check(inv, rt::INVARIANT)?;
+                    }
+                    let end = self.test(cond)?;
+                    self.block(body)?;
+                    let back = self.branch(&[0xe9]);
+                    self.patch(back, head);
+                    self.patch(end, self.bytes.len());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        match &expr.kind {
+            Kind::Int(value) => {
+                self.bytes.extend([0x48, 0xb8]); // movabs rax, value
+                self.bytes.extend(value.to_le_bytes());
+            }
+            Kind::Bool(value) => self.bytes.extend([0xb8, *value as u8, 0, 0, 0]),
+            Kind::Not(value) => {
+                self.expr(value)?;
+                self.bytes.extend([0x83, 0xf0, 0x01]); // xor eax, 1
+            }
+            Kind::Binary(op, left, right) => {
+                self.expr(left)?;
+                if matches!(op, Op::And | Op::Or) {
+                    self.bytes.extend([0x48, 0x85, 0xc0]);
+                    let end = self.branch(&[0x0f, if *op == Op::And { 0x84 } else { 0x85 }]);
+                    self.expr(right)?;
+                    self.patch(end, self.bytes.len());
+                } else {
+                    self.bytes.push(0x50); // push rax
+                    self.expr(right)?;
+                    self.bytes.extend([0x48, 0x89, 0xc1, 0x58]); // mov rcx, rax / pop rax
+                    self.binary(*op, expr.pos);
+                }
+            }
+            Kind::Neg(value) => {
+                self.expr(value)?;
+                self.bytes.extend([0x48, 0xf7, 0xd8]); // neg rax
+                self.trap(0x80, expr.pos, rt::OVERFLOW);
+            }
+            Kind::Unit => self.bytes.extend([0x31, 0xc0]),
+            Kind::Call(id, args) => self.call(*id, args)?,
+            Kind::Local(id) => self.slot(0x8b, *id),
+            Kind::Result => self.slot(0x8b, self.function.locals.len()),
+            _ => {
+                return Err(Diagnostic::new(
+                    expr.pos,
+                    "unsupported expression in ELF backend",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn binary(&mut self, op: Op, pos: usize) {
+        use Op::*;
+        match op {
+            Add => self.bytes.extend([0x48, 0x01, 0xc8]),
+            Sub => self.bytes.extend([0x48, 0x29, 0xc8]),
+            Mul => self.bytes.extend([0x48, 0x0f, 0xaf, 0xc1]),
+            Div | Rem => {
+                self.bytes.extend([0x48, 0x85, 0xc9]); // test rcx, rcx
+                self.trap(0x84, pos, rt::ZERO);
+                self.bytes.extend([0x48, 0x83, 0xf9, 0xff]); // cmp rcx, -1
+                let divide = self.branch(&[0x0f, 0x85]);
+                self.bytes.extend([0x48, 0xba]);
+                self.bytes.extend(i64::MIN.to_le_bytes());
+                self.bytes.extend([0x48, 0x39, 0xd0]); // cmp rax, rdx
+                self.trap(0x84, pos, rt::OVERFLOW);
+                self.patch(divide, self.bytes.len());
+                self.bytes.extend([0x48, 0x99, 0x48, 0xf7, 0xf9]); // cqo / idiv rcx
+                if op == Rem {
+                    self.bytes.extend([0x48, 0x89, 0xd0]);
+                }
+                return;
+            }
+            Eq | Ne | Lt | Le | Gt | Ge => {
+                let set = match op {
+                    Eq => 0x94,
+                    Ne => 0x95,
+                    Lt => 0x9c,
+                    Le => 0x9e,
+                    Gt => 0x9f,
+                    Ge => 0x9d,
+                    _ => unreachable!(),
+                };
+                self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
+                self.bytes.extend([0x0f, set, 0xc0, 0x0f, 0xb6, 0xc0]); // setcc al / movzx eax, al
+                return;
+            }
+            And | Or => unreachable!("short circuit"),
+        }
+        self.trap(0x80, pos, rt::OVERFLOW);
+    }
+}

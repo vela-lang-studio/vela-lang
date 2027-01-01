@@ -1,5 +1,7 @@
 //! The checked program is the common input to all Vela execution modes.
 mod eval;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod fast;
 mod ir;
 mod ownership;
 mod parse;
