@@ -248,3 +248,31 @@ fn sibling_blocks_can_reuse_names_without_losing_outer_bindings() {
         "42\n"
     );
 }
+
+#[test]
+fn contracts_are_checked_on_early_and_zero_iteration_paths() {
+    for (source, kind) in [
+        (
+            "fn main()->i64 ensures result == 1; { if true { return 2; } return 1; }",
+            "postcondition",
+        ),
+        (
+            "fn main(){ while false invariant false; {} return; }",
+            "invariant",
+        ),
+    ] {
+        let err = compile(source)
+            .unwrap()
+            .run(&mut &b""[..], &mut Vec::new())
+            .unwrap_err();
+        assert!(err.message.contains(kind));
+    }
+    for source in [
+        "fn main() requires result == 0; { return; }",
+        "fn main() ensures result == 0; { return; }",
+        "fn f()->bool {return true;} fn main() requires f(); { return; }",
+        "fn main()->i64 { return result; }",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}

@@ -29,3 +29,26 @@ fn malformed_programs_report_source_location_and_context() {
         "{message}"
     );
 }
+
+#[test]
+fn checking_an_assertion_never_executes_it() {
+    let path = std::env::temp_dir().join(format!("vela-assert-{}.vela", std::process::id()));
+    std::fs::write(&path, "fn main() { assert false; return; }").unwrap();
+    let invoke = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_vela"))
+            .arg(command)
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let check = invoke("check");
+    let run = invoke("run");
+    std::fs::remove_file(path).unwrap();
+    assert!(check.status.success());
+    assert!(!run.status.success());
+    assert!(
+        String::from_utf8(run.stderr)
+            .unwrap()
+            .contains("assertion failed")
+    );
+}
