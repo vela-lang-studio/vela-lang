@@ -1,6 +1,9 @@
+use std::path::Path;
 use std::{env, fs, io, io::Write, process::ExitCode};
+use vela::project::{self, LockMode};
 
-const USAGE: &str = "usage: vela <check|run> <file.vela>
+const USAGE: &str = "usage: vela init [dir] [--name NAME]
+       vela <check|run> <file.vela>
        vela verify <file.vela> [--emit-smt <file.smt2>]";
 
 fn main() -> ExitCode {
@@ -21,6 +24,9 @@ fn execute() -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         println!("{USAGE}");
         return Ok(());
+    }
+    if args[0] == "init" {
+        return init(&args[1..]);
     }
     let [command, file, options @ ..] = &args[..] else {
         return Err(USAGE.into());
@@ -49,5 +55,27 @@ fn execute() -> Result<(), String> {
             .run(&mut io::stdin().lock(), &mut io::stdout().lock())
             .map_err(report)?;
     }
+    Ok(())
+}
+
+fn init(args: &[String]) -> Result<(), String> {
+    let (mut name, mut dir) = (None, None);
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--name" if name.is_none() => name = Some(args.next().ok_or(USAGE)?),
+            path if !path.starts_with('-') && dir.is_none() => dir = Some(Path::new(path)),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let root = dir.unwrap_or_else(|| Path::new("."));
+    let absolute = std::path::absolute(root).map_err(|e| e.to_string())?;
+    let fallback = absolute
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .replace('-', "_");
+    project::init(root, name.unwrap_or(&fallback))?;
+    project::resolve(&root.join("Vela.toml"), LockMode::Default)?;
     Ok(())
 }
