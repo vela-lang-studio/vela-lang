@@ -1,5 +1,5 @@
 use super::{Diagnostic, Program, ir::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 struct Token<'s> {
@@ -59,7 +59,7 @@ struct Parser<'s> {
     functions: Vec<Function>,
     ids: HashMap<&'s str, usize>,
     current: usize,
-    scope: Vec<usize>,
+    scope: HashMap<String, usize>,
 }
 
 impl<'s> Parser<'s> {
@@ -126,10 +126,11 @@ impl<'s> Parser<'s> {
             ));
         }
         self.expect("(")?;
-        let mut locals = Vec::<Local>::new();
+        let mut locals = Vec::new();
+        let mut names = HashSet::new();
         while !self.eat(")") {
             let param = self.ident()?;
-            if locals.iter().any(|p| p.name == param.text) {
+            if !names.insert(param.text) {
                 return Err(Diagnostic::new(param.pos, "duplicate parameter"));
             }
             self.expect(":")?;
@@ -193,12 +194,9 @@ impl<'s> Parser<'s> {
     }
 
     fn local(&self, token: Token) -> Result<usize, Diagnostic> {
-        let locals = &self.functions[self.current].locals;
         self.scope
-            .iter()
-            .rev()
+            .get(token.text)
             .copied()
-            .find(|&id| locals[id].name == token.text)
             .ok_or_else(|| Diagnostic::new(token.pos, format!("unknown binding '{}'", token.text)))
     }
 
@@ -344,7 +342,7 @@ impl<'s> Parser<'s> {
 
     fn block(&mut self) -> Result<Block, Diagnostic> {
         self.expect("{")?;
-        let start = self.scope.len();
+        let mut introduced = Vec::new();
         let mut block = Block::default();
         while !self.eat("}") {
             if block.returns {
@@ -374,7 +372,7 @@ impl<'s> Parser<'s> {
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
                 let name = self.ident()?;
-                if self.local(name).is_ok() {
+                if self.scope.contains_key(name.text) {
                     return Err(Diagnostic::new(name.pos, "binding already in scope"));
                 }
                 let annotation = if self.eat(":") {
@@ -398,7 +396,8 @@ impl<'s> Parser<'s> {
                     ty: value.ty,
                     mutable,
                 });
-                self.scope.push(id);
+                self.scope.insert(name.text.to_owned(), id);
+                introduced.push(name.text);
                 Stmt::Let(id, value)
             } else if self.eat("return") {
                 let ret = self.functions[self.current].ret;
@@ -439,7 +438,9 @@ impl<'s> Parser<'s> {
             };
             block.stmts.push(statement);
         }
-        self.scope.truncate(start);
+        for name in introduced {
+            self.scope.remove(name);
+        }
         Ok(block)
     }
 
@@ -465,7 +466,7 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
         functions: Vec::new(),
         ids: HashMap::new(),
         current: 0,
-        scope: Vec::new(),
+        scope: HashMap::new(),
     };
     let mut starts = Vec::new();
     while !parser.peek().text.is_empty() {
@@ -478,7 +479,9 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
         parser.current = id;
         parser.at = start;
         parser.scope.clear();
-        parser.scope.extend(0..parser.functions[id].params);
+        for (id, local) in parser.functions[id].locals.iter().enumerate() {
+            parser.scope.insert(local.name.clone(), id);
+        }
         while parser.eat("requires") {
             let pre = parser.predicate(Mode::Predicate)?;
             parser.functions[id].requires.push(pre);

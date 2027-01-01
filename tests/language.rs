@@ -232,3 +232,19 @@ fn decimal_literals_allow_leading_zeroes_across_the_signed_range() {
     );
     assert!(compile("fn main()->i64 { return 09223372036854775808; }").is_err());
 }
+
+#[test]
+fn sibling_blocks_can_reuse_names_without_losing_outer_bindings() {
+    assert_eq!(
+        output(
+            "fn main() -> i64 {
+        let n = 20;
+        let mut sum = 0;
+        if true { let extra = 1; sum = n + extra; }
+        if true { let extra = 2; sum = sum + n + extra - 1; }
+        return sum;
+    }"
+        ),
+        "42\n"
+    );
+}
