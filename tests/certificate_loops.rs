@@ -280,3 +280,45 @@ fn branches_reuse_the_current_slots_and_carry_writes_into_the_next_iteration() {
     "#,
     );
 }
+
+#[test]
+fn nested_arms_and_an_omitted_else_share_the_following_updates() {
+    let source = r#"pub extern "C" fn toggle(n: i64, seed: i64) -> i64
+        requires n >= 0;
+    {
+        let mut left = n;
+        let mut bits = seed;
+        let mut mask = 0;
+        while left > 0
+            invariant left >= 0;
+            decreases left;
+        {
+            if left == 1 {
+                mask = 1;
+            } else {
+                mask = 2;
+                if left > 2 { mask = 4; }
+            }
+            bits = bits ^ mask;
+            left = left - 1;
+        }
+        return bits;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t toggle(int64_t, int64_t);
+        int main(void) {
+            const int64_t seeds[] = {INT64_MIN, -1, 0, 27, INT64_MAX};
+            for (int64_t n = 0; n < 256; ++n) {
+                int64_t toggled = n == 0 ? 0 : n == 1 ? 1 : n % 2 ? 7 : 3;
+                for (unsigned i = 0; i < sizeof(seeds) / sizeof(*seeds); ++i)
+                    if (toggle(n, seeds[i]) != (seeds[i] ^ toggled)) return 1;
+            }
+            return 0;
+        }
+    "#,
+    );
+}

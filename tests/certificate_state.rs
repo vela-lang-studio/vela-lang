@@ -181,3 +181,48 @@ fn an_unsupported_statement_or_oversized_sequence_cannot_be_silently_dropped() {
         }
     }
 }
+
+#[test]
+fn conditional_failures_cannot_be_hidden_by_an_unchanged_other_arm() {
+    for (source, reason) in [
+        (
+            QUOTA.replace("pending = 0;", "pending = pending;"),
+            "loop decrease",
+        ),
+        (
+            QUOTA.replace("granted + 1", "granted + 2"),
+            "integer overflow",
+        ),
+    ] {
+        let automatic = certify(&source, None).unwrap_err();
+        assert!(automatic.message.contains(reason), "{automatic:?}");
+        let manual = certify(&source, Some(QUOTA_PROOF)).unwrap_err();
+        assert!(
+            manual.message.contains("Lean certificate rejected"),
+            "{manual:?}"
+        );
+    }
+}
+
+#[test]
+fn both_arms_share_the_statement_limit_and_reject_unmodeled_control_flow() {
+    let too_large = QUOTA
+        .replace("granted = granted + 1;", &"granted = granted;".repeat(126))
+        .replace("pending = 0;", &"pending = pending;".repeat(125));
+    for (source, reason) in [
+        (too_large, "certificate statement depth exceeds 256"),
+        (
+            QUOTA.replace("pending = 0;", "return granted;"),
+            "unsupported certified loop body",
+        ),
+        (
+            QUOTA.replace("pending = 0;", "let zero = 0; pending = zero;"),
+            "unsupported certified loop body",
+        ),
+    ] {
+        for proof in [None, Some(QUOTA_PROOF)] {
+            let error = certify(&source, proof).unwrap_err();
+            assert!(error.message.contains(reason), "{error:?}");
+        }
+    }
+}
