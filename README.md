@@ -58,7 +58,7 @@ scripts/bootstrap.sh
 scripts/bootstrap-native.sh --cross
 ```
 
-用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)与[写入范围声明](docs/bootstrap-ranges.md)。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
+用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)与[写入范围声明](docs/bootstrap-ranges.md)。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
 
 ## 文档
 
