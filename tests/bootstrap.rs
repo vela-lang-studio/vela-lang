@@ -268,7 +268,44 @@ fn array_types(session: &Session) {
     );
 }
 
+fn array_lengths(session: &Session) {
+    session.expect(
+        "fn read()->[i16;3] { return [i16(io::read());3]; }
+        fn length(x:[i16;3])->i64 {return x.len();}
+        struct Packet { bytes:[u8;2] }
+        fn main()->i64 {
+            let packet=Packet{bytes:[u8(io::read());2]};
+            assert packet.bytes.len()==2 && length(read())==3;
+            assert read().len()==3;
+            let private=[io::read();4];
+            assert private.len()==4;
+            assert [io::read();0b101].len()==5;
+            assert false && [io::read();1].len()==0 || true;
+            return io::read();
+        }",
+        &[1, 2, 3, 4, 5, 42, 6],
+        b"42\n",
+    );
+}
+
+fn array_lists(session: &Session) {
+    session.expect(
+        "fn mark(x:i64)->i64 {io::write(x);return x;}
+        fn main()->i64 {
+            let a:[i64;3]=[mark(65),mark(66),mark(67),];
+            let b=[mark(68)];
+            let c=[ [mark(69);3].len(), [mark(70),mark(71)].len() ];
+            assert a.len()==3 && b.len()==1 && c.len()==2;
+            return 42;
+        }",
+        b"",
+        b"ABCDEFG42\n",
+    );
+}
+
 fn check_programs(session: Session) {
+    array_lists(&session);
+    array_lengths(&session);
     array_types(&session);
     array_layout(&session);
     functions_and_control_flow(&session);

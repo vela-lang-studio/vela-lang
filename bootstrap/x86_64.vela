@@ -281,7 +281,43 @@ fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
     return;
 }
 
-// Struct expressions leave their value inline on the stack, padded to words.
+// Aggregate expressions leave their value inline on the stack, padded to words.
+fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64, id: i64) {
+    discard_slots(out, words(types, ty));
+    emit_constant(out, id, array_count(ty));
+    return;
+}
+
+// The first item is still in rax. Reserve the list before evaluating later
+// items and patch its stack size once the closing bracket gives the length.
+fn append_item(out: &mut Vec<i64>, items: &mut Vec<i64>, item: i64, index: i64) {
+    if index == 0 {
+        reserve_result(out, 0);
+        vec::push(items, vec::len(out) - 4);
+    }
+    let size = width(type_of(item)) / 8;
+    store_on_stack(out, size, index * size);
+    return;
+}
+
+fn emit_list(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, items: &Vec<i64>) {
+    set_dword(out, vec::get(items, 0), words(types, type_of(id)) * 8);
+    return;
+}
+
+fn emit_repeat(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, item: i64) {
+    let ty = type_of(id);
+    reserve_result(out, words(types, ty));
+    machine(out, "4889e7b9"); // mov rdi, rsp / mov ecx, count
+    dword(out, array_count(ty));
+    let size = width(type_of(item));
+    if size == 8 { machine(out, "f3aa"); } // rep stosb
+    if size == 16 { machine(out, "f366ab"); }
+    if size == 32 { machine(out, "f3ab"); }
+    if size == 64 { machine(out, "f348ab"); }
+    return;
+}
+
 fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
     let count = words(types, type_of(id));
     reserve_result(out, count);
@@ -322,11 +358,16 @@ fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i
         discard_slots(out, count);
         return;
     }
+    store_on_stack(out, size, vec::get(types, field + 2));
+    return;
+}
+
+fn store_on_stack(out: &mut Vec<i64>, size: i64, offset: i64) {
     if size == 1 { machine(out, "888424"); } // mov [rsp+offset], al
     if size == 2 { machine(out, "66898424"); }
     if size == 4 { machine(out, "898424"); }
     if size == 8 { machine(out, "48898424"); }
-    dword(out, vec::get(types, field + 2));
+    dword(out, offset);
     return;
 }
 

@@ -301,12 +301,16 @@ fn array_count(ty: i64) -> i64 {
     return (ty - 0x8000_0000) >> 4;
 }
 
+fn array_tag(element: i64, n: i64) -> i64 {
+    return 0x8000_0000 + (n << 4) + element;
+}
+
 fn array_type(s: &Vec<i64>, state: &mut Vec<i64>, element: i64) -> i64 {
     let pos = cursor(state);
     check(digit(byte(s, pos)), pos, "expected an array length literal");
     let n = number(s, state, false, false);
     check(n > 0 && n <= 65536 / (width(element) / 8), pos, "array size must be between 1 and 65536 bytes");
-    return 0x8000_0000 + (n << 4) + element;
+    return array_tag(element, n);
 }
 
 fn layout_size(types: &Vec<i64>, ty: i64) -> i64 {
@@ -367,7 +371,7 @@ fn member(s: &Vec<i64>, types: &Vec<i64>, ty: i64, name: i64) -> i64 {
 
 // A path carries the cumulative byte offset and leaf type, then the field
 // indices used to name the same members in C.
-fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64) -> Vec<i64> {
+fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64, read: bool) -> Vec<i64> {
     let mut fields = vec::new();
     vec::push(&mut fields, 0);
     vec::push(&mut fields, ty);
@@ -381,7 +385,7 @@ fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64) -> 
         vec::push(&mut fields, field);
         current = vec::get(types, field + 1);
         offset = offset + vec::get(types, field + 2);
-        more = eat(s, state, ".");
+        more = (!read || !is_array(current)) && eat(s, state, ".");
     }
     vec::set(&mut fields, 0, offset);
     vec::set(&mut fields, 1, current);
@@ -821,7 +825,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if matches(s, member, "align_of") { n = alignment(functions, ty); }
         if offset {
             expect(s, state, ",");
-            let fields = field_path(s, functions, state, ty);
+            let fields = field_path(s, functions, state, ty, false);
             n = vec::get(&fields, 0);
         }
         expect(s, state, ")");
@@ -1112,12 +1116,22 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     if matches(s, root, "(") {
         root = vec::get(state, 4);
     }
-    if eat(s, state, ".") {
-        let fields = field_path(s, functions, state, type_of(left));
-        root = vec::get(state, 4);
-        let id = fresh(state, vec::get(&fields, 1));
-        if emit { emit_field(out, functions, left, &fields, id); }
-        left = id;
+    while eat(s, state, ".") {
+        let ty = type_of(left);
+        root = cursor(state);
+        if is_array(ty) && eat(s, state, "len") {
+            expect(s, state, "(");
+            expect(s, state, ")");
+            let id = fresh(state, 14);
+            if emit { emit_length(out, functions, ty, id); }
+            left = id;
+        } else {
+            let fields = field_path(s, functions, state, ty, true);
+            root = vec::get(state, 4);
+            let id = fresh(state, vec::get(&fields, 1));
+            if emit { emit_field(out, functions, left, &fields, id); }
+            left = id;
+        }
     }
     let mut pos = cursor(state);
     let mut level = precedence(s, pos);
@@ -1236,6 +1250,34 @@ fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     return id;
 }
 
+fn array_literal(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let emit = emitting(vec::get(state, 3));
+    let first = expression(out, s, functions, state, 1);
+    let element = type_of(first);
+    check(is_integer(element), vec::get(state, 4), "expected an integer array element");
+    if eat(s, state, ";") {
+        let ty = array_type(s, state, element);
+        expect(s, state, "]");
+        let id = fresh(state, ty);
+        if emit { emit_repeat(out, functions, id, first); }
+        return id;
+    }
+    // Each list element consumes expression budget, so all fit in 65536 bytes.
+    let mut items = vec::new();
+    if emit { append_item(out, &mut items, first, 0); }
+    let mut n = 1;
+    while eat(s, state, ",") && !matches(s, cursor(state), "]") {
+        let item = expression(out, s, functions, state, 1);
+        require_kind(type_of(item), element, vec::get(state, 4));
+        if emit { append_item(out, &mut items, item, n); }
+        n = n + 1;
+    }
+    expect(s, state, "]");
+    let id = fresh(state, array_tag(element, n));
+    if emit { emit_list(out, functions, id, &items); }
+    return id;
+}
+
 fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     let pos = cursor(state);
     let mode = vec::get(state, 3);
@@ -1244,6 +1286,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         let borrowed = matches(s, pos, "&") && matches(s, skip(s, end(s, pos)), "result");
         check(!borrowed && !matches(s, pos, "result"), pos, "result is unavailable at entry");
     }
+    if eat(s, state, "[") { return array_literal(out, s, functions, state); }
     if mode > 1 && eat(s, state, "result") {
         let ret = (mode - 2) / 2;
         check(ret != 0, pos, "unit function has no result");
@@ -1564,7 +1607,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let mut target = vec::get(state, i + 1);
         let mut fields = vec::new();
         if eat(s, state, ".") {
-            fields = field_path(s, functions, state, target);
+            fields = field_path(s, functions, state, target, false);
             target = vec::get(&fields, 1);
         }
         expect(s, state, "=");
@@ -1932,26 +1975,75 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
     return;
 }
 
-fn record_temp(id: i64) {
-    write_type(type_of(id));
+// A shape used only inside function bodies has no file-scope declaration.
+// Its anonymous values cross storage boundaries only through byte copies.
+fn write_storage(out: &Vec<i64>, ty: i64) {
+    if is_array(ty) && !declared_array(out, ty) {
+        io::print("struct");
+        array_body(ty);
+    } else {
+        write_type(ty);
+    }
+    return;
+}
+
+fn aggregate_temp(out: &Vec<i64>, id: i64) {
+    write_storage(out, type_of(id));
     io::print(" ");
     temp(id);
     io::println(";");
     return;
 }
 
+fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64, id: i64) {
+    emit_constant(out, id, array_count(ty));
+    return;
+}
+
+fn append_item(out: &mut Vec<i64>, items: &mut Vec<i64>, item: i64, index: i64) {
+    vec::push(items, item);
+    return;
+}
+
+fn emit_list(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, items: &Vec<i64>) {
+    aggregate_temp(out, id);
+    let mut i = 0;
+    while i < vec::len(items) {
+        temp(id);
+        io::print(".items[");
+        io::print(i);
+        io::print("]=");
+        temp(vec::get(items, i));
+        io::println(";");
+        i = i + 1;
+    }
+    return;
+}
+
+fn emit_repeat(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, item: i64) {
+    aggregate_temp(out, id);
+    io::print("for(size_t i=0;i<");
+    io::print(array_count(type_of(id)));
+    io::print(";++i)");
+    temp(id);
+    io::print(".items[i]=");
+    temp(item);
+    io::println(";");
+    return;
+}
+
 fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
-    record_temp(id);
+    aggregate_temp(out, id);
     return;
 }
 
 // Materialized temporaries never alias their source or destination. A byte
 // copy avoids expanding a nested struct into thousands of scalar assignments.
-fn start_load(id: i64) {
+fn start_load(out: &Vec<i64>, id: i64) {
     if type_of(id) < 16 {
         declare(id);
     } else {
-        record_temp(id);
+        aggregate_temp(out, id);
         io::print("__builtin_memcpy(&");
         temp(id);
         io::print(",&");
@@ -2001,7 +2093,7 @@ fn write_path(fields: &Vec<i64>) {
 }
 
 fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
-    start_load(id);
+    start_load(out, id);
     temp(base);
     write_path(fields);
     finish_copy(id);
@@ -2009,7 +2101,7 @@ fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>
 }
 
 fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
-    start_load(id);
+    start_load(out, id);
     let ty = type_of(id);
     let original = vec::get(state, i + 1);
     if ty == 4 {
@@ -2186,7 +2278,7 @@ fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
 }
 
 fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
-    start_load(id);
+    start_load(out, id);
     if type_of(id) == 5 { io::print("&"); }
     io::print("returned");
     finish_copy(id);
@@ -2232,7 +2324,7 @@ fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, f
 fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
     let name = vec::get(state, i);
     if declaration {
-        write_type(type_of(id));
+        write_storage(out, type_of(id));
         io::print(" ");
         if type_of(id) >= 16 {
             io::print("x");
