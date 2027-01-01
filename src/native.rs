@@ -15,6 +15,10 @@ fn c_type(ty: Ty) -> &'static str {
         Ty::Unit => "void",
         Ty::I64 => "int64_t",
         Ty::Bool => "_Bool",
+        Ty::Vector => "vela_rt_vec",
+        Ty::Str => "vela_rt_str",
+        Ty::Shared => "const vela_rt_vec *",
+        Ty::Exclusive => "vela_rt_vec *",
     }
 }
 
@@ -62,6 +66,19 @@ impl Program {
     }
 
     pub fn emit_c(&self, target: NativeTarget) -> Result<String, Diagnostic> {
+        for f in &self.functions {
+            if f.locals
+                .iter()
+                .map(|v| v.ty)
+                .chain([f.ret])
+                .any(|ty| !matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit))
+            {
+                return Err(Diagnostic::new(
+                    f.pos,
+                    "unsupported type in scalar native program",
+                ));
+            }
+        }
         if target != NativeTarget::Executable
             && !self.functions.iter().any(|f| f.abi == Abi::ExportC)
         {
@@ -225,6 +242,12 @@ impl Emitter<'_> {
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
             Kind::Result => "vela_rt_result".into(),
+            Kind::Str(_) | Kind::Borrow(_) | Kind::Builtin(_, _) => {
+                return Err(Diagnostic::new(
+                    expr.pos,
+                    "unsupported native standard library operation",
+                ));
+            }
             Kind::Int(i64::MIN) => "INT64_MIN".into(),
             Kind::Int(n) => format!("INT64_C({n})"),
             Kind::Bool(b) => u8::from(*b).to_string(),

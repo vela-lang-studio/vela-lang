@@ -2,9 +2,12 @@
 mod eval;
 mod ir;
 mod native;
+mod ownership;
 mod parse;
+mod verify;
 use ir::*;
 pub use native::NativeTarget;
+pub use verify::Verification;
 
 #[derive(Debug)]
 pub struct Diagnostic {
@@ -52,5 +55,9 @@ impl Program {
 }
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
-    parse::program(source)
+    let program = parse::program(source)?;
+    for function in &program.functions {
+        ownership::check(function)?;
+    }
+    Ok(program)
 }

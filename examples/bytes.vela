@@ -1,0 +1,25 @@
+// Reverse a byte stream, including zeros and non-UTF-8 data.
+fn read_all() -> Vec<i64> {
+    let mut data = vec::new();
+    let mut byte = io::read();
+    while byte >= 0 {
+        vec::push(&mut data, byte);
+        byte = io::read();
+    }
+    return data;
+}
+
+fn write_reverse(bytes: &Vec<i64>) {
+    let mut i = vec::len(bytes);
+    while i > 0 {
+        i = i - 1;
+        io::write(vec::get(bytes, i));
+    }
+    return;
+}
+
+fn main() {
+    let bytes = read_all();
+    write_reverse(&bytes);
+    return;
+}

@@ -2,14 +2,26 @@ use crate::Diagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
+    Vector,
+    Shared,
+    Exclusive,
+    Str,
     Unit,
     I64,
     Bool,
 }
 
 impl Ty {
+    pub fn is_borrow(self) -> bool {
+        matches!(self, Self::Shared | Self::Exclusive)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
+            Self::Vector => "Vec<i64>",
+            Self::Shared => "&Vec<i64>",
+            Self::Exclusive => "&mut Vec<i64>",
+            Self::Str => "str",
             Self::Unit => "()",
             Self::I64 => "i64",
             Self::Bool => "bool",
@@ -21,6 +33,15 @@ impl Ty {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub returns: bool,
+}
+
+impl Block {
+    pub fn owned_vectors(&self) -> impl Iterator<Item = usize> + '_ {
+        self.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Let(id, expr) if expr.ty == Ty::Vector => Some(*id),
+            _ => None,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -43,7 +64,7 @@ pub struct Expr {
 
 impl Expr {
     pub fn require(&self, ty: Ty) -> Result<(), Diagnostic> {
-        if self.ty != ty {
+        if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
             return Err(Diagnostic::new(
                 self.pos,
                 format!("expected {}, found {}", ty.name(), self.ty.name()),
@@ -55,10 +76,13 @@ impl Expr {
 
 #[derive(Debug)]
 pub enum Kind {
+    Str(std::sync::Arc<str>),
     Result,
     Unit,
     Local(usize),
+    Borrow(usize),
     Call(usize, Vec<Expr>),
+    Builtin(Builtin, Vec<Expr>),
     Int(i64),
     Bool(bool),
     Neg(Box<Expr>),
@@ -155,4 +179,49 @@ pub struct Function {
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub body: Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    VecNew,
+    VecLen,
+    VecGet,
+    VecSet,
+    VecPush,
+    VecPop,
+    Print,
+    TextLen,
+    TextByte,
+    Read,
+    Write,
+    Println,
+}
+
+impl Builtin {
+    pub fn lookup(module: &str, name: &str, args: &[Expr]) -> Option<(Self, &'static [Ty], Ty)> {
+        use Builtin::*;
+        use Ty::*;
+        Some(match (module, name) {
+            ("vec", "new") => (VecNew, &[], Vector),
+            ("vec", "len") => (VecLen, &[Shared], I64),
+            ("vec", "get") => (VecGet, &[Shared, I64], I64),
+            ("vec", "set") => (VecSet, &[Exclusive, I64, I64], Unit),
+            ("vec", "push") => (VecPush, &[Exclusive, I64], Unit),
+            ("vec", "pop") => (VecPop, &[Exclusive], I64),
+            ("io", "print" | "println") => {
+                let ty = if args.first().is_some_and(|expr| expr.ty == Str) {
+                    &[Str]
+                } else {
+                    &[I64]
+                };
+                (if name == "print" { Print } else { Println }, ty, Unit)
+            }
+            ("text", "len") => (TextLen, &[Str], I64),
+            ("text", "byte") => (TextByte, &[Str, I64], I64),
+            ("io", "read") => (Read, &[], I64),
+            ("io", "write") => (Write, &[I64], Unit),
+
+            _ => return None,
+        })
+    }
 }

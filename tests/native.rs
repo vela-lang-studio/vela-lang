@@ -47,6 +47,12 @@ fn c_signatures_reject_values_without_a_defined_layout() {
     for source in [
         r#"extern "C" fn check(ok:bool);"#,
         r#"pub extern "C" fn ready()->bool { return true; }"#,
+        r#"extern "C" fn c_text(value:str);"#,
+        r#"extern "C" fn get_text()->str;"#,
+        r#"pub extern "C" fn v_vec()->Vec<i64> { return vec::new(); }"#,
+        r#"extern "C" fn c_vec(value:Vec<i64>);"#,
+        r#"pub extern "C" fn v_read(value:&Vec<i64>) { return; }"#,
+        r#"extern "C" fn c_write(value:&mut Vec<i64>);"#,
     ] {
         let err = compile(source).unwrap_err();
         assert!(err.message.contains("C ABI"), "{err:?}");
@@ -54,6 +60,7 @@ fn c_signatures_reject_values_without_a_defined_layout() {
     for source in [
         r#"extern "C" fn inc(x:i64)->i64; fn main()->i64 { return inc(false); }"#,
         r#"extern "C" fn inc(x:i64)->i64; fn main()->i64 { return inc(); }"#,
+        r#"extern "C" fn c_pointer(value:*i64);"#,
     ] {
         assert!(compile(source).is_err(), "accepted {source}");
     }
@@ -593,4 +600,14 @@ fn ffi_examples_link_in_both_directions_with_separate_objects() {
         .build_native(NativeTarget::Executable, &app, &[dir.0.join("host.o")])
         .unwrap();
     assert_eq!(success(&mut Command::new(app)).stdout, b"42\n");
+}
+
+#[test]
+fn verification_rejects_all_c_imports_even_when_the_function_is_not_called() {
+    for body in ["return external(7);", "return 42;"] {
+        let source = format!("extern \"C\" fn external(x:i64)->i64; fn main()->i64 {{ {body} }}");
+        let err = compile(&source).unwrap().verify().unwrap_err();
+        assert_eq!(err.offset, source.find("external").unwrap());
+        assert!(err.message.contains("C import"), "{err:?}");
+    }
 }
