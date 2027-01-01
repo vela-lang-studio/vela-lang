@@ -24,10 +24,8 @@ const REMAINDER: &str = r#"pub extern "C" fn batch_remainder(n: i64, size: i64) 
 fn a_certified_loop_executes_zero_or_many_rounds_and_returns_to_c() {
     let cert = certify(REMAINDER, None).unwrap();
     check_certificate(REMAINDER, &cert.object, None).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("batch.o"), cert.object).unwrap();
-    fs::write(
-        dir.path().join("caller.c"),
+    run_caller(
+        &cert.object,
         r#"
         #include <stdint.h>
         int64_t batch_remainder(int64_t, int64_t);
@@ -43,11 +41,51 @@ fn a_certified_loop_executes_zero_or_many_rounds_and_returns_to_c() {
             return 0;
         }
     "#,
-    )
-    .unwrap();
+    );
+}
+
+#[test]
+fn an_increasing_loop_can_use_a_computed_distance_and_a_transformed_return() {
+    let source = r#"pub extern "C" fn advance(low:i64,high:i64,tag:i64) -> i64
+        requires 0 <= low;
+        requires low <= high;
+        ensures result == (high ^ tag);
+    {
+        let mut cursor = low;
+        while cursor < high
+            invariant low <= cursor && cursor <= high;
+            decreases high - cursor;
+        {
+            cursor = cursor + 1;
+        }
+        return cursor ^ tag;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t advance(int64_t, int64_t, int64_t);
+        int main(void) {
+            if (advance(0, 0, 91) != 91) return 1;
+            if (advance(INT64_MAX - 2, INT64_MAX, INT64_MIN) != -1) return 2;
+            if (advance(17, 12345, 37) != (12345 ^ 37)) return 3;
+            return 0;
+        }
+    "#,
+    );
+    let changed = source.replace("decreases high - cursor;", "decreases (high - cursor) + 0;");
+    let err = check_certificate(&changed, &cert.object, None).unwrap_err();
+    assert!(err.message.contains("certified object mismatch"), "{err:?}");
+}
+
+fn run_caller(object: &[u8], caller: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("cert.o"), object).unwrap();
+    fs::write(dir.path().join("caller.c"), caller).unwrap();
     let link = Command::new("cc")
         .current_dir(dir.path())
-        .args(["-std=c11", "-O2", "caller.c", "batch.o", "-o", "run"])
+        .args(["-std=c11", "-O2", "caller.c", "cert.o", "-o", "run"])
         .output()
         .unwrap();
     assert!(
@@ -64,13 +102,17 @@ fn a_certified_loop_executes_zero_or_many_rounds_and_returns_to_c() {
 
 #[test]
 fn a_handwritten_proof_establishes_exact_remainders_and_termination() {
-    let source = include_str!("../proof/examples/remainder.vela");
-    let proof = include_str!("../proof/examples/remainder.lean");
+    let source = include_str!("../proof/examples/batch_remainder.vela");
+    let proof = include_str!("../proof/examples/batch_remainder.lean");
     let cert = certify(source, Some(proof)).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let replay = cert.lean
         + r#"
 open Vela
+example : Loop.decodeAt [72,133,192,233,248,255,255,255,195] 0 3 =
+    some ⟨[], [.test], [.ret]⟩ := by rfl
+example : Loop.decodeAt [72,133,192,233,504,254,255,255,195] 0 3 = none := by rfl
+example : Loop.decodeAt [72,133,192,233,249,255,255,255,195] 0 3 = none := by rfl
 example : Loop.StackBound subject text := object_correct.1.2.1
 example : text.length ≤ subject.codeBound := object_correct.1.2.2.1
 set_option maxRecDepth 8192 in
@@ -92,4 +134,63 @@ example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
         "{}",
         String::from_utf8_lossy(&checked.stdout)
     );
+}
+
+#[test]
+fn the_automatic_certificate_requires_total_verification() {
+    let stuck = REMAINDER.replace("left - size", "left");
+    vela::compile(&stuck).unwrap().verify().unwrap();
+    let reason = certify(&stuck, None).unwrap_err();
+    assert!(reason.message.contains("loop decrease"), "{reason:?}");
+    assert_eq!(reason.offset, stuck.find("left;\n    {"));
+
+    for (clause, replacement, diagnostic) in [
+        ("invariant left >= 0;", "", "missing loop invariant"),
+        ("decreases left;", "", "missing loop decreases"),
+        ("decreases left;", "decreases -1;", "nonnegative measure"),
+        ("decreases left;", "decreases 1 / left;", "division by zero"),
+        (
+            "invariant left >= 0;",
+            "invariant left > 0;",
+            "loop invariant initialization",
+        ),
+    ] {
+        let source = REMAINDER.replace(clause, replacement);
+        let err = certify(&source, None).unwrap_err();
+        assert!(err.message.contains(diagnostic), "{source}\n{err:?}");
+    }
+}
+
+#[test]
+fn a_second_loop_is_rejected_before_any_partial_model_can_be_certified() {
+    let source = REMAINDER.replace(
+        "return left;",
+        "while left > 0 invariant left >= 0; decreases left; { left = left - 1; } return left;",
+    );
+    for proof in [None, Some("by constructor")] {
+        let error = certify(&source, proof).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("unsupported certified loop placement"),
+            "{error:?}"
+        );
+        assert_eq!(error.offset, source.find("> 0 invariant"));
+    }
+}
+
+#[test]
+fn a_hand_proof_cannot_drop_the_ghost_decrease_or_repeat_the_same_state() {
+    let source = include_str!("../proof/examples/batch_remainder.vela");
+    let proof = include_str!("../proof/examples/batch_remainder.lean");
+    for changed in [
+        source.replace("decreases left;", "decreases 0;"),
+        source.replace("left = left - size;", "left = left;"),
+    ] {
+        let error = certify(&changed, Some(proof)).unwrap_err();
+        assert!(
+            error.message.contains("Lean certificate rejected"),
+            "{error:?}"
+        );
+    }
 }

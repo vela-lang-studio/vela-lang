@@ -52,10 +52,13 @@ fn build(
     }
     let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires, function.params)?;
-    let has_loop = body.iter().any(|s| matches!(s, Stmt::While(..)));
-    let (term, scope, extra) = if has_loop {
+    let loop_pos = body.iter().rev().find_map(|stmt| match stmt {
+        Stmt::While(test, ..) => Some(test.pos),
+        _ => None,
+    });
+    let (term, scope, extra) = if let Some(pos) = loop_pos {
         (
-            reflect_loop(body, function.params)?,
+            reflect_loop(body, function.params, pos)?,
             "Loop.",
             include_str!("../proof/Loop.lean"),
         )
@@ -89,7 +92,7 @@ theorem object_correct : {scope}Certified subject text :=
   {scope}link ({scope}translation subject text (by rfl)) user_contract"#
         )
     } else {
-        if has_loop {
+        if loop_pos.is_some() {
             program.verify_total()?;
         } else {
             program.verify()?;
@@ -111,14 +114,14 @@ theorem object_correct : {scope}Preserves subject text := {scope}translation sub
     })
 }
 
-fn reflect_loop(body: &[Stmt], params: usize) -> Result<String, Diagnostic> {
+fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diagnostic> {
     let [
         Stmt::Let(slot, initial),
         Stmt::While(test, invariants, inner),
         Stmt::Return(result),
     ] = body
     else {
-        return Err(Diagnostic::tool("unsupported certified loop placement"));
+        return Err(Diagnostic::new(pos, "unsupported certified loop placement"));
     };
     let unsupported = || Diagnostic::new(test.pos, "unsupported certified loop body");
     let [Stmt::Assign(id, value)] = &inner.stmts[..] else {
