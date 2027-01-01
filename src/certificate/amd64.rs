@@ -84,16 +84,18 @@ impl Emitter {
                 self.block(rest, tagged)?;
             }
             [Stmt::While(test, invariants, body), rest @ ..] => {
-                let [Stmt::Assign(id, value)] = &body.stmts[..] else {
-                    return Err(Diagnostic::new(test.pos, "unsupported certified loop body"));
-                };
                 let header = self.bytes.len();
                 self.predicates(invariants)?;
                 self.expr(test)?;
                 self.bytes
                     .extend([0x48, 0x85, 0xc0, 0x0f, 0x84, 0, 0, 0, 0]);
                 let next = self.bytes.len();
-                self.assign(*id, value)?;
+                for update in &body.stmts {
+                    let Stmt::Assign(id, value) = update else {
+                        return Err(Diagnostic::new(test.pos, "unsupported certified loop body"));
+                    };
+                    self.assign(*id, value)?;
+                }
                 let distance = i32::try_from(self.bytes.len() + 5 - header)
                     .map_err(|_| Diagnostic::new(test.pos, "certified loop too large"))?;
                 self.bytes.push(0xe9);

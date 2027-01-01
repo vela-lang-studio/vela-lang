@@ -16,6 +16,7 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
         for spec in function
             .requires
             .iter()
+            .chain(function.modifies.iter().flat_map(|r| [&r.start, &r.end]))
             .chain(&function.captures)
             .chain(&function.ensures)
             .chain(function.body.decreases.as_deref())

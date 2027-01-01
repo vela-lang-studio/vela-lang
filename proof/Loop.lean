@@ -1,40 +1,314 @@
 -- Included after Compiler.lean in certificates containing one backward edge.
 namespace Loop
 
-structure Function where
-  pre : List Expr
-  slot : Nat
-  init : Expr
-  invariants : List Expr
-  measure : Expr
-  test : Expr
-  change : Expr
-  result : Expr
-  post : List Expr
+-- Values follow declaration order. One binding has type Word, then each
+-- new binding extends the tuple. Stack order is defined separately.
+inductive Locals where
+  | first (id : Nat) (init : Expr)
+  | more (previous : Locals) (id : Nat) (init : Expr)
 
 def single (id : Nat) (x : α) : Bindings α := update (fun _ => none) id x
 
-def advance : Option Word → Except (Option Word) Word
+namespace Locals
+
+@[simp] def Values : Locals → Type
+  | .first _ _ => Word
+  | .more previous _ _ => previous.Values × Word
+
+@[simp] def view : (l : Locals) → l.Values → Bindings Word
+  | .first id _, x => single id x
+  | .more previous id _, x => update (previous.view x.1) id x.2
+
+@[simp] def initial (a : Inputs) (old : Word) : (l : Locals) → Option l.Values
+  | .first _ e => eval a old e
+  | .more previous _ e => do
+    let x ← previous.initial a old
+    let v ← eval a old e (previous.view x)
+    pure (x, v)
+
+@[simp] def write (id : Nat) (v : Word) : (l : Locals) → l.Values → Option l.Values
+  | .first key _, _ => if id = key then some v else none
+  | .more previous key _, x =>
+    if id = key then some (x.1, v)
+    else (previous.write id v x.1).map fun y => (y, x.2)
+
+abbrev Stores := List (Nat × Expr)
+
+@[simp] def change (l : Locals) (a : Inputs) (old : Word) : Stores → l.Values → Option l.Values
+  | [], x => some x
+  | (id, e) :: rest, x => do
+    let v ← eval a old e (l.view x)
+    let y ← l.write id v x
+    l.change a old rest y
+
+def count : Locals → Nat
+  | .first _ _ => 1
+  | .more previous _ _ => previous.count + 1
+
+def slots : Locals → Bindings Nat
+  | .first id _ => single id 0
+  | .more previous id _ => update (raised previous.slots) id 0
+
+def cells : (l : Locals) → l.Values → List Word
+  | .first _ _, x => [x]
+  | .more previous _ _, x => x.2 :: previous.cells x.1
+
+theorem cellCount (l : Locals) (x : l.Values) : (l.cells x).length = l.count := by
+  induction l with
+  | first => rfl
+  | more previous id e ih => simp [cells, count, ih]
+
+theorem distinct (l : Locals) : Distinct l.slots := by
+  induction l with
+  | first id =>
+    intro i j p hi hj
+    by_cases left : i = id <;> by_cases right : j = id <;>
+      simp_all [slots, single, update]
+  | more previous id e ih => exact ih.extend id
+
+-- Source-level assignment updates exactly one name. Its concrete write
+-- below uses an independently computed position in the reversed frame.
+theorem writeView (l : Locals) (x y : l.Values) (id : Nat) (v : Word)
+    (written : l.write id v x = some y) :
+    l.view y = update (l.view x) id v := by
+  induction l with
+  | first key =>
+    by_cases eq : id = key
+    · subst id
+      simp only [write, if_true, Option.some.injEq] at written
+      subst y
+      funext j
+      by_cases h : j = key <;> simp [single, update, h]
+    · simp [eq] at written
+  | more previous key e ih =>
+    by_cases eq : id = key
+    · subst id
+      simp only [write, if_true, Option.some.injEq] at written
+      subst y
+      funext j
+      by_cases h : j = key <;> simp [update, h]
+    · cases wrote : previous.write id v x.1 with
+      | none => simp [eq, wrote] at written
+      | some z =>
+        simp [eq, wrote] at written
+        subst y
+        simp only [view, ih x.1 z wrote]
+        funext j
+        by_cases h : j = id
+        · subst j
+          simp [update, eq]
+        · simp [update, h]
+
+theorem layout (l : Locals) (x : l.Values) :
+    Located (l.view x) l.slots (l.cells x) 0 := by
+  induction l with
+  | first id =>
+    refine ⟨by simp [cells], ?_⟩
+    intro name
+    by_cases h : name = id <;> simp [slots, single, update, cells, h]
+  | more previous id e ih => exact (ih x.1).bind id x.2
+
+theorem writeAt (l : Locals) (x : l.Values) (id : Nat) (v : Word) :
+    match l.slots id with
+    | none => l.write id v x = none
+    | some p => p < (l.cells x).length ∧
+        ∃ y, l.write id v x = some y ∧ l.cells y = (l.cells x).set p v := by
+  induction l with
+  | first key =>
+    by_cases eq : id = key <;> simp [slots, single, update, cells, eq]
+  | more previous key e ih =>
+    by_cases eq : id = key
+    · simp [slots, update, cells, eq]
+    · simp only [slots, update, raised, cells, write, if_neg eq]
+      specialize ih x.1
+      cases hit : previous.slots id with
+      | none => simp [hit] at ih; simp [ih]
+      | some pos =>
+        simp only [hit] at ih
+        obtain ⟨inRange, y, wrote, kept⟩ := ih
+        simp [inRange, wrote, kept]
+
+def load : Locals → List Inst
+  | .first _ e => lower e ++ [.push]
+  | .more previous _ e => previous.load ++ lower e previous.slots ++ [.push]
+
+def stores (l : Locals) : Stores → List Inst
+  | [] => []
+  | (id, e) :: rest => lower e l.slots ++
+    (match l.slots id with
+     | none => [.ud2]
+     | some p => .writeStack (8 * p) :: l.stores rest)
+
+def Established (l : Locals) (s : CPU) (tail : List Word) :
+    Option l.Values → Except Stop CPU → Prop
+  | none, out => out = .error .trap
+  | some x, out => ∃ r tmp fl, out = .ok {s with
+      rax := r, r11 := tmp, flags := fl, skip := 0, stack := l.cells x ++ tail}
+
+theorem loadCorrect (l : Locals) (s : CPU) (ready : s.skip = 0) :
+    l.Established s s.stack (l.initial s.args s.r10) (run l.load s) := by
+  induction l with
+  | first id e =>
+    have init := expression e s ready
+    rw [initial, load, sequence]
+    cases ev : eval s.args s.r10 e with
+    | none =>
+      simp only [ev, Computed] at init
+      simp only [Established, init]
+    | some v =>
+      simp only [ev, Computed] at init
+      obtain ⟨tmp, fl, done⟩ := init
+      exact ⟨v, tmp, fl, by rw [done]; rfl⟩
+  | more previous id e ih =>
+    rw [initial, load, sequence, sequence]
+    cases init : previous.initial s.args s.r10 with
+    | none =>
+      simp only [init, Established] at ih
+      simp only [ih, Option.bind_eq_bind, Option.bind, Established]
+    | some x =>
+      simp only [init, Established] at ih
+      obtain ⟨r, tmp, fl, loaded⟩ := ih
+      let t := {s with rax := r, r11 := tmp, flags := fl, skip := 0,
+                          stack := previous.cells x ++ s.stack}
+      have next := executeRhs (s := t) (tail := s.stack) rfl rfl (previous.layout x) e
+      simp only [t] at next
+      simp only [loaded, Option.bind_eq_bind, Option.bind]
+      cases ev : eval s.args s.r10 e (previous.view x) with
+      | none =>
+        simp only [ev, Computed] at next
+        simp only [next, Established]
+      | some v =>
+        simp only [ev, Computed] at next
+        obtain ⟨tmp', fl', done⟩ := next
+        exact ⟨v, tmp', fl', by rw [done]; rfl⟩
+
+theorem storesCorrect (l : Locals) (writes : Stores) (s : CPU) (tail : List Word)
+    (x : l.Values) (ready : s.skip = 0) (stack : s.stack = l.cells x ++ tail) :
+    l.Established s tail (l.change s.args s.r10 writes x) (run (l.stores writes) s) := by
+  induction writes generalizing x s with
+  | nil => exact ⟨s.rax, s.r11, s.flags, by rw [← stack, ← ready]; rfl⟩
+  | cons pair rest ih =>
+    obtain ⟨id, e⟩ := pair
+    have rhs := executeRhs ready stack (l.layout x) e
+    rw [change, stores, sequence]
+    cases ev : eval s.args s.r10 e (l.view x) with
+    | none =>
+      simp only [ev, Computed] at rhs
+      simp only [rhs, Option.bind_eq_bind, Option.bind, Established]
+    | some v =>
+      simp only [ev, Computed] at rhs
+      obtain ⟨tmp, fl, done⟩ := rhs
+      have place := l.writeAt x id v
+      simp only [done, Option.bind_eq_bind, Option.bind]
+      cases found : l.slots id with
+      | none =>
+        simp only [found] at place
+        simp only [place, Established, run, step, if_true, perform]
+      | some p =>
+        simp only [found] at place
+        obtain ⟨inRange, y, wrote, kept⟩ := place
+        simp only [wrote, run]
+        rw [writeWithinLocals (s := {s with rax := v, r11 := tmp, flags := fl, skip := 0})
+          rfl stack inRange]
+        let t := {s with rax := v, r11 := tmp, flags := fl, skip := 0,
+                           stack := (l.cells x).set p v ++ tail}
+        exact ih t y rfl (by simp [t, kept])
+
+def release (n : Nat) : List Inst := List.replicate n .popRight
+
+theorem releaseCorrect (s : CPU) (cells tail : List Word)
+    (ready : s.skip = 0) (stack : s.stack = cells ++ tail) :
+    ∃ tmp, run (release cells.length) s = .ok {s with r11 := tmp, stack := tail} := by
+  induction cells generalizing s with
+  | nil =>
+    simp only [List.nil_append] at stack
+    exact ⟨s.r11, by rw [← stack]; rfl⟩
+  | cons v rest ih =>
+    let t := {s with r11 := v, stack := rest ++ tail}
+    obtain ⟨tmp, done⟩ := ih t ready rfl
+    refine ⟨tmp, ?_⟩
+    simp only [release, List.length_cons, List.replicate_succ, run, step, ready,
+      if_true, perform, stack, List.cons_append]
+    simpa only [t, ready, release] using done
+
+def initNodes : Locals → Nat
+  | .first _ e => e.nodes
+  | .more previous _ e => previous.initNodes + e.nodes
+
+def storeNodes : Stores → Nat
+  | [] => 0
+  | (_, e) :: rest => e.nodes + storeNodes rest
+
+theorem reserves (l : Locals) : l.count ≤ pushes l.load := by
+  induction l with
+  | first => simp [count, load, pushesAppend, pushes, Inst.pushed]
+  | more previous id e ih =>
+    simp only [count, load, pushesAppend, pushes, Inst.pushed]
+    omega
+
+theorem loadBytes (l : Locals) : span l.load ≤ l.count + 28 * l.initNodes := by
+  induction l with
+  | first id e =>
+    have h := spanExpression e (fun _ => none)
+    simp only [initNodes, count, load, spanAppend, span, Inst.width]
+    omega
+  | more previous id e ih =>
+    have h := spanExpression e previous.slots
+    simp only [initNodes, count, load, spanAppend, span, Inst.width]
+    omega
+
+theorem storeBytes (l : Locals) (writes : Stores) :
+    span (l.stores writes) ≤ 8 * writes.length + 28 * storeNodes writes := by
+  induction writes with
+  | nil => simp [stores, span, storeNodes]
+  | cons pair rest ih =>
+    obtain ⟨id, e⟩ := pair
+    have h := spanExpression e l.slots
+    cases hit : l.slots id <;>
+      simp only [stores, hit, spanAppend, span, Inst.width, List.length_cons, storeNodes] <;> omega
+
+theorem releaseBytes (n : Nat) : span (release n) = 2 * n := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    simp only [release, List.replicate_succ, span, Inst.width] at ih ⊢
+    omega
+
+end Locals
+
+structure Function where
+  pre : List Expr
+  locals : Locals
+  invariants : List Expr
+  measure : Expr
+  test : Expr
+  changes : Locals.Stores
+  result : Expr
+  post : List Expr
+
+abbrev State (f : Function) := f.locals.Values
+
+def advance : Option α → Except (Option Word) α
   | some x => .ok x
   | none => .error none
 
-def start (f : Function) (a : Inputs) (old : Word) : Except (Option Word) Word :=
+def start (f : Function) (a : Inputs) (old : Word) : Except (Option Word) (State f) :=
   if conditions a old f.pre = some true then
-    advance (eval a old f.init)
+    advance (f.locals.initial a old)
   else .error none
 
 def returned (f : Function) (a : Inputs) : Option Word → Option Word
   | none => none
   | some v => if conditions a v f.post = some true then some v else none
 
-def turn (f : Function) (a : Inputs) (old x : Word) : Except (Option Word) Word :=
-  let env := single f.slot x
+def turn (f : Function) (a : Inputs) (old : Word) (x : State f) : Except (Option Word) (State f) :=
+  let env := f.locals.view x
   if conditions a old f.invariants env = some true then
     match eval a old f.test env with
     | none => .error none
     | some v =>
       if v.toInt = 0 then .error (returned f a (eval a old f.result env))
-      else advance (eval a old f.change env)
+      else advance (f.locals.change a old f.changes x)
   else .error none
 
 -- An observation after n visits to the loop header. No result yet is
@@ -85,28 +359,25 @@ def execute (text : List Nat) (entryBytes cycleBytes : Nat) (s : CPU) (n : Nat) 
   | none => some .invalid
   | some code => observe (machineTurn code) n (run code.entry s)
 
-def slots (f : Function) := single f.slot (0 : Nat)
-
-def changeCode (f : Function) : List Inst :=
-  lower f.change (slots f) ++ [.writeStack 0]
+def changeCode (f : Function) : List Inst := f.locals.stores f.changes
 
 def compile (f : Function) : Code where
-  entry := tests f.pre ++ lower f.init ++ [.push]
-  cycle := tests f.invariants (slots f) ++ lower f.test (slots f) ++
+  entry := tests f.pre ++ f.locals.load
+  cycle := tests f.invariants f.locals.slots ++ lower f.test f.locals.slots ++
     (.test :: .jz (span (changeCode f) + 5) :: changeCode f)
-  exit := lower f.result (slots f) ++ (.popRight :: finish f.post)
+  exit := lower f.result f.locals.slots ++ Locals.release f.locals.count ++ finish f.post
 
--- A successful back edge keeps exactly the carried word, the original
--- return address and the caller's suffix. Temporary registers may change.
-def Aligned (s : CPU) (ra : Word) (stack : List Word) :
-    Except (Option Word) Word → Except Stop CPU → Prop
+-- A successful back edge preserves argument registers, R10 and the caller's
+-- stack. The entire local segment holds the new values in stack order.
+def Aligned (f : Function) (s : CPU) (ra : Word) (stack : List Word) :
+    Except (Option Word) (State f) → Except Stop CPU → Prop
   | .error e, out => out = .error (observation e ra stack)
   | .ok x, out => ∃ r tmp fl, out = .ok {s with
-      rax := r, r11 := tmp, flags := fl, skip := 0, stack := x :: ra :: stack}
+      rax := r, r11 := tmp, flags := fl, skip := 0, stack := f.locals.cells x ++ ra :: stack}
 
 theorem entryCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
     (ready : s.skip = 0) (frame : s.stack = ra :: stack) :
-    Aligned s ra stack (start f s.args s.r10) (run (compile f).entry s) := by
+    Aligned f s ra stack (start f s.args s.r10) (run (compile f).entry s) := by
   have checks := predicates f.pre s ready
   simp only [Tested] at checks
   simp only [compile, start, sequence]
@@ -114,75 +385,60 @@ theorem entryCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
   · rename_i passed
     obtain ⟨x, tmp, fl, done⟩ := checks
     let t := {s with rax := x, r11 := tmp, flags := fl, skip := 0}
-    have init := expression f.init t rfl
-    simp only [t] at init
-    simp only [passed, if_true, done]
-    cases ev : eval s.args s.r10 f.init with
-    | none =>
-      simp only [ev, Computed] at init
-      simp only [Aligned, advance, init, observation]
-    | some v =>
-      simp only [ev, Computed] at init
-      obtain ⟨tmp', fl', loaded⟩ := init
-      exact ⟨v, tmp', fl', by simp only [loaded, run, step, if_true, perform]; rw [frame]⟩
+    have init := f.locals.loadCorrect t rfl
+    simp only [t, frame] at init
+    simp only [passed, if_true, done, frame]
+    cases ev : f.locals.initial s.args s.r10 <;>
+      simp only [ev, Locals.Established, advance, Aligned, observation] at init ⊢ <;> exact init
   · rename_i failed
     simp [failed, checks, Aligned, observation]
 
-theorem carried (f : Function) (x : Word) :
-    Located (single f.slot x) (slots f) [x] 0 := by
-  refine ⟨by simp, ?_⟩
-  intro id
-  by_cases h : id = f.slot <;> simp [slots, single, update, h]
-
 theorem exitCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
-    (x : Word) (ready : s.skip = 0) (frame : s.stack = x :: ra :: stack) :
+    (x : State f) (ready : s.skip = 0) (frame : s.stack = f.locals.cells x ++ ra :: stack) :
     run (compile f).exit s = .error (observation
-      (returned f s.args (eval s.args s.r10 f.result (single f.slot x))) ra stack) := by
-  have e := executeRhs (tail := ra :: stack) ready frame (carried f x) f.result
+      (returned f s.args (eval s.args s.r10 f.result (f.locals.view x))) ra stack) := by
+  have e := executeRhs ready frame (f.locals.layout x) f.result
   simp only [compile, sequence]
-  cases ev : eval s.args s.r10 f.result (single f.slot x) with
+  cases ev : eval s.args s.r10 f.result (f.locals.view x) with
   | none =>
     simp only [ev, Computed] at e
     simp only [e, returned, observation]
   | some v =>
     simp only [ev, Computed] at e
     obtain ⟨tmp, fl, done⟩ := e
-    let t := {s with rax := v, r11 := x, flags := fl, stack := ra :: stack, skip := 0}
-    have checks := finish_correct f.post t ra stack rfl rfl
-    simp only [t] at checks
-    simp only [done, run, step, if_true, perform]
-    rw [frame]
-    simp only [checks, returned]
+    let t := {s with rax := v, r11 := tmp, flags := fl, skip := 0}
+    obtain ⟨last, popped⟩ := Locals.releaseCorrect t (f.locals.cells x) (ra :: stack) rfl frame
+    rw [Locals.cellCount] at popped
+    have checks := finish_correct f.post {t with r11 := last, stack := ra :: stack}
+      ra stack rfl rfl
+    simp only [t] at popped checks
+    simp only [done, popped, checks, returned]
     split <;> rfl
 
 theorem changeCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
-    (x : Word) (ready : s.skip = 0) (frame : s.stack = x :: ra :: stack) :
-    Aligned s ra stack (advance (eval s.args s.r10 f.change (single f.slot x)))
+    (x : State f) (ready : s.skip = 0) (frame : s.stack = f.locals.cells x ++ ra :: stack) :
+    Aligned f s ra stack (advance (f.locals.change s.args s.r10 f.changes x))
       (transfer (compile f) (run (changeCode f) s)) := by
-  have e := executeRhs (tail := ra :: stack) ready frame (carried f x) f.change
-  rw [changeCode, sequence]
-  cases ev : eval s.args s.r10 f.change (single f.slot x) with
+  have writes := f.locals.storesCorrect f.changes s _ x ready frame
+  cases ev : f.locals.change s.args s.r10 f.changes x with
   | none =>
-    simp only [ev, Computed] at e
-    simp only [advance, e, transfer, Aligned, observation]
-  | some v =>
-    simp only [ev, Computed] at e
-    obtain ⟨tmp, fl, done⟩ := e
-    refine ⟨v, tmp, fl, ?_⟩
-    simp only [done]
-    simp [run, step, perform, transfer, frame]
+    simp only [ev, Locals.Established] at writes
+    simp only [advance, changeCode, writes, transfer, Aligned, observation]
+  | some y =>
+    simp only [ev, Locals.Established] at writes
+    obtain ⟨r, tmp, fl, done⟩ := writes
+    exact ⟨r, tmp, fl, by simp only [changeCode, done, transfer, if_true]⟩
 
 theorem turnCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
-    (x : Word) (ready : s.skip = 0) (frame : s.stack = x :: ra :: stack) :
-    Aligned s ra stack (turn f s.args s.r10 x) (machineTurn (compile f) s) := by
-  have loc := (carried f x).attach (ra :: stack)
-  change Located _ _ (x :: ra :: stack) _ at loc
+    (x : State f) (ready : s.skip = 0) (frame : s.stack = f.locals.cells x ++ ra :: stack) :
+    Aligned f s ra stack (turn f s.args s.r10 x) (machineTurn (compile f) s) := by
+  have loc := (f.locals.layout x).attach (ra :: stack)
   rw [← frame] at loc
   have inv := predicatesWith f.invariants s ready _ _ _ loc
   simp only [Tested] at inv
   unfold machineTurn
-  change Aligned _ _ _ _
-    (transfer _ (run ((tests f.invariants (slots f) ++ lower f.test (slots f)) ++ _) _))
+  change Aligned _ _ _ _ _
+    (transfer _ (run ((tests f.invariants f.locals.slots ++ lower f.test f.locals.slots) ++ _) _))
   rw [sequence, sequence]
   simp only [turn]
   split at inv
@@ -192,7 +448,7 @@ theorem turnCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
     have guardOk := expressionWith f.test t rfl _ _ _ loc
     simp only [t] at guardOk
     simp only [holds, if_true, checked]
-    cases ev : eval s.args s.r10 f.test (single f.slot x) with
+    cases ev : eval s.args s.r10 f.test (f.locals.view x) with
     | none =>
       simp only [ev, Computed] at guardOk
       simp only [guardOk, transfer, Aligned, observation]
@@ -215,8 +471,8 @@ theorem turnCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
     simp only [if_neg failed, inv, transfer, Aligned, observation]
 
 theorem observeCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
-    (n : Nat) (high : Except (Option Word) Word) (low : Except Stop CPU)
-    (rel : Aligned s ra stack high low) :
+    (n : Nat) (high : Except (Option Word) (State f)) (low : Except Stop CPU)
+    (rel : Aligned f s ra stack high low) :
     observe (machineTurn (compile f)) n low =
       (observe (turn f s.args s.r10) n high).map (fun v => observation v ra stack) := by
   induction n generalizing high low with
@@ -233,7 +489,7 @@ theorem observeCorrect (f : Function) (s : CPU) (ra : Word) (stack : List Word)
       obtain ⟨r, tmp, fl, eq⟩ := rel
       simp only [eq, observe]
       apply ih
-      let t := {s with rax := r, r11 := tmp, flags := fl, stack := x :: ra :: stack, skip := 0}
+      let t := {s with rax := r, r11 := tmp, flags := fl, stack := f.locals.cells x ++ ra :: stack, skip := 0}
       exact turnCorrect f t ra stack x rfl rfl
 
 def Encoded (f : Function) (text : List Nat) : Prop :=
@@ -267,30 +523,33 @@ inductive Reaches (code : Code) (initial : CPU) : CPU → Prop
   | back {s t} (before : Reaches code initial s) (step : machineTurn code s = .ok t) :
       Reaches code initial t
 
-theorem Aligned.frame {s ra stack high} {t : CPU}
-    (rel : Aligned s ra stack high (.ok t)) :
-    t.skip = 0 ∧ ∃ x, t.stack = x :: ra :: stack := by
+def Header (f : Function) (initial t : CPU) (tail : List Word) : Prop :=
+  t.args = initial.args ∧ t.r10 = initial.r10 ∧ t.skip = 0 ∧
+  ∃ x : State f, t.stack = f.locals.cells x ++ tail
+
+theorem Aligned.frame {f s ra stack high} {t : CPU}
+    (rel : Aligned f s ra stack high (.ok t)) : Header f s t (ra :: stack) := by
   cases high with
   | error => simp [Aligned] at rel
   | ok x =>
     obtain ⟨_, _, _, eq⟩ := rel
     cases eq
-    exact ⟨rfl, x, rfl⟩
+    exact ⟨rfl, rfl, rfl, x, rfl⟩
 
 theorem headerFrame {f : Function} {s : CPU} {ra : Word} {stack : List Word}
     (ready : s.skip = 0) (frame : s.stack = ra :: stack)
-    {t : CPU} (reaches : Reaches (compile f) s t) :
-    t.skip = 0 ∧ ∃ x, t.stack = x :: ra :: stack := by
+    {t : CPU} (reaches : Reaches (compile f) s t) : Header f s t (ra :: stack) := by
   induction reaches with
   | entry first =>
     have rel := entryCorrect f s ra stack ready frame
     rw [first] at rel
     exact rel.frame
   | @back t u _ step ih =>
-    obtain ⟨clear, x, words⟩ := ih
+    obtain ⟨args, saved, clear, x, words⟩ := ih
     have rel := turnCorrect f t ra stack x clear words
     rw [step] at rel
-    exact rel.frame
+    obtain ⟨args', saved', frame'⟩ := rel.frame
+    exact ⟨args'.trans args, saved'.trans saved, frame'⟩
 
 def Within (limit : Nat) (code : List Inst) (s : CPU) : Prop :=
   ∀ front back t, code = front ++ back → run front s = .ok t → t.stack.length ≤ limit
@@ -307,32 +566,34 @@ def Code.stackWords (code : Code) : Nat :=
 
 def Function.stackWords (f : Function) : Nat := (compile f).stackWords
 
-def Bounded (code : Code) (s : CPU) : Prop :=
+def Bounded (f : Function) (code : Code) (s : CPU) : Prop :=
   let limit := s.stack.length + code.stackWords
   Within limit code.entry s ∧
   ∀ t, Reaches code s t →
-    (∃ x, t.stack = x :: s.stack) ∧ Within limit code.cycle t ∧
+    Header f s t s.stack ∧ Within limit code.cycle t ∧
     ∀ u, run code.cycle t = .ok u → 5 ≤ u.skip →
       Within limit code.exit {u with skip := u.skip - 5}
 
 theorem bounded (f : Function) (s : CPU) (ra : Word) (stack : List Word)
-    (ready : s.skip = 0) (frame : s.stack = ra :: stack) : Bounded (compile f) s := by
-  have reserve : 1 ≤ pushes (compile f).entry := by
-    simp only [compile, pushesAppend, pushes, Inst.pushed]
-    omega
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack) : Bounded f (compile f) s := by
+  have reserve : f.locals.count ≤ pushes (compile f).entry := by
+    rw [compile, pushesAppend]
+    exact Nat.le_trans f.locals.reserves (Nat.le_add_left _ _)
   simp only [Bounded, Code.stackWords]
   constructor
   · apply within
     omega
   · intro t reaches
-    obtain ⟨_, x, words⟩ := headerFrame ready frame reaches
-    rw [← frame] at words
-    refine ⟨⟨x, words⟩, within ?_, ?_⟩
-    · rw [words, List.length_cons]
+    have header := headerFrame ready frame reaches
+    rw [← frame] at header
+    refine ⟨header, within ?_, ?_⟩
+    · obtain ⟨_, _, _, x, words⟩ := header
+      rw [words, List.length_append, Locals.cellCount]
       omega
     · intro u done _
+      obtain ⟨_, _, _, x, words⟩ := header
       have room := runPushes _ _ _ done
-      rw [words, List.length_cons] at room
+      rw [words, List.length_append, Locals.cellCount] at room
       apply within
       simp only
       omega
@@ -341,7 +602,7 @@ def StackBound (f : Function) (text : List Nat) : Prop :=
   f.stackWords ≤ text.length ∧
   ∀ code, decodeAt text (span (compile f).entry) (span (compile f).cycle) = some code →
     ∀ (s : CPU) (ra : Word) (stack : List Word),
-      Bounded code {s with stack := ra :: stack, skip := 0}
+      Bounded f code {s with stack := ra :: stack, skip := 0}
 
 theorem stackBound (f : Function) (text : List Nat) (decoding : Encoded f text) :
     StackBound f text := by
@@ -358,21 +619,23 @@ theorem stackBound (f : Function) (text : List Nat) (decoding : Encoded f text) 
     rw [same]
     exact bounded f _ ra stack rfl rfl
 
--- The proof-only measure and the number of visits do not affect code size.
+-- The ghost measure and the number of visits do not affect code size.
 def Function.codeBound (f : Function) : Nat :=
-  32 + 28 * (conditionNodes f.pre + f.init.nodes + conditionNodes f.invariants +
-    f.test.nodes + f.change.nodes + f.result.nodes + conditionNodes f.post)
+  21 + 3 * f.locals.count + 8 * f.changes.length +
+    28 * (conditionNodes f.pre + f.locals.initNodes + conditionNodes f.invariants +
+      f.test.nodes + Locals.storeNodes f.changes + f.result.nodes + conditionNodes f.post)
 
 theorem byteBound (f : Function) (text : List Nat) (decoding : Encoded f text) :
     text.length ≤ f.codeBound := by
   unfold Encoded at decoding
   rw [← decodedBytes decoding]
   have pre := spanTests f.pre
-  have init := spanExpression f.init (fun _ => none)
-  have inv := spanTests f.invariants (slots f)
-  have test := spanExpression f.test (slots f)
-  have change := spanExpression f.change (slots f)
-  have exit := spanExpression f.result (slots f)
+  have init := f.locals.loadBytes
+  have inv := spanTests f.invariants f.locals.slots
+  have test := spanExpression f.test f.locals.slots
+  have change := f.locals.storeBytes f.changes
+  have exit := spanExpression f.result f.locals.slots
+  have release := Locals.releaseBytes f.locals.count
   have post := spanFinish f.post
   simp only [Code.bytes, Function.codeBound, compile, changeCode, spanAppend, span, Inst.width]
   omega
@@ -392,21 +655,31 @@ theorem translation (f : Function) (text : List Nat) (decoding : Encoded f text)
   simp only [runObject, execute, decoding, meaning]
   exact observeCorrect f s ra stack n _ _ (entryCorrect f s ra stack rfl rfl)
 
+theorem actualHeaderRegisters (f : Function) (text : List Nat)
+    (proof : Preserves f text) (code : Code)
+    (decoding : decodeAt text (span (compile f).entry) (span (compile f).cycle) = some code)
+    (s t : CPU) (ra : Word) (stack : List Word)
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    (reaches : Reaches code s t) : Header f s t (ra :: stack) := by
+  have same : code = compile f := Option.some.inj (decoding.symm.trans proof.1)
+  rw [same] at reaches
+  exact headerFrame ready frame reaches
+
 -- A ghost measure has to evaluate to a nonnegative signed word at
 -- each loop header, including the last one.
-def Visit (f : Function) (a : Inputs) (old x : Word) (rank : Nat) : Prop :=
-  let env := single f.slot x
+def Visit (f : Function) (a : Inputs) (old : Word) (x : State f) (rank : Nat) : Prop :=
+  let env := f.locals.view x
   conditions a old f.invariants env = some true ∧
   ∃ value, eval a old f.measure env = some value ∧ value.toInt = (rank : Int)
 
 def Progress (f : Function) (a : Inputs) (old : Word) : Prop :=
   ∀ x rank, Visit f a old x rank →
-    let env := single f.slot x
+    let env := f.locals.view x
     ∃ v, eval a old f.test env = some v ∧
       if v.toInt = 0 then
         ∃ value, eval a old f.result env = some value ∧ conditions a value f.post = some true
       else
-        ∃ y smaller, eval a old f.change env = some y ∧
+        ∃ y smaller, f.locals.change a old f.changes x = some y ∧
           Visit f a old y smaller ∧ smaller < rank
 
 def Meets (f : Function) : Prop :=
@@ -415,11 +688,11 @@ def Meets (f : Function) : Prop :=
     conditions a old f.pre ≠ none ∧
     (conditions a old f.pre = some true →
       (∀ v, conditions a v f.post ≠ none) ∧
-      (∃ x rank, eval a old f.init = some x ∧ Visit f a old x rank) ∧
+      (∃ x rank, f.locals.initial a old = some x ∧ Visit f a old x rank) ∧
       Progress f a old)
 
 theorem finishWithin {f : Function} {a : Inputs} {old : Word} (progress : Progress f a old)
-    (x : Word) (rank n : Nat) (valid : Visit f a old x rank) (room : rank < n) :
+    (x : State f) (rank n : Nat) (valid : Visit f a old x rank) (room : rank < n) :
     ∃ v, observe (turn f a old) n (.ok x) = some (some v) ∧ conditions a v f.post = some true := by
   induction n generalizing x rank with
   | zero => omega
@@ -442,15 +715,62 @@ def Certified (f : Function) (text : List Nat) : Prop :=
     ∃ n v, runObject f text {initial with args := a, stack := ra :: stack, skip := 0} n =
       some (.returned v ra stack) ∧ conditions a v f.post = some true
 
+-- Expose the observation bound at the byte level together with the
+-- initialization and rank facts needed to express it in terms of inputs.
+theorem returnWithin {f : Function} {text : List Nat} (code : Preserves f text)
+    (proof : Meets f) (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word)
+    (entry : conditions a initial.r10 f.pre = some true) :
+    ∃ x rank v, f.locals.initial a initial.r10 = some x ∧ Visit f a initial.r10 x rank ∧
+      runObject f text {initial with args := a, stack := ra :: stack, skip := 0} (rank + 1) =
+        some (.returned v ra stack) ∧ conditions a v f.post = some true := by
+  obtain ⟨_, ⟨x, rank, init, valid⟩, progress⟩ := (proof.2 a initial.r10).2 entry
+  obtain ⟨v, reached, post⟩ := finishWithin progress x rank (rank + 1) valid (Nat.lt_succ_self _)
+  refine ⟨x, rank, v, init, valid, ?_, post⟩
+  rw [code.2.2.2]
+  simp only [meaning, start, entry, init, if_true, advance, reached]
+  rfl
+
 theorem link {f : Function} {text : List Nat} (code : Preserves f text)
     (proof : Meets f) : Certified f text := by
   refine ⟨code, proof, ?_⟩
   intro a initial ra stack entry
-  obtain ⟨_, ⟨x, rank, init, valid⟩, progress⟩ := (proof.2 a initial.r10).2 entry
-  obtain ⟨v, reached, post⟩ := finishWithin progress x rank (rank + 1) valid (Nat.lt_succ_self _)
-  refine ⟨rank + 1, v, ?_, post⟩
-  rw [code.2.2.2]
-  simp only [meaning, start, entry, init, if_true, advance, reached]
-  rfl
+  obtain ⟨_, rank, v, _, _, returned⟩ := returnWithin code proof a initial ra stack entry
+  exact ⟨rank + 1, v, returned⟩
+
+-- Every reached machine header contains values satisfying the actual
+-- source invariants, including a well-defined, nonnegative measure.
+theorem actualHeaderVisit {f : Function} {text : List Nat} {code : Code}
+    (proof : Certified f text)
+    (decoded : decodeAt text (span (compile f).entry) (span (compile f).cycle) = some code)
+    {s t : CPU} {ra : Word} {stack : List Word}
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    (entry : conditions s.args s.r10 f.pre = some true) (reaches : Reaches code s t) :
+    ∃ x rank, t.stack = f.locals.cells x ++ ra :: stack ∧ Visit f s.args s.r10 x rank := by
+  have same : code = compile f := Option.some.inj (decoded.symm.trans proof.1.1)
+  rw [same] at reaches
+  obtain ⟨_, initial, progress⟩ := (proof.2.1.2 s.args s.r10).2 entry
+  induction reaches with
+  | entry first =>
+    obtain ⟨x, rank, init, valid⟩ := initial
+    have rel := entryCorrect f s ra stack ready frame
+    simp only [first, start, entry, if_true, init, advance, Aligned] at rel
+    obtain ⟨_, _, _, eq⟩ := rel
+    cases eq
+    exact ⟨x, rank, rfl, valid⟩
+  | @back t u before step ih =>
+    obtain ⟨args, old, clear, _⟩ := headerFrame ready frame before
+    obtain ⟨x, rank, cells, valid⟩ := ih
+    obtain ⟨v, test, action⟩ := progress x rank valid
+    have rel := turnCorrect f t ra stack x clear cells
+    simp only [step, args, old, turn, valid.1, if_true, test] at rel
+    split at action
+    · rename_i done
+      simp [done, Aligned] at rel
+    · rename_i again
+      obtain ⟨y, smaller, changed, next, _⟩ := action
+      simp only [if_neg again, changed, advance, Aligned] at rel
+      obtain ⟨_, _, _, eq⟩ := rel
+      cases eq
+      exact ⟨y, smaller, rfl, next⟩
 
 end Loop

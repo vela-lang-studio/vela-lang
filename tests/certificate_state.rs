@@ -1,0 +1,136 @@
+#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+
+use std::{fs, process::Command};
+use vela::certify;
+
+const SOURCE: &str = include_str!("../proof/examples/advance_by.vela");
+const PROOF: &str = include_str!("../proof/examples/advance_by.lean");
+
+#[test]
+fn a_hand_proof_covers_the_actual_two_word_frame_and_a_finite_return() {
+    let cert = certify(SOURCE, Some(PROOF)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let replay = cert.lean
+        + r#"
+open Vela
+example : Distinct subject.locals.slots := subject.locals.distinct
+
+example (x y : Loop.State subject) (id : Nat) (v : Word)
+    (written : subject.locals.write id v x = some y) :
+    subject.locals.view y = update (subject.locals.view x) id v :=
+  subject.locals.writeView x y id v written
+
+example (code : Loop.Code)
+    (decoded : Loop.decodeAt text (span (Loop.compile subject).entry)
+      (span (Loop.compile subject).cycle) = some code)
+    (s t : CPU) (ra : Word) (stack : List Word)
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    (reachable : Loop.Reaches code s t) :
+    t.args = s.args ∧ t.r10 = s.r10 ∧ t.skip = 0 ∧
+    ∃ consumed remaining : Word, t.stack = remaining :: consumed :: ra :: stack := by
+  obtain ⟨args, saved, clear, x, placed⟩ :=
+    Loop.actualHeaderRegisters subject text object_correct.1 code decoded s t ra stack
+      ready frame reachable
+  exact ⟨args, saved, clear, x.1, x.2, placed⟩
+
+example (code : Loop.Code)
+    (decoded : Loop.decodeAt text (span (Loop.compile subject).entry)
+      (span (Loop.compile subject).cycle) = some code)
+    (s t : CPU) (ra : Word) (stack : List Word)
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    (entry : conditions s.args s.r10 subject.pre = some true)
+    (reachable : Loop.Reaches code s t) :
+    ∃ consumed remaining : Word, t.stack = remaining :: consumed :: ra :: stack ∧
+      Loop.Visit subject s.args s.r10 (consumed, remaining) remaining.toInt.toNat := by
+  obtain ⟨x, rank, placed, valid⟩ :=
+    Loop.actualHeaderVisit object_correct decoded ready frame entry reachable
+  obtain ⟨used, left⟩ := x
+  have measure := valid.2
+  simp [subject, Loop.single, update, eval] at measure
+  exact ⟨used, left, placed, by simpa [measure] using valid⟩
+
+example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
+    (pre : conditions a s.r10 subject.pre = some true) :
+    ∃ v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0}
+       ((a .rsi).toInt.toNat + 1) = some (.returned v ra stack) ∧
+       conditions a v subject.post = some true := by
+  obtain ⟨x, rank, v, init, visit, returned⟩ :=
+    Loop.returnWithin object_correct.1 object_correct.2.1 a s ra stack pre
+  obtain ⟨used, remaining⟩ := x
+  have bound : -2^63 ≤ (a .rsi).toInt ∧ (a .rsi).toInt < 2^63 :=
+    ⟨BitVec.le_toInt (a .rsi), BitVec.toInt_lt⟩
+  have same : checked (a .rsi).toInt = some (a .rsi) := by
+    rw [checked, if_pos bound, BitVec.ofInt_toInt]
+  simp [subject, Loop.single, update, eval, Op.eval, Bin.math, same] at init
+  obtain ⟨_, rest⟩ := init
+  obtain ⟨_, measure⟩ := visit
+  simp [subject, Loop.single, update, eval] at measure
+  have steps : (a .rsi).toInt.toNat = rank := by simp [rest, measure]
+  rw [steps]
+  exact ⟨v, returned⟩
+
+set_option maxRecDepth 8192 in
+example : subject.stackWords = 16 := by decide
+"#;
+    fs::write(directory.path().join("Replay.lean"), replay).unwrap();
+    let checked = Command::new("lean")
+        .current_dir(directory.path())
+        .args(["-DwarningAsError=true", "Replay.lean"])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+}
+
+#[test]
+fn a_stale_proof_cannot_justify_reversing_sequential_writes() {
+    let changed = SOURCE.replace(
+        "consumed = consumed + 1;\n        remaining = count - consumed;",
+        "remaining = count - consumed;\n        consumed = consumed + 1;",
+    );
+    assert_ne!(changed, SOURCE);
+    for (proof, reason) in [
+        (None, "loop invariant preservation"),
+        (Some(PROOF), "Lean certificate rejected"),
+    ] {
+        let error = certify(&changed, proof).unwrap_err();
+        assert!(error.message.contains(reason), "{error:?}");
+    }
+}
+
+#[test]
+fn unsupported_loop_locals_are_reported_at_their_initializer_in_both_modes() {
+    let source = SOURCE.replace("while remaining", "let flag = true; while remaining");
+    for proof in [None, Some(PROOF)] {
+        let error = certify(&source, proof).unwrap_err();
+        assert!(
+            error.message.contains("certified loop locals must be i64"),
+            "{error:?}"
+        );
+        assert_eq!(error.offset, source.find("true"));
+    }
+}
+
+#[test]
+fn an_unsupported_statement_or_oversized_sequence_cannot_be_silently_dropped() {
+    let update = "consumed = consumed + 1;";
+    for (prefix, reason) in [
+        (
+            "assert remaining > 0;".into(),
+            "unsupported certified loop body",
+        ),
+        (
+            "consumed = consumed;".repeat(251),
+            "certificate statement depth exceeds 256",
+        ),
+    ] {
+        let source = SOURCE.replace(update, &format!("{prefix} {update}"));
+        for proof in [None, Some(PROOF)] {
+            let error = certify(&source, proof).unwrap_err();
+            assert!(error.message.contains(reason), "{error:?}");
+        }
+    }
+}
