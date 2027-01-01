@@ -1,0 +1,110 @@
+#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+
+use std::{fs, path::PathBuf, process::Command};
+use vela::certify;
+
+struct Build(PathBuf);
+
+impl Build {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("vela-cert-{}-{name}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn link(&self, object: &[u8], c: &str) -> Command {
+        fs::write(self.0.join("entry.o"), object).unwrap();
+        fs::write(self.0.join("caller.c"), c).unwrap();
+        let output = Command::new("cc")
+            .current_dir(&self.0)
+            .args(["-std=c11", "-O2", "caller.c", "entry.o", "-o", "run"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Command::new(self.0.join("run"))
+    }
+}
+
+impl Drop for Build {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn an_exported_argument_is_returned_for_real_c_callers() {
+    let source =
+        r#"pub extern "C" fn sixth(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64) -> i64 { return f; }"#;
+    let cert = certify(source, None).unwrap();
+    assert_eq!(cert.symbol, "sixth");
+    let dir = Build::new("sixth");
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t sixth(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+        int main(void) {
+            if (sixth(0,1,2,3,4,INT64_MIN) != INT64_MIN) return 1;
+            if (sixth(4,3,2,1,0,42) != 42) return 2;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+#[test]
+fn the_proof_replays_on_exact_machine_bytes() {
+    let source = r#"pub extern "C" fn keep(x:i64) -> i64 { return x; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new("replay");
+    fs::write(dir.0.join("Replay.lean"), &cert.lean).unwrap();
+    let checked = Command::new("lean")
+        .current_dir(&dir.0)
+        .arg("Replay.lean")
+        .output()
+        .unwrap();
+    let output = String::from_utf8(checked.stdout).unwrap();
+    assert!(checked.status.success(), "{output}");
+    assert!(output.contains("Vela.object_correct"), "{output}");
+    assert!(!output.contains("sorryAx"));
+    let changed = cert
+        .lean
+        .replace("[72, 137, 248, 195]", "[72, 137, 240, 195]");
+    assert_ne!(cert.lean, changed);
+    fs::write(dir.0.join("Changed.lean"), changed).unwrap();
+    let tampered = Command::new("lean")
+        .current_dir(&dir.0)
+        .arg("Changed.lean")
+        .output()
+        .unwrap();
+    assert!(!tampered.status.success());
+}
+
+#[test]
+fn rechecking_rejects_stale_sources_changed_code_and_changed_elf_tables() {
+    let source = r#"pub extern "C" fn first(x:i64,y:i64) -> i64 { return x; }"#;
+    let cert = certify(source, None).unwrap();
+    vela::check_certificate(source, &cert.object, None).unwrap();
+    for edited in [
+        source.replace("return x", "return y"),
+        format!("{source}\n// new revision"),
+    ] {
+        let err = vela::check_certificate(&edited, &cert.object, None).unwrap_err();
+        assert!(err.message.contains("object mismatch"), "{err:?}");
+    }
+    for offset in [66, 18, cert.object.len() - 1] {
+        let mut bytes = cert.object.clone();
+        bytes[offset] ^= 8;
+        let err = vela::check_certificate(source, &bytes, None).unwrap_err();
+        assert!(err.message.contains("object mismatch"), "{err:?}");
+    }
+    assert!(vela::check_certificate(source, &cert.object[..40], None).is_err());
+}
