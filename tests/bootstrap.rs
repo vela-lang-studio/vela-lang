@@ -81,13 +81,15 @@ impl Session {
             .unwrap()
     }
 
-    fn program(&self, source: &str, input: &[u8]) -> Output {
+    fn compile_program(&self, source: &str) -> vela::Program {
         let artifact = self.run("stage2", source.as_bytes());
         assert!(artifact.status.success(), "{artifact:?}");
         self.install(&artifact.stdout, "program");
+        vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)))
+    }
+
+    fn compare(&self, source: &str, program: &vela::Program, input: &[u8]) -> Output {
         let output = self.run("program", input);
-        let program =
-            vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)));
         let mut expected = Vec::new();
         let seed = program.run(&mut &input[..], &mut expected);
         assert_eq!(
@@ -109,6 +111,10 @@ impl Session {
             assert!(output.stderr.is_empty(), "{output:?}");
         }
         output
+    }
+
+    fn program(&self, source: &str, input: &[u8]) -> Output {
+        self.compare(source, &self.compile_program(source), input)
     }
 
     fn expect(&self, source: &str, input: &[u8], bytes: &[u8]) {
@@ -193,6 +199,7 @@ fn check_programs(session: Session) {
     scalar_expressions(&session);
     contracts(&session);
     sequence_contracts(&session);
+    sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
     loop_ownership(&session);
@@ -542,24 +549,68 @@ fn sequence_contracts(session: &Session) {
         b"",
         b"42\n",
     );
-    session.trap(
-        r#"fn f(s:str) requires text::len(s) > 0; {return;}
-        fn main(){f("");return;}"#,
-        "precondition failed",
-    );
-    session.trap(
-        r#"fn f(s:str) ensures text::byte(s, 2) == 0; {return;}
-        fn main(){f("é");return;}"#,
-        "text index out of bounds",
-    );
-    session.trap(
-        "fn main(){
-            let mut xs=vec::new();
-            while vec::len(&xs)==0 invariant vec::len(&xs)==0; {vec::push(&mut xs, 0);}
-            return;
-        }",
-        "loop invariant failed",
-    );
+}
+
+fn sequence_inputs(session: &Session) {
+    let source = r#"fn build(s:str, n:i64, k:i64, edit:i64)->Vec<i64>
+        requires n >= 0 && n <= text::len(s);
+        ensures vec::len(&result) == n;
+        ensures k < 0 || text::byte(s,k) == vec::get(&result,k);
+        decreases text::byte(s,-1);
+    {
+        let mut xs=vec::new();
+        while vec::len(&xs) < n
+            invariant vec::len(&xs) == 0 || vec::get(&xs,0) == text::byte(s,0);
+            decreases n-vec::len(&xs);
+        {
+            let i=vec::len(&xs);
+            vec::push(&mut xs, text::byte(s,i));
+            if edit == 2 {vec::set(&mut xs,0,999);}
+        }
+        if edit == 1 && n > 0 {vec::set(&mut xs,n-1,999);}
+        return xs;
+    }
+    fn main()->i64 {
+        let mut xs=build("*é\0字", io::read()-1, io::read()-1, io::read());
+        if vec::len(&xs) == 0 {return 0;}
+        return vec::pop(&mut xs);
+    }"#;
+    let program = session.compile_program(source);
+    let bytes = "*é\0字".as_bytes();
+    for n in -1..=9 {
+        for k in -1..=9 {
+            for edit in 0..=2 {
+                let input = [(n + 1) as u8, (k + 1) as u8, edit];
+                let output = session.compare(source, &program, &input);
+                let reason = if !(0..=bytes.len() as i32).contains(&n) {
+                    "precondition failed"
+                } else if edit == 2 && n > 0 {
+                    "loop invariant failed"
+                } else if k >= bytes.len() as i32 {
+                    "text index out of bounds"
+                } else if k >= n {
+                    "vector index out of bounds"
+                } else if edit == 1 && k >= 0 && k == n - 1 {
+                    "postcondition failed"
+                } else {
+                    let value = if n == 0 {
+                        0
+                    } else if edit == 1 {
+                        999
+                    } else {
+                        i32::from(bytes[n as usize - 1])
+                    };
+                    assert!(output.status.success(), "{input:?} {output:?}");
+                    assert_eq!(output.stdout, format!("{value}\n").as_bytes(), "{input:?}");
+                    continue;
+                };
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(reason),
+                    "{input:?} {output:?}"
+                );
+            }
+        }
+    }
 }
 
 fn returned_vector_contracts(session: &Session) {
