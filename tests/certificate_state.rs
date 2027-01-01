@@ -54,3 +54,53 @@ example : subject.stackWords = 16 := by decide
         String::from_utf8_lossy(&checked.stdout)
     );
 }
+
+#[test]
+fn a_stale_proof_cannot_justify_reversing_sequential_writes() {
+    let changed = SOURCE.replace(
+        "consumed = consumed + 1;\n        remaining = count - consumed;",
+        "remaining = count - consumed;\n        consumed = consumed + 1;",
+    );
+    assert_ne!(changed, SOURCE);
+    for (proof, reason) in [
+        (None, "loop invariant preservation"),
+        (Some(PROOF), "Lean certificate rejected"),
+    ] {
+        let error = certify(&changed, proof).unwrap_err();
+        assert!(error.message.contains(reason), "{error:?}");
+    }
+}
+
+#[test]
+fn unsupported_loop_locals_are_reported_at_their_initializer_in_both_modes() {
+    let source = SOURCE.replace("while remaining", "let flag = true; while remaining");
+    for proof in [None, Some(PROOF)] {
+        let error = certify(&source, proof).unwrap_err();
+        assert!(
+            error.message.contains("certified loop locals must be i64"),
+            "{error:?}"
+        );
+        assert_eq!(error.offset, source.find("true"));
+    }
+}
+
+#[test]
+fn an_unsupported_statement_or_oversized_sequence_cannot_be_silently_dropped() {
+    let update = "consumed = consumed + 1;";
+    for (prefix, reason) in [
+        (
+            "assert remaining > 0;".into(),
+            "unsupported certified loop body",
+        ),
+        (
+            "consumed = consumed;".repeat(251),
+            "certificate statement depth exceeds 256",
+        ),
+    ] {
+        let source = SOURCE.replace(update, &format!("{prefix} {update}"));
+        for proof in [None, Some(PROOF)] {
+            let error = certify(&source, proof).unwrap_err();
+            assert!(error.message.contains(reason), "{error:?}");
+        }
+    }
+}

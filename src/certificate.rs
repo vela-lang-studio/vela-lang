@@ -133,7 +133,10 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
             return Err(placement());
         };
         if value.ty != Ty::I64 {
-            return Err(unsupported());
+            return Err(Diagnostic::new(
+                value.pos,
+                "certified loop locals must be i64",
+            ));
         }
         let init = reflect(value, params)?;
         locals = if locals.is_empty() {
