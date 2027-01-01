@@ -742,3 +742,26 @@ fn a_hand_proof_tracks_swapped_bindings_and_detects_offset_changes() {
     let out = String::from_utf8_lossy(&tampered.stdout);
     assert!(out.contains("rfl"), "{out}");
 }
+
+#[test]
+fn replay_rejects_naturals_that_cannot_represent_instruction_bytes() {
+    let dir = Build::new();
+    let model = concat!(
+        include_str!("../proof/Compiler.lean"),
+        r#"
+example : decode [72, 139, 132, 36, 0, 1, 0, 0] = some [.readStack 256] := by rfl
+example : decode [72, 139, 132, 36, 256, 0, 0, 0] = none := by rfl
+example : decode [72, 184, 0, 0, 0, 0, 0, 0, 0, 256] = none := by rfl
+example : decode [15, 132, 256, 0, 0, 0] = none := by rfl
+example : decode [233, 256, 0, 0, 0] = none := by rfl
+end Vela
+"#
+    );
+    fs::write(dir.0.path().join("Bytes.lean"), model).unwrap();
+    let out = Command::new("lean")
+        .current_dir(dir.0.path())
+        .args(["-DwarningAsError=true", "Bytes.lean"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}

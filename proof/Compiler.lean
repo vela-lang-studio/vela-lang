@@ -272,7 +272,8 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 195 :: t => prepend _ t .ret rfl (decodeSized t)
   | _ => none
 
-def decode (text : List Nat) : Option (List Inst) := (decodeSized text).map Subtype.val
+def decode (text : List Nat) : Option (List Inst) :=
+  if text.all (· < 256) then (decodeSized text).map Subtype.val else none
 
 structure CPU where
   args : Inputs
