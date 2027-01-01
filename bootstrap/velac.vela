@@ -469,8 +469,13 @@ fn collecting(mode: i64) -> bool {
     return mode >= 18;
 }
 
+// -1 captures old values, -2 checks write ranges, -3 checks decreases.
+fn at_entry(mode: i64) -> bool {
+    return mode == -1 || mode == -2;
+}
+
 fn emitting(mode: i64) -> bool {
-    return mode != -2 && !collecting(mode);
+    return mode >= -1 && !collecting(mode);
 }
 
 fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64) -> i64 {
@@ -675,7 +680,7 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
     let loan = vec::get(state, i + 4);
     if loan != 0 && (loan < 0 || ty != 5) && vec::get(state, 8) < 0 {
         // Finish typing the contract before reporting an entry borrow conflict.
-        check(mode < 0, pos, "conflicting borrow");
+        check(at_entry(mode), pos, "conflicting borrow");
         vec::set(state, 8, pos);
     }
     if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
@@ -831,7 +836,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     let pos = cursor(state);
     let mode = vec::get(state, 3);
     let emit = emitting(mode);
-    if mode < 0 {
+    if at_entry(mode) {
         let borrowed = matches(s, pos, "&") && matches(s, skip(s, end(s, pos)), "result");
         check(!borrowed && !matches(s, pos, "result"), pos, "result is unavailable at entry");
     }
@@ -1038,12 +1043,12 @@ fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &
 fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
     if eat(s, state, "decreases") {
         // Check the expression with the ordinary parser but never execute it.
-        vec::set(state, 3, 1);
-        let resume = begin_measure(out);
+        let temporary = vec::get(state, 1);
+        vec::set(state, 3, -3);
         let rank = value(out, s, functions, state);
         check(type_of(rank) == 14, vec::get(state, 4), "expected integer");
         expect(s, state, ";");
-        end_measure(out, resume);
+        vec::set(state, 1, temporary);
         vec::set(state, 3, 0);
     }
     return;
@@ -1643,16 +1648,6 @@ fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
     if kind == 1 { trap(pos, "precondition failed"); }
     if kind == 2 { trap(pos, "postcondition failed"); }
     if kind == 3 { trap(pos, "loop invariant failed"); }
-    return;
-}
-
-fn begin_measure(out: &mut Vec<i64>) -> i64 {
-    io::println("if (0) {");
-    return 0;
-}
-
-fn end_measure(out: &mut Vec<i64>, resume: i64) {
-    io::println("}");
     return;
 }
 

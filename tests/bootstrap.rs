@@ -212,6 +212,7 @@ fn check_programs(session: Session) {
     write_ranges(&session);
     range_ownership(&session);
     range_diagnostics(&session);
+    proof_measures_leave_no_instructions_or_literals(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -1644,4 +1645,29 @@ fn the_c_backend_built_by_stage_two_reconstructs_the_native_fixed_point() {
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("C and direct ELF paths agree"), "{stdout}");
+}
+
+fn proof_measures_leave_no_instructions_or_literals(session: &Session) {
+    let measure = format!(r#"decreases text::len("{}") / 0;"#, "x".repeat(4096));
+    let src = format!(
+        "fn main()->i64 {measure} {{
+        let mut n=1;
+        while n>0 {measure} {{ n=n-1; }}
+        return n+42;
+    }}"
+    );
+    session.expect(&src, b"", b"42\n");
+    let blank = src.replace(&measure, &" ".repeat(measure.len()));
+    let plain = session.run("stage2", blank.as_bytes());
+    let claimed = session.run("stage2", src.as_bytes());
+    assert!(plain.status.success() && claimed.status.success());
+    assert_eq!(plain.stdout.len(), claimed.stdout.len());
+    assert!(
+        plain.stdout == claimed.stdout,
+        "measure changed emitted code"
+    );
+    session.reject_at_seed_offset(
+        "fn f(x:&mut Vec<i64>) {while false decreases vec::get(x,vec::len(x)); {return;} return;} fn main(){return;}",
+        "conflicting borrow",
+    );
 }
