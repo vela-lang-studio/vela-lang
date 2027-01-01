@@ -43,6 +43,10 @@ vela run examples/verified/alignment.vela
 
 命令行的解释器和 JIT 能定位到标准库源码，验证器的调用前置条件失败会标出用户调用点。独立原生程序和 Wasm 陷阱使用拼接后的字节位置。先按依赖顺序排列用户文件，再按 `std/math.vela`、`std/mem.vela`、`std/bytes.vela` 的固定顺序计算库位置。每份文件末尾为 EOF 单独保留一个位置，前一份库未使用也保留其位置。单文件自举编译器暂未装入这三份库，机器码证书暂不支持外部函数调用。
 
+## 布局常量
+
+`mem::size_of(T)`、`mem::align_of(T)` 和 `mem::offset_of(T, nested.member)` 在类型检查时求值。前两者适用于定宽整数和[按值结构体](records.md)，后者适用于结构体的字段路径。结果均为 `i64` 字节数，可用于契约。
+
 ## 字节序
 
 [字节序库](bytes.md)提供 12 个用 Vela 编写的函数，按大端或小端读取和写入 16、32、64 位无符号整数。允许任意合法偏移。`Vec<i64>` 的每个元素保存一个逻辑字节。读取检查范围和字节值，写入借用可变缓冲区。参见[从磁盘字节序转换到网络字节序](../examples/verified/byte_order.vela)。
