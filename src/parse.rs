@@ -201,7 +201,7 @@ enum Mode {
 }
 
 pub(super) struct Module<'s> {
-    pub name: Option<&'s str>,
+    pub package: Option<(&'s str, &'s str)>,
     pub dependencies: &'s [String],
     pub source: &'s str,
     pub base: usize,
@@ -813,6 +813,7 @@ fn definitions<'s>(
     tokens: Vec<Token<'s>>,
     functions: &mut Vec<Function>,
     imports: HashMap<&'s str, &Namespace<'s>>,
+    signatures_only: bool,
 ) -> Result<Namespace<'s>, Diagnostic> {
     let first = functions.len();
     let mut parser = Parser {
@@ -829,6 +830,9 @@ fn definitions<'s>(
     let mut starts = Vec::new();
     while !parser.peek().text.is_empty() {
         starts.push(parser.header()?);
+    }
+    if signatures_only {
+        return Ok(parser.ids);
     }
     for (offset, start) in starts.into_iter().enumerate() {
         let id = first + offset;
@@ -865,6 +869,58 @@ fn definitions<'s>(
 pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
+    bind::<()>(modules, None).map(|plan| plan.program)
+}
+
+pub(super) struct Group {
+    pub range: std::ops::Range<usize>,
+    pub imports: Vec<usize>,
+}
+
+type Reuse<'a, T> = dyn FnMut(&Module<'_>, &[Function], &[usize]) -> (bool, T) + 'a;
+
+pub(super) struct LinkPlan<T> {
+    program: Program,
+    groups: Vec<(Group, T)>,
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+impl LinkPlan<crate::fast::Fragment> {
+    pub(super) fn emit(
+        self,
+        allow_ffi: bool,
+    ) -> Result<crate::project::DevelopmentElf, Diagnostic> {
+        crate::check(&self.program)?;
+        if self.program.has_c_imports() && !allow_ffi {
+            return Err(Diagnostic::tool(
+                "C imports and link inputs require --allow-ffi",
+            ));
+        }
+        let mut checked_functions = 0;
+        let mut reused_packages = 0;
+        for (group, fragment) in &self.groups {
+            if fragment.reused() {
+                reused_packages += 1;
+            } else {
+                checked_functions += group.range.len();
+            }
+        }
+        let bytes = self.program.link(self.groups)?;
+        Ok(crate::project::DevelopmentElf {
+            bytes,
+            reused_packages,
+            checked_functions,
+        })
+    }
+}
+
+// Skipped bodies have a checked machine-code replacement. This partial program
+// is for development linking only, never for interpretation or verification.
+pub(super) fn bind<'s, T>(
+    modules: impl IntoIterator<Item = Module<'s>>,
+    mut reuse: Option<&mut Reuse<'_, T>>,
+) -> Result<LinkPlan<T>, Diagnostic> {
+    let mut groups = Vec::new();
     let mut functions = Vec::new();
     let mut namespaces = HashMap::new();
     let mut main = None;
@@ -888,13 +944,39 @@ pub(super) fn program<'s>(
                     .windows(2)
                     .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
             {
-                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new())?;
+                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new(), false)?;
                 loaded.insert(lib.name, ids);
             }
         }
         imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
         let first = functions.len();
-        let ids = definitions(tokens, &mut functions, imports)?;
+        let (skip, targets) = if let Some(reuse) = reuse.as_mut() {
+            // References are remapped by first occurrence. Repeated calls share one
+            // import slot and contribute the full parameter list to the key once.
+            let mut seen = HashSet::new();
+            let targets: Vec<_> = tokens
+                .windows(3)
+                .filter(|w| w[1].text == "::")
+                .filter_map(|w| imports.get(w[0].text)?.get(w[2].text))
+                .filter(|binding| binding.public)
+                .map(|binding| binding.id)
+                .filter(|&id| seen.insert(id))
+                .collect();
+            let (skip, artifact) = reuse(&module, &functions, &targets);
+            (skip, Some((targets, artifact)))
+        } else {
+            (false, None)
+        };
+        let ids = definitions(tokens, &mut functions, imports, skip)?;
+        if let Some((imports, artifact)) = targets {
+            groups.push((
+                Group {
+                    range: first..functions.len(),
+                    imports,
+                },
+                artifact,
+            ));
+        }
         main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
             && let Some(id) = main
@@ -904,13 +986,13 @@ pub(super) fn program<'s>(
                 "a library cannot define main",
             ));
         }
-        if modules.peek().is_none() && module.name.is_some() && main.is_none() {
+        if modules.peek().is_none() && module.package.is_some() && main.is_none() {
             return Err(Diagnostic::new(module.base, "missing main function"));
         }
         if ids.is_empty() {
             return Err(Diagnostic::new(module.base, "expected a function"));
         }
-        if let Some(name) = module.name {
+        if let Some((name, _)) = module.package {
             namespaces.insert(name, ids);
             if let Some(id) = main {
                 exported = id..id + 1;
@@ -927,10 +1009,11 @@ pub(super) fn program<'s>(
     if !loaded.is_empty() {
         crate::stdlib::link(
             &mut program,
+            &mut groups,
             loaded
                 .values()
                 .flat_map(|ns| ns.values().map(|item| item.id)),
         );
     }
-    Ok(program)
+    Ok(LinkPlan { program, groups })
 }

@@ -212,3 +212,46 @@ fn same_value_division_keeps_the_zero_guard_without_a_symbolic_divider() {
         );
     }
 }
+
+#[test]
+fn a_counterexample_with_a_sequence_and_integer_parameters_decodes_each_own_sort() {
+    let src = "fn fetch(data:&Vec<i64>, index:u8, mask:u64) -> u8
+        requires vec::len(data) == 1;
+        requires vec::get(data,0) == 42;
+        requires index == u8(255);
+        requires mask == ~u64(0);
+    { return u8(vec::get(data, i64(index))); }";
+    let err = compile(src).unwrap().verify_total().unwrap_err();
+    assert_eq!(err.offset, src.rfind("vec::get"), "{err:?}");
+    for field in [
+        "vector index out of bounds",
+        "len(data)=1",
+        "data[0]=42",
+        "index=255",
+        "mask=18446744073709551615",
+    ] {
+        assert!(err.message.contains(field), "{err:?}");
+    }
+}
+
+#[test]
+fn casts_preserve_calls_for_termination_and_library_linking() {
+    let recur = compile("fn cycle() -> u8 { return u8(i64(cycle())); }").unwrap();
+    for error in [
+        recur.verify().unwrap_err(),
+        recur.verify_total().unwrap_err(),
+    ] {
+        assert!(error.message.contains("recurs"), "{error:?}");
+    }
+    let program = compile(
+        "fn main() -> i64 ensures result == 42; {
+        let base = u8(mem::align_down(47,8));
+        return i64(base + u8(2));
+    }",
+    )
+    .unwrap();
+    program.verify_total().unwrap();
+    let mut out = Vec::new();
+    program.run(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+}

@@ -86,7 +86,7 @@ impl Program {
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
     compile_modules([parse::Module {
-        name: None,
+        package: None,
         dependencies: &[],
         source,
         base: 0,
@@ -97,6 +97,11 @@ fn compile_modules<'s>(
     modules: impl IntoIterator<Item = parse::Module<'s>>,
 ) -> Result<Program, Diagnostic> {
     let program = parse::program(modules)?;
+    check(&program)?;
+    Ok(program)
+}
+
+fn check(program: &Program) -> Result<(), Diagnostic> {
     let mut symbols = std::collections::HashSet::new();
     for function in &program.functions {
         if function.abi != Abi::Vela && !symbols.insert(&function.name) {
@@ -107,5 +112,5 @@ fn compile_modules<'s>(
         }
         ownership::check(function)?;
     }
-    Ok(program)
+    Ok(())
 }

@@ -58,7 +58,7 @@ fn main() -> i64 {
 
 [共享 IR](../src/ir.rs)记录每个表达式的类型。解释器、开发 ELF 和 Wasm 用 64 位槽存整数，窄整数按类型做符号扩展或零扩展。Wasm 标量导出用 `i64` 传递所有整数，函数入口检查窄参数是否在对应值域内。JavaScript 调用者以 `BigInt` 传入位模式，用 `BigInt.asUintN(64, value)` 解释 `u64` 返回值。
 
-运行时检查可在契约中使用同样的整数运算和显式转换。当前静态标量验证器仍只建模 `i64`、`bool` 和无结果函数，遇到未建模的整数类型或转换会拒绝。机器码证书要求 `i64` 参数和返回值，同样拒绝其他宽度和无符号常量。这些限制也适用于只在条件表达式里出现的整数。种子编译器支持上述新类型，自举编译器的覆盖范围单独记录在[自举说明](bootstrap.md)。
+[静态验证器](verification.md)按每种整数的实际位宽证明算术安全、转换和契约。`verify --total` 同时检查终止性，`decreases` 仍须写成 `i64`。机器码证书要求 `i64` 参数和返回值，拒绝其他宽度、无符号常量、转换和未建模的度量。种子编译器支持全部八个整数类型，[自举编译器](bootstrap.md)目前只接受 `i64`。
 
 ## 复验
 
@@ -81,7 +81,8 @@ node scripts/wasm.cjs "$d/example.wasm"
 [整数测试](../tests/integers.rs)覆盖值域、类型拒绝和陷阱位置。[开发 ELF](../tests/fast.rs)实际执行机器码。[原生测试](../tests/native.rs)检查混合宽度的八参数 C 回调、无宿主符号表和越界陷阱。[Wasm 测试](../tests/wasm.rs)使用独立引擎和 `BigInt` 对照高位、溢出和除余结果。[证书测试](../tests/certificate.rs)检查未使用的窄参数与条件中的无符号常量。
 
 ```sh
-cargo test --test integers --test fast --test native --test wasm
+"$vela" verify examples/integers.vela --total
+cargo test --test integers --test integer_proofs --test fast --test native --test wasm
 CC=clang cargo test --test native
 cargo test --test certificate -- certificates_reject_narrow_parameters signed_certificates_reject
 ```
