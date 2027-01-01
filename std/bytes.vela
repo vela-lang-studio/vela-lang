@@ -112,6 +112,7 @@ pub fn write_u32_le(buf: &mut Vec<i64>, at: i64, value: u32)
     return;
 }
 
+// The byte ranges make each checked sum carry-free in both 64-bit readers.
 pub fn read_u64_be(buf: &Vec<i64>, at: i64) -> u64
     requires 0 <= at && at <= vec::len(buf) - 8;
     requires vec::get(buf, at) & ~0xff == 0;
@@ -123,15 +124,6 @@ pub fn read_u64_be(buf: &Vec<i64>, at: i64) -> u64
     requires vec::get(buf, at + 6) & ~0xff == 0;
     requires vec::get(buf, at + 7) & ~0xff == 0;
     ensures result == (u64(vec::get(buf, at)) << 56)
-        + (u64(vec::get(buf, at + 1)) << 48)
-        + (u64(vec::get(buf, at + 2)) << 40)
-        + (u64(vec::get(buf, at + 3)) << 32)
-        + (u64(vec::get(buf, at + 4)) << 24)
-        + (u64(vec::get(buf, at + 5)) << 16)
-        + (u64(vec::get(buf, at + 6)) << 8)
-        + u64(vec::get(buf, at + 7));
-{
-    return (u64(vec::get(buf, at)) << 56)
         | (u64(vec::get(buf, at + 1)) << 48)
         | (u64(vec::get(buf, at + 2)) << 40)
         | (u64(vec::get(buf, at + 3)) << 32)
@@ -139,6 +131,15 @@ pub fn read_u64_be(buf: &Vec<i64>, at: i64) -> u64
         | (u64(vec::get(buf, at + 5)) << 16)
         | (u64(vec::get(buf, at + 6)) << 8)
         | u64(vec::get(buf, at + 7));
+{
+    return (u64(vec::get(buf, at)) << 56)
+        + (u64(vec::get(buf, at + 1)) << 48)
+        + (u64(vec::get(buf, at + 2)) << 40)
+        + (u64(vec::get(buf, at + 3)) << 32)
+        + (u64(vec::get(buf, at + 4)) << 24)
+        + (u64(vec::get(buf, at + 5)) << 16)
+        + (u64(vec::get(buf, at + 6)) << 8)
+        + u64(vec::get(buf, at + 7));
 }
 
 pub fn read_u64_le(buf: &Vec<i64>, at: i64) -> u64
@@ -152,15 +153,6 @@ pub fn read_u64_le(buf: &Vec<i64>, at: i64) -> u64
     requires vec::get(buf, at + 6) & ~0xff == 0;
     requires vec::get(buf, at + 7) & ~0xff == 0;
     ensures result == u64(vec::get(buf, at))
-        + (u64(vec::get(buf, at + 1)) << 8)
-        + (u64(vec::get(buf, at + 2)) << 16)
-        + (u64(vec::get(buf, at + 3)) << 24)
-        + (u64(vec::get(buf, at + 4)) << 32)
-        + (u64(vec::get(buf, at + 5)) << 40)
-        + (u64(vec::get(buf, at + 6)) << 48)
-        + (u64(vec::get(buf, at + 7)) << 56);
-{
-    return u64(vec::get(buf, at))
         | (u64(vec::get(buf, at + 1)) << 8)
         | (u64(vec::get(buf, at + 2)) << 16)
         | (u64(vec::get(buf, at + 3)) << 24)
@@ -168,6 +160,15 @@ pub fn read_u64_le(buf: &Vec<i64>, at: i64) -> u64
         | (u64(vec::get(buf, at + 5)) << 40)
         | (u64(vec::get(buf, at + 6)) << 48)
         | (u64(vec::get(buf, at + 7)) << 56);
+{
+    return u64(vec::get(buf, at))
+        + (u64(vec::get(buf, at + 1)) << 8)
+        + (u64(vec::get(buf, at + 2)) << 16)
+        + (u64(vec::get(buf, at + 3)) << 24)
+        + (u64(vec::get(buf, at + 4)) << 32)
+        + (u64(vec::get(buf, at + 5)) << 40)
+        + (u64(vec::get(buf, at + 6)) << 48)
+        + (u64(vec::get(buf, at + 7)) << 56);
 }
 
 pub fn write_u64_be(buf: &mut Vec<i64>, at: i64, value: u64)
