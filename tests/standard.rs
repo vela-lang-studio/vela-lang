@@ -252,3 +252,14 @@ fn only_referenced_standard_bodies_join_the_user_program() {
     assert!(!proof.smt2.contains("; abs\n"));
     assert_eq!(execute(composed, b"").unwrap(), b"42\n");
 }
+
+#[test]
+fn certificates_report_the_unsupported_call_in_a_single_function_using_the_library() {
+    let source = r#"pub extern "C" fn page(n:i64) -> i64 { return mem::align_down(n, 4096); }"#;
+    let err = vela::certify(source, None).unwrap_err();
+    assert!(
+        err.message.contains("unsupported certified expression"),
+        "{err:?}"
+    );
+    assert_eq!(err.offset, source.find("mem::"));
+}

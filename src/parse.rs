@@ -55,11 +55,14 @@ pub(super) fn is_identifier(name: &str) -> bool {
         "decreases",
         "assert",
     ];
+    identifier_spelling(name) && !KEYWORDS.contains(&name)
+}
+
+pub(super) fn identifier_spelling(name: &str) -> bool {
     matches!(
         name.as_bytes().first(),
         Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
     ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        && !KEYWORDS.contains(&name)
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {

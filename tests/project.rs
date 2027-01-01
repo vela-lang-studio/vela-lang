@@ -745,3 +745,26 @@ fn missing_transitive_versions_skip_unrelated_alternatives() {
     assert_eq!(p.packages()[0].version, "1.1.0");
     assert_eq!(p.packages()[1].version, "1.0.0");
 }
+
+#[test]
+fn a_renamed_package_can_refresh_a_lock_written_before_its_name_was_reserved() {
+    let temp = tempdir().unwrap();
+    let manifest = temp.path().join("Vela.toml");
+    init(temp.path(), "memory_tools").unwrap();
+    resolve(&manifest, LockMode::Default).unwrap();
+    let lock = temp.path().join("Vela.lock");
+    let valid = fs::read_to_string(&lock).unwrap();
+    let previous = valid.replace("memory_tools", "mem");
+    fs::write(&lock, &previous).unwrap();
+    resolve(&manifest, LockMode::Locked).unwrap_err();
+    assert_eq!(fs::read_to_string(&lock).unwrap(), previous);
+    resolve(&manifest, LockMode::Default).unwrap();
+    assert_eq!(fs::read_to_string(&lock).unwrap(), valid);
+    resolve(&manifest, LockMode::Locked).unwrap();
+
+    let malformed = previous.replace("\"mem\"", "\"bad/name\"");
+    fs::write(&lock, &malformed).unwrap();
+    let reason = resolve(&manifest, LockMode::Update).unwrap_err();
+    assert!(reason.contains("invalid lock entry"), "{reason}");
+    assert_eq!(fs::read_to_string(lock).unwrap(), malformed);
+}
