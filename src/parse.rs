@@ -158,8 +158,16 @@ impl<'s> Parser<'s> {
             } else {
                 Ty::Vector
             };
-            for token in ["Vec", "<", "i64", ">"] {
+            for token in ["Vec", "<", "i64"] {
                 self.expect(token)?;
+            }
+            if self.peek().text == ">=" {
+                self.tokens[self.at] = Token {
+                    text: "=",
+                    pos: self.peek().pos + 1,
+                };
+            } else {
+                self.expect(">")?;
             }
             Ok(ty)
         } else if self.eat("i64") {

@@ -1,5 +1,5 @@
 use crate::{Diagnostic, ir::*};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub fn check(function: &Function) -> Result<(), Diagnostic> {
     if function
@@ -9,7 +9,8 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
     {
         State {
             function,
-            moved: HashSet::new(),
+            path: Path::default(),
+            loop_inputs: None,
             loans: Vec::new(),
         }
         .block(&function.body)?;
@@ -17,9 +18,16 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+#[derive(Default, Clone)]
+struct Path {
+    moved: HashSet<usize>,
+    written: HashSet<usize>,
+}
+
 struct State<'f> {
     function: &'f Function,
-    moved: HashSet<usize>,
+    path: Path,
+    loop_inputs: Option<HashMap<usize, usize>>,
     loans: Vec<(usize, Ty)>,
 }
 
@@ -30,39 +38,71 @@ impl State<'_> {
                 Stmt::Eval(expr) | Stmt::Assert(expr) | Stmt::Return(expr) => self.expr(expr)?,
                 Stmt::Let(id, expr) | Stmt::Assign(id, expr) => {
                     self.expr(expr)?;
-                    self.moved.remove(id);
+                    self.path.moved.remove(id);
+                    if expr.ty == Ty::Vector && self.loop_inputs.is_some() {
+                        self.path.written.insert(*id);
+                    }
                 }
                 Stmt::If(test, yes, no) => {
                     self.expr(test)?;
-                    let incoming = self.moved.clone();
+                    let incoming = self.path.clone();
                     self.block(yes)?;
-                    let yes_out = std::mem::replace(&mut self.moved, incoming);
+                    let yes_out = std::mem::replace(&mut self.path, incoming);
                     self.block(no)?;
                     if no.returns {
-                        self.moved = yes_out;
+                        self.path = yes_out;
                     } else if !yes.returns {
-                        self.moved.extend(yes_out);
+                        self.path.moved.extend(yes_out.moved);
+                        self.path.written.retain(|id| yes_out.written.contains(id));
                     }
                 }
-                Stmt::While(test, _, body) => {
-                    // The first iteration and every back edge must agree on what is safe to use.
-                    let mut head = self.moved.clone();
-                    loop {
-                        self.expr(test)?;
-                        let exit = self.moved.clone();
-                        self.block(body)?;
-                        if body.returns || self.moved.is_subset(&head) {
-                            self.moved = exit;
-                            break;
-                        }
-                        head.extend(self.moved.drain());
-                        self.moved.clone_from(&head);
-                    }
-                }
+                Stmt::While(test, _, body) => self.loop_body(test, body)?,
             }
         }
         for id in block.owned_vectors() {
-            self.moved.remove(&id);
+            self.path.moved.remove(&id);
+            self.path.written.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn record_use(&mut self, id: usize, pos: usize) {
+        if let Some(inputs) = &mut self.loop_inputs
+            && !self.path.written.contains(&id)
+        {
+            inputs.entry(id).or_insert(pos);
+        }
+    }
+
+    fn loop_body(&mut self, test: &Expr, body: &Block) -> Result<(), Diagnostic> {
+        // A vector used before a definite write must still be available on every back edge.
+        let outer = self.loop_inputs.replace(HashMap::new());
+        let outer_writes = std::mem::take(&mut self.path.written);
+        self.expr(test)?;
+        let exit = self.path.moved.clone();
+        self.block(body)?;
+        let inputs = std::mem::replace(&mut self.loop_inputs, outer).unwrap();
+        self.path.written = outer_writes;
+        if !body.returns {
+            if let Some((&id, &pos)) = inputs
+                .iter()
+                .filter(|(id, _)| self.path.moved.contains(id))
+                .min_by_key(|(_, pos)| *pos)
+            {
+                return Err(Diagnostic::new(
+                    pos,
+                    format!(
+                        "vector '{}' may be moved on a previous iteration",
+                        self.function.locals[id].name
+                    ),
+                ));
+            }
+            self.path.moved.extend(exit);
+        } else {
+            self.path.moved = exit;
+        }
+        for (id, pos) in inputs {
+            self.record_use(id, pos);
         }
         Ok(())
     }
@@ -70,7 +110,7 @@ impl State<'_> {
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Local(id) | Kind::Borrow(id) => {
-                if self.moved.contains(id) {
+                if self.path.moved.contains(id) {
                     return Err(Diagnostic::new(
                         expr.pos,
                         format!("use of moved vector '{}'", self.function.locals[*id].name),
@@ -86,8 +126,11 @@ impl State<'_> {
                         format!("conflicting borrow of '{}'", self.function.locals[*id].name),
                     ));
                 }
+                if self.function.locals[*id].ty == Ty::Vector {
+                    self.record_use(*id, expr.pos);
+                }
                 if expr.ty == Ty::Vector {
-                    self.moved.insert(*id);
+                    self.path.moved.insert(*id);
                 } else if expr.ty.is_borrow() {
                     self.loans.push((*id, expr.ty));
                 }

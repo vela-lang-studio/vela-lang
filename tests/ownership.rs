@@ -74,3 +74,45 @@ fn control_flow_only_joins_paths_that_can_reach_the_next_use() {
         compile(&program(body)).unwrap_or_else(|e| panic!("{body} {e:?}"));
     }
 }
+
+#[test]
+fn loops_track_live_inputs_once_even_under_deep_nesting() {
+    let mut source = String::from("fn use_vec(x: Vec<i64>) { return; } fn main() {");
+    for i in 0..35 {
+        source.push_str(&format!(
+            "let mut v{i}=vec::new(); while false {{ v{i}=vec::new(); use_vec(v{i});"
+        ));
+    }
+    source.push_str(&"}".repeat(35));
+    source.push_str("return; }");
+    compile(&source).unwrap();
+}
+
+#[test]
+fn nested_loops_propagate_reads_before_definite_reinitialization() {
+    reject(
+        "while true { while false { let n = vec::len(&a); } consume(a); }",
+        "moved",
+    );
+    reject(
+        "while true { if false { a = vec::new(); } consume(a); }",
+        "moved",
+    );
+    reject(
+        "while true { if true { consume(a); return; } consume(a); }",
+        "moved",
+    );
+    reject(
+        "while false { a = vec::new(); consume(a); } consume(a);",
+        "moved",
+    );
+    compile(&program(
+        "while false { if true { a = vec::new(); } else { a = vec::new(); } consume(a); }",
+    ))
+    .unwrap();
+}
+
+#[test]
+fn type_arguments_can_touch_assignment_without_changing_greater_equal() {
+    compile("fn main() { let a:Vec<i64>=vec::new(); assert vec::len(&a)>=0; return; }").unwrap();
+}
