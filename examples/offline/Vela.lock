@@ -1,0 +1,20 @@
+format = 1
+
+[[package]]
+name = "units"
+version = "1.2.0"
+source = "vendor:units/1.2.0"
+checksum = "fecf42bd6aa8fd30b5ad458b530ee11d3b4170e9482facdb83daedf10963c345"
+dependencies = []
+
+[[package]]
+name = "scale"
+version = "1.0.0"
+source = "path:scale"
+dependencies = ["units"]
+
+[[package]]
+name = "answer"
+version = "0.1.0"
+source = "."
+dependencies = ["scale", "units"]
