@@ -109,7 +109,8 @@ impl Program {
             types
                 .ty()
                 .function(params.iter().map(|p| value_type(p.ty)), result);
-            if matches!(f.ret, Ty::Unit | Ty::I64 | Ty::Bool)
+            if (!self.is_project || self.main == Some(id))
+                && matches!(f.ret, Ty::Unit | Ty::I64 | Ty::Bool)
                 && params.iter().all(|p| matches!(p.ty, Ty::I64 | Ty::Bool))
             {
                 exports.export(&f.name, wasm::ExportKind::Func, imports.len() + id as u32);

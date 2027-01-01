@@ -776,5 +776,9 @@ pub(super) fn program<'s>(
             namespaces.insert(name, parser.ids);
         }
     }
-    Ok(Program { main, functions })
+    Ok(Program {
+        main,
+        functions,
+        is_project: !namespaces.is_empty(),
+    })
 }

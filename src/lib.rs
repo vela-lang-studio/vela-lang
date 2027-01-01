@@ -53,6 +53,7 @@ impl Diagnostic {
 pub struct Program {
     functions: Vec<Function>,
     main: Option<usize>,
+    is_project: bool,
 }
 
 impl Program {

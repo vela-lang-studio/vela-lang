@@ -315,3 +315,11 @@ fn c_symbols_share_a_single_link_namespace_across_packages() {
     );
     assert_eq!(output(&project), b"42\n");
 }
+
+#[test]
+fn wasm_links_same_named_package_functions_without_flattening_their_exports() {
+    let p = packages(UNITS, CALC, MAIN).compile().unwrap();
+    let mut out = Vec::new();
+    p.run_jit(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"28\n");
+}
