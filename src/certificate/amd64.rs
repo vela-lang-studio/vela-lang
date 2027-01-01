@@ -1,19 +1,22 @@
+use super::Call;
 use crate::{Diagnostic, ir::*};
 
 const ARGUMENTS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 
-pub(super) fn encode(
-    f: &Function,
-    call: Option<(&Function, &[Expr])>,
-) -> Result<Vec<u8>, Diagnostic> {
+pub(super) fn encode(f: &Function, call: Option<Call<'_>>) -> Result<Vec<u8>, Diagnostic> {
     let mut emitter = Emitter {
         bytes: vec![],
         stack: vec![],
         params: f.params,
     };
     emitter.predicates(&f.requires)?;
-    let target = if let Some((helper, args)) = call {
-        Some((helper, emitter.call(args)?))
+    let target = if let Some(call) = call {
+        let resume = emitter.call(call.args)?;
+        if let Some((slot, rest)) = call.binding {
+            emitter.bytes.extend([0x49, 0x89, 0xc2]); // mov r10, rax
+            emitter.bind(slot, rest, false)?;
+        }
+        Some((call.helper, resume))
     } else {
         emitter.block(&f.body.stmts, false)?;
         None
@@ -66,6 +69,19 @@ impl Emitter {
         Ok(())
     }
 
+    fn bind(&mut self, id: usize, rest: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
+        self.bytes.push(0x50);
+        self.stack.push(Some(id));
+        self.block(rest, tagged)?;
+        self.stack.pop();
+        if tagged {
+            self.bytes.extend([0x48, 0x8d, 0x64, 0x24, 8]); // lea rsp,[rsp+8]
+        } else {
+            self.bytes.extend([0x41, 0x5b]); // pop r11
+        }
+        Ok(())
+    }
+
     // A block with a shared successor sets R11 to 1 on return or 0 on fallthrough.
     fn block(&mut self, body: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
         match body {
@@ -83,15 +99,7 @@ impl Emitter {
             }
             [Stmt::Let(id, value), rest @ ..] => {
                 self.expr(value)?;
-                self.bytes.push(0x50);
-                self.stack.push(Some(*id));
-                self.block(rest, tagged)?;
-                self.stack.pop();
-                if tagged {
-                    self.bytes.extend([0x48, 0x8d, 0x64, 0x24, 8]); // lea rsp,[rsp+8]
-                } else {
-                    self.bytes.extend([0x41, 0x5b]); // pop r11
-                }
+                self.bind(*id, rest, tagged)?;
             }
             [Stmt::Assign(id, value), rest @ ..] => {
                 self.assign(*id, value)?;

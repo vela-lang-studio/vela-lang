@@ -1,0 +1,19 @@
+fn grant(request:i64, available:i64) -> i64
+    requires 0 <= request;
+    requires 0 <= available;
+    ensures request < available || result == available;
+    ensures request >= available || result == request;
+{
+    if request < available { return request; }
+    return available;
+}
+
+pub extern "C" fn remaining(available:i64, request:i64) -> i64
+    requires 0 <= available;
+    requires 0 <= request;
+    ensures request < available || result == 0;
+    ensures request >= available || result == available - request;
+{
+    let taken = grant(request, available);
+    return available - taken;
+}
