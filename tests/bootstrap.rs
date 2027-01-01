@@ -77,8 +77,60 @@ fn compiles_independent_programs() {
     let output = session.program("// answer\nfn main() -> i64 { return 0042; }", b"");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
+
+    let output = session.program(include_str!("../examples/count.vela"), b"");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"42\n");
+    let output = session.program(
+        "fn main(){
+        let mut i=0;
+        while i<1 invariant i>=0; invariant i==0; {i=i+1;}
+        return;
+    }",
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("loop invariant failed"));
+    session.reject(
+        "fn main(){while true invariant io::read()>0; {} return;}",
+        "calls are not allowed",
+    );
+
+    let output = session.program(include_str!("../examples/verified/clamp.vela"), b"");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"42\n");
+    let output = session.program(
+        "fn test(x:bool)->i64 ensures result>0; {
+            if x {return 0;} return 1;
+        }
+        fn main()->i64 {return test(true);}",
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("postcondition failed"));
+    session.reject("fn main() ensures result; {return;}", "expected identifier");
+    session.reject(
+        "fn main() ensures ok; {let ok=true; return;}",
+        "unknown local",
+    );
+
+    let output = session.program(
+        "fn f(x:i64)->i64 requires x>0; {return 1/x;}
+        fn main()->i64 {return f(0);}",
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("precondition failed"));
+    session.reject(
+        "fn main() requires io::read()>0; {return;}",
+        "calls are not allowed",
+    );
+    session.reject("fn main() requires 1; {return;}", "expected boolean");
     #[cfg(target_os = "linux")]
     {
+        let output = session.program("fn main(){io::print(123);return;}", b"");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"123");
         let full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")

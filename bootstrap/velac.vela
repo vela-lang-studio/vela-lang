@@ -274,7 +274,20 @@ fn lookup(s: &Vec<i64>, functions: &Vec<i64>, name: i64) -> i64 {
     return -1;
 }
 
+fn skip_clauses(s: &Vec<i64>, state: &mut Vec<i64>, keyword: str) {
+    while eat(s, state, keyword) {
+        while !eat(s, state, ";") {
+            let pos = cursor(state);
+            check(pos < vec::len(s) && !matches(s, pos, "{"), pos, "expected ;");
+            step(s, state);
+        }
+    }
+    return;
+}
+
 fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
+    skip_clauses(s, state, "requires");
+    skip_clauses(s, state, "ensures");
     expect(s, state, "{");
     let mut depth = 1;
     while depth > 0 {
@@ -486,6 +499,7 @@ fn builtin(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, member: i64, args: &Ve
 }
 
 fn call(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, member: i64) -> i64 {
+    check(vec::get(state, 3) == 0, name, "calls are not allowed in contracts");
     let first = (vec::get(state, 1) + 1) * 10;
     let mut args = vec::new();
     if !eat(s, state, ")") {
@@ -520,10 +534,10 @@ fn call(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, mem
     return id;
 }
 
-// State starts with cursor, temporary counter and expression budget.
+// State starts with cursor, temporary counter, expression budget and predicate mode.
 // Each local stores its declaration offset, type, mutability, move and loan state.
 fn locals_start() -> i64 {
-    return 3;
+    return 4;
 }
 
 fn local_size() -> i64 {
@@ -572,6 +586,7 @@ fn read_local(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, borrow: i64) -> i64
     let i = local(s, state, name);
     check(i >= 0, name, "unknown local");
     let original = vec::get(state, i + 1);
+    check(vec::get(state, 3) == 0 || original <= 2, name, "expected scalar in contract");
     let mut ty = original;
     if borrow != 0 {
         check(original >= 4, name, "expected vector to borrow");
@@ -797,6 +812,13 @@ fn literal(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
 
 fn primary(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     let pos = cursor(state);
+    let mode = vec::get(state, 3);
+    if mode > 1 && eat(s, state, "result") {
+        check(mode <= 3, pos, "expected scalar in contract");
+        let id = fresh(state, mode - 1);
+        io::println("returned;");
+        return id;
+    }
     if eat(s, state, "&") {
         let mut borrow = 5;
         if eat(s, state, "mut") {
@@ -891,15 +913,42 @@ fn restore_moves(state: &mut Vec<i64>, saved: &Vec<i64>, join: bool) {
     return;
 }
 
+fn predicate(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, mode: i64, reason: str) {
+    let pos = cursor(state);
+    vec::set(state, 3, mode);
+    let condition = value(s, functions, state);
+    check(condition % 10 == 2, pos, "expected boolean");
+    io::print("if(!");
+    temp(condition);
+    trap(pos, reason);
+    expect(s, state, ";");
+    vec::set(state, 3, 0);
+    return;
+}
+
+fn loop_test(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    // Invariants precede every evaluation of the test, including the final one.
+    let start = cursor(state);
+    while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "{") {
+        check(cursor(state) < vec::len(s), cursor(state), "expected {");
+        step(s, state);
+    }
+    let stop = cursor(state);
+    while eat(s, state, "invariant") {
+        predicate(s, functions, state, 1, "loop invariant failed");
+    }
+    let body = cursor(state);
+    vec::set(state, 0, start);
+    let condition = value(s, functions, state);
+    check(cursor(state) == stop, cursor(state), "invalid loop condition");
+    vec::set(state, 0, body);
+    return condition;
+}
+
 fn statement(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64) -> bool {
     let pos = cursor(state);
     if eat(s, state, "assert") {
-        let condition = value(s, functions, state);
-        check(condition % 10 == 2, pos, "expected boolean");
-        io::print("if(!");
-        temp(condition);
-        trap(pos, "assertion failed");
-        expect(s, state, ";");
+        predicate(s, functions, state, 0, "assertion failed");
         return false;
     }
     if eat(s, state, "if") {
@@ -925,7 +974,7 @@ fn statement(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64)
     if eat(s, state, "while") {
         io::println("for(;;){");
         let incoming = moves(state);
-        let condition = value(s, functions, state);
+        let condition = loop_test(s, functions, state);
         check(condition % 10 == 2, pos, "expected boolean");
         io::print("if(!");
         temp(condition);
@@ -947,17 +996,15 @@ fn statement(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64)
         return false;
     }
     if eat(s, state, "return") {
-        if ret == 0 {
-            drop_locals(state, locals_start());
-            io::println("return;");
-        } else {
+        if ret != 0 {
             let id = value(s, functions, state);
             check(id % 10 == ret, pos, "return type mismatch");
-            drop_locals(state, locals_start());
-            io::print("return ");
+            io::print("returned=");
             temp(id);
             io::println(";");
         }
+        drop_locals(state, locals_start());
+        io::println("goto finish;");
         expect(s, state, ";");
         return true;
     }
@@ -1031,14 +1078,38 @@ fn function(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     vec::push(&mut state, vec::get(functions, f + 2));
     vec::push(&mut state, 0);
     vec::push(&mut state, 0);
+    vec::push(&mut state, 0);
     let mut i = f + 4;
     while i < next_function(functions, f) {
         bind(s, &mut state, vec::get(functions, i), vec::get(functions, i + 1), false);
         i = i + 2;
     }
     signature(functions, f);
-    let complete = block(s, functions, &mut state, vec::get(functions, f + 1));
+    io::println("{");
+    let ret = vec::get(functions, f + 1);
+    if ret != 0 {
+        io::print(c_type(ret));
+        io::println(" returned;");
+    }
+    while eat(s, &mut state, "requires") {
+        predicate(s, functions, &mut state, 1, "precondition failed");
+    }
+    let post = cursor(&state);
+    skip_clauses(s, &mut state, "ensures");
+    let complete = block(s, functions, &mut state, ret);
     check(complete, vec::get(functions, f), "expected explicit return");
+    // All returns converge after owner cleanup, with only parameters in scope.
+    io::println("finish:;");
+    vec::set(&mut state, 0, post);
+    while eat(s, &mut state, "ensures") {
+        predicate(s, functions, &mut state, 1 + ret, "postcondition failed");
+    }
+    if ret != 0 {
+        io::println("return returned;");
+    } else {
+        io::println("return;");
+    }
+    io::println("}");
     return;
 }
 
