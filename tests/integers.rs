@@ -219,8 +219,13 @@ fn proofs_do_not_silently_reinterpret_unsigned_literals_as_signed() {
     let source = "fn main() { assert u64(0xffff_ffff_ffff_ffff) < u64(1); return; }";
     let program = compile(source).unwrap();
     let error = program.verify().unwrap_err();
-    assert!(error.message.contains("unsupported"), "{error:?}");
-    assert_eq!(error.offset, source.find("u64"));
+    assert!(
+        error
+            .message
+            .contains("assertion obligation counterexample"),
+        "{error:?}"
+    );
+    assert_eq!(error.offset, source.find('<'));
 }
 
 #[test]

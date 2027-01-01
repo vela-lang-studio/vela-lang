@@ -118,9 +118,18 @@ fn model<'a>(
 fn decode(raw: &str, ty: Ty) -> Option<String> {
     match ty {
         Ty::Bool => Some(raw.parse::<bool>().ok()?.to_string()),
-        Ty::I64 if raw.len() == 18 => {
-            let bits = u64::from_str_radix(raw.strip_prefix("#x")?, 16).ok()?;
-            Some((bits as i64).to_string())
+        t if t.is_integer() && raw.len() == 2 + t.bits() as usize / 4 => {
+            let digits = raw.strip_prefix("#x")?;
+            if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let bits = i128::from_str_radix(digits, 16).ok()?;
+            let value = if t.signed() && bits > t.max() {
+                bits - (1i128 << t.bits())
+            } else {
+                bits
+            };
+            Some(value.to_string())
         }
         _ => None,
     }

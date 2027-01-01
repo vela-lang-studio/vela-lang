@@ -288,6 +288,10 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
                 r#"case "$input" in *get-value*) echo sat; echo unknown; echo '((p0 #x0000000000000000))';; *) echo sat; echo sat;; esac"#,
                 "invalid z3 counterexample",
             ),
+            (
+                r#"echo sat; echo sat; case "$input" in *get-value*) echo '((p0 #x-000000000000001))';; esac"#,
+                "invalid z3 counterexample",
+            ),
             ("echo sat", "missing solver response"),
             ("echo sat; echo unsat; echo extra", "unexpected z3 output"),
             ("echo sat; echo unsat; exit 1", "z3 failed"),

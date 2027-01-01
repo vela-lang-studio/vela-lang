@@ -1,5 +1,6 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
 mod calls;
+mod integer;
 mod solver;
 use crate::{Diagnostic, Program, ir::*};
 use std::fmt::Write;
@@ -63,7 +64,7 @@ impl Program {
                 .map(|local| local.ty)
                 .chain([function.ret]);
             for ty in types {
-                if !matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit) {
+                if !ty.is_integer() && !matches!(ty, Ty::Bool | Ty::Unit) {
                     return Err(Diagnostic::new(
                         function.pos,
                         format!(
@@ -99,7 +100,10 @@ impl Program {
 fn sort(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
-        Ty::I64 => "(_ BitVec 64)",
+        Ty::I8 | Ty::U8 => "(_ BitVec 8)",
+        Ty::I16 | Ty::U16 => "(_ BitVec 16)",
+        Ty::I32 | Ty::U32 => "(_ BitVec 32)",
+        Ty::I64 | Ty::U64 => "(_ BitVec 64)",
         _ => {
             unreachable!("expected a scalar proof term")
         }
@@ -317,13 +321,16 @@ impl<'a> Proof<'a> {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
-            Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!("#x{n:016x}")),
-            Kind::Cast(_) | Kind::Int(_) => Err(Diagnostic::new(
-                expr.pos,
-                "unsupported integer expression in verification",
-            )),
+            Kind::Int(n) => Ok(integer::literal(expr.ty, *n)),
+            Kind::Cast(inner) => {
+                let value = self.expr(state, inner)?;
+                Ok(self.cast(state, expr, inner.ty, value))
+            }
             Kind::Local(i) => Ok(state.locals[*i].clone()),
             Kind::Result => Ok(state.result.clone()),
+            Kind::Neg(_) if expr.ty != Ty::I64 => {
+                Err(Diagnostic::new(expr.pos, "unsupported integer operation"))
+            }
             Kind::Neg(inner) => {
                 let a = self.expr(state, inner)?;
                 self.arithmetic(
@@ -336,6 +343,12 @@ impl<'a> Proof<'a> {
             }
             Kind::Binary(op, left, right) => {
                 use Op::*;
+                if left.ty != Ty::I64
+                    && left.ty != Ty::Bool
+                    && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor)
+                {
+                    return Err(Diagnostic::new(expr.pos, "unsupported integer operation"));
+                }
                 let a = self.expr(state, left)?;
                 let b = if matches!(op, And | Or) {
                     let original = state.path.clone();
@@ -363,10 +376,14 @@ impl<'a> Proof<'a> {
                     BitXor => "bvxor",
                     Shl => "bvshl",
                     Shr => "bvashr",
-                    Lt => "bvslt",
-                    Gt => "bvsgt",
-                    Le => "bvsle",
-                    Ge => "bvsge",
+                    Lt if left.ty.signed() => "bvslt",
+                    Gt if left.ty.signed() => "bvsgt",
+                    Le if left.ty.signed() => "bvsle",
+                    Ge if left.ty.signed() => "bvsge",
+                    Lt => "bvult",
+                    Gt => "bvugt",
+                    Le => "bvule",
+                    Ge => "bvuge",
                     Eq => "=",
                     Ne => "distinct",
                     And => "and",
