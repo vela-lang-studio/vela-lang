@@ -55,7 +55,8 @@ impl<'s> Parser<'s, '_> {
             return Err(Diagnostic::new(name.pos, "an empty struct has no C layout"));
         }
         if self
-            .record_ids
+            .ids
+            .records
             .insert(name.text, self.records.len())
             .is_some()
         {
@@ -71,6 +72,28 @@ impl<'s> Parser<'s, '_> {
             align,
         });
         Ok(())
+    }
+
+    pub(super) fn imported_record(
+        &self,
+        module: &str,
+        name: &str,
+        pos: usize,
+    ) -> Result<usize, Diagnostic> {
+        let namespace = self.imports.get(module).ok_or_else(|| {
+            Diagnostic::new(pos, format!("'{module}' is not a direct dependency"))
+        })?;
+        let &id = namespace
+            .records
+            .get(name)
+            .ok_or_else(|| Diagnostic::new(pos, format!("unknown struct '{module}::{name}'")))?;
+        if !self.records[id].public {
+            return Err(Diagnostic::new(
+                pos,
+                format!("struct '{module}::{name}' is private"),
+            ));
+        }
+        Ok(id)
     }
 
     pub(super) fn member(&self, ty: Ty, field: Token) -> Result<(usize, Ty), Diagnostic> {

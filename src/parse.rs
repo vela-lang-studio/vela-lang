@@ -214,7 +214,11 @@ struct Binding {
     public: bool,
 }
 
-type Namespace<'s> = HashMap<&'s str, Binding>;
+#[derive(Default)]
+struct Namespace<'s> {
+    functions: HashMap<&'s str, Binding>,
+    records: HashMap<&'s str, usize>,
+}
 
 struct Parser<'s, 'm> {
     mode: Mode,
@@ -223,7 +227,6 @@ struct Parser<'s, 'm> {
     at: usize,
     functions: &'m mut Vec<Function>,
     ids: Namespace<'s>,
-    record_ids: HashMap<&'s str, usize>,
     records: &'m mut Vec<Record>,
     imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
@@ -278,7 +281,16 @@ impl<'s> Parser<'s, '_> {
         } else if let Some(ty) = Ty::integer(self.peek().text) {
             self.at += 1;
             Ok(ty)
-        } else if let Some(&id) = self.record_ids.get(self.peek().text) {
+        } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "::") {
+            let module = self.ident()?;
+            self.expect("::")?;
+            let name = self.ident()?;
+            Ok(Ty::Record(self.imported_record(
+                module.text,
+                name.text,
+                module.pos,
+            )?))
+        } else if let Some(&id) = self.ids.records.get(self.peek().text) {
             self.at += 1;
             Ok(Ty::Record(id))
         } else if self.eat("str") {
@@ -308,6 +320,7 @@ impl<'s> Parser<'s, '_> {
         }
         if self
             .ids
+            .functions
             .insert(
                 name.text,
                 Binding {
@@ -438,13 +451,17 @@ impl<'s> Parser<'s, '_> {
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
         if self.peek().text == "{"
-            && let Some(&id) = self.record_ids.get(text)
+            && let Some(&id) = self.ids.records.get(text)
             && !self.scope.contains_key(text)
         {
             return self.construct(id, pos);
         }
         let module = self.eat("::");
         let name = if module { self.ident()?.text } else { text };
+        if module && self.peek().text == "{" {
+            let id = self.imported_record(text, name, pos)?;
+            return self.construct(id, pos);
+        }
         if module || self.peek().text == "(" {
             self.expect("(")?;
             if module && text == "mem" && matches!(name, "size_of" | "align_of" | "offset_of") {
@@ -502,7 +519,7 @@ impl<'s> Parser<'s, '_> {
                 let namespace = self.imports.get(text).ok_or_else(|| {
                     Diagnostic::new(pos, format!("'{text}' is not a direct dependency"))
                 })?;
-                let binding = namespace.get(name).ok_or_else(|| {
+                let binding = namespace.functions.get(name).ok_or_else(|| {
                     Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
                 })?;
                 if !binding.public {
@@ -514,6 +531,7 @@ impl<'s> Parser<'s, '_> {
                 binding.id
             } else {
                 self.ids
+                    .functions
                     .get(text)
                     .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?
                     .id
@@ -887,9 +905,8 @@ fn definitions<'s>(
         tokens,
         at: 0,
         functions,
-        ids: HashMap::new(),
+        ids: Namespace::default(),
         records,
-        record_ids: HashMap::new(),
         imports,
         current: first,
         scope: HashMap::new(),
@@ -1037,7 +1054,7 @@ pub(super) fn bind<'s, T>(
             let targets: Vec<_> = tokens
                 .windows(3)
                 .filter(|w| w[1].text == "::")
-                .filter_map(|w| imports.get(w[0].text)?.get(w[2].text))
+                .filter_map(|w| imports.get(w[0].text)?.functions.get(w[2].text))
                 .filter(|binding| binding.public)
                 .map(|binding| binding.id)
                 .filter(|&id| seen.insert(id))
@@ -1057,7 +1074,7 @@ pub(super) fn bind<'s, T>(
                 artifact,
             ));
         }
-        main = ids.get("main").map(|binding| binding.id);
+        main = ids.functions.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
             && let Some(id) = main
         {
@@ -1069,7 +1086,7 @@ pub(super) fn bind<'s, T>(
         if modules.peek().is_none() && module.package.is_some() && main.is_none() {
             return Err(Diagnostic::new(module.base, "missing main function"));
         }
-        if ids.is_empty() {
+        if ids.functions.is_empty() && ids.records.is_empty() {
             return Err(Diagnostic::new(module.base, "expected a function"));
         }
         if let Some((name, _)) = module.package {
@@ -1093,7 +1110,7 @@ pub(super) fn bind<'s, T>(
             &mut groups,
             loaded
                 .values()
-                .flat_map(|ns| ns.values().map(|item| item.id)),
+                .flat_map(|ns| ns.functions.values().map(|item| item.id)),
         );
     }
     Ok(LinkPlan { program, groups })
