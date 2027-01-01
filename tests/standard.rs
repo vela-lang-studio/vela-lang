@@ -109,3 +109,77 @@ fn standard_min_uses_a_separate_namespace_and_each_argument_once_in_order() {
         fn main() -> i64 { return min(math::min(read(), read())); }";
     assert_eq!(execute(source, &[43, 41]).unwrap(), b"+)42\n");
 }
+
+#[test]
+fn extrema_support_every_signed_input_and_prove_which_operand_is_returned() {
+    let source = "fn range(x: i64, y: i64) -> i64
+        ensures result >= x && result >= y;
+        ensures result == x || result == y;
+    { return math::max(x, y); }
+    fn main() -> i64 ensures result == 42; {
+        let low = -9223372036854775808;
+        let high = 9223372036854775807;
+        assert math::min(low, high) == low;
+        assert range(low, high) == high;
+        return math::max(42, 42);
+    }";
+    assert_eq!(execute(source, b"").unwrap(), b"42\n");
+    compile(source).unwrap().verify_total().unwrap();
+}
+
+#[test]
+fn abs_excludes_only_the_integer_with_no_positive_counterpart() {
+    let source = "fn main() -> i64 ensures result == 42; {
+        assert math::abs(0) == 0;
+        assert math::abs(-9223372036854775807) == 9223372036854775807;
+        return math::abs(-42);
+    }";
+    assert_eq!(execute(source, b"").unwrap(), b"42\n");
+    compile(source).unwrap().verify_total().unwrap();
+    let bad = "fn f(x:i64) -> i64 { return math::abs(x); }";
+    let err = compile(bad).unwrap().verify().unwrap_err();
+    assert!(
+        err.message.contains("call precondition") && err.message.contains("x=-9223372036854775808"),
+        "{err:?}"
+    );
+    assert_eq!(err.offset, bad.find("math::abs"));
+}
+
+#[test]
+fn standard_precondition_errors_resolve_to_the_embedded_source() {
+    let source = "fn main() -> i64 { return math::abs(-9223372036854775808); }";
+    let err = execute(source, b"").unwrap_err();
+    assert!(
+        err.starts_with("std/math.vela:")
+            && err.contains("precondition failed")
+            && err.contains("requires x !="),
+        "{err}"
+    );
+}
+
+#[test]
+fn clamp_obeys_the_closed_interval_and_requires_ordered_bounds() {
+    let source = "fn bounded(x:i64, low:i64, high:i64) -> i64
+            requires low <= high;
+            ensures low <= result && result <= high;
+            ensures x >= low || result == low;
+            ensures x <= high || result == high;
+            ensures x < low || x > high || result == x;
+        { return math::clamp(x, low, high); }
+        fn main() -> i64 ensures result == 42; {
+            assert bounded(3, -1, 2) == 2;
+            assert bounded(0, 5, 5) == 5;
+            return bounded(42, 0, 100);
+        }";
+    assert_eq!(execute(source, b"").unwrap(), b"42\n");
+    compile(source).unwrap().verify_total().unwrap();
+    let bad = "fn main() -> i64 { return math::clamp(1, 20, 10); }";
+    assert!(
+        execute(bad, b"")
+            .unwrap_err()
+            .contains("precondition failed")
+    );
+    let err = compile(bad).unwrap().verify().unwrap_err();
+    assert_eq!(err.offset, bad.find("math::clamp"));
+    assert!(err.message.contains("call precondition"), "{err:?}");
+}
