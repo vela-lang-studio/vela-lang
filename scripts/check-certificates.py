@@ -45,7 +45,8 @@ def main(vela, tmp):
     examples = Path(__file__).resolve().parents[1] / "proof/examples"
     cases = {
         name: certify(vela, examples, tmp, name)
-        for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder", "advance_by")
+        for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
+                     "advance_by", "quota_grant")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -89,6 +90,9 @@ def main(vela, tmp):
         ("advance_by", "48 89 84 24 00 00 00 00 e9", 4, 8),  # overwrite consumed
         # Reading after a PUSH needs +16 to see the just-updated consumed.
         ("advance_by", "48 89 84 24 08 00 00 00 48 89 f0 50 48 8b 84 24 10", 16, 0x18),
+        # Both altered targets are valid instruction boundaries.
+        ("quota_grant", "0f 84 4a 00 00 00", 2, 0x16),  # jump past the else arm
+        ("quota_grant", "e9 12 00 00 00 48 b8", 1, 0x12),  # enter else after then
     ]:
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
@@ -104,7 +108,8 @@ def main(vela, tmp):
         )
         if checked.returncode <= 0 or "rfl" not in checked.stdout:
             raise SystemExit(f"expected Lean to reject a changed instruction: {checked}")
-    print("changed code, stale source, proof hole, wrong stack reads and writes, branch and loop back edge rejected")
+    print("changed code, stale source, proof hole, wrong stack reads and writes, "
+          "branch targets and loop back edge rejected")
 
 
 if __name__ == "__main__":
