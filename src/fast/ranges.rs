@@ -3,6 +3,58 @@ use super::{Builtin, Expr, Kind, Op, Stmt, Ty};
 
 type Bounds = (i64, i64);
 
+struct Guard {
+    id: usize,
+    bound: i64,
+    ascending: bool,
+}
+
+impl Guard {
+    fn from(test: &Expr) -> Option<Self> {
+        let Kind::Binary(op @ (Op::Lt | Op::Gt), left, right) = &test.kind else {
+            return None;
+        };
+        let Kind::Local(id) = left.kind else {
+            return None;
+        };
+        if left.ty != Ty::I64 {
+            return None;
+        }
+        let ascending = *op == Op::Lt;
+        let limit = match right.kind {
+            Kind::Int(n) => n,
+            _ if ascending => i64::MAX,
+            _ => i64::MIN,
+        };
+        let bound = if ascending {
+            limit.checked_sub(1)?
+        } else {
+            limit.checked_add(1)?
+        };
+        Some(Self {
+            id,
+            bound,
+            ascending,
+        })
+    }
+
+    // On any successful back edge a monotone final step preserves the
+    // opposite endpoint of the entry interval.
+    fn monotone(&self, stmt: &Stmt) -> bool {
+        let step = if self.ascending { Op::Add } else { Op::Sub };
+        if let Stmt::Assign(id, value) = stmt
+            && *id == self.id
+            && let Kind::Binary(op, left, right) = &value.kind
+        {
+            *op == step
+                && matches!(left.kind, Kind::Local(n) if n == self.id)
+                && matches!(right.kind, Kind::Int(n) if n >= 0)
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Ranges {
     locals: Vec<Option<Bounds>>,
@@ -55,41 +107,29 @@ impl Ranges {
 
     pub fn enter(&mut self, condition: &Expr, body: &[Stmt]) -> Option<usize> {
         self.loops += 1;
-        let guard = match &condition.kind {
-            Kind::Binary(Op::Lt, left, right) if left.ty == Ty::I64 => match left.kind {
-                Kind::Local(id) => {
-                    let limit = match right.kind {
-                        Kind::Int(n) => n,
-                        _ => i64::MAX,
-                    };
-                    limit.checked_sub(1).map(|upper| (id, upper))
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        // A final nonnegative increment preserves the initial lower bound
-        // on every successful back edge. Other writes invalidate that bound.
+        let guard = Guard::from(condition);
         let writes = match body.split_last() {
-            Some((Stmt::Assign(id, value), prefix))
-                if guard.is_some_and(|(slot, _)| slot == *id)
-                    && let Kind::Binary(Op::Add, left, right) = &value.kind
-                    && matches!(left.kind, Kind::Local(n) if n == *id)
-                    && matches!(right.kind, Kind::Int(n) if n >= 0) =>
-            {
-                prefix
-            }
+            Some((last, prefix)) if guard.as_ref().is_some_and(|g| g.monotone(last)) => prefix,
             _ => body,
         };
         self.forget_writes(writes);
-        let (id, upper) = guard?;
-        let lower = self
+        let Guard {
+            id,
+            bound,
+            ascending,
+        } = guard?;
+        let (lo, hi) = self
             .locals
             .get(id)
             .copied()
             .flatten()
-            .map_or(i64::MIN, |(lo, _)| lo);
-        self.set(id, (lower.min(upper), upper));
+            .unwrap_or((i64::MIN, i64::MAX));
+        let interval = if ascending {
+            (lo.min(bound), bound)
+        } else {
+            (bound, hi.max(bound))
+        };
+        self.set(id, interval);
         Some(id)
     }
 

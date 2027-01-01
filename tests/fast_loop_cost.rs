@@ -366,3 +366,36 @@ fn two_operand_arithmetic_can_consume_an_existing_local_or_parameter_in_place() 
         &[9, 4],
     );
 }
+
+#[test]
+fn descending_induction_uses_the_entry_ceiling_and_strict_lower_bound() {
+    let bytes = |term: &str| {
+        compare(
+            &format!(
+                "fn main()->i64 {{
+                let x=io::read(); let mut s=0; let mut j=101;
+                while j>0 {{s=s-({term}); j=j-3;}}
+                return s;
+            }}"
+            ),
+            &[42],
+        )
+    };
+    let extra = bytes("j*11+x") - bytes("j");
+    assert!(
+        extra <= 6,
+        "bounded descending multiply and add added {extra} bytes"
+    );
+    for updates in ["j=j-2;", "j=j-1;j=j-1;"] {
+        compare(
+            &format!(
+                "fn main()->i64 {{
+                let mut j=-9223372036854775807;
+                while j > -9223372036854775808 {{ {updates} }}
+                return j;
+            }}"
+            ),
+            &[],
+        );
+    }
+}
