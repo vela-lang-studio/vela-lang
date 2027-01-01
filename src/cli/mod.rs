@@ -22,8 +22,7 @@ fn value<'a>(flag: &str, flags: &mut impl Iterator<Item = &'a str>) -> Result<&'
 
 pub fn execute(args: &[String]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
-        println!("{USAGE}");
-        return Ok(());
+        return writeln!(io::stdout().lock(), "{USAGE}").map_err(|err| err.to_string());
     }
     let command = args[0].as_str();
     match command {
@@ -68,7 +67,13 @@ pub fn execute(args: &[String]) -> Result<(), String> {
                 } else {
                     format!(" -> {}", package.dependencies.join(", "))
                 };
-                println!("{} {}{deps}", package.name, package.version);
+                writeln!(
+                    io::stdout().lock(),
+                    "{} {}{deps}",
+                    package.name,
+                    package.version
+                )
+                .map_err(|err| err.to_string())?;
             }
         }
         return Ok(());
@@ -85,10 +90,12 @@ pub fn execute(args: &[String]) -> Result<(), String> {
                 .and_then(|mut file| file.write_all(proof.smt2.as_bytes()))
                 .map_err(|e| format!("{path}: {e}"))?;
         }
-        println!(
+        writeln!(
+            io::stdout().lock(),
             "verified scalar IR, {} queries (partial correctness)",
             proof.obligations
-        );
+        )
+        .map_err(|err| err.to_string())?;
     } else if command == "run" {
         let run = if jit {
             vela::Program::run_jit

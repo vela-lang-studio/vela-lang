@@ -452,3 +452,35 @@ fn invalid_link_modes_fail_before_creating_project_files() {
         assert!(!lock.exists(), "{args:?}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reporting_errors_do_not_panic_or_invalidate_published_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    for (args, stdout, code) in [
+        (&["tree", "demo"][..], true, 1),
+        (&["verify", "demo"], true, 1),
+        (&["--help"], true, 1),
+        (&["check", "absent.vela"], false, 1),
+        (&["build", "demo", "--verified"], false, 0),
+    ] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vela"));
+        cmd.current_dir(dir)
+            .env("VELA_CACHE_DIR", dir.join(".test-cache"))
+            .args(args);
+        if stdout {
+            cmd.stdout(full);
+        } else {
+            cmd.stderr(full);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    }
+    assert!(dir.join("demo/.vela/demo").is_file());
+}

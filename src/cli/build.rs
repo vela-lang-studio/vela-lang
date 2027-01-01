@@ -1,5 +1,6 @@
 use super::input::Input;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use vela::NativeTarget;
 
@@ -141,7 +142,8 @@ impl Options {
         let verified = if self.verified {
             let program = input.compile()?;
             let proof = program.verify().map_err(report)?;
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "verified scalar IR, {} queries (partial correctness)",
                 proof.obligations
             );
@@ -195,7 +197,8 @@ impl Options {
             publish(&path, emit)?;
             false
         };
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr().lock(),
             "{} {}",
             if cached { "cached" } else { "built" },
             path.display()
