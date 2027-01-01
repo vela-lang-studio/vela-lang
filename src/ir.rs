@@ -106,6 +106,7 @@ impl Ty {
 
 #[derive(Debug)]
 pub struct Record {
+    pub package: Option<String>,
     pub name: String,
     pub public: bool,
     pub c_abi: bool,
@@ -321,6 +322,7 @@ impl crate::Program {
 
 #[derive(Debug)]
 pub struct Function {
+    pub uses_records: bool,
     pub abi: Abi,
     pub name: String,
     pub pos: usize,

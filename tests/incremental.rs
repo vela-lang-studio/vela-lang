@@ -478,3 +478,21 @@ fn a_changed_public_layout_rechecks_callers_of_the_same_named_type() {
     );
     assert_eq!(build(root, 2, 0).stdout, b"42\n");
 }
+
+#[test]
+fn changing_only_a_record_producer_body_still_reuses_its_consumer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lib = "pub struct Status { code:i64 }
+        pub fn status()->Status { return Status { code:42 }; }";
+    package(root, "lib", "", lib);
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64{return lib::status().code;}",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    package(root, "lib", "", &lib.replace("code:42", "code:43"));
+    assert_eq!(build(root, 1, 1).stdout, b"43\n");
+}

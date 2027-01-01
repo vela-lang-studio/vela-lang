@@ -197,7 +197,7 @@ impl<'a> Emitter<'a> {
         let slots = result - f.params + 1;
         self.frame_size = slots as u32 * 8;
         let mut frame_count = None;
-        if slots <= 4 && self.program.records.is_empty() {
+        if slots <= 4 && !f.uses_records {
             for _ in 0..slots {
                 self.bytes.extend([0x6a, 0]);
             }
@@ -208,7 +208,7 @@ impl<'a> Emitter<'a> {
             self.bytes
                 .extend([0x31, 0xc0, 0x50, 0xff, 0xc9, 0x75, 0xfb]); // zero and touch every slot
         }
-        if !self.program.records.is_empty() {
+        if f.uses_records {
             self.record_slots()?;
         }
         for condition in &f.requires {

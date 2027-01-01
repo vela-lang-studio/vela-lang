@@ -63,6 +63,7 @@ impl<'s> Parser<'s, '_> {
             return Err(Diagnostic::new(name.pos, "duplicate struct"));
         }
         self.records.push(Record {
+            package: self.package.map(str::to_owned),
             name: name.text.into(),
             public,
             c_abi: false,
@@ -102,10 +103,10 @@ impl<'s> Parser<'s, '_> {
         {
             let name = |id: usize| {
                 let name = &self.records[id].name;
-                self.imports
-                    .iter()
-                    .find(|(_, ns)| ns.records.get(name.as_str()) == Some(&id))
-                    .map_or_else(|| name.clone(), |(package, _)| format!("{package}::{name}"))
+                match self.records[id].package.as_deref() {
+                    Some(package) if self.package != Some(package) => format!("{package}::{name}"),
+                    _ => name.clone(),
+                }
             };
             return Err(Diagnostic::new(
                 expr.pos,

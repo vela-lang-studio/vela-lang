@@ -221,6 +221,7 @@ struct Namespace<'s> {
 }
 
 struct Parser<'s, 'm> {
+    package: Option<&'s str>,
     mode: Mode,
     remaining: usize,
     tokens: Vec<Token<'s>>,
@@ -394,7 +395,13 @@ impl<'s> Parser<'s, '_> {
                 "expected fn main() or fn main() -> i64",
             ));
         }
+        let uses_records = locals
+            .iter()
+            .map(|l| l.ty)
+            .chain([ret])
+            .any(|ty| matches!(ty, Ty::Record(_)));
         self.functions.push(Function {
+            uses_records,
             abi,
             name: name.text.into(),
             pos: name.pos,
@@ -697,6 +704,9 @@ impl<'s> Parser<'s, '_> {
         } else {
             self.named()?
         };
+        if matches!(lhs.ty, Ty::Record(_)) {
+            self.functions[self.current].uses_records = true;
+        }
         while self.eat(".") {
             let field = self.ident()?;
             let (index, ty) = self.member(lhs.ty, field)?;
@@ -892,6 +902,7 @@ impl<'s> Parser<'s, '_> {
 }
 
 fn definitions<'s>(
+    package: Option<&'s str>,
     tokens: Vec<Token<'s>>,
     functions: &mut Vec<Function>,
     records: &mut Vec<Record>,
@@ -900,6 +911,7 @@ fn definitions<'s>(
 ) -> Result<Namespace<'s>, Diagnostic> {
     let first = functions.len();
     let mut parser = Parser {
+        package,
         mode: Mode::Code,
         remaining: 0,
         tokens,
@@ -967,7 +979,7 @@ pub(super) struct Group {
     pub imports: Vec<usize>,
 }
 
-type Reuse<'a, T> = dyn FnMut(&Module<'_>, &[Function], &[usize]) -> (bool, T) + 'a;
+type Reuse<'a, T> = dyn FnMut(&Module<'_>, &[Record], &[Function], &[usize]) -> (bool, T) + 'a;
 
 pub(super) struct LinkPlan<T> {
     program: Program,
@@ -1036,6 +1048,7 @@ pub(super) fn bind<'s, T>(
                     .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
             {
                 let ids = definitions(
+                    Some(lib.name),
                     lex(lib.text, base)?,
                     &mut functions,
                     &mut records,
@@ -1059,12 +1072,19 @@ pub(super) fn bind<'s, T>(
                 .map(|binding| binding.id)
                 .filter(|&id| seen.insert(id))
                 .collect();
-            let (skip, artifact) = reuse(&module, &functions, &targets);
+            let (skip, artifact) = reuse(&module, &records, &functions, &targets);
             (skip, Some((targets, artifact)))
         } else {
             (false, None)
         };
-        let ids = definitions(tokens, &mut functions, &mut records, imports, skip)?;
+        let ids = definitions(
+            module.package.map(|p| p.0),
+            tokens,
+            &mut functions,
+            &mut records,
+            imports,
+            skip,
+        )?;
         if let Some((imports, artifact)) = targets {
             groups.push((
                 Group {
