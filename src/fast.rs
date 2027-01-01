@@ -230,6 +230,11 @@ impl<'a> Emitter<'a> {
         self.frame(opcode, id, 0);
     }
 
+    fn borrow(&mut self, id: usize, reg: u8) {
+        let owner = self.function.locals[id].ty == Ty::Vector;
+        self.frame(if owner { 0x8d } else { 0x8b }, id, reg);
+    }
+
     fn frame(&mut self, opcode: u8, id: usize, reg: u8) {
         if let Some(local) = local_register(self.function, id) {
             debug_assert!(opcode != 0x8d, "scalar locals have no exposed addresses");
@@ -501,10 +506,7 @@ impl<'a> Emitter<'a> {
                 self.bytes.extend([0x48, 0xc7, 0x01, 0, 0, 0, 0]); // clear the moved-from owner
             }
             Kind::Local(id) => self.slot(0x8b, *id),
-            Kind::Borrow(id) => {
-                let owner = self.function.locals[*id].ty == Ty::Vector;
-                self.slot(if owner { 0x8d } else { 0x8b }, *id);
-            }
+            Kind::Borrow(id) => self.borrow(*id, 0),
             Kind::Result if expr.ty == Ty::Shared => self.slot(0x8d, self.function.locals.len()),
             Kind::Result => self.slot(0x8b, self.function.locals.len()),
         }

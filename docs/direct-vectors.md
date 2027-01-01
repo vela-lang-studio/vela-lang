@@ -61,12 +61,14 @@
 
 ## 复现
 
-从新版本根目录运行，需预先准备两个种子构建的依赖。机器为 Linux x86-64、Intel Core i5-14490F、rustc 1.99.1。独立进程均固定在逻辑 CPU 4 上，调频策略为 powersave，未锁频、未清空系统页缓存。时间单位为毫秒。生成输入、编译工具、检查答案都不在相应计时内。每次执行包含进程启动、输入输出和退出。
+从仓库根目录运行，需预先准备两个种子构建的依赖。下面固定两次源码修订，以便复现数组合并前的测量。并行负载下的首轮有两份原始记录标记为 `ed56894`，到 `0b8f04a` 只增加了基准脚本，种子摘要一致。机器为 Linux x86-64、Intel Core i5-14490F、rustc 1.99.1。独立进程均固定在逻辑 CPU 4 上，调频策略为 powersave，未锁频、未清空系统页缓存。时间单位为毫秒。生成输入、编译工具、检查答案都不在相应计时内。每次执行包含进程启动、输入输出和退出。
 
 ```sh
 set -eu
 d=$(mktemp -d)
 git worktree add --detach "$d/before" 6bfd51b
+git worktree add --detach "$d/current" 0b8f04a
+cd "$d/current"
 cargo build --release --locked --offline --manifest-path "$d/before/Cargo.toml" --target-dir "$d/base"
 cargo build --release --locked --offline --target-dir "$d/after"
 export VELA="$d/after/release/vela"
@@ -76,7 +78,9 @@ taskset -c 4 python3 -B benchmarks/direct_vectors.py "$before" > "$d/detail.json
 taskset -c 4 python3 -B benchmarks/incremental.py "$before" --sizes 64 256 2048 > "$d/project.json"
 cargo test --locked --offline --test direct_vectors --test fast --test fast_integers --test incremental
 scripts/bootstrap-native.sh --cross
+cd -
 git worktree remove "$d/before"
+git worktree remove "$d/current"
 ```
 
 [主基准](../benchmarks/fast_integers.py)沿用[上一轮协议](fast-integers.md)。单文件构建均从空目录开始，预热两轮后取 12 次中位数。两版 Vela 使用 `vela build`，Rust 开发和优化分别使用 `-C opt-level=0` 与 `-C opt-level=3`，两者均启用溢出检查、关闭调试信息并指定 `panic=abort`。主基准的运行次序覆盖四种工具的 24 种排列，[分项基准](../benchmarks/direct_vectors.py)用两版 Vela 和优化 Rust，六种排列各重复四次。每个排列都测试从标准输入读取的 17 与 59。每个程序先用两个输入分别预热一次，再测 48 次，每次独立核对输出、错误流和退出状态。分项基准额外采集子进程的用户态时间、内核时间和小缺页次数，单项中位数不能直接相加代替总耗时。
@@ -89,6 +93,10 @@ git worktree remove "$d/before"
 - 循环入口先跳到末尾，逐项检查不变量，再执行条件。条件为真才回到循环体。短回跳仅在整个相对距离可用有符号 8 位整数表示时使用。循环体内提前返回仍走函数的统一出口，其他路径先清理块内拥有者。
 - [向量操作](../src/fast/vector.rs)对直接拥有者和传入的调用借用共用长度、压入和弹出路径。借用参数存放拥有者槽的地址，读取时多解一次引用。压入的值先求出，再读取槽和映射，扩容仍把可写的槽地址交给原运行时。弹出在临时寄存器中从长度减一，借位时走原空弹出诊断，只有成功才写回长度。内部短跳转只跨固定指令序列，不跨用户表达式。每次操作重新读取向量，未跨调用缓存长度或数据地址。
 - [公开接口差分](../tests/direct_vectors.rs)比较解释器与直接 ELF 的输出、退出状态、诊断内容和字节偏移。用例覆盖调用前的入口值、再借用、增长边界、移动、空槽、第一次弹出失败、右值陷阱、长短回跳与提前返回。交叉自举验证第二代、第三代与 C 路径逐字节一致，直接原生产物 SHA-256 为 `8e0f40147e5bbf03ae9fc20d2d7dd075ed760a203e28cc45c3bcd2dc9f3aa480`。这些测试并未给出通用后端的语义保持证明。
+
+## 合并数组后的对照
+
+另在逻辑 CPU 2 并行负载下复测 `228d322` 与 `b14182d`。这组数值只在同组内比较。主向量程序的中位数由 18.116 降至 16.108 毫秒，优化 Rust 为 13.675 毫秒。调用借用由 25.848 降至 18.222 毫秒，复用小向量和纯标量循环的耗时仍为优化 Rust 的 1.778 和 1.928 倍。256 个借用函数的 ELF 多 9,728 字节。大档共享包编辑由 7.973 增至 8.095 毫秒。集成后的直接自举和交叉重建得到相同的第二代与第三代，SHA-256 为 `771fb836895f65959cd83e649a6f0c4f9ba399b8835ee2b86262a9403ac9854f`。此处包含新的数组诊断，之后自举前端更新还会改变摘要。
 
 ## 未采用的透明大页实验
 

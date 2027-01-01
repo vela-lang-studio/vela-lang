@@ -69,7 +69,7 @@ impl Emitter<'_> {
             self.short_jump(0x73) // no borrow: a last element exists
         };
         self.finish_jump(unmapped);
-        self.frame(if indirect { 0x8b } else { 0x8d }, id, 7); // rdi = &owner
+        self.borrow(id, 7); // rdi = &owner
         self.bytes.push(0xb9);
         self.source_position(pos);
         self.runtime(if op == VecPop {
