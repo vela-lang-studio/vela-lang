@@ -65,6 +65,7 @@ pub(crate) fn bind<'s, T>(
     let mut groups = Vec::new();
     let mut functions = Vec::new();
     let mut records = Vec::new();
+    let mut arrays = std::collections::BTreeSet::new();
     let mut namespaces = HashMap::new();
     let mut main = None;
     let mut exported = 0..0;
@@ -92,6 +93,7 @@ pub(crate) fn bind<'s, T>(
                     lex(lib.text, base)?,
                     &mut functions,
                     &mut records,
+                    &mut arrays,
                     HashMap::new(),
                     false,
                 )?;
@@ -122,6 +124,7 @@ pub(crate) fn bind<'s, T>(
             tokens,
             &mut functions,
             &mut records,
+            &mut arrays,
             imports,
             skip,
         )?;
@@ -159,6 +162,7 @@ pub(crate) fn bind<'s, T>(
         }
     }
     let mut program = Program {
+        arrays,
         records,
         main,
         functions,

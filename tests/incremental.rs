@@ -526,3 +526,34 @@ fn a_constructor_cannot_take_the_import_slot_of_a_removed_function() {
     );
     assert_eq!(fs::read(out).unwrap(), old);
 }
+
+#[test]
+fn inline_arrays_invalidate_consumers_when_length_changes_within_padding() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lib = "pub struct Header { tag:u32, data:[u8;3] }
+        pub fn packet()->Header { return Header {tag:u32(1), data:[u8(13);3]}; }";
+    package(root, "lib", "", lib);
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64 {
+            let mut h=lib::packet();
+            h.data[math::min(1, 3)]=u8(39);
+            assert mem::size_of(lib::Header)==8;
+            return h.data.len()+i64(h.data[1]);
+        }",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    let hot = command(root).output().unwrap();
+    assert!(
+        hot.status.success() && hot.stderr.starts_with(b"cached "),
+        "{hot:?}"
+    );
+    let longer = lib.replace(";3]", ";4]");
+    package(root, "lib", "", &longer);
+    assert_eq!(build(root, 2, 0).stdout, b"43\n");
+    package(root, "lib", "", &longer.replace("u8(13)", "u8(14)"));
+    assert_eq!(build(root, 1, 1).stdout, b"43\n");
+}

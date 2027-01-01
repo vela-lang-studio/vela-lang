@@ -8,6 +8,7 @@ pub(super) fn value_type(ty: Ty, record_ids: &[Option<u32>]) -> ValType {
             heap_type: wasm::HeapType::Concrete(record_ids[id].expect("live struct")),
         }),
         Ty::Bool => I32,
+        Ty::Array(_) => vector::BUFFER_TYPE,
         Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
             I64
         }
@@ -22,13 +23,27 @@ struct Usage {
     read: bool,
     write: bool,
     decimal: bool,
+    arrays: bool,
     records: Vec<bool>,
 }
 
 impl Usage {
     fn ty(&mut self, ty: Ty) {
-        if let Ty::Record(id) = ty {
-            self.records[id] = true;
+        match ty {
+            Ty::Record(id) => self.records[id] = true,
+            Ty::Array(_) => self.arrays = true,
+            _ => {}
+        }
+    }
+
+    fn fields(&mut self, records: &[Record]) {
+        // By-value fields always refer to earlier declarations.
+        for (id, record) in records.iter().enumerate().rev() {
+            if self.records[id] {
+                for field in &record.fields {
+                    self.ty(field.ty);
+                }
+            }
         }
     }
 
@@ -40,6 +55,13 @@ impl Usage {
                 | Stmt::Return(value)
                 | Stmt::Assert(value)
                 | Stmt::Eval(value) => self.expr(value),
+                Stmt::Update(_, ty, path, value) => {
+                    self.ty(*ty);
+                    if let Some(e) = &path.element {
+                        self.expr(&e.index);
+                    }
+                    self.expr(value);
+                }
                 Stmt::If(condition, yes, no) => {
                     self.expr(condition);
                     self.block(yes);
@@ -59,7 +81,7 @@ impl Usage {
     fn expr(&mut self, expr: &Expr) {
         self.ty(expr.ty);
         match &expr.kind {
-            Kind::Builtin(_, args) | Kind::Call(_, args) => {
+            Kind::Builtin(_, args) | Kind::Call(_, args) | Kind::Array(args) => {
                 match expr.kind {
                     Kind::Builtin(Builtin::Read, _) => self.read = true,
                     Kind::Builtin(Builtin::Write, _) => self.write = true,
@@ -78,13 +100,15 @@ impl Usage {
                     self.expr(value);
                 }
             }
-            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
+            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
                 self.expr(left);
                 self.expr(right);
             }
-            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
-                self.expr(arg)
-            }
+            Kind::Length(arg)
+            | Kind::Field(arg, _)
+            | Kind::Cast(arg)
+            | Kind::Neg(arg)
+            | Kind::Not(arg) => self.expr(arg),
             _ => {}
         }
     }
@@ -122,8 +146,10 @@ impl Program {
             }
             used.block(&f.body);
         }
-        if self.functions.iter().any(uses_vectors) {
-            vector::declare(&mut types);
+        used.fields(&self.records);
+        let vectors = self.functions.iter().any(uses_vectors);
+        if used.arrays || vectors {
+            vector::declare(&mut types, vectors);
         }
         let record_ids = super::records::declare(&mut types, &self.records, used.records)?;
         let value_type = |ty| value_type(ty, &record_ids);

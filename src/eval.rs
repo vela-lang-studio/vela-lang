@@ -112,11 +112,35 @@ impl Frame<'_, '_, '_> {
         value
     }
 
+    fn array_index(&mut self, index: &Expr, pos: usize, array: Array) -> Result<usize, Diagnostic> {
+        let i = self.eval(index)?.number();
+        if i as u64 >= u64::from(array.count) {
+            return Err(Diagnostic::new(pos, "array index out of bounds"));
+        }
+        Ok(i as usize)
+    }
+
     fn statements(&mut self, block: &Block) -> Result<Option<Value>, Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
                     self.locals[*id] = self.eval(value)?
+                }
+                Stmt::Update(id, _, path, value) => {
+                    let element = path
+                        .element
+                        .as_ref()
+                        .map(|e| self.array_index(&e.index, e.pos, e.array))
+                        .transpose()?;
+                    let new = self.eval(value)?;
+                    let mut place = &mut self.locals[*id];
+                    for index in path.indices.iter().copied().chain(element) {
+                        let Value::Record(fields) = place else {
+                            unreachable!("type-checked aggregate")
+                        };
+                        place = &mut Rc::make_mut(fields)[index];
+                    }
+                    *place = new;
                 }
                 Stmt::Assert(cond) => self.check(cond, "assertion")?,
                 Stmt::While(cond, invariants, body) => loop {
@@ -165,24 +189,31 @@ impl Frame<'_, '_, '_> {
     fn value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         use Op::*;
         match &expr.kind {
+            Kind::Array(values) => {
+                let mut result = values
+                    .iter()
+                    .map(|v| self.eval(v))
+                    .collect::<Result<Vec<_>, _>>()?;
+                result.resize(expr.ty.array().count as usize, result[0].clone());
+                return Ok(Value::Record(result.into()));
+            }
+            Kind::Length(base) => {
+                self.eval(base)?;
+                return Ok(Value::Number(i64::from(base.ty.array().count)));
+            }
+            Kind::Index(base, index) => {
+                let Value::Record(items) = self.eval(base)? else {
+                    unreachable!("type-checked array")
+                };
+                let i = self.array_index(index, expr.pos, base.ty.array())?;
+                return Ok(items[i].clone());
+            }
             Kind::Record(fields) => {
                 let mut values = vec![Value::Number(0); fields.len()];
                 for (index, field) in fields {
                     values[*index] = self.eval(field)?;
                 }
                 return Ok(Value::Record(values.into()));
-            }
-            Kind::Update(base, path, value) => {
-                let mut result = self.eval(base)?;
-                let mut place = &mut result;
-                for &index in &path.indices {
-                    let Value::Record(fields) = place else {
-                        unreachable!("type-checked record")
-                    };
-                    place = &mut Rc::make_mut(fields)[index];
-                }
-                *place = self.eval(value)?;
-                return Ok(result);
             }
             Kind::Field(base, field) => {
                 let Value::Record(fields) = self.eval(base)? else {

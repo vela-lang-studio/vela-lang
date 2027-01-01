@@ -11,7 +11,7 @@ vela verify examples/verified/clamp.vela --emit-smt clamp.smt2
 z3 clamp.smt2
 ```
 
-库接口返回 `Verification { obligations, smt2, uses_sequences, uses_records }`。`obligations` 统计全部查询，包括每个函数的入口可满足性检查，`smt2` 是完整的 [SMT-LIB](https://smt-lib.org/language.shtml) 输入。`scope()` 和 CLI 报告本次验证的范围。标量和结构体使用 QF_BV，含[向量、借用或文本](heap-proof.md)的查询使用 QF_AUFBV。每个查询前有目标、源码字节偏移和预期的 `sat` 或 `unsat`。重放时按顺序逐条比对，缺行、多行、未知结果都不能通过。
+库接口返回 `Verification { obligations, smt2, uses_sequences, uses_records, uses_arrays }`。`obligations` 统计全部查询，包括每个函数的入口可满足性检查，`smt2` 是完整的 [SMT-LIB](https://smt-lib.org/language.shtml) 输入。`scope()` 和 CLI 报告本次验证的范围。标量、结构体和定长数组使用 QF_BV，含[向量、借用或文本](heap-proof.md)的查询使用 QF_AUFBV。每个查询前有目标、源码字节偏移和预期的 `sat` 或 `unsat`。重放时按顺序逐条比对，缺行、多行、未知结果都不能通过。
 
 ```sh
 sed -n 's/^; .*expect //p' clamp.smt2 > expected.txt
@@ -39,7 +39,7 @@ z3 clamp.smt2 > actual.txt && diff -u expected.txt actual.txt
 
 反例针对证明义务。抽象循环头和调用结果可能满足公开契约，却不能从给出的参数真实运行到达。需结合实际执行或加强不变式、后置条件判断。诊断中的参数是候选值。前置矛盾则直接报告，不伪造输入。
 
-此阶段信任前端、类型检查和 IR 语义、义务生成、SMT 编码、Z3 及其调用与结果解析。程序资源耗尽不在定理内。当前模型覆盖八种定宽整数、`bool`、无值返回、[按值结构体](records.md)、上述控制流和[逻辑序列](heap-proof.md)。分配器、地址空间、外部 C 代码、I/O 和通用后端产物均在范围之外。断言和不变式能手工分解目标，重放仍依赖求解器。另有[专用后端的机器码证书](certificates.md)，允许手写 Lean 契约证明并直接核对单个导出函数的 AMD64 指令。[单槽循环的手写证明](certificate-loops.md)和[多个局部的手写证明](certificate-state.md)将终止性与真实回跳字节的语义合并为一项结论。
+此阶段信任前端、类型检查和 IR 语义、义务生成、SMT 编码、Z3 及其调用与结果解析。程序资源耗尽不在定理内。当前模型覆盖八种定宽整数、`bool`、无值返回、[按值结构体](records.md)、[定长数组的读写和越界](arrays.md)、上述控制流和[逻辑序列](heap-proof.md)。分配器、地址空间、外部 C 代码、I/O 和通用后端产物均在范围之外。断言和不变式能手工分解目标，重放仍依赖求解器。另有[专用后端的机器码证书](certificates.md)，允许手写 Lean 契约证明并直接核对单个导出函数的 AMD64 指令。[单槽循环的手写证明](certificate-loops.md)、[多个局部](certificate-state.md)和[循环内分支](certificate-branches.md)的手写证明将终止性与真实回跳字节的语义合并为一项结论。[循环执行计数](certificate-steps.md)还证明停止后计数稳定，并用请求量给出分配额度例子的动态指令数上界。
 
 ## 将证明作为构建条件
 

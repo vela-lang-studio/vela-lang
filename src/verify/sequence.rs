@@ -40,7 +40,7 @@ impl Proof<'_> {
         name
     }
 
-    fn index(
+    pub(super) fn index(
         &mut self,
         state: &mut State,
         pos: usize,

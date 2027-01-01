@@ -6,6 +6,7 @@ extern int64_t swap(int64_t, int64_t);
 extern int64_t magnitude(int64_t);
 extern int64_t batch_remainder(int64_t, int64_t);
 extern int64_t advance_by(int64_t, int64_t);
+extern int64_t quota_grant(int64_t, int64_t);
 
 int main(void) {
     const int64_t values[] = {INT64_MIN, -1, 0, 41, INT64_MAX - 1, INT64_MAX};
@@ -28,5 +29,10 @@ int main(void) {
     if (advance_by(INT64_MAX - 1, 1) != INT64_MAX) return 9;
     for (int64_t n = 0; n < 512; ++n)
         if (advance_by(-37, n) != n - 37) return 10;
+    if (quota_grant(INT64_MAX, 3) != 3) return 11;
+    if (quota_grant(61, INT64_MAX) != 61) return 12;
+    for (int64_t n = 0; n < 128; ++n)
+        for (int64_t cap = 0; cap < 64; ++cap)
+            if (quota_grant(n, cap) != (n < cap ? n : cap)) return 13;
     return 0;
 }
