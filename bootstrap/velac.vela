@@ -201,7 +201,7 @@ fn reserved(s: &Vec<i64>, p: i64) -> bool {
     return matches(s, p, "i64") || matches(s, p, "bool") || matches(s, p, "str") ||
         matches(s, p, "Vec") || matches(s, p, "true") || matches(s, p, "false") ||
         matches(s, p, "requires") || matches(s, p, "ensures") ||
-        matches(s, p, "result") || matches(s, p, "invariant");
+        matches(s, p, "result") || matches(s, p, "invariant") || matches(s, p, "decreases");
 }
 
 fn ident(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
@@ -307,6 +307,7 @@ fn skip_clauses(s: &Vec<i64>, state: &mut Vec<i64>, keyword: str) {
 fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
     skip_clauses(s, state, "requires");
     skip_clauses(s, state, "ensures");
+    skip_clauses(s, state, "decreases");
     expect(s, state, "{");
     let mut depth = 1;
     while depth > 0 {
@@ -1029,10 +1030,26 @@ fn predicate(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, mode: i64
     return;
 }
 
+fn measure(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
+    if eat(s, state, "decreases") {
+        let pos = cursor(state);
+        // Check the expression with the ordinary parser but never execute it.
+        vec::set(state, 3, 1);
+        io::println("if (0) {");
+        let rank = value(s, functions, state);
+        check(rank % 10 == 1, pos, "expected integer");
+        expect(s, state, ";");
+        io::println("}");
+        vec::set(state, 3, 0);
+    }
+    return;
+}
+
 fn loop_test(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     // Invariants precede every evaluation of the test, including the final one.
     let start = cursor(state);
-    while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "{") {
+    while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "decreases") &&
+        !matches(s, cursor(state), "{") {
         check(cursor(state) < vec::len(s), cursor(state), "expected {");
         step(s, state);
     }
@@ -1040,6 +1057,7 @@ fn loop_test(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     while eat(s, state, "invariant") {
         predicate(s, functions, state, 1, "loop invariant failed");
     }
+    measure(s, functions, state);
     let body = cursor(state);
     vec::set(state, 0, start);
     let condition = value(s, functions, state);
@@ -1209,6 +1227,7 @@ fn function(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     }
     let post = cursor(&state);
     skip_clauses(s, &mut state, "ensures");
+    measure(s, functions, &mut state);
     let complete = block(s, functions, &mut state, ret);
     check(complete, vec::get(functions, f), "expected explicit return");
     // All returns converge after owner cleanup, with only parameters in scope.

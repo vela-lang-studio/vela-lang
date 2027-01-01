@@ -52,6 +52,7 @@ pub(super) fn is_identifier(name: &str) -> bool {
         "ensures",
         "result",
         "invariant",
+        "decreases",
         "assert",
     ];
     matches!(
