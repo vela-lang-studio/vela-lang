@@ -609,6 +609,16 @@ fn returned_vector_contracts(session: &Session) {
 }
 
 fn sequence_diagnostics(session: &Session) {
+    for owner in ["xs", "result"] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn f(xs:Vec<i64>)->Vec<i64>
+                ensures vec::get({owner}, io::read()) == 0;
+            {{return xs;}} fn main(){{return;}}"
+            ),
+            "calls are not allowed in contracts",
+        );
+    }
     for (clause, reason) in [
         ("requires (vec::len(xs) + 1);", "expected boolean"),
         ("decreases vec::len(xs) == 0;", "expected integer"),
@@ -622,6 +632,10 @@ fn sequence_diagnostics(session: &Session) {
             "invalid arguments",
         ),
         ("ensures text::len((xs)) == 0;", "expected text"),
+        (
+            "ensures text::byte(&xs, vec::len(xs)) == 0;",
+            "expected text",
+        ),
         ("requires vec::len(42) == 0;", "expected vector borrow"),
         (
             "requires vec::get(&mut xs, vec::len(&xs)) == 42;",

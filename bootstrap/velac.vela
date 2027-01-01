@@ -472,7 +472,11 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         let mut more = true;
         while more {
             let arg = expression(out, s, functions, state, 1);
-            if vec::len(&args) == 0 { first_pos = vec::get(state, 4); }
+            if vec::len(&args) == 0 {
+                first_pos = vec::get(state, 4);
+                // A text parameter cannot carry a vector loan into the index.
+                if sequence == 3 && is_borrow(type_of(arg)) { release_loans(state, first); }
+            }
             vec::push(&mut args, arg);
             save_operand(out);
             more = eat(s, state, ",");
@@ -601,7 +605,9 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
         check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
         ty = borrow;
     }
-    check(mode == 0 || ty != 4, name, "expected vector borrow");
+    // Pure expressions have no consumer for an owner. Let the enclosing type
+    // check reject the value after parsing all arguments, without moving it.
+    if mode != 0 && ty == 4 { return fresh(state, ty); }
     check(vec::get(state, i + 3) == 0, pos, "use of moved vector");
     let loan = vec::get(state, i + 4);
     check(loan == 0 || loan > 0 && ty == 5, pos, "conflicting borrow");
@@ -755,9 +761,8 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     if mode > 1 && eat(s, state, "result") {
         let ret = mode - 2;
         check(ret != 0, pos, "unit function has no result");
-        check(ret != 4, pos, "expected vector borrow");
         let id = fresh(state, ret);
-        emit_result(out, id);
+        if ret != 4 { emit_result(out, id); }
         return id;
     }
     if eat(s, state, "&") {
