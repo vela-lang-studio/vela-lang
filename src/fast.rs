@@ -23,7 +23,7 @@ impl Program {
         let entry = code.bytes.len();
         code.call(self.entry()?, &[])?;
         if function.ret == Ty::I64 {
-            code.print_number(true);
+            code.print_number(true, function.pos);
         }
         code.bytes
             .extend([0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]); // exit(0)
@@ -71,11 +71,17 @@ impl Emitter<'_> {
         self.patch(site, elf::PREFIX + offset);
     }
 
-    fn print_number(&mut self, newline: bool) {
+    fn io(&mut self, handler: usize, pos: usize) {
+        self.bytes.extend([0x41, 0xbc]); // mov r12d, source offset
+        self.bytes.extend((pos as u32).to_le_bytes());
+        self.runtime(handler);
+    }
+
+    fn print_number(&mut self, newline: bool, pos: usize) {
         self.bytes.extend([0x48, 0x89, 0xc7]); // mov rdi, rax
         self.bytes.extend([0xbe, newline as u8, 0, 0, 0]);
         self.bytes.extend([0xba, 1, 0, 0, 0]);
-        self.runtime(rt::PRINT_I64);
+        self.io(rt::PRINT_I64, pos);
     }
 
     fn trap(&mut self, condition: u8, pos: usize, handler: usize) {
@@ -273,23 +279,23 @@ impl Emitter<'_> {
     fn builtin(&mut self, builtin: Builtin, args: &[Expr], pos: usize) -> Result<(), Diagnostic> {
         use Builtin::*;
         match builtin {
-            Read => self.runtime(rt::READ_BYTE),
+            Read => self.io(rt::READ_BYTE, pos),
             Write => {
                 self.expr(&args[0])?;
                 self.bytes.extend([0x48, 0x3d, 0xff, 0, 0, 0]); // cmp rax, 255
                 self.trap(0x87, pos, rt::BYTE_RANGE);
-                self.runtime(rt::WRITE_BYTE);
+                self.io(rt::WRITE_BYTE, pos);
             }
             Print | Println => {
                 self.expr(&args[0])?;
                 if args[0].ty == Ty::Str {
-                    self.runtime(rt::PRINT_TEXT);
+                    self.io(rt::PRINT_TEXT, pos);
                     if builtin == Println {
                         self.bytes.extend([0xb8, 10, 0, 0, 0]);
-                        self.runtime(rt::WRITE_BYTE);
+                        self.io(rt::WRITE_BYTE, pos);
                     }
                 } else {
-                    self.print_number(builtin == Println);
+                    self.print_number(builtin == Println, pos);
                 }
             }
             TextLen => {

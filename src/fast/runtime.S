@@ -49,12 +49,17 @@ print_i64:
     cmp rax, -4
     je .Lmore
     test rax, rax
-    jle .Lfailed
+    jle .Lwrite_failed
     add rsi, rax
     sub rdx, rax
     jnz .Lmore
 .Lwritten:
     ret
+.Lwrite_failed:
+    cmp edi, 2
+    je .Lfailed
+    mov rdi, r12
+    jmp _output_error
 .Lfailed:
     mov edi, 1
     mov eax, 60
@@ -100,6 +105,8 @@ failure postcondition, "postcondition failed"
 failure invariant, "loop invariant failed"
 failure assertion, "assertion failed"
 
+failure _input_error, "input error"
+failure _output_error, "output error"
 failure byte_range, "byte out of range"
 failure text_bounds, "text index out of bounds"
 
@@ -115,7 +122,8 @@ read_byte:
     cmp rax, -4
     je .Lread
     test rax, rax
-    js .Lfailed
+    mov rdi, r12
+    js _input_error
     pop rax
     jnz .Lhave_byte
     mov rax, -1

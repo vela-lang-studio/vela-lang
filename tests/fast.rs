@@ -4,35 +4,29 @@ use std::fs::{self, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use vela::compile;
 
 fn execute(source: &str, input: &[u8]) -> Output {
+    let mut child = spawn(source, Stdio::piped(), Stdio::piped());
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn spawn(source: &str, input: Stdio, output: Stdio) -> std::process::Child {
     static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    static SEQ: AtomicU64 = AtomicU64::new(0);
     let bytes = compile(source).unwrap().emit_elf().unwrap();
-    let dir = std::env::temp_dir().join(format!(
-        "vela-fast-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&dir).unwrap();
-    let path = dir.join("program");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("program");
     // A concurrent fork can temporarily inherit another test's writable executable.
-    let guard = SPAWN.lock().unwrap();
+    let _guard = SPAWN.lock().unwrap();
     fs::write(&path, &bytes).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
-    let mut child = Command::new(&path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+    Command::new(&path)
+        .stdin(input)
+        .stdout(output)
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
-    drop(guard);
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let out = child.wait_with_output().unwrap();
-    fs::remove_dir_all(dir).unwrap();
-    out
+        .unwrap()
 }
 
 #[test]
@@ -224,5 +218,39 @@ fn the_private_calling_convention_cannot_stand_in_for_a_c_abi() {
         let source = format!("{decl} fn main() {{ return; }}");
         let result = compile(&source).unwrap().emit_elf();
         assert!(matches!(result, Err(e) if e.message.contains("C ABI")));
+    }
+}
+
+#[test]
+fn native_io_errors_report_the_failing_byte_offset() {
+    let read = "fn main() -> i64 { return io::read(); }";
+    let out = spawn(read, fs::File::open(".").unwrap().into(), Stdio::piped())
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "error at byte {}: input error\n",
+            read.find("io::read").unwrap()
+        )
+    );
+    for call in ["io::write(7)", "io::print(42)", "io::println(\"x\")"] {
+        let source = format!("fn main() {{ {call}; return; }}");
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = spawn(&source, Stdio::null(), full.into())
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!(
+                "error at byte {}: output error\n",
+                source.find(call).unwrap()
+            )
+        );
     }
 }
