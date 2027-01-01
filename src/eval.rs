@@ -1,9 +1,11 @@
 use super::{Diagnostic, Program, ir::*};
 use std::io::{Read, Write};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
 enum Value {
     Number(i64),
+    Vector(Rc<RefCell<Vec<i64>>>),
     Text(std::sync::Arc<str>),
 }
 
@@ -13,6 +15,13 @@ impl Value {
             unreachable!("type-checked number")
         };
         *n
+    }
+
+    fn vector(&self) -> &RefCell<Vec<i64>> {
+        let Self::Vector(vec) = self else {
+            unreachable!("type-checked vector")
+        };
+        vec
     }
 
     fn text(&self) -> &[u8] {
@@ -86,6 +95,9 @@ impl Frame<'_, '_, '_> {
     fn run_block(&mut self, block: &Block) -> Result<Option<Value>, Diagnostic> {
         self.depth += 1;
         let value = self.statements(block);
+        for id in block.owned_vectors() {
+            self.locals[id] = Value::Number(0);
+        }
         self.depth -= 1;
         value
     }
@@ -146,7 +158,10 @@ impl Frame<'_, '_, '_> {
             Kind::Result => return Ok(self.result.clone()),
             Kind::Str(s) => return Ok(Value::Text(s.clone())),
             Kind::Unit => Some(0),
-            Kind::Local(id) => return Ok(self.locals[*id].clone()),
+            Kind::Local(id) if expr.ty == Ty::Vector => {
+                return Ok(std::mem::replace(&mut self.locals[*id], Value::Number(0)));
+            }
+            Kind::Local(id) | Kind::Borrow(id) => return Ok(self.locals[*id].clone()),
             Kind::Call(id, args) => {
                 let values = args
                     .iter()
@@ -157,6 +172,31 @@ impl Frame<'_, '_, '_> {
             Kind::Builtin(builtin, args) => {
                 let io_error = |e: std::io::Error| Diagnostic::new(expr.pos, e.to_string());
                 match builtin {
+                    Builtin::VecNew => return Ok(Value::Vector(Rc::default())),
+                    Builtin::VecLen => {
+                        let vec = self.eval(&args[0])?;
+                        return Ok(Value::Number(vec.vector().borrow().len() as i64));
+                    }
+                    Builtin::VecPush => {
+                        let vec = self.eval(&args[0])?;
+                        let item = self.eval(&args[1])?.number();
+                        vec.vector().borrow_mut().push(item);
+                    }
+                    Builtin::VecGet | Builtin::VecSet => {
+                        let vec = self.eval(&args[0])?;
+                        let index = self.eval(&args[1])?.number() as usize;
+                        let bounds = || Diagnostic::new(expr.pos, "vector index out of bounds");
+                        if *builtin == Builtin::VecGet {
+                            return Ok(Value::Number(
+                                *vec.vector().borrow().get(index).ok_or_else(bounds)?,
+                            ));
+                        }
+                        let item = self.eval(&args[2])?.number();
+                        *vec.vector()
+                            .borrow_mut()
+                            .get_mut(index)
+                            .ok_or_else(bounds)? = item;
+                    }
                     Builtin::Print => {
                         let value = self.eval(&args[0])?;
                         self.io.output.write_all(value.text()).map_err(io_error)?;

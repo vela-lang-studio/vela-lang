@@ -1,6 +1,7 @@
 //! The checked program is the common input to all Vela execution modes.
 mod eval;
 mod ir;
+mod ownership;
 mod parse;
 use ir::*;
 
@@ -50,5 +51,9 @@ impl Program {
 }
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
-    parse::program(source)
+    let program = parse::program(source)?;
+    for function in &program.functions {
+        ownership::check(function)?;
+    }
+    Ok(program)
 }

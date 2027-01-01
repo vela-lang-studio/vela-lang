@@ -2,6 +2,9 @@ use crate::Diagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
+    Vector,
+    Shared,
+    Exclusive,
     Str,
     Unit,
     I64,
@@ -9,8 +12,15 @@ pub enum Ty {
 }
 
 impl Ty {
+    pub fn is_borrow(self) -> bool {
+        matches!(self, Self::Shared | Self::Exclusive)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
+            Self::Vector => "Vec<i64>",
+            Self::Shared => "&Vec<i64>",
+            Self::Exclusive => "&mut Vec<i64>",
             Self::Str => "str",
             Self::Unit => "()",
             Self::I64 => "i64",
@@ -23,6 +33,15 @@ impl Ty {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub returns: bool,
+}
+
+impl Block {
+    pub fn owned_vectors(&self) -> impl Iterator<Item = usize> + '_ {
+        self.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Let(id, expr) if expr.ty == Ty::Vector => Some(*id),
+            _ => None,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -45,7 +64,7 @@ pub struct Expr {
 
 impl Expr {
     pub fn require(&self, ty: Ty) -> Result<(), Diagnostic> {
-        if self.ty != ty {
+        if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
             return Err(Diagnostic::new(
                 self.pos,
                 format!("expected {}, found {}", ty.name(), self.ty.name()),
@@ -61,6 +80,7 @@ pub enum Kind {
     Result,
     Unit,
     Local(usize),
+    Borrow(usize),
     Call(usize, Vec<Expr>),
     Builtin(Builtin, Vec<Expr>),
     Int(i64),
@@ -145,6 +165,11 @@ pub struct Function {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
+    VecNew,
+    VecLen,
+    VecGet,
+    VecSet,
+    VecPush,
     Print,
     TextLen,
     TextByte,
@@ -158,6 +183,11 @@ impl Builtin {
         use Builtin::*;
         use Ty::*;
         Some(match (module, name) {
+            ("vec", "new") => (VecNew, &[], Vector),
+            ("vec", "len") => (VecLen, &[Shared], I64),
+            ("vec", "get") => (VecGet, &[Shared, I64], I64),
+            ("vec", "set") => (VecSet, &[Exclusive, I64, I64], Unit),
+            ("vec", "push") => (VecPush, &[Exclusive, I64], Unit),
             ("io", "print") => (Print, &[Str], Unit),
             ("text", "len") => (TextLen, &[Str], I64),
             ("text", "byte") => (TextByte, &[Str, I64], I64),

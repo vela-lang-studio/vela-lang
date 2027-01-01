@@ -49,3 +49,33 @@ fn immutable_text_uses_utf8_byte_lengths_and_checked_indexing() {
         assert!(compile(&format!("fn main() {{ io::print({invalid}); return; }}")).is_err());
     }
 }
+
+#[test]
+fn vector_access_can_be_shared_or_exclusive_for_one_call() {
+    let source = "
+        fn push_pair(out: &mut Vec<i64>, a: i64, b: i64) {
+            vec::push(out, a);
+            vec::push(&mut out, b);
+            return;
+        }
+        fn sum(xs: &Vec<i64>) -> i64 {
+            let mut i = 0;
+            let mut total = 0;
+            while i < vec::len(xs) {
+                total = total + vec::get(xs, i);
+                i = i + 1;
+            }
+            return total;
+        }
+        fn main() -> i64 {
+            let mut data = vec::new();
+            push_pair(&mut data, 19, 22);
+            vec::set(&mut data, 0, 20);
+            return sum(&data);
+        }";
+    assert_eq!(execute(source, b"").unwrap(), b"42\n");
+    for op in ["vec::set(&mut xs, -1, 7);", "let bad = vec::get(&xs, 0);"] {
+        let source = format!("fn main() {{ let mut xs = vec::new(); {op} return; }}");
+        assert!(execute(&source, b"").unwrap_err().contains("out of bounds"));
+    }
+}

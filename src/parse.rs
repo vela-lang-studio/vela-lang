@@ -132,6 +132,7 @@ impl<'s> Parser<'s> {
                 | "i64"
                 | "bool"
                 | "str"
+                | "Vec"
                 | "pub"
                 | "extern"
                 | "requires"
@@ -147,7 +148,21 @@ impl<'s> Parser<'s> {
     }
 
     fn ty(&mut self) -> Result<Ty, Diagnostic> {
-        if self.eat("i64") {
+        if matches!(self.peek().text, "Vec" | "&") {
+            let ty = if self.eat("&") {
+                if self.eat("mut") {
+                    Ty::Exclusive
+                } else {
+                    Ty::Shared
+                }
+            } else {
+                Ty::Vector
+            };
+            for token in ["Vec", "<", "i64", ">"] {
+                self.expect(token)?;
+            }
+            Ok(ty)
+        } else if self.eat("i64") {
             Ok(Ty::I64)
         } else if self.eat("str") {
             Ok(Ty::Str)
@@ -187,6 +202,12 @@ impl<'s> Parser<'s> {
             }
         }
         let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+        if ret.is_borrow() {
+            return Err(Diagnostic::new(
+                name.pos,
+                "a call borrow cannot escape through return",
+            ));
+        }
         if name.text == "main" && (!locals.is_empty() || !matches!(ret, Ty::I64 | Ty::Unit)) {
             return Err(Diagnostic::new(
                 name.pos,
@@ -310,7 +331,11 @@ impl<'s> Parser<'s> {
             let locals = &self.functions[self.current].locals;
             let id = self.local(Token { text, pos })?;
             Ok(Expr {
-                kind: Kind::Local(id),
+                kind: if locals[id].ty.is_borrow() {
+                    Kind::Borrow(id)
+                } else {
+                    Kind::Local(id)
+                },
                 ty: locals[id].ty,
                 pos,
             })
@@ -336,6 +361,25 @@ impl<'s> Parser<'s> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
+        } else if self.eat("&") {
+            let exclusive = self.eat("mut");
+            let name = self.ident()?;
+            let id = self.local(name)?;
+            let local = &self.functions[self.current].locals[id];
+            if local.ty != Ty::Vector && !local.ty.is_borrow() {
+                return Err(Diagnostic::new(pos, "expected vector to borrow"));
+            }
+            if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
+                return Err(Diagnostic::new(
+                    pos,
+                    "exclusive borrow needs a mutable vector",
+                ));
+            }
+            Expr {
+                kind: Kind::Borrow(id),
+                ty: if exclusive { Ty::Exclusive } else { Ty::Shared },
+                pos,
+            }
         } else if self.eat("-") || self.eat("!") {
             let (kind, ty) = if first.text == "-"
                 && self.peek().text.trim_start_matches('0') == "9223372036854775808"
@@ -457,6 +501,9 @@ impl<'s> Parser<'s> {
                 };
                 self.expect("=")?;
                 let value = self.expression()?;
+                if value.ty.is_borrow() {
+                    return Err(Diagnostic::new(value.pos, "a call borrow cannot be stored"));
+                }
                 if value.ty == Ty::Unit {
                     return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
                 }
