@@ -1,22 +1,20 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, process::Command};
 use vela::certify;
 
-struct Build(PathBuf);
+struct Build(tempfile::TempDir);
 
 impl Build {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("vela-cert-{}-{name}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
     }
 
     fn link(&self, object: &[u8], c: &str) -> Command {
-        fs::write(self.0.join("entry.o"), object).unwrap();
-        fs::write(self.0.join("caller.c"), c).unwrap();
+        fs::write(self.0.path().join("entry.o"), object).unwrap();
+        fs::write(self.0.path().join("caller.c"), c).unwrap();
         let output = Command::new("cc")
-            .current_dir(&self.0)
+            .current_dir(self.0.path())
             .args(["-std=c11", "-O2", "caller.c", "entry.o", "-o", "run"])
             .output()
             .unwrap();
@@ -25,13 +23,9 @@ impl Build {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        Command::new(self.0.join("run"))
-    }
-}
-
-impl Drop for Build {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        let mut run = Command::new(self.0.path().join("run"));
+        run.current_dir(self.0.path());
+        run
     }
 }
 
@@ -41,7 +35,7 @@ fn an_exported_argument_is_returned_for_real_c_callers() {
         r#"pub extern "C" fn sixth(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64) -> i64 { return f; }"#;
     let cert = certify(source, None).unwrap();
     assert_eq!(cert.symbol, "sixth");
-    let dir = Build::new("sixth");
+    let dir = Build::new();
     let result = dir
         .link(
             &cert.object,
@@ -64,10 +58,10 @@ fn an_exported_argument_is_returned_for_real_c_callers() {
 fn the_proof_replays_on_exact_machine_bytes() {
     let source = r#"pub extern "C" fn keep(x:i64) -> i64 { return x; }"#;
     let cert = certify(source, None).unwrap();
-    let dir = Build::new("replay");
-    fs::write(dir.0.join("Replay.lean"), &cert.lean).unwrap();
+    let dir = Build::new();
+    fs::write(dir.0.path().join("Replay.lean"), &cert.lean).unwrap();
     let checked = Command::new("lean")
-        .current_dir(&dir.0)
+        .current_dir(dir.0.path())
         .arg("Replay.lean")
         .output()
         .unwrap();
@@ -79,9 +73,9 @@ fn the_proof_replays_on_exact_machine_bytes() {
         .lean
         .replace("[72, 137, 248, 195]", "[72, 137, 240, 195]");
     assert_ne!(cert.lean, changed);
-    fs::write(dir.0.join("Changed.lean"), changed).unwrap();
+    fs::write(dir.0.path().join("Changed.lean"), changed).unwrap();
     let tampered = Command::new("lean")
-        .current_dir(&dir.0)
+        .current_dir(dir.0.path())
         .arg("Changed.lean")
         .output()
         .unwrap();
@@ -113,7 +107,7 @@ fn rechecking_rejects_stale_sources_changed_code_and_changed_elf_tables() {
 fn little_endian_immediates_reach_the_c_caller_without_sign_loss() {
     let source = r#"pub extern "C" fn marker() -> i64 { return 81985529216486895; }"#;
     let cert = certify(source, None).unwrap();
-    let dir = Build::new("immediate");
+    let dir = Build::new();
     let result = dir
         .link(
             &cert.object,
@@ -134,7 +128,7 @@ fn checked_arithmetic_preserves_a_live_argument_across_nested_pushes() {
         return (y - y) + (1 * (x - 0));
     }"#;
     let cert = certify(source, None).unwrap();
-    let dir = Build::new("arithmetic");
+    let dir = Build::new();
     let result = dir
         .link(
             &cert.object,
@@ -159,18 +153,19 @@ fn a_c_call_outside_the_proved_domain_traps_at_the_precondition() {
     use std::os::unix::process::ExitStatusExt;
     let source = r#"pub extern "C" fn succ(x:i64) -> i64
         requires x < 9223372036854775807;
+        requires x != 99;
         ensures result == x + 1;
         ensures result > x;
     { return x + 1; }"#;
     let cert = certify(source, None).unwrap();
-    let dir = Build::new("succ");
+    let dir = Build::new();
     let mut command = dir.link(
         &cert.object,
         r#"
         #include <stdint.h>
         int64_t succ(int64_t);
         int main(int argc, char **argv) {
-            if (argc > 1) return succ(INT64_MAX) == 0;
+            if (argc > 1) return succ(99) == 0;
             if (succ(INT64_MIN) != INT64_MIN + 1) return 1;
             if (succ(41) != 42) return 2;
             if (succ(INT64_MAX - 1) != INT64_MAX) return 3;
@@ -234,27 +229,15 @@ fn a_handwritten_overflow_argument_proves_the_returned_word_is_larger() {
     let source = std::fs::read_to_string("proof/examples/successor.vela").unwrap();
     let proof = std::fs::read_to_string("proof/examples/successor.lean").unwrap();
     let report = certify(&source, Some(&proof)).unwrap();
-    let dir = Build::new("manual");
+    let dir = Build::new();
     let command = dir
-        .link(
-            &report.object,
-            r#"
-        #include <stdint.h>
-        int64_t successor(int64_t);
-        int main(void) {
-            if (successor(INT64_MIN) != INT64_MIN + 1) return 1;
-            if (successor(INT64_MAX - 1) != INT64_MAX) return 2;
-            if (successor(-1) != 0) return 3;
-            return 0;
-        }
-    "#,
-        )
+        .link(&report.object, include_str!("../proof/examples/caller.c"))
         .status()
         .unwrap();
     assert!(command.success());
-    fs::write(dir.0.join("Replay.lean"), &report.lean).unwrap();
+    fs::write(dir.0.path().join("Replay.lean"), &report.lean).unwrap();
     let result = Command::new("lean")
-        .current_dir(&dir.0)
+        .current_dir(dir.0.path())
         .arg("Replay.lean")
         .output()
         .unwrap();
@@ -263,4 +246,62 @@ fn a_handwritten_overflow_argument_proves_the_returned_word_is_larger() {
         "{}",
         String::from_utf8_lossy(&result.stdout)
     );
+}
+
+#[test]
+fn logical_operations_preserve_the_full_twos_complement_word() {
+    let source = r#"pub extern "C" fn mask(x:i64, y:i64, z:i64) -> i64
+        ensures result == ((x & ~y) | (z ^ y));
+    { return (x & ~y) | (z ^ y); }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t mask(int64_t,int64_t,int64_t);
+        int main(void) {
+            if (mask(0x3c,0x0f,0xf0) != 0xff) return 1;
+            if (mask(INT64_MIN,1,1) != INT64_MIN) return 2;
+            if (mask(INT64_MAX,-1,0) != -1) return 3;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+#[test]
+fn shift_counts_are_checked_before_x86_masks_them_and_rcx_survives() {
+    use std::os::unix::process::ExitStatusExt;
+    let source = r#"pub extern "C" fn shift(x:i64, y:i64, n:i64, keep:i64) -> i64
+        requires n >= 0;
+        requires n < 64;
+    { return ((x << n) ^ (y >> n)) | keep; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let mut run = dir.link(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t shift(int64_t,int64_t,int64_t,int64_t);
+        int main(int argc, char **argv) {
+            if (argc > 1) return shift(1,0,argv[argc-1][0]=='-' ? -1 : 64,0) != 0;
+            if (shift(1,0,63,3) != INT64_MIN + 3) return 1;
+            if (shift(INT64_MIN,-1,63,0) != -1) return 2;
+            if (shift(16,-32,2,16) != -72) return 3;
+            if (shift(4,2,0,1) != 7) return 4;
+            return 0;
+        }
+    "#,
+    );
+    assert!(run.status().unwrap().success());
+    for (n, guard) in [("64", "requires n < 64;"), ("-1", "requires n >= 0;")] {
+        assert_eq!(run.arg(n).status().unwrap().signal(), Some(4));
+        let err = certify(&source.replace(guard, ""), None).unwrap_err();
+        assert!(err.message.contains("shift"), "{err:?}");
+    }
 }

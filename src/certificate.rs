@@ -135,6 +135,11 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
                 Op::Add => "arith .add",
                 Op::Sub => "arith .sub",
                 Op::Mul => "arith .mul",
+                Op::Shl => "shift .left",
+                Op::Shr => "shift .right",
+                Op::BitAnd => "logic .band",
+                Op::BitOr => "logic .bor",
+                Op::BitXor => "logic .bxor",
                 Op::Lt => "cmp .lt",
                 Op::Le => "cmp .le",
                 Op::Eq => "cmp .eq",
@@ -199,6 +204,21 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
                     bytes.extend([0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0]); // movabs rax, 0
                     bytes.extend([0x41, 0xbb, 1, 0, 0, 0]); // mov r11d, 1
                     bytes.extend([0x49, 0x0f, cmov, 0xc3]);
+                    return Ok(());
+                }
+                Op::Shl | Op::Shr => {
+                    bytes.extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
+                    bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
+                    bytes.extend([0x48, 0xd3, if *op == Op::Shl { 0xe0 } else { 0xf8 }, 0x59]);
+                    return Ok(());
+                }
+                Op::BitAnd | Op::BitOr | Op::BitXor => {
+                    let opcode = match op {
+                        Op::BitAnd => 0x21,
+                        Op::BitOr => 0x09,
+                        _ => 0x31,
+                    };
+                    bytes.extend([0x4c, opcode, 0xd8]);
                     return Ok(());
                 }
                 Op::Add => bytes.extend([0x4c, 0x01, 0xd8]),
