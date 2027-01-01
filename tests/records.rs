@@ -73,3 +73,45 @@ fn a_public_function_cannot_expose_a_private_record_type() {
     let err = compile("struct Hidden { a:u8 } pub fn use_it(x:Hidden) { return; }").unwrap_err();
     assert!(err.message.contains("private struct"), "{err:?}");
 }
+
+#[test]
+fn validated_return_values_keep_every_field_and_check_each_initializer() {
+    let src = "struct Pair { a: u8, b: i64, c:u16 }
+        fn make(x:u8) -> Pair
+            ensures result.a == x;
+            ensures result.b == 40;
+            ensures result.c == u16(17);
+        { return Pair { c: u16(17), b: 40, a:x }; }
+        fn main() -> i64 ensures result == 42; {
+            assert make(u8(4)).c == u16(17);
+            let p = make(u8(2));
+            return p.b + i64(p.a);
+        }";
+    compile(src).unwrap().verify_total().unwrap();
+    let bad = src.replace("b: 40,", "b: 39,");
+    let error = compile(&bad).unwrap().verify().unwrap_err();
+    assert!(error.message.contains("postcondition"), "{error:?}");
+}
+
+#[test]
+fn a_record_counterexample_names_fields_and_ignores_padding() {
+    let src = "struct Packet { kind: i8, flags:u64, size:u16 }
+        fn inspect(slot: u8, value: Packet, xs: &Vec<i64>)
+            requires slot == u8(1);
+            requires value.kind == i8(-128);
+            requires value.flags == ~u64(0);
+            requires value.size == u16(42);
+            requires vec::len(xs) == 0;
+        { assert value.kind >= i8(0); return; }";
+    let err = compile(src).unwrap().verify_total().unwrap_err();
+    for fact in [
+        "assertion obligation counterexample",
+        "slot=1",
+        "value.kind=-128",
+        "value.flags=18446744073709551615",
+        "value.size=42",
+        "len(xs)=0",
+    ] {
+        assert!(err.message.contains(fact), "{err:?}");
+    }
+}

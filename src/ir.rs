@@ -280,6 +280,13 @@ pub enum Abi {
 }
 
 impl crate::Program {
+    pub(crate) fn record(&self, ty: Ty) -> &Record {
+        let Ty::Record(id) = ty else {
+            unreachable!("expected a type-checked struct")
+        };
+        &self.records[id]
+    }
+
     pub(crate) fn require_vela_abi(&self) -> Result<(), Diagnostic> {
         if let Some(f) = self.functions.iter().find(|f| f.abi != Abi::Vela) {
             return Err(Diagnostic::new(
