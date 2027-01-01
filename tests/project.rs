@@ -692,6 +692,7 @@ fn language_keywords_types_and_builtin_names_cannot_shadow_packages() {
         "text",
         "math",
         "mem",
+        "bytes",
         "std",
         "struct",
         "i8",
