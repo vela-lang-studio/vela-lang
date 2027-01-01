@@ -83,7 +83,7 @@ objdump --disassemble=batch_remainder "$out/batch.o"
 
 `Loop.byteBound` 证明循环体不含分支且有 `d` 个局部变量、`k` 次赋值时，函数字节数至多为 `21 + 3 × d + 8 × k + 28 × N`。本例化简为 `32 + 28 × N`。`N` 计入初始化、循环条件、更新和返回的表达式节点，另计每条前置、不变式和后置的表达式节点及条款本身。只供证明的度量不占指令。常数 32 包含局部值压栈、守卫测试和跳转、写回、回跳、释放栈槽、保存和恢复返回值及返回指令。
 
-[公开接口测试](../tests/certificate_loops.rs)用两种方向的循环对照 C 调用。包括从 `INT64_MAX - 2` 递增到 `INT64_MAX` 和扣减 500,001 轮的情形。[复核脚本](../scripts/check-certificates.py)把七个手证的目标文件链接给[同一个 C 调用方](../proof/examples/linked.c)。实测精确余数例的 484 个字节在 Lean、ELF 目标文件和链接后的可执行文件中完全相同。将回跳位移改偏一个字节，目标文件核验和独立重放都拒绝。变异后的代码不会执行。
+[公开接口测试](../tests/certificate_loops.rs)用两种方向的循环对照 C 调用。包括从 `INT64_MAX - 2` 递增到 `INT64_MAX` 和扣减 500,001 轮的情形。[复核脚本](../scripts/check-certificates.py)把全部手证的目标文件链接给[同一个 C 调用方](../proof/examples/linked.c)。实测精确余数例的 484 个字节在 Lean、ELF 目标文件和链接后的可执行文件中完全相同。将回跳位移改偏一个字节，目标文件核验和独立重放都拒绝。变异后的代码不会执行。
 
 ```sh
 cargo test --locked --test certificate_loops

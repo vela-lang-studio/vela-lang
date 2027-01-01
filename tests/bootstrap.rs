@@ -354,6 +354,10 @@ fn array_ownership(session: &Session) {
             "expected i64, found [i64; 2]",
         ),
         ("a[take(v)] = vec::len(&v);", "use of moved vector"),
+        (
+            "a[take(v)] = vec::len(&v); a[0]=true;",
+            "expected i64, found bool",
+        ),
         ("let other=v; a[vec::len(&v)]=0;", "use of moved vector"),
         ("let x=[take(v),take(v)];", "use of moved vector"),
         ("let x=a[take(v)]; let y=take(v);", "use of moved vector"),
@@ -812,6 +816,34 @@ fn record_inputs(session: &Session) {
 }
 
 fn record_diagnostics(session: &Session) {
+    session.reject_at_seed_offset(
+        "struct A{x:i64} fn f(xs:Vec<i64>){while true{let z=xs;} let y:i64=A{x:1};return;} fn main(){return;}",
+        "binding type mismatch",
+    );
+    for (statement, reason) in [
+        (
+            "let q:B=A{x:vec::get(xs,vec::len(xs))};",
+            "expected B, found A",
+        ),
+        ("let q=A{x:vec::get(xs,vec::len(xs))}", "expected ;"),
+        (
+            "let q=A{x:4};q=A{x:vec::get(xs,vec::len(xs))};",
+            "immutable local",
+        ),
+        (
+            "let q=A{x:vec::get(xs,vec::len(xs))};",
+            "conflicting borrow",
+        ),
+    ] {
+        let src = format!(
+            "struct A{{x:i64}} struct B{{x:i64}} fn f(xs:&mut Vec<i64>) {{ {statement} return; }} fn main(){{return;}}"
+        );
+        session.reject_at_seed_offset(&src, reason);
+    }
+    session.reject_at_seed_offset(
+        "struct A{x:i64} fn f(xs:&mut Vec<i64>) requires A{x:vec::get(xs,vec::len(xs))}; {return;} fn main(){return;}",
+        "expected boolean",
+    );
     for (contract, reason) in [
         ("requires Box{n:io::read()}.n==0;", "calls are not allowed"),
         (

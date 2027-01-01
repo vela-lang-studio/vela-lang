@@ -4,14 +4,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 mod build;
+mod edit;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod elf;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub use elf::DevelopmentElf;
 mod lock;
+mod publish;
 mod resolve;
 
 pub use build::Artifact;
+pub use edit::{DependencyEdit, edit_dependency};
 pub use resolve::resolve;
 
 fn create(path: &Path, contents: &str) -> Result<(), String> {
@@ -34,9 +37,32 @@ fn reject_link(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn reject_linked_components(path: &Path) -> Result<(), String> {
+    // Canonicalizing first would silently follow an intermediate symlink.
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component);
+        reject_link(&prefix)?;
+    }
+    Ok(())
+}
+
+// The directory stays in place while the manifest and lock are replaced.
+#[cfg(unix)]
+fn lock_directory(root: &Path, mode: LockMode) -> Result<fs::File, String> {
+    let error = |e| format!("cannot lock project {}: {e}", root.display());
+    let dir = fs::File::open(root).map_err(error)?;
+    if mode == LockMode::Locked {
+        dir.lock_shared().map_err(error)?;
+    } else {
+        dir.lock().map_err(error)?;
+    }
+    Ok(dir)
+}
+
 pub fn init(root: &Path, name: &str) -> Result<(), String> {
     validate_name(name)?;
-    reject_link(root)?;
+    reject_linked_components(root)?;
     reject_link(&root.join("src"))?;
     for file in ["Vela.toml", "Vela.lock", "src/main.vela"] {
         let path = root.join(file);

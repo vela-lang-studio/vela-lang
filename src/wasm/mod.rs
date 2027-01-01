@@ -1,7 +1,9 @@
 mod builtins;
 mod jit;
+mod locals;
 mod module;
 mod records;
+mod slices;
 mod vector;
 
 use crate::{Diagnostic, ir::*};
@@ -16,10 +18,9 @@ struct Body<'a> {
     errors: &'a mut Vec<&'static str>,
     strings: &'a mut Option<Vec<u8>>,
     code: Vec<u8>,
-    locals: Vec<ValType>,
-    params: u32,
+    locals: locals::Locals,
     records: &'a [Record],
-    record_ids: &'a [Option<u32>],
+    ids: &'a module::TypeIds,
     temp: u32,
     result_temp: u32,
     vector_temp: u32,
@@ -209,6 +210,7 @@ impl Body<'_> {
 
     fn block(&mut self, block: &Block, depth: u32) -> Result<(), Diagnostic> {
         for stmt in &block.stmts {
+            let mark = self.locals.mark();
             match stmt {
                 Stmt::Return(value) => {
                     self.expr(value)?;
@@ -246,6 +248,7 @@ impl Body<'_> {
                 }
                 Stmt::Assert(value) => self.check(value, "assertion failed")?,
             }
+            self.locals.release(mark);
         }
         if !block.returns {
             for id in block.owned_vectors() {
@@ -268,6 +271,14 @@ impl Body<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        // Only the operand stack carries the result out of the expression.
+        let mark = self.locals.mark();
+        self.emit_expr(expr)?;
+        self.locals.release(mark);
+        Ok(())
+    }
+
+    fn emit_expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Array(elements) => {
                 for e in elements {
@@ -283,13 +294,23 @@ impl Body<'_> {
                     });
                 }
             }
+            Kind::View(view) => self.view(view, expr.pos)?,
             Kind::Length(base) => {
                 self.expr(base)?;
-                self.seq(&[I::Drop, I::I64Const(i64::from(base.ty.array().count))]);
+                if matches!(base.ty, Ty::Slice(_)) {
+                    self.slice_field(2);
+                } else {
+                    self.emit(I::ArrayLen);
+                }
+                self.emit(I::I64ExtendI32U);
             }
             Kind::Index(base, index) => {
                 self.expr(base)?;
-                self.array_index(index, expr.pos, base.ty.array())?;
+                if matches!(base.ty, Ty::Slice(_)) {
+                    self.slice_index(base.ty, index, expr.pos)?;
+                } else {
+                    self.array_index(index, expr.pos, base.ty.array())?;
+                }
                 self.emit(I::ArrayGet(vector::BUFFER));
             }
             Kind::Record(fields) => self.construct(expr.ty, fields)?,

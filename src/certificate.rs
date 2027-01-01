@@ -22,18 +22,157 @@ pub fn check_certificate(
     build(source, Some(object), proof)
 }
 
+struct Call<'a> {
+    helper: &'a Function,
+    args: &'a [Expr],
+    binding: Option<(usize, &'a [Stmt])>,
+}
+
 fn build(
     source: &str,
     supplied: Option<&[u8]>,
     proof: Option<&str>,
 ) -> Result<Certificate, Diagnostic> {
     let program = compile(source)?;
-    let [function] = &program.functions[program.exported.clone()] else {
-        return Err(Diagnostic::tool("expected one function"));
+    let first = program.exported.start;
+    let (function, helper) = match &program.functions[program.exported.clone()] {
+        [f] if f.abi == Abi::ExportC => (f, None),
+        [f] => return Err(Diagnostic::new(f.pos, "unsupported certified function")),
+        [f, h] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first + 1, h))),
+        [h, f] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first, h))),
+        _ => return Err(Diagnostic::tool("unsupported certified function set")),
     };
-    let unsupported = || Diagnostic::new(function.pos, "unsupported certified function");
-    if function.abi != Abi::ExportC || function.ret != Ty::I64 || function.params > 6 {
-        return Err(unsupported());
+    check_signature(function)?;
+    let body = &function.body.stmts;
+    let pre = reflect_list(&function.requires, function.params)?;
+    let loop_pos = body.iter().rev().find_map(|stmt| match stmt {
+        Stmt::While(test, ..) => Some(test.pos),
+        _ => None,
+    });
+    let (term, scope, extra, call) = if let Some((id, h)) = helper {
+        check_signature(h)?;
+        let (value, binding) = match body.as_slice() {
+            [Stmt::Return(value)] => (value, None),
+            [Stmt::Let(slot, value), rest @ ..] => (value, Some((*slot, rest))),
+            _ => return Err(Diagnostic::new(function.pos, "expected a certified call")),
+        };
+        let Kind::Call(target, args) = &value.kind else {
+            return Err(Diagnostic::new(value.pos, "expected a certified call"));
+        };
+        if *target != id {
+            return Err(Diagnostic::new(
+                function.pos,
+                "expected a call to the local helper",
+            ));
+        }
+        let term = format!(
+            "[{}], ⟨[{}], {}, [{}]⟩",
+            reflect_list(args, function.params)?,
+            reflect_list(&h.requires, h.params)?,
+            reflect_block(&h.body.stmts, 256, h.params)?,
+            reflect_list(&h.ensures, h.params)?,
+        );
+        (
+            term,
+            "Calls.",
+            include_str!("../proof/Calls.lean"),
+            Some(Call {
+                helper: h,
+                args,
+                binding,
+            }),
+        )
+    } else if let Some(pos) = loop_pos {
+        (
+            reflect_loop(body, function.params, pos)?,
+            "Loop.",
+            concat!(
+                include_str!("../proof/Loop.lean"),
+                "\n",
+                include_str!("../proof/Steps.lean")
+            ),
+            None,
+        )
+    } else {
+        (reflect_block(body, 256, function.params)?, "", "", None)
+    };
+    let (suffix, next, translation) =
+        if let Some((slot, rest)) = call.as_ref().and_then(|c| c.binding) {
+            // The call binding consumes one of the 256 statement slots.
+            let block = reflect_block(rest, 255, function.params)?;
+            (
+                format!("def continuation : Calls.Suffix := some ⟨{slot}, {block}⟩\n"),
+                " continuation",
+                "translationWith continuation",
+            )
+        } else {
+            (String::new(), "", "translation")
+        };
+    let post = reflect_list(&function.ensures, function.params)?;
+    let stack_measure = if call.is_some() {
+        format!(
+            "-- Bound in words for the complete call, including the caller after return.\ndef objectStackWords : Nat := subject.stackWords{next}\n"
+        )
+    } else {
+        String::new()
+    };
+    let code = amd64::encode(function, call)?;
+    let object = elf::object(source, &function.name, &code);
+    let bytes = supplied.unwrap_or(&object);
+    if bytes != object {
+        return Err(Diagnostic::tool(
+            "certified object mismatch: source or ELF bytes changed",
+        ));
+    }
+    let text = &bytes[elf::TEXT..elf::TEXT + code.len()];
+    let translated = format!("{scope}{translation} subject text (by rfl)");
+    let theorem = if let Some(term) = proof {
+        let longest = term
+            .split('"')
+            .skip(1)
+            .map(|s| s.bytes().take_while(|&ch| ch == b'#').count())
+            .max()
+            .unwrap_or(0);
+        let delimiter = "#".repeat(longest + 1);
+        format!(
+            r#"
+theorem user_contract : {scope}Meets subject{next} := inputProof r{delimiter}"{term}"{delimiter}
+
+set_option maxRecDepth 16384 in
+theorem object_correct : {scope}Certified subject text{next} :=
+  {scope}link ({translated}) user_contract"#
+        )
+    } else {
+        program.verify_total()?;
+        format!(
+            "set_option maxRecDepth 16384 in
+theorem object_correct : {scope}Preserves subject text{next} := {translated}"
+        )
+    };
+    let mut lean = format!(
+        "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\n{stack_measure}def text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
+        model = include_str!("../proof/Compiler.lean")
+    );
+    lean::check(&mut lean, loop_pos.is_some())?;
+    Ok(Certificate {
+        object,
+        lean,
+        symbol: function.name.clone(),
+    })
+}
+
+fn check_signature(function: &Function) -> Result<(), Diagnostic> {
+    if function.ret != Ty::I64 || function.params > 6 {
+        return Err(Diagnostic::new(
+            function.pos,
+            "unsupported certified function",
+        ));
+    }
+    if let Some(range) = function.modifies.first() {
+        return Err(Diagnostic::new(
+            range.pos,
+            "unsupported modifies clause in a certified object",
+        ));
     }
     if function.locals[..function.params]
         .iter()
@@ -56,68 +195,7 @@ fn build(
             "unsupported decreases clause in a certified object",
         ));
     }
-    let body = &function.body.stmts;
-    let pre = reflect_predicates(&function.requires, function.params)?;
-    let loop_pos = body.iter().rev().find_map(|stmt| match stmt {
-        Stmt::While(test, ..) => Some(test.pos),
-        _ => None,
-    });
-    let (term, scope, extra) = if let Some(pos) = loop_pos {
-        (
-            reflect_loop(body, function.params, pos)?,
-            "Loop.",
-            concat!(
-                include_str!("../proof/Loop.lean"),
-                "\n",
-                include_str!("../proof/Steps.lean")
-            ),
-        )
-    } else {
-        (reflect_block(body, 256, function.params)?, "", "")
-    };
-    let post = reflect_predicates(&function.ensures, function.params)?;
-    let code = amd64::encode(function)?;
-    let object = elf::object(source, &function.name, &code);
-    let bytes = supplied.unwrap_or(&object);
-    if bytes != object {
-        return Err(Diagnostic::tool(
-            "certified object mismatch: source or ELF bytes changed",
-        ));
-    }
-    let text = &bytes[elf::TEXT..elf::TEXT + code.len()];
-    let theorem = if let Some(term) = proof {
-        let longest = term
-            .split('"')
-            .skip(1)
-            .map(|s| s.bytes().take_while(|&ch| ch == b'#').count())
-            .max()
-            .unwrap_or(0);
-        let delimiter = "#".repeat(longest + 1);
-        format!(
-            r#"
-theorem user_contract : {scope}Meets subject := inputProof r{delimiter}"{term}"{delimiter}
-
-set_option maxRecDepth 16384 in
-theorem object_correct : {scope}Certified subject text :=
-  {scope}link ({scope}translation subject text (by rfl)) user_contract"#
-        )
-    } else {
-        program.verify_total()?;
-        format!(
-            "set_option maxRecDepth 16384 in
-theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
-        )
-    };
-    let mut lean = format!(
-        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
-        model = include_str!("../proof/Compiler.lean")
-    );
-    lean::check(&mut lean, loop_pos.is_some())?;
-    Ok(Certificate {
-        object,
-        lean,
-        symbol: function.name.clone(),
-    })
+    Ok(())
 }
 
 fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diagnostic> {
@@ -167,7 +245,7 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
         .ok_or_else(|| Diagnostic::new(test.pos, "missing loop decreases clause"))?;
     Ok(format!(
         "({locals}), [{}], ({}), ({}), ({changes}), ({})",
-        reflect_predicates(invariants, params)?,
+        reflect_list(invariants, params)?,
         reflect(measure, params)?,
         reflect(test, params)?,
         reflect(result, params)?,
@@ -254,7 +332,7 @@ fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, 
     }
 }
 
-fn reflect_predicates(list: &[Expr], params: usize) -> Result<String, Diagnostic> {
+fn reflect_list(list: &[Expr], params: usize) -> Result<String, Diagnostic> {
     Ok(list
         .iter()
         .map(|e| reflect(e, params))

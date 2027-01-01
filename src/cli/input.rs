@@ -60,3 +60,41 @@ pub fn init(args: &[String]) -> Result<(), String> {
     project::resolve(&root.join("Vela.toml"), LockMode::Default)?;
     Ok(())
 }
+
+pub fn dependency(command: &str, args: &[String]) -> Result<(), String> {
+    use project::DependencyEdit as Edit;
+    let (mut name, mut path, mut version) = (None, None, None);
+    let mut project = None;
+    let mut flags = args.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        match flag {
+            "--path" if command == "add" && path.is_none() => {
+                path = Some(Path::new(super::value(flag, &mut flags)?))
+            }
+            "--version" if command == "add" && version.is_none() => {
+                version = Some(super::value(flag, &mut flags)?)
+            }
+            "--project" if project.is_none() => {
+                project = Some(Path::new(super::value(flag, &mut flags)?))
+            }
+            "--offline" => (),
+            arg if !arg.starts_with('-') && name.is_none() => name = Some(arg),
+            _ => return Err(format!("unexpected argument '{flag}'\n{USAGE}")),
+        }
+    }
+    let name = name.ok_or_else(|| format!("{command} requires a package name"))?;
+    let (name, edit) = match (name.split_once('@'), path, version) {
+        _ if command == "remove" => (name, Edit::Remove),
+        (None, Some(dir), version) => (name, Edit::Path { dir, version }),
+        (None, None, Some(version)) => (name, Edit::Vendor(version)),
+        (Some((name, version)), None, None) if !version.is_empty() => (name, Edit::Vendor(version)),
+        _ => return Err("add requires NAME@REQ, --path DIR or --version REQ".into()),
+    };
+    let root = project.unwrap_or(Path::new("."));
+    let manifest = if root.is_dir() {
+        root.join("Vela.toml")
+    } else {
+        root.to_owned()
+    };
+    project::edit_dependency(&manifest, name, edit)
+}

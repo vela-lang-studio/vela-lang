@@ -44,17 +44,61 @@ impl Proof<'_> {
         {
             return Ok(Location::Offset(n as u32 * a.align()));
         }
+        Ok(Location::Shift(Self::element_shift(a, &i)))
+    }
+
+    fn element_shift(a: Array, i: &str) -> String {
         let offset = format!(
             "(bvmul {i} {})",
             literal(Ty::I64, i64::from(a.element().bits()))
         );
         // Bounds are checked at full width before adapting the bit offset.
         let width = a.size() * 8;
-        Ok(Location::Shift(match width.cmp(&64) {
+        match width.cmp(&64) {
             std::cmp::Ordering::Less => format!("((_ extract {} 0) {offset})", width - 1),
             std::cmp::Ordering::Equal => offset,
             std::cmp::Ordering::Greater => format!("((_ zero_extend {}) {offset})", width - 64),
-        }))
+        }
+    }
+
+    pub(super) fn view(
+        &mut self,
+        state: &mut State,
+        view: &super::View,
+        pos: usize,
+    ) -> Result<String, Diagnostic> {
+        let data = self.expr(state, &view.base)?;
+        let len = match view.base.ty {
+            Ty::Array(a) => literal(Ty::I64, i64::from(a.count)),
+            _ => super::sequence::length(&data, view.base.ty),
+        };
+        let begin = if let Some(lo) = &view.start {
+            self.expr(state, lo)?
+        } else {
+            literal(Ty::I64, 0)
+        };
+        let end = if let Some(hi) = &view.end {
+            self.expr(state, hi)?
+        } else {
+            len.clone()
+        };
+        if view.start.is_some() || view.end.is_some() {
+            self.arithmetic(
+                state,
+                pos,
+                "slice out of bounds",
+                &format!("(and (bvule {begin} {end}) (bvule {end} {len}))"),
+            );
+        }
+        let index = format!("(bvadd {begin} i)");
+        let read = if let Ty::Array(a) = view.base.ty {
+            let shift = Self::element_shift(a, &index);
+            let last = a.element().bits() - 1;
+            format!("((_ extract {last} 0) (bvlshr {data} {shift}))")
+        } else {
+            format!("({data} {index})")
+        };
+        Ok(self.sequence(&format!("(bvsub {end} {begin})"), view.item(), read))
     }
 
     pub(super) fn array_set(

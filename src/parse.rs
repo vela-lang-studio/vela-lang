@@ -268,6 +268,17 @@ impl<'s> Parser<'s, '_> {
         }
         if matches!(self.peek().text, "Vec" | "&") {
             let ty = if self.eat("&") {
+                if self.eat("[") {
+                    let Some(Ty::Int(item)) = Ty::integer(self.peek().text) else {
+                        return Err(Diagnostic::new(
+                            self.peek().pos,
+                            "expected an integer slice element type",
+                        ));
+                    };
+                    self.at += 1;
+                    self.expect("]")?;
+                    return Ok(Ty::Slice(item));
+                }
                 if self.eat("mut") {
                     Ty::Exclusive
                 } else {
@@ -670,25 +681,29 @@ impl<'s> Parser<'s, '_> {
             let name = self.ident()?;
             let id = self.local(name)?;
             let local = &self.functions[self.current].locals[id];
-            if local.ty != Ty::Vector && !local.ty.is_borrow() {
-                return Err(Diagnostic::new(pos, "expected vector to borrow"));
-            }
-            if self.mode == Mode::Post && local.ty == Ty::Vector {
-                return Err(Diagnostic::new(
+            if local.ty.is_aggregate() || matches!(local.ty, Ty::Slice(_)) {
+                self.view(id, name.pos, pos, exclusive)?
+            } else {
+                if local.ty != Ty::Vector && !local.ty.is_vector_borrow() {
+                    return Err(Diagnostic::new(pos, "expected vector to borrow"));
+                }
+                if self.mode == Mode::Post && local.ty == Ty::Vector {
+                    return Err(Diagnostic::new(
+                        pos,
+                        "postconditions cannot borrow owned vector parameters",
+                    ));
+                }
+                if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
+                    return Err(Diagnostic::new(
+                        pos,
+                        "exclusive borrow needs a mutable vector",
+                    ));
+                }
+                Expr {
+                    kind: Kind::Borrow(id),
+                    ty: if exclusive { Ty::Exclusive } else { Ty::Shared },
                     pos,
-                    "postconditions cannot borrow owned vector parameters",
-                ));
-            }
-            if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
-                return Err(Diagnostic::new(
-                    pos,
-                    "exclusive borrow needs a mutable vector",
-                ));
-            }
-            Expr {
-                kind: Kind::Borrow(id),
-                ty: if exclusive { Ty::Exclusive } else { Ty::Shared },
-                pos,
+                }
             }
         } else if first.is_number() || (first.text == "-" && self.tokens[self.at + 1].is_number()) {
             let negative = self.eat("-");
@@ -775,10 +790,20 @@ impl<'s> Parser<'s, '_> {
         loop {
             let pos = self.peek().pos;
             if self.eat("[") {
-                let (index, a) = self.index(lhs.ty, pos)?;
+                let ty = match lhs.ty {
+                    Ty::Array(a) => a.element(),
+                    Ty::Slice(item) => Ty::Int(item),
+                    _ => {
+                        return Err(Diagnostic::new(
+                            pos,
+                            "expected a fixed array or slice before indexing",
+                        ));
+                    }
+                };
+                let index = self.index()?;
                 lhs = Expr {
                     kind: Kind::Index(Box::new(lhs), Box::new(index)),
-                    ty: a.element(),
+                    ty,
                     pos,
                 };
                 continue;
@@ -787,7 +812,7 @@ impl<'s> Parser<'s, '_> {
                 break;
             }
             let field = self.ident()?;
-            if matches!(lhs.ty, Ty::Array(_)) && field.text == "len" {
+            if matches!(lhs.ty, Ty::Array(_) | Ty::Slice(_)) && field.text == "len" {
                 self.expect("(")?;
                 self.expect(")")?;
                 lhs = Expr {
@@ -978,7 +1003,13 @@ impl<'s> Parser<'s, '_> {
                 let pos = self.peek().pos;
                 if self.eat("[") {
                     self.remaining = 128;
-                    let (index, array) = self.index(expected, pos)?;
+                    let Ty::Array(array) = expected else {
+                        return Err(Diagnostic::new(
+                            pos,
+                            "expected a fixed array before indexing",
+                        ));
+                    };
+                    let index = self.index()?;
                     path.element = Some(Box::new(Element { index, array, pos }));
                     path.size = array.size();
                     expected = array.element();

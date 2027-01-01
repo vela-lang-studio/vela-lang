@@ -1,12 +1,15 @@
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::Path;
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 
-use super::{LockMode, read_text, reject_link};
+use super::{LockMode, publish::Change, read_text, reject_link};
+
+pub(super) struct Previous {
+    pub lock: Lock,
+    pub text: String,
+}
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -26,7 +29,7 @@ pub(super) struct LockedPackage {
 }
 
 impl Lock {
-    pub fn read(path: &Path, mode: LockMode) -> Result<Option<Self>, String> {
+    pub fn read(path: &Path, mode: LockMode) -> Result<Option<Previous>, String> {
         reject_link(path)?;
         if !path
             .try_exists()
@@ -37,8 +40,8 @@ impl Lock {
             }
             return Ok(None);
         }
-        let lock: Self =
-            toml::from_str(&read_text(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = read_text(path)?;
+        let lock: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if lock.format != 1 || lock.package.is_empty() {
             return Err(format!("{}: unsupported lock file", path.display()));
         }
@@ -77,33 +80,22 @@ impl Lock {
                 path.display()
             ));
         }
-        Ok(Some(lock))
+        Ok(Some(Previous { lock, text }))
     }
 
-    pub fn commit(
+    pub fn prepare<'a>(
         &self,
-        path: &Path,
-        previous: Option<&Self>,
+        path: &'a Path,
+        previous: Option<&'a Previous>,
         mode: LockMode,
-    ) -> Result<(), String> {
-        if previous == Some(self) {
-            return Ok(());
+    ) -> Result<Option<Change<'a>>, String> {
+        if previous.is_some_and(|old| &old.lock == self) {
+            return Ok(None);
         }
         if mode == LockMode::Locked {
             return Err(format!("{} is out of date", path.display()));
         }
         let data = toml::to_string(self).map_err(|e| e.to_string())?;
-        let mut file = NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-        if Self::read(path, mode)?.as_ref() != previous {
-            return Err(format!("{} changed during resolution", path.display()));
-        }
-        if previous.is_some() {
-            file.persist(path)
-        } else {
-            file.persist_noclobber(path)
-        }
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(())
+        Change::stage(path, previous.map(|old| old.text.as_str()), &data).map(Some)
     }
 }
