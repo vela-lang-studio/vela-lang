@@ -8,12 +8,12 @@ import tempfile
 from pathlib import Path
 
 
-def code(path):
+def code(path, name):
     result = subprocess.check_output(
-        ["objdump", "--disassemble=successor", "--insn-width=16", path], text=True
+        ["objdump", f"--disassemble={name}", "--insn-width=16", path], text=True
     )
-    if "<successor>:" not in result:
-        raise SystemExit(f"missing successor symbol in {path}")
+    if f"<{name}>:" not in result:
+        raise SystemExit(f"missing {name} symbol in {path}")
     return b"".join(
         bytes.fromhex(line.split("\t")[1])
         for line in result.splitlines()
@@ -21,11 +21,10 @@ def code(path):
     )
 
 
-def main(vela, tmp):
-    examples = Path(__file__).resolve().parents[1] / "proof/examples"
-    source = examples / "successor.vela"
-    proof = examples / "successor.lean"
-    obj, replay, exe = tmp / "successor.o", tmp / "Replay.lean", tmp / "caller"
+def certify(vela, examples, tmp, name):
+    source = examples / f"{name}.vela"
+    proof = examples / f"{name}.lean"
+    obj, replay = tmp / f"{name}.o", tmp / f"{name}.lean"
 
     subprocess.run(
         [vela, "build", source, "--emit", "certified-obj", "-o", obj,
@@ -35,17 +34,33 @@ def main(vela, tmp):
         [vela, "verify", source, "--object", obj, "--proof", proof], check=True
     )
     subprocess.run(["lean", "-DwarningAsError=true", replay], check=True)
-    subprocess.run(
-        ["cc", "-std=c11", "-O2", examples / "caller.c", obj, "-o", exe], check=True
-    )
     prefix = "def text : List Nat := "
     [data] = [line[len(prefix):] for line in replay.read_text().splitlines()
               if line.startswith(prefix)]
     text = bytes(ast.literal_eval(data))
-    if not text or text != code(obj) or text != code(exe):
-        raise SystemExit("Lean, ELF object and linked successor bytes disagree")
+    return obj, text
+
+
+def main(vela, tmp):
+    examples = Path(__file__).resolve().parents[1] / "proof/examples"
+    cases = {
+        name: certify(vela, examples, tmp, name)
+        for name in ("successor", "maximum", "swap")
+    }
+    exe = tmp / "caller"
+    objects = [obj for obj, _ in cases.values()]
+    subprocess.run(
+        ["cc", "-std=c11", "-O2", examples / "linked.c", *objects, "-o", exe],
+        check=True,
+    )
+    for name, (obj, text) in cases.items():
+        if not text or text != code(obj, name) or text != code(exe, name):
+            raise SystemExit(f"Lean, ELF object and linked {name} bytes disagree")
+        print(f"{name}: all {len(text)} bytes match in Lean, object and executable")
     subprocess.run([exe], check=True)
-    print(f"successor: all {len(text)} bytes match in Lean, object and executable")
+
+    source, proof = examples / "successor.vela", examples / "successor.lean"
+    obj, text = cases["successor"]
 
     def reject(expected, src=source, artifact=obj, term=proof):
         result = subprocess.run(

@@ -629,3 +629,139 @@ fn the_certificate_abi_requires_six_or_fewer_i64_parameters() {
         assert!(err.message.contains(expected), "{err:?}");
     }
 }
+
+#[test]
+fn local_reads_use_the_right_slot_even_under_temporary_pushes() {
+    let source = r#"pub extern "C" fn mix_slots(x:i64,y:i64,n:i64) -> i64
+        requires n >= 0;
+        requires n < 64;
+        ensures result == ((x ^ (y >> n)) & ~(x | y));
+    {
+        let first = x | y;
+        let second = y >> n;
+        let third = x ^ second;
+        return third & ~first;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let mut caller = dir.link(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t mix_slots(int64_t,int64_t,int64_t);
+        int main(void) {
+            if (mix_slots(8,31,2) != 0) return 1;
+            if (mix_slots(0,32,4) != 2) return 2;
+            if (mix_slots(1,INT64_MIN,63) != INT64_MAX - 1) return 3;
+            return 0;
+        }
+    "#,
+    );
+    assert!(caller.status().unwrap().success());
+}
+
+#[test]
+fn assignment_reads_the_old_value_then_updates_only_its_binding() {
+    let source = r#"pub extern "C" fn mix_assign(x:i64,y:i64) -> i64
+        ensures result == (x ^ (y & 255));
+    {
+        let mut state = y;
+        let previous = state;
+        state = state & 255;
+        let odd = (state & 1) == 1;
+        if odd {
+            state = x ^ state;
+            assert previous == y;
+            return state;
+        }
+        state = (state ^ previous) ^ previous;
+        return state ^ x;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t mix_assign(int64_t,int64_t);
+        int main(void) {
+            int64_t inputs[] = {INT64_MIN, INT64_MAX, -1, 0, 1, 0x123456789abcde};
+            for (int i = 0; i < 6; ++i) {
+                for (int y = -512; y < 512; ++y) {
+                    if (mix_assign(inputs[i], y) != (inputs[i] ^ (y & 255))) return 1;
+                }
+            }
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+#[test]
+fn a_hand_proof_tracks_swapped_bindings_and_detects_offset_changes() {
+    let source = fs::read_to_string("proof/examples/swap.vela").unwrap();
+    let proof = fs::read_to_string("proof/examples/swap.lean").unwrap();
+    let cert = certify(&source, Some(&proof)).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t swap(int64_t, int64_t);
+        int main(void) {
+            if (swap(INT64_MIN, INT64_MAX) != INT64_MIN) return 1;
+            if (swap(-7, 3) != -7) return 2;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    let bad = source.replace("right = saved;", "right = left;");
+    let err = certify(&bad, Some(&proof)).unwrap_err();
+    assert!(err.message.contains("Lean certificate rejected"), "{err:?}");
+    let changed = cert.lean.replacen(
+        "72, 139, 132, 36, 8, 0, 0, 0",
+        "72, 139, 132, 36, 0, 0, 0, 0",
+        1,
+    );
+    assert_ne!(changed, cert.lean);
+    fs::write(dir.0.path().join("Changed.lean"), changed).unwrap();
+    let tampered = Command::new("lean")
+        .current_dir(dir.0.path())
+        .arg("Changed.lean")
+        .output()
+        .unwrap();
+    assert!(!tampered.status.success());
+    let out = String::from_utf8_lossy(&tampered.stdout);
+    assert!(out.contains("rfl"), "{out}");
+}
+
+#[test]
+fn replay_rejects_naturals_that_cannot_represent_instruction_bytes() {
+    let dir = Build::new();
+    let model = concat!(
+        include_str!("../proof/Compiler.lean"),
+        r#"
+example : decode [72, 139, 132, 36, 0, 1, 0, 0] = some [.readStack 256] := by rfl
+example : decode [72, 139, 132, 36, 256, 0, 0, 0] = none := by rfl
+example : decode [72, 184, 0, 0, 0, 0, 0, 0, 0, 256] = none := by rfl
+example : decode [15, 132, 256, 0, 0, 0] = none := by rfl
+example : decode [233, 256, 0, 0, 0] = none := by rfl
+end Vela
+"#
+    );
+    fs::write(dir.0.path().join("Bytes.lean"), model).unwrap();
+    let out = Command::new("lean")
+        .current_dir(dir.0.path())
+        .args(["-DwarningAsError=true", "Bytes.lean"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
