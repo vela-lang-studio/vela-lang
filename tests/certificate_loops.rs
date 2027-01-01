@@ -71,6 +71,10 @@ fn a_handwritten_proof_establishes_exact_remainders_and_termination() {
     let replay = cert.lean
         + r#"
 open Vela
+example : Loop.StackBound subject text := object_correct.1.2.1
+example : text.length ≤ subject.codeBound := object_correct.1.2.2.1
+set_option maxRecDepth 8192 in
+example : subject.stackWords = 16 := by decide
 example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
     (pre : conditions a s.r10 subject.pre = some true) :
     ∃ n v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0} n =

@@ -1257,8 +1257,8 @@ theorem spanFinish (post : List Expr) : span (finish post) ≤ 7 + 28 * conditio
     simp only [finish, span, spanAppend, Inst.width]
     omega
 
-theorem decodedWidth (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
-    span (compile f) = text.length := by
+theorem decodedWidth {code : List Inst} {text : List Nat} (decoding : decode text = some code) :
+    span code = text.length := by
   unfold decode at decoding
   split at decoding
   · cases eq : decodeSized text with
@@ -1271,7 +1271,7 @@ theorem decodedWidth (f : Function) (text : List Nat) (decoding : decode text = 
 
 theorem byteBound (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
     text.length ≤ f.codeBound := by
-  have bytes := decodedWidth f text decoding
+  have bytes := decodedWidth decoding
   have pre := spanTests f.pre
   have main := spanBlock f.body false (fun _ => none)
   have post := spanFinish f.post
@@ -1341,7 +1341,7 @@ def StackBound (f : Function) (text : List Nat) : Prop :=
 theorem stackBound (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
     StackBound f text := by
   constructor
-  · rw [← decodedWidth f text decoding]
+  · rw [← decodedWidth decoding]
     exact pushesSpan (compile f)
   · intro front back s t bytes ok
     have eq : compile f = front ++ back := Option.some.inj (decoding.symm.trans bytes)

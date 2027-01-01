@@ -242,15 +242,150 @@ def Encoded (f : Function) (text : List Nat) : Prop :=
 def runObject (f : Function) (text : List Nat) (s : CPU) (n : Nat) : Option Stop :=
   execute text (span (compile f).entry) (span (compile f).cycle) s n
 
+def Code.bytes (code : Code) : Nat :=
+  span code.entry + span code.cycle + 5 + span code.exit
+
+theorem decodedBytes {text : List Nat} {entry cycle : Nat} {code : Code}
+    (decoded : decodeAt text entry cycle = some code) :
+    code.bytes = text.length := by
+  simp only [decodeAt] at decoded
+  split at decoded
+  · rename_i a b c d tail boundary
+    split at decoded <;> simp at decoded
+    simp only [Option.bind_eq_some, Option.some.injEq] at decoded
+    obtain ⟨_, start, _, round, _, finish, rfl⟩ := decoded
+    have size := congrArg List.length boundary
+    simp only [List.length_drop, List.length_cons] at size
+    simp only [Code.bytes, decodedWidth start, decodedWidth round, decodedWidth finish,
+      List.length_take, List.length_drop]
+    omega
+  · simp at decoded
+
+-- Reachable headers include entry and every successful taken back edge.
+inductive Reaches (code : Code) (initial : CPU) : CPU → Prop
+  | entry {s} (first : run code.entry initial = .ok s) : Reaches code initial s
+  | back {s t} (before : Reaches code initial s) (step : machineTurn code s = .ok t) :
+      Reaches code initial t
+
+theorem Aligned.frame {s ra stack high} {t : CPU}
+    (rel : Aligned s ra stack high (.ok t)) :
+    t.skip = 0 ∧ ∃ x, t.stack = x :: ra :: stack := by
+  cases high with
+  | error => simp [Aligned] at rel
+  | ok x =>
+    obtain ⟨_, _, _, eq⟩ := rel
+    cases eq
+    exact ⟨rfl, x, rfl⟩
+
+theorem headerFrame {f : Function} {s : CPU} {ra : Word} {stack : List Word}
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    {t : CPU} (reaches : Reaches (compile f) s t) :
+    t.skip = 0 ∧ ∃ x, t.stack = x :: ra :: stack := by
+  induction reaches with
+  | entry first =>
+    have rel := entryCorrect f s ra stack ready frame
+    rw [first] at rel
+    exact rel.frame
+  | @back t u _ step ih =>
+    obtain ⟨clear, x, words⟩ := ih
+    have rel := turnCorrect f t ra stack x clear words
+    rw [step] at rel
+    exact rel.frame
+
+def Within (limit : Nat) (code : List Inst) (s : CPU) : Prop :=
+  ∀ front back t, code = front ++ back → run front s = .ok t → t.stack.length ≤ limit
+
+theorem within {limit : Nat} {code : List Inst} {s : CPU}
+    (fits : s.stack.length + pushes code ≤ limit) : Within limit code s := by
+  intro front back t eq ok
+  have := runPushes front s t ok
+  rw [eq, pushesAppend] at fits
+  omega
+
+def Code.stackWords (code : Code) : Nat :=
+  pushes code.entry + pushes code.cycle + pushes code.exit
+
+def Function.stackWords (f : Function) : Nat := (compile f).stackWords
+
+def Bounded (code : Code) (s : CPU) : Prop :=
+  let limit := s.stack.length + code.stackWords
+  Within limit code.entry s ∧
+  ∀ t, Reaches code s t →
+    (∃ x, t.stack = x :: s.stack) ∧ Within limit code.cycle t ∧
+    ∀ u, run code.cycle t = .ok u → 5 ≤ u.skip →
+      Within limit code.exit {u with skip := u.skip - 5}
+
+theorem bounded (f : Function) (s : CPU) (ra : Word) (stack : List Word)
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack) : Bounded (compile f) s := by
+  have reserve : 1 ≤ pushes (compile f).entry := by
+    simp only [compile, pushesAppend, pushes, Inst.pushed]
+    omega
+  simp only [Bounded, Code.stackWords]
+  constructor
+  · apply within
+    omega
+  · intro t reaches
+    obtain ⟨_, x, words⟩ := headerFrame ready frame reaches
+    rw [← frame] at words
+    refine ⟨⟨x, words⟩, within ?_, ?_⟩
+    · rw [words, List.length_cons]
+      omega
+    · intro u done _
+      have room := runPushes _ _ _ done
+      rw [words, List.length_cons] at room
+      apply within
+      simp only
+      omega
+
+def StackBound (f : Function) (text : List Nat) : Prop :=
+  f.stackWords ≤ text.length ∧
+  ∀ code, decodeAt text (span (compile f).entry) (span (compile f).cycle) = some code →
+    ∀ (s : CPU) (ra : Word) (stack : List Word),
+      Bounded code {s with stack := ra :: stack, skip := 0}
+
+theorem stackBound (f : Function) (text : List Nat) (decoding : Encoded f text) :
+    StackBound f text := by
+  unfold Encoded at decoding
+  constructor
+  · have entry := pushesSpan (compile f).entry
+    have cycle := pushesSpan (compile f).cycle
+    have exit := pushesSpan (compile f).exit
+    rw [← decodedBytes decoding]
+    unfold Function.stackWords Code.stackWords Code.bytes
+    omega
+  · intro code actual s ra stack
+    have same : code = compile f := Option.some.inj (actual.symm.trans decoding)
+    rw [same]
+    exact bounded f _ ra stack rfl rfl
+
+-- The proof-only measure and the number of visits do not affect code size.
+def Function.codeBound (f : Function) : Nat :=
+  32 + 28 * (conditionNodes f.pre + f.init.nodes + conditionNodes f.invariants +
+    f.test.nodes + f.change.nodes + f.result.nodes + conditionNodes f.post)
+
+theorem byteBound (f : Function) (text : List Nat) (decoding : Encoded f text) :
+    text.length ≤ f.codeBound := by
+  unfold Encoded at decoding
+  rw [← decodedBytes decoding]
+  have pre := spanTests f.pre
+  have init := spanExpression f.init (fun _ => none)
+  have inv := spanTests f.invariants (slots f)
+  have test := spanExpression f.test (slots f)
+  have change := spanExpression f.change (slots f)
+  have exit := spanExpression f.result (slots f)
+  have post := spanFinish f.post
+  simp only [Code.bytes, Function.codeBound, compile, changeCode, spanAppend, span, Inst.width]
+  omega
+
 def Preserves (f : Function) (text : List Nat) : Prop :=
-  Encoded f text ∧
+  Encoded f text ∧ StackBound f text ∧ text.length ≤ f.codeBound ∧
   ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word) (n : Nat),
     runObject f text {initial with args := a, stack := ra :: stack, skip := 0} n =
       (meaning f a initial.r10 n).map (fun v => observation v ra stack)
 
 theorem translation (f : Function) (text : List Nat) (decoding : Encoded f text) :
     Preserves f text := by
-  refine ⟨decoding, ?_⟩
+  refine ⟨decoding, stackBound f text decoding, byteBound f text decoding, ?_⟩
   intro a initial ra stack n
   let s := {initial with args := a, stack := ra :: stack, skip := 0}
   unfold Encoded at decoding
@@ -314,7 +449,7 @@ theorem link {f : Function} {text : List Nat} (code : Preserves f text)
   obtain ⟨_, ⟨x, rank, init, valid⟩, progress⟩ := (proof.2 a initial.r10).2 entry
   obtain ⟨v, reached, post⟩ := finishWithin progress x rank (rank + 1) valid (Nat.lt_succ_self _)
   refine ⟨rank + 1, v, ?_, post⟩
-  rw [code.2]
+  rw [code.2.2.2]
   simp only [meaning, start, entry, init, if_true, advance, reached]
   rfl
 
