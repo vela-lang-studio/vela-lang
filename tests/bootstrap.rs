@@ -209,6 +209,7 @@ fn check_programs(session: Session) {
     entry_order(&session);
     entry_scope(&session);
     entry_rejections(&session);
+    write_ranges(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -740,6 +741,51 @@ fn entry_rejections(session: &Session) {
         &format!("fn main() ensures 127 == old({sum}); {{return;}}"),
         "expression complexity limit exceeded",
     );
+}
+
+fn write_ranges(session: &Session) {
+    // Keep the example's loop and contracts. The bootstrap subset lacks bytes::.
+    let (clear, _) = include_str!("../examples/verified/write_range.vela")
+        .split_once("fn main()")
+        .unwrap();
+    let source = format!(
+        "{clear}
+        fn main()->i64 {{
+            let mut v=vec::new();
+            vec::push(&mut v,41);
+            vec::push(&mut v,99);
+            vec::push(&mut v,1);
+            clear(&mut v,1,2);
+            assert vec::get(&v,1)==0;
+            return vec::get(&v,0)+vec::get(&v,2);
+        }}"
+    );
+    session.expect(&source, b"", b"42\n");
+
+    // Bounds can trap if evaluated. Ordinary compilation only checks their validity.
+    let clauses = r#"modifies modifies[~(1/0)..vec::get(modifies,-1)];
+        modifies other[text::byte(";",-1)..i64(u8(256))];"#;
+    let source = format!(
+        "fn modifies(modifies:&mut Vec<i64>,other:&mut Vec<i64>)
+            requires vec::len(modifies)==0;
+            {clauses}
+            ensures vec::len(modifies)==old(vec::len(modifies))+1;
+            decreases vec::len(other);
+        {{vec::push(modifies,42); return;}}
+        fn main()->i64 {{
+            let mut modifies=vec::new();
+            let mut b=vec::new();
+            modifies(&mut modifies,&mut b);
+            return vec::pop(&mut modifies);
+        }}"
+    );
+    session.expect(&source, b"", b"42\n");
+    // Keep source offsets fixed for diagnostics and generated names.
+    let blank = source.replace(clauses, &" ".repeat(clauses.len()));
+    let plain = session.run("stage2", blank.as_bytes());
+    let ranged = session.run("stage2", source.as_bytes());
+    assert!(plain.status.success() && ranged.status.success());
+    assert!(plain.stdout == ranged.stdout, "range changed emitted code");
 }
 
 fn sequence_contracts(session: &Session) {

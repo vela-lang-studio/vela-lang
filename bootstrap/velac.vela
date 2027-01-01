@@ -106,7 +106,7 @@ fn end(s: &Vec<i64>, at: i64) -> i64 {
         }
     }
     let next = byte(s, i);
-    if b == 45 && next == 62 || (b == 38 || b == 124 || b == 58 || b == 60 || b == 62) && b == next ||
+    if b == 45 && next == 62 || (b == 38 || b == 124 || b == 46 || b == 58 || b == 60 || b == 62) && b == next ||
         next == 61 && (b == 33 || b >= 60 && b <= 62) {
         return i + 1;
     }
@@ -319,6 +319,7 @@ fn skip_clauses(s: &Vec<i64>, state: &mut Vec<i64>, keyword: str) {
 
 fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
     skip_clauses(s, state, "requires");
+    skip_clauses(s, state, "modifies");
     skip_clauses(s, state, "ensures");
     skip_clauses(s, state, "decreases");
     expect(s, state, "{");
@@ -468,6 +469,10 @@ fn collecting(mode: i64) -> bool {
     return mode >= 18;
 }
 
+fn emitting(mode: i64) -> bool {
+    return mode != -2 && !collecting(mode);
+}
+
 fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64) -> i64 {
     let mode = vec::get(state, 3);
     check(mode > 1, name, "old is only allowed in a postcondition");
@@ -516,7 +521,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
                 if sequence == 3 && is_borrow(type_of(arg)) { release_loans(state, first); }
             }
             vec::push(&mut args, arg);
-            if !collecting(mode) { save_operand(out); }
+            if emitting(mode) { save_operand(out); }
             more = eat(s, state, ",");
         }
         expect(s, state, ")");
@@ -525,7 +530,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     if member >= 0 {
         let ty = builtin_type(s, name, member, &args, sequence, first_pos, vec::get(state, 4));
         let id = fresh(state, ty);
-        if !collecting(mode) { emit_builtin(out, s, name, member, &args, id); }
+        if emitting(mode) { emit_builtin(out, s, name, member, &args, id); }
         return id;
     }
     let f = lookup(s, functions, name);
@@ -546,8 +551,8 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
 // State starts with cursor, temporary counter, expression budget, predicate mode,
 // root offset, end of the name index, newest borrowed local, next entry value
 // first conflicting borrow in an entry observation and newest vector owner.
-// Modes are -1 at entry, 0 in code, 1 in other contracts and 2 + return type
-// for postconditions. Add 16 when collecting entry values.
+// Modes are -2 for a proof-only range, -1 for old, 0 in code, 1 in other
+// contracts and 2 + return type for postconditions. Add 16 during collection.
 fn buckets_start() -> i64 {
     return 10;
 }
@@ -690,7 +695,7 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
             vec::set(state, i + 4, -id);
         }
     }
-    emit_local(out, state, i, id);
+    if emitting(mode) { emit_local(out, state, i, id); }
     return id;
 }
 
@@ -735,7 +740,7 @@ fn value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec
 }
 
 fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> i64 {
-    let emit = !collecting(vec::get(state, 3));
+    let emit = emitting(vec::get(state, 3));
     let remaining = vec::get(state, 2);
     check(remaining > 0, cursor(state), "expression complexity limit exceeded");
     vec::set(state, 2, remaining - 1);
@@ -812,7 +817,7 @@ fn literal(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
         vec::push(&mut bytes, ch);
         i = i + 1;
     }
-    if !collecting(vec::get(state, 3)) { emit_literal(out, id, &bytes); }
+    if emitting(vec::get(state, 3)) { emit_literal(out, id, &bytes); }
     step(s, state);
     return id;
 }
@@ -820,7 +825,7 @@ fn literal(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
 fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     let pos = cursor(state);
     let mode = vec::get(state, 3);
-    let emit = !collecting(mode);
+    let emit = emitting(mode);
     if mode < 0 {
         let borrowed = matches(s, pos, "&") && matches(s, skip(s, end(s, pos)), "result");
         check(!borrowed && !matches(s, pos, "result"), pos, "result is unavailable at entry");
@@ -990,8 +995,27 @@ fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     let condition = value(out, s, functions, state);
     let pos = vec::get(state, 4);
     check(type_of(condition) == 2, pos, "expected boolean");
-    if !collecting(mode) { emit_predicate(out, condition, pos, kind); }
+    if emitting(mode) { emit_predicate(out, condition, pos, kind); }
     expect(s, state, ";");
+    vec::set(state, 3, 0);
+    return;
+}
+
+fn write_range(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
+    let name = ident(s, state);
+    check(local(s, state, name) >= 0, name, "unknown local");
+    expect(s, state, "[");
+    // Calls need temporary numbers to track loans, but no operand survives here.
+    let temporary = vec::get(state, 1);
+    vec::set(state, 3, -2);
+    let first = value(out, s, functions, state);
+    check(type_of(first) == 14, vec::get(state, 4), "expected integer");
+    expect(s, state, "..");
+    let stop = value(out, s, functions, state);
+    check(type_of(stop) == 14, vec::get(state, 4), "expected integer");
+    expect(s, state, "]");
+    expect(s, state, ";");
+    vec::set(state, 1, temporary);
     vec::set(state, 3, 0);
     return;
 }
@@ -1174,6 +1198,9 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     let ret = vec::get(functions, f + 1);
     while eat(s, &mut state, "requires") {
         predicate(out, s, functions, &mut state, 1, 1);
+    }
+    while eat(s, &mut state, "modifies") {
+        write_range(out, s, functions, &mut state);
     }
     let post = cursor(&state);
     let first = vec::len(&state);
