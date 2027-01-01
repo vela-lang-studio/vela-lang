@@ -305,3 +305,179 @@ fn shift_counts_are_checked_before_x86_masks_them_and_rcx_survives() {
         assert!(err.message.contains("shift"), "{err:?}");
     }
 }
+
+#[test]
+fn signed_division_uses_the_full_dividend_and_restores_rdx() {
+    let source = r#"pub extern "C" fn parts(x:i64,y:i64,live:i64) -> i64
+        requires y != 0;
+        requires y != -1;
+    { return (x / y) ^ (x % y) ^ live; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t parts(int64_t,int64_t,int64_t);
+        int main(void) {
+            if (parts(-11, 3, 15) != ((-3) ^ (-2) ^ 15)) return 1;
+            if (parts(11, -3, 1) != ((-3) ^ 2 ^ 1)) return 2;
+            if (parts(INT64_MIN, 1, 0) != INT64_MIN) return 3;
+            if (parts(INT64_MAX, INT64_MIN, 12) != (INT64_MAX ^ 12)) return 4;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    for op in ["/", "%"] {
+        let unsafe_case = format!("pub extern \"C\" fn bad(x:i64) -> i64 {{ return x {op} -1; }}");
+        let err = certify(&unsafe_case, None).unwrap_err();
+        assert!(err.message.contains("overflow"), "{err:?}");
+    }
+}
+
+#[test]
+fn boolean_constants_and_unary_operators_keep_their_checked_semantics() {
+    let source = r#"pub extern "C" fn opposite(x:i64) -> i64
+        requires !(x == -9223372036854775808);
+        ensures (result == 0 - x) == true;
+        ensures !(result == x) == (x != 0);
+    { return -x; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t opposite(int64_t);
+        int main(void) {
+            if (opposite(-1) != 1) return 1;
+            if (opposite(0) != 0) return 2;
+            if (opposite(INT64_MAX) != INT64_MIN + 1) return 3;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    let unsafe_case = r#"pub extern "C" fn opposite(x:i64) -> i64 { return -x; }"#;
+    let err = certify(unsafe_case, None).unwrap_err();
+    assert!(err.message.contains("overflow"), "{err:?}");
+}
+
+#[test]
+fn short_circuit_guards_skip_a_trapping_right_operand() {
+    let source = r#"pub extern "C" fn keep(x:i64) -> i64
+        requires x == 0 || 100 / x <= 100;
+        ensures (result != 0 && 100 / result > 100) == false;
+    { return x; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t keep(int64_t);
+        int main(void) {
+            if (keep(0) != 0) return 1;
+            if (keep(1) != 1) return 2;
+            if (keep(INT64_MIN) != INT64_MIN) return 3;
+            if (keep(-1) != -1) return 4;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+#[test]
+fn several_independent_postconditions_replay_without_lowering_the_check() {
+    let source = format!(
+        "pub extern \"C\" fn cond(x:i64) -> i64 {} {{ return x; }}",
+        "ensures result == x; ".repeat(12)
+    );
+    let cert = certify(&source, None).unwrap();
+    assert!(cert.lean.contains("object_correct"));
+}
+
+#[test]
+fn nested_conditionals_return_early_without_running_the_other_arm() {
+    let source = r#"pub extern "C" fn ratio(x:i64,y:i64) -> i64
+        ensures y != 0 || result == 0;
+    {
+        if y == 0 { return 0; }
+        if y == -1 {
+            if x == -9223372036854775808 { return 9223372036854775807; }
+            return -x;
+        } else {
+            return x / y;
+        }
+    }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t ratio(int64_t,int64_t);
+        int main(void) {
+            if (ratio(-23,7) != -3) return 1;
+            if (ratio(100,0) != 0) return 2;
+            if (ratio(INT64_MIN,-1) != INT64_MAX) return 3;
+            if (ratio(INT64_MIN,1) != INT64_MIN) return 4;
+            if (ratio(42,-1) != -42) return 5;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+#[test]
+fn assertions_require_a_proof_on_each_reached_path() {
+    let source = r#"pub extern "C" fn magnitude(x:i64) -> i64
+        requires x != -9223372036854775808;
+        ensures result >= 0;
+    {
+        if x < 0 {
+            assert x != -9223372036854775808;
+            return -x;
+        }
+        assert x >= 0;
+        return x;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t magnitude(int64_t);
+        int main(void) {
+            if (magnitude(INT64_MIN + 1) != INT64_MAX) return 1;
+            if (magnitude(-42) != 42) return 2;
+            if (magnitude(0) != 0) return 3;
+            if (magnitude(12) != 12) return 4;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    let bad = source.replace("assert x >= 0;", "assert x > 0;");
+    let err = certify(&bad, None).unwrap_err();
+    assert!(err.message.contains("assert"), "{err:?}");
+}

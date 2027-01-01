@@ -33,15 +33,13 @@ fn build(
     if function.abi != Abi::ExportC || function.ret != Ty::I64 || function.params > 6 {
         return Err(unsupported());
     }
-    let [Stmt::Return(body)] = &function.body.stmts[..] else {
-        return Err(unsupported());
-    };
+    let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires)?;
-    let term = reflect(body)?;
+    let term = reflect_block(body)?;
     let post = reflect_predicates(&function.ensures)?;
     let mut code = Vec::new();
     encode_predicates(&function.requires, &mut code)?;
-    encode(body, &mut code)?;
+    encode_block(body, &mut code)?;
     if !function.ensures.is_empty() {
         code.extend([0x49, 0x89, 0xc2]); // mov r10, rax
         encode_predicates(&function.ensures, &mut code)?;
@@ -65,12 +63,14 @@ fn build(
             r#"
 theorem user_contract : Meets subject := inputProof r{delimiter}"{term}"{delimiter}
 
+set_option maxRecDepth 8192 in
 theorem object_correct : Certified subject text :=
   link (translation subject text (by rfl)) user_contract"#
         )
     } else {
         program.verify()?;
-        "theorem object_correct : Preserves subject text := translation subject text (by rfl)"
+        "set_option maxRecDepth 8192 in
+theorem object_correct : Preserves subject text := translation subject text (by rfl)"
             .to_owned()
     };
     let lean = format!(
@@ -114,6 +114,34 @@ fn check_lean(source: &str) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+fn otherwise<'a>(block: &'a Block, rest: &'a [Stmt]) -> Result<&'a [Stmt], Diagnostic> {
+    if block.stmts.is_empty() {
+        Ok(rest)
+    } else if rest.is_empty() {
+        Ok(&block.stmts)
+    } else {
+        Err(Diagnostic::tool("unsupported certified fallthrough"))
+    }
+}
+
+fn reflect_block(body: &[Stmt]) -> Result<String, Diagnostic> {
+    match body {
+        [Stmt::Return(v)] => reflect(v),
+        [Stmt::Assert(c), rest @ ..] => Ok(format!(
+            ".choose ({}) ({}) .trap",
+            reflect(c)?,
+            reflect_block(rest)?
+        )),
+        [Stmt::If(c, yes, no), rest @ ..] => Ok(format!(
+            ".choose ({}) ({}) ({})",
+            reflect(c)?,
+            reflect_block(&yes.stmts)?,
+            reflect_block(otherwise(no, rest)?)?
+        )),
+        _ => Err(Diagnostic::tool("unsupported certified function body")),
+    }
+}
+
 fn reflect_predicates(list: &[Expr]) -> Result<String, Diagnostic> {
     Ok(list
         .iter()
@@ -130,11 +158,26 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
         )),
         Kind::Result => Ok(".result".into()),
         Kind::Int(n) => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
+        Kind::Neg(v) => Ok(format!(".bin (.arith .sub) (.lit 0) ({})", reflect(v)?)),
+        Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v)?)),
+        Kind::Binary(Op::And, a, b) => Ok(format!(
+            ".choose ({}) ({}) (.lit 0)",
+            reflect(a)?,
+            reflect(b)?
+        )),
+        Kind::Binary(Op::Or, a, b) => Ok(format!(
+            ".choose ({}) (.lit 1) ({})",
+            reflect(a)?,
+            reflect(b)?
+        )),
         Kind::Binary(op, a, b) => {
             let name = match op {
                 Op::Add => "arith .add",
                 Op::Sub => "arith .sub",
                 Op::Mul => "arith .mul",
+                Op::Div => "div .quot",
+                Op::Rem => "div .rem",
                 Op::Shl => "shift .left",
                 Op::Shr => "shift .right",
                 Op::BitAnd => "logic .band",
@@ -161,6 +204,28 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
     }
 }
 
+fn encode_block(body: &[Stmt], bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
+    match body {
+        [Stmt::Return(v)] => encode(v, bytes),
+        [Stmt::Assert(c), rest @ ..] => select(
+            c,
+            |out| encode_block(rest, out),
+            |out| {
+                out.extend([0x0f, 0x0b]);
+                Ok(())
+            },
+            bytes,
+        ),
+        [Stmt::If(c, yes, no), rest @ ..] => select(
+            c,
+            |out| encode_block(&yes.stmts, out),
+            |out| encode_block(otherwise(no, rest)?, out),
+            bytes,
+        ),
+        _ => Err(Diagnostic::tool("unsupported certified function body")),
+    }
+}
+
 fn encode_predicates(list: &[Expr], bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
     for e in list {
         encode(e, bytes)?;
@@ -180,53 +245,33 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
             ]);
         }
         Kind::Result => bytes.extend([0x4c, 0x89, 0xd0]),
-        Kind::Int(n) => {
-            bytes.extend([0x48, 0xb8]);
-            bytes.extend(n.to_le_bytes());
+        Kind::Int(n) => immediate(*n, bytes),
+        Kind::Bool(value) => immediate(i64::from(*value), bytes),
+        Kind::Neg(v) | Kind::Not(v) => {
+            immediate(0, bytes);
+            binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v, bytes)?;
         }
+        Kind::Binary(Op::And, a, b) => select(
+            a,
+            |out| encode(b, out),
+            |out| {
+                immediate(0, out);
+                Ok(())
+            },
+            bytes,
+        )?,
+        Kind::Binary(Op::Or, a, b) => select(
+            a,
+            |out| {
+                immediate(1, out);
+                Ok(())
+            },
+            |out| encode(b, out),
+            bytes,
+        )?,
         Kind::Binary(op, a, b) => {
             encode(a, bytes)?;
-            bytes.push(0x50);
-            encode(b, bytes)?;
-            bytes.extend([0x49, 0x89, 0xc3, 0x58]); // mov r11, rax; pop rax
-            match op {
-                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
-                    let cmov = match op {
-                        Op::Eq => 0x44,
-                        Op::Ne => 0x45,
-                        Op::Lt => 0x4c,
-                        Op::Ge => 0x4d,
-                        Op::Le => 0x4e,
-                        Op::Gt => 0x4f,
-                        _ => unreachable!(),
-                    };
-                    bytes.extend([0x4c, 0x39, 0xd8]); // cmp rax, r11
-                    bytes.extend([0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0]); // movabs rax, 0
-                    bytes.extend([0x41, 0xbb, 1, 0, 0, 0]); // mov r11d, 1
-                    bytes.extend([0x49, 0x0f, cmov, 0xc3]);
-                    return Ok(());
-                }
-                Op::Shl | Op::Shr => {
-                    bytes.extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
-                    bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
-                    bytes.extend([0x48, 0xd3, if *op == Op::Shl { 0xe0 } else { 0xf8 }, 0x59]);
-                    return Ok(());
-                }
-                Op::BitAnd | Op::BitOr | Op::BitXor => {
-                    let opcode = match op {
-                        Op::BitAnd => 0x21,
-                        Op::BitOr => 0x09,
-                        _ => 0x31,
-                    };
-                    bytes.extend([0x4c, opcode, 0xd8]);
-                    return Ok(());
-                }
-                Op::Add => bytes.extend([0x4c, 0x01, 0xd8]),
-                Op::Sub => bytes.extend([0x4c, 0x29, 0xd8]),
-                Op::Mul => bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
-                _ => return Err(Diagnostic::new(expr.pos, "unsupported certified operation")),
-            }
-            bytes.extend([0x71, 0x02, 0x0f, 0x0b]); // jno +2; ud2
+            binary(*op, b, bytes)?;
         }
         _ => {
             return Err(Diagnostic::new(
@@ -235,5 +280,86 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
             ));
         }
     }
+    Ok(())
+}
+
+fn select(
+    condition: &Expr,
+    yes: impl FnOnce(&mut Vec<u8>) -> Result<(), Diagnostic>,
+    no: impl FnOnce(&mut Vec<u8>) -> Result<(), Diagnostic>,
+    bytes: &mut Vec<u8>,
+) -> Result<(), Diagnostic> {
+    fn patch(bytes: &mut [u8], next: usize) -> Result<(), Diagnostic> {
+        let displacement = i32::try_from(bytes.len() - next)
+            .map_err(|_| Diagnostic::tool("certified branch too large"))?;
+        bytes[next - 4..next].copy_from_slice(&displacement.to_le_bytes());
+        Ok(())
+    }
+    encode(condition, bytes)?;
+    bytes.extend([0x48, 0x85, 0xc0, 0x0f, 0x84, 0, 0, 0, 0]); // test rax, rax; jz else
+    let first = bytes.len();
+    yes(bytes)?;
+    bytes.extend([0xe9, 0, 0, 0, 0]); // jmp end
+    let second = bytes.len();
+    patch(bytes, first)?;
+    no(bytes)?;
+    patch(bytes, second)
+}
+
+fn immediate(n: i64, bytes: &mut Vec<u8>) {
+    bytes.extend([0x48, 0xb8]);
+    bytes.extend(n.to_le_bytes());
+}
+
+fn binary(op: Op, b: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
+    bytes.push(0x50);
+    encode(b, bytes)?;
+    bytes.extend([0x49, 0x89, 0xc3, 0x58]); // mov r11, rax; pop rax
+    match op {
+        Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+            let cmov = match op {
+                Op::Eq => 0x44,
+                Op::Ne => 0x45,
+                Op::Lt => 0x4c,
+                Op::Ge => 0x4d,
+                Op::Le => 0x4e,
+                Op::Gt => 0x4f,
+                _ => unreachable!(),
+            };
+            bytes.extend([0x4c, 0x39, 0xd8]); // cmp rax, r11
+            immediate(0, bytes);
+            bytes.extend([0x41, 0xbb, 1, 0, 0, 0]); // mov r11d, 1
+            bytes.extend([0x49, 0x0f, cmov, 0xc3]);
+            return Ok(());
+        }
+        Op::Div | Op::Rem => {
+            bytes.extend([0x52, 0x48, 0x99, 0x49, 0xf7, 0xfb]); // push rdx; cqo; idiv r11
+            if op == Op::Rem {
+                bytes.extend([0x48, 0x89, 0xd0]); // mov rax, rdx
+            }
+            bytes.push(0x5a);
+            return Ok(());
+        }
+        Op::Shl | Op::Shr => {
+            bytes.extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
+            bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
+            bytes.extend([0x48, 0xd3, if op == Op::Shl { 0xe0 } else { 0xf8 }, 0x59]);
+            return Ok(());
+        }
+        Op::BitAnd | Op::BitOr | Op::BitXor => {
+            let opcode = match op {
+                Op::BitAnd => 0x21,
+                Op::BitOr => 0x09,
+                _ => 0x31,
+            };
+            bytes.extend([0x4c, opcode, 0xd8]);
+            return Ok(());
+        }
+        Op::Add => bytes.extend([0x4c, 0x01, 0xd8]),
+        Op::Sub => bytes.extend([0x4c, 0x29, 0xd8]),
+        Op::Mul => bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
+        _ => return Err(Diagnostic::new(b.pos, "unsupported certified operation")),
+    }
+    bytes.extend([0x71, 0x02, 0x0f, 0x0b]); // jno +2; ud2
     Ok(())
 }
