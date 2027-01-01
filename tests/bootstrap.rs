@@ -209,6 +209,10 @@ fn check_programs(session: Session) {
     entry_order(&session);
     entry_scope(&session);
     entry_rejections(&session);
+    write_ranges(&session);
+    range_ownership(&session);
+    range_diagnostics(&session);
+    proof_measures_leave_no_instructions_or_literals(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -740,6 +744,143 @@ fn entry_rejections(session: &Session) {
         &format!("fn main() ensures 127 == old({sum}); {{return;}}"),
         "expression complexity limit exceeded",
     );
+}
+
+fn write_ranges(session: &Session) {
+    // Keep the example's loop and contracts. The bootstrap subset lacks bytes::.
+    let (clear, _) = include_str!("../examples/verified/write_range.vela")
+        .split_once("fn main()")
+        .unwrap();
+    let source = format!(
+        "{clear}
+        fn main()->i64 {{
+            let mut v=vec::new();
+            vec::push(&mut v,41);
+            vec::push(&mut v,99);
+            vec::push(&mut v,1);
+            clear(&mut v,1,2);
+            assert vec::get(&v,1)==0;
+            return vec::get(&v,0)+vec::get(&v,2);
+        }}"
+    );
+    session.expect(&source, b"", b"42\n");
+
+    // Bounds can trap if evaluated. Ordinary compilation only checks their validity.
+    let clauses = r#"modifies modifies[~(1/0)..vec::get(modifies,-1)];
+        modifies other[text::byte(";",-1)..i64(u8(256))];"#;
+    let source = format!(
+        "fn modifies(modifies:&mut Vec<i64>,other:&mut Vec<i64>)
+            requires vec::len(modifies)==0;
+            {clauses}
+            ensures vec::len(modifies)==old(vec::len(modifies))+1;
+            decreases vec::len(other);
+        {{vec::push(modifies,42); return;}}
+        fn main()->i64 {{
+            let mut modifies=vec::new();
+            let mut b=vec::new();
+            modifies(&mut modifies,&mut b);
+            return vec::pop(&mut modifies);
+        }}"
+    );
+    session.expect(&source, b"", b"42\n");
+    // Keep source offsets fixed for diagnostics and generated names.
+    let blank = source.replace(clauses, &" ".repeat(clauses.len()));
+    let plain = session.run("stage2", blank.as_bytes());
+    let ranged = session.run("stage2", source.as_bytes());
+    assert!(plain.status.success() && ranged.status.success());
+    assert!(plain.stdout == ranged.stdout, "range changed emitted code");
+}
+
+fn range_ownership(session: &Session) {
+    let source = "fn copy(source:Vec<i64>, dst:&mut Vec<i64>, old:i64,)->Vec<i64>
+        requires old==0;
+        modifies dst[old..vec::len(&source,)];
+        ensures vec::len(&result)==old(vec::len(&source));
+        ensures vec::get(dst,0)==old(vec::get(&source,0));
+    {
+        let moved=source;
+        let mut i=old;
+        while i<vec::len(&moved) {
+            let mut scratch=vec::new();
+            vec::push(&mut scratch,vec::get(&moved,i));
+            let copied=scratch;
+            vec::set(dst,i,vec::get(&copied,0));
+            i=i+1;
+        }
+        return moved;
+    }
+    fn main()->i64 {
+        let mut xs=vec::new();
+        let mut ys=vec::new();
+        vec::push(&mut xs,21);
+        vec::push(&mut ys,0);
+        let saved=copy(xs,&mut ys,0,);
+        return vec::get(&saved,0)+vec::get(&ys,0);
+    }";
+    session.expect(source, b"", b"42\n");
+    session.reject_at_seed_offset(
+        &source.replace("let copied=scratch;", "let copied=moved;"),
+        "vector may have moved on a previous iteration",
+    );
+}
+
+fn range_diagnostics(session: &Session) {
+    for ty in ["i64", "Vec<i64>", "&Vec<i64>"] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:{ty}) modifies xs[0..1]; {{return;}} fn main(){{return;}}"),
+            "modifies needs an exclusive vector parameter",
+        );
+    }
+    session.reject_at_seed_offset(
+        "fn f(x:&mut Vec<i64>,xs:&mut Vec<i64>)
+            modifies xs[0..1]; modifies x[0..1]; modifies xs[1..2];
+        {return;} fn main(){return;}",
+        "duplicate modifies range for parameter",
+    );
+    session.reject_at_seed_offset(
+        "fn f(xs:&mut Vec<i64>) modifies xs[0..1] {return;} fn main(){return;}",
+        "expected ;",
+    );
+    for (clause, reason) in [
+        ("other[0..1]", "unknown local"),
+        ("xs[0. .1]", "expected identifier"),
+        ("xs[0..3.14]", "expected identifier"),
+        (r#"xs[0..text::len("\q")]"#, "unknown string escape"),
+        ("xs[0..vec::len(xs,,)]", "expected identifier"),
+        ("xs[0..vec::len(,)]", "expected identifier"),
+        ("xs[0.limit]", "expected a struct before field access"),
+        ("xs[false..1]", "expected integer"),
+        ("xs[false..1]; requires true", "expected integer"),
+        ("xs[0..1]; requires true", "expected {"),
+        ("xs[0..1]; ensures true; modifies xs[0..1]", "expected {"),
+        ("xs[0..1]; decreases 1; modifies xs[0..1]", "expected {"),
+        ("xs[0..u8(1)]", "expected integer"),
+        ("xs[0..(1<2)]", "expected integer"),
+        ("xs[0..vec::pop(xs)]", "calls are not allowed"),
+        ("xs[io::read()..1]", "calls are not allowed"),
+        ("xs[0..helper()]", "calls are not allowed"),
+        ("xs[0..old(1)]", "old is only allowed in a postcondition"),
+        ("xs[result..1]", "result is unavailable at entry"),
+        ("xs[0..vec::len(&result)]", "result is unavailable at entry"),
+        ("xs[0..body_local]", "unknown local"),
+        ("xs[0..vec::get(xs,vec::len(&xs))]", "conflicting borrow"),
+        ("xs[vec::get(&xs,vec::len(xs))..0]", "conflicting borrow"),
+        // Type errors take precedence over ownership errors in a declaration.
+        ("xs[vec::get(xs,vec::len(xs))..false]", "expected integer"),
+        (
+            "xs[0..vec::get(xs,vec::len(xs))]; decreases false",
+            "expected integer",
+        ),
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn helper()->i64{{return 0;}}
+                fn f(xs:&mut Vec<i64>)->Vec<i64> modifies {clause};
+                {{let body_local=1; return vec::new();}} fn main(){{return;}}"
+            ),
+            reason,
+        );
+    }
 }
 
 fn sequence_contracts(session: &Session) {
@@ -1504,4 +1645,29 @@ fn the_c_backend_built_by_stage_two_reconstructs_the_native_fixed_point() {
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("C and direct ELF paths agree"), "{stdout}");
+}
+
+fn proof_measures_leave_no_instructions_or_literals(session: &Session) {
+    let measure = format!(r#"decreases text::len("{}") / 0;"#, "x".repeat(4096));
+    let src = format!(
+        "fn main()->i64 {measure} {{
+        let mut n=1;
+        while n>0 {measure} {{ n=n-1; }}
+        return n+42;
+    }}"
+    );
+    session.expect(&src, b"", b"42\n");
+    let blank = src.replace(&measure, &" ".repeat(measure.len()));
+    let plain = session.run("stage2", blank.as_bytes());
+    let claimed = session.run("stage2", src.as_bytes());
+    assert!(plain.status.success() && claimed.status.success());
+    assert_eq!(plain.stdout.len(), claimed.stdout.len());
+    assert!(
+        plain.stdout == claimed.stdout,
+        "measure changed emitted code"
+    );
+    session.reject_at_seed_offset(
+        "fn f(x:&mut Vec<i64>) {while false decreases vec::get(x,vec::len(x)); {return;} return;} fn main(){return;}",
+        "conflicting borrow",
+    );
 }

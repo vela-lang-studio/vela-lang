@@ -8,6 +8,13 @@ pub enum Ty {
     Exclusive,
     Str,
     Unit,
+    Int(Integer),
+    Array(Array),
+    Bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Integer {
     I8,
     U8,
     I16,
@@ -16,10 +23,38 @@ pub enum Ty {
     U32,
     I64,
     U64,
-    Bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Array {
+    pub item: Integer,
+    pub count: u32,
+}
+
+impl Array {
+    pub fn element(self) -> Ty {
+        Ty::Int(self.item)
+    }
+
+    pub fn align(self) -> u32 {
+        self.element().bits() / 8
+    }
+
+    pub fn size(self) -> u32 {
+        self.count * self.align()
+    }
 }
 
 impl Ty {
+    pub const I8: Self = Self::Int(Integer::I8);
+    pub const U8: Self = Self::Int(Integer::U8);
+    pub const I16: Self = Self::Int(Integer::I16);
+    pub const U16: Self = Self::Int(Integer::U16);
+    pub const I32: Self = Self::Int(Integer::I32);
+    pub const U32: Self = Self::Int(Integer::U32);
+    pub const I64: Self = Self::Int(Integer::I64);
+    pub const U64: Self = Self::Int(Integer::U64);
+
     pub fn integer(name: &str) -> Option<Self> {
         Some(match name {
             "i8" => Self::I8,
@@ -35,17 +70,18 @@ impl Ty {
     }
 
     pub fn is_integer(self) -> bool {
-        matches!(
-            self,
-            Self::I8
-                | Self::U8
-                | Self::I16
-                | Self::U16
-                | Self::I32
-                | Self::U32
-                | Self::I64
-                | Self::U64
-        )
+        matches!(self, Self::Int(_))
+    }
+
+    pub fn is_aggregate(self) -> bool {
+        matches!(self, Self::Record(_) | Self::Array(_))
+    }
+
+    pub fn array(self) -> Array {
+        let Self::Array(a) = self else {
+            unreachable!("expected fixed array")
+        };
+        a
     }
 
     pub fn bits(self) -> u32 {
@@ -86,6 +122,7 @@ impl Ty {
     pub fn name(self) -> &'static str {
         match self {
             Self::Record(_) => "struct",
+            Self::Array(_) => "array",
             Self::Vector => "Vec<i64>",
             Self::Shared => "&Vec<i64>",
             Self::Exclusive => "&mut Vec<i64>",
@@ -100,6 +137,15 @@ impl Ty {
             Self::I64 => "i64",
             Self::U64 => "u64",
             Self::Bool => "bool",
+        }
+    }
+}
+
+impl std::fmt::Display for Ty {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ty::Array(a) => write!(out, "[{}; {}]", a.element().name(), a.count),
+            ty => out.write_str(ty.name()),
         }
     }
 }
@@ -129,8 +175,16 @@ pub struct Field {
 #[derive(Debug, Default)]
 pub struct FieldPath {
     pub indices: Vec<usize>,
+    pub element: Option<Box<Element>>,
     pub offset: u32,
     pub size: u32,
+}
+
+#[derive(Debug)]
+pub struct Element {
+    pub array: Array,
+    pub index: Expr,
+    pub pos: usize,
 }
 
 impl Record {
@@ -164,6 +218,7 @@ pub enum Stmt {
     Eval(Expr),
     Let(usize, Expr),
     Assign(usize, Expr),
+    Update(usize, Ty, FieldPath, Expr),
     While(Expr, Vec<Expr>, Block),
     Assert(Expr),
     Return(Expr),
@@ -182,7 +237,7 @@ impl Expr {
         if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
             return Err(Diagnostic::new(
                 self.pos,
-                format!("expected {}, found {}", ty.name(), self.ty.name()),
+                format!("expected {ty}, found {}", self.ty),
             ));
         }
         Ok(())
@@ -193,8 +248,11 @@ impl Expr {
 pub enum Kind {
     // Indices address declaration order. Expressions stay in source order.
     Record(Vec<(usize, Expr)>),
+    // A single initializer with count > 1 is evaluated once.
+    Array(Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Length(Box<Expr>),
     Field(Box<Expr>, usize),
-    Update(Box<Expr>, FieldPath, Box<Expr>),
     Str(std::sync::Arc<str>),
     Result,
     Unit,
@@ -262,7 +320,11 @@ impl Op {
     pub fn check(self, left: &Expr, right: &Expr) -> Result<Ty, Diagnostic> {
         use Op::*;
         use Ty::*;
-        let integer = if left.ty.is_integer() { left.ty } else { I64 };
+        let integer = if left.ty.is_integer() {
+            left.ty
+        } else {
+            Ty::I64
+        };
         let (operand, result) = match self {
             Eq | Ne if left.ty == Bool => (Bool, Bool),
             Eq | Ne | Lt | Le | Gt | Ge => (integer, Bool),
@@ -271,7 +333,7 @@ impl Op {
         };
         left.require(operand)?;
         right.require(if matches!(self, Shl | Shr) {
-            I64
+            Ty::I64
         } else {
             operand
         })?;
@@ -294,6 +356,14 @@ pub enum Abi {
 }
 
 impl crate::Program {
+    pub(crate) fn aggregate_size(&self, ty: Ty) -> Option<u32> {
+        match ty {
+            Ty::Record(id) => Some(self.records[id].size),
+            Ty::Array(a) => Some(a.size()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn record(&self, ty: Ty) -> &Record {
         let Ty::Record(id) = ty else {
             unreachable!("expected a type-checked struct")
@@ -330,7 +400,7 @@ pub struct WriteRange {
 
 #[derive(Debug)]
 pub struct Function {
-    pub uses_records: bool,
+    pub uses_aggregates: bool,
     pub abi: Abi,
     pub name: String,
     pub pos: usize,
@@ -367,23 +437,23 @@ impl Builtin {
         use Ty::*;
         Some(match (module, name) {
             ("vec", "new") => (VecNew, &[], Vector),
-            ("vec", "len") => (VecLen, &[Shared], I64),
-            ("vec", "get") => (VecGet, &[Shared, I64], I64),
-            ("vec", "set") => (VecSet, &[Exclusive, I64, I64], Unit),
-            ("vec", "push") => (VecPush, &[Exclusive, I64], Unit),
-            ("vec", "pop") => (VecPop, &[Exclusive], I64),
+            ("vec", "len") => (VecLen, &[Shared], Ty::I64),
+            ("vec", "get") => (VecGet, &[Shared, Ty::I64], Ty::I64),
+            ("vec", "set") => (VecSet, &[Exclusive, Ty::I64, Ty::I64], Unit),
+            ("vec", "push") => (VecPush, &[Exclusive, Ty::I64], Unit),
+            ("vec", "pop") => (VecPop, &[Exclusive], Ty::I64),
             ("io", "print" | "println") => {
                 let ty = if args.first().is_some_and(|expr| expr.ty == Str) {
                     &[Str]
                 } else {
-                    &[I64]
+                    &[Ty::I64]
                 };
                 (if name == "print" { Print } else { Println }, ty, Unit)
             }
-            ("text", "len") => (TextLen, &[Str], I64),
-            ("text", "byte") => (TextByte, &[Str, I64], I64),
-            ("io", "read") => (Read, &[], I64),
-            ("io", "write") => (Write, &[I64], Unit),
+            ("text", "len") => (TextLen, &[Str], Ty::I64),
+            ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
+            ("io", "read") => (Read, &[], Ty::I64),
+            ("io", "write") => (Write, &[Ty::I64], Unit),
 
             _ => return None,
         })
@@ -424,6 +494,12 @@ impl Block {
                 | Stmt::Return(e)
                 | Stmt::Let(_, e)
                 | Stmt::Assign(_, e) => e,
+                Stmt::Update(_, _, path, value) => {
+                    if let Some(e) = &mut path.element {
+                        e.index.call_targets(visit);
+                    }
+                    value
+                }
                 Stmt::If(test, yes, no) => {
                     yes.call_targets(visit);
                     no.call_targets(visit);
@@ -445,7 +521,7 @@ impl Block {
 impl Expr {
     fn call_targets(&mut self, visit: &mut impl FnMut(&mut usize)) {
         match &mut self.kind {
-            Kind::Call(_, args) | Kind::Builtin(_, args) => {
+            Kind::Call(_, args) | Kind::Builtin(_, args) | Kind::Array(args) => {
                 for arg in args {
                     arg.call_targets(visit);
                 }
@@ -458,10 +534,12 @@ impl Expr {
                     field.call_targets(visit);
                 }
             }
-            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
-                arg.call_targets(visit)
-            }
-            Kind::Update(lhs, _, rhs) | Kind::Binary(_, lhs, rhs) => {
+            Kind::Length(arg)
+            | Kind::Field(arg, _)
+            | Kind::Cast(arg)
+            | Kind::Neg(arg)
+            | Kind::Not(arg) => arg.call_targets(visit),
+            Kind::Index(lhs, rhs) | Kind::Binary(_, lhs, rhs) => {
                 lhs.call_targets(visit);
                 rhs.call_targets(visit);
             }

@@ -1,9 +1,10 @@
+mod arrays;
 mod link;
 mod records;
 
 use super::{Diagnostic, Program, ir::*};
 pub(super) use link::{Group, Module, bind, program};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 // C11 keywords, generated symbols, and names used by the C headers and runtime.
 fn reserved_c_symbol(name: &str) -> bool {
@@ -226,6 +227,7 @@ struct Parser<'s, 'm> {
     functions: &'m mut Vec<Function>,
     ids: Namespace<'s>,
     records: &'m mut Vec<Record>,
+    arrays: &'m mut BTreeSet<Array>,
     imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
     scope: HashMap<String, usize>,
@@ -254,6 +256,16 @@ impl<'s> Parser<'s, '_> {
     }
 
     fn ty(&mut self) -> Result<Ty, Diagnostic> {
+        if self.eat("[") {
+            let element = Ty::integer(self.peek().text).ok_or_else(|| {
+                Diagnostic::new(self.peek().pos, "expected an integer array element type")
+            })?;
+            self.at += 1;
+            self.expect(";")?;
+            let ty = self.array_type(element)?;
+            self.expect("]")?;
+            return Ok(ty);
+        }
         if matches!(self.peek().text, "Vec" | "&") {
             let ty = if self.eat("&") {
                 if self.eat("mut") {
@@ -392,13 +404,13 @@ impl<'s> Parser<'s, '_> {
                 "expected fn main() or fn main() -> i64",
             ));
         }
-        let uses_records = locals
+        let uses_aggregates = locals
             .iter()
             .map(|l| l.ty)
             .chain([ret])
-            .any(|ty| matches!(ty, Ty::Record(_)));
+            .any(Ty::is_aggregate);
         self.functions.push(Function {
-            uses_records,
+            uses_aggregates,
             abi,
             name: name.text.into(),
             pos: name.pos,
@@ -421,8 +433,12 @@ impl<'s> Parser<'s, '_> {
             "requires" | "modifies" | "ensures" | "decreases"
         ) {
             let mut braces = 0;
-            while braces != 0 || !self.eat(";") {
+            let mut brackets = 0;
+            while braces != 0 || brackets != 0 || !self.eat(";") {
                 match self.peek().text {
+                    "[" => brackets += 1,
+                    "]" if brackets > 0 => brackets -= 1,
+                    ";" if brackets > 0 => {}
                     "{" => braces += 1,
                     "}" if braces > 0 => braces -= 1,
                     "" | ";" | "}" => {
@@ -630,7 +646,9 @@ impl<'s> Parser<'s, '_> {
         {
             return Err(Diagnostic::new(pos, "result is unavailable at entry"));
         }
-        let mut lhs = if self.eat("(") {
+        let mut lhs = if self.eat("[") {
+            self.array_literal(pos)?
+        } else if self.eat("(") {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
@@ -751,11 +769,34 @@ impl<'s> Parser<'s, '_> {
         } else {
             self.named()?
         };
-        if matches!(lhs.ty, Ty::Record(_)) {
-            self.functions[self.current].uses_records = true;
+        if lhs.ty.is_aggregate() {
+            self.functions[self.current].uses_aggregates = true;
         }
-        while self.eat(".") {
+        loop {
+            let pos = self.peek().pos;
+            if self.eat("[") {
+                let (index, a) = self.index(lhs.ty, pos)?;
+                lhs = Expr {
+                    kind: Kind::Index(Box::new(lhs), Box::new(index)),
+                    ty: a.element(),
+                    pos,
+                };
+                continue;
+            }
+            if !self.eat(".") {
+                break;
+            }
             let field = self.ident()?;
+            if matches!(lhs.ty, Ty::Array(_)) && field.text == "len" {
+                self.expect("(")?;
+                self.expect(")")?;
+                lhs = Expr {
+                    kind: Kind::Length(Box::new(lhs)),
+                    ty: Ty::I64,
+                    pos: field.pos,
+                };
+                continue;
+            }
             let (index, ty) = self.member(lhs.ty, field)?;
             lhs = Expr {
                 kind: Kind::Field(Box::new(lhs), index),
@@ -929,11 +970,19 @@ impl<'s> Parser<'s, '_> {
                 let name = self.ident()?;
                 let id = self.local(name)?;
                 let ty = self.functions[self.current].locals[id].ty;
-                let field = if self.eat(".") {
-                    Some(self.field_path(ty)?)
+                let (mut path, mut expected) = if self.eat(".") {
+                    self.field_path(ty)?
                 } else {
-                    None
+                    (FieldPath::default(), ty)
                 };
+                let pos = self.peek().pos;
+                if self.eat("[") {
+                    self.remaining = 128;
+                    let (index, array) = self.index(expected, pos)?;
+                    path.element = Some(Box::new(Element { index, array, pos }));
+                    path.size = array.size();
+                    expected = array.element();
+                }
                 self.expect("=")?;
                 let value = self.expression()?;
                 if !self.functions[self.current].locals[id].mutable {
@@ -943,23 +992,12 @@ impl<'s> Parser<'s, '_> {
                     ));
                 }
                 self.expect(";")?;
-                let value = if let Some((path, expected)) = field {
-                    self.require(&value, expected)?;
-                    let base = Expr {
-                        kind: Kind::Local(id),
-                        ty,
-                        pos: name.pos,
-                    };
-                    Expr {
-                        kind: Kind::Update(Box::new(base), path, Box::new(value)),
-                        ty,
-                        pos: name.pos,
-                    }
+                self.require(&value, expected)?;
+                if path.indices.is_empty() && path.element.is_none() {
+                    Stmt::Assign(id, value)
                 } else {
-                    self.require(&value, ty)?;
-                    value
-                };
-                Stmt::Assign(id, value)
+                    Stmt::Update(id, ty, path, value)
+                }
             };
             block.stmts.push(statement);
         }
@@ -987,6 +1025,7 @@ fn definitions<'s>(
     tokens: Vec<Token<'s>>,
     functions: &mut Vec<Function>,
     records: &mut Vec<Record>,
+    arrays: &mut BTreeSet<Array>,
     imports: HashMap<&'s str, &Namespace<'s>>,
     signatures_only: bool,
 ) -> Result<Namespace<'s>, Diagnostic> {
@@ -1000,6 +1039,7 @@ fn definitions<'s>(
         functions,
         ids: Namespace::default(),
         records,
+        arrays,
         imports,
         current: first,
         scope: HashMap::new(),

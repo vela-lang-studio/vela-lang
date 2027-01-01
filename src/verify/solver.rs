@@ -93,10 +93,10 @@ fn model<'a>(
     let mut inputs = vec![];
     for (i, param) in f.locals[..f.params].iter().enumerate() {
         let term = format!("p{i}");
-        if let Ty::Record(id) = param.ty {
+        if matches!(param.ty, Ty::Array(_) | Ty::Record(_)) {
             omitted |= super::records::inputs(
                 goal.records,
-                id,
+                param.ty,
                 0,
                 &param.name,
                 &term,
@@ -163,7 +163,7 @@ fn model<'a>(
         }
     }
     if omitted {
-        args.push("... (additional struct fields omitted)".into());
+        args.push("... (additional fields or elements omitted)".into());
     }
     let mut witness = format!("{}({})", f.name, args.join(", "));
     if goal.access.is_some() {

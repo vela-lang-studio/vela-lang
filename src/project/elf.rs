@@ -60,6 +60,10 @@ impl Project {
 fn append_type(out: &mut Vec<u8>, ty: Ty) {
     out.extend_from_slice(ty.name().as_bytes());
     out.push(0);
+    if let Ty::Array(a) = ty {
+        append_type(out, a.element());
+        out.extend_from_slice(&a.count.to_le_bytes());
+    }
     if let Ty::Record(id) = ty {
         out.extend_from_slice(&(id as u64).to_le_bytes());
     }
