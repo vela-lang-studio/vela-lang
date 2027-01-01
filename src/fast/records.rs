@@ -48,6 +48,15 @@ impl Emitter<'_> {
         }
     }
 
+    pub(super) fn snapshot(&mut self, ty: Ty) -> Result<(), Diagnostic> {
+        let size = self.program.aggregate_size(ty).expect("aggregate argument");
+        let offset = self.storage(size)?;
+        self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi,rax
+        self.address(offset);
+        self.copy(size);
+        Ok(())
+    }
+
     fn copy(&mut self, size: u32) {
         self.bytes.extend([0x48, 0x89, 0xc7, 0xb9]); // mov rdi, rax / mov ecx, size
         self.bytes.extend(size.to_le_bytes());
@@ -221,7 +230,11 @@ impl Emitter<'_> {
             self.bytes.extend(path.offset.to_le_bytes());
         }
         if let Some(e) = &path.element {
-            self.index_address(&e.index, e.pos, e.array)?;
+            if let Ty::Array(array) = e.container {
+                self.index_address(&e.index, e.pos, array)?;
+            } else {
+                self.slice_address(&e.index, e.pos, value.ty)?;
+            }
         }
         self.bytes.push(0x50);
         self.expr(value)?;

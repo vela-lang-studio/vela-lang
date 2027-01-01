@@ -20,7 +20,12 @@ impl Body<'_> {
         });
     }
 
-    pub(super) fn view(&mut self, view: &View, pos: usize) -> Result<(), Diagnostic> {
+    pub(super) fn view(
+        &mut self,
+        view: &View,
+        exclusive: bool,
+        pos: usize,
+    ) -> Result<(), Diagnostic> {
         self.expr(&view.base)?;
         let base = self.spill(view.base.ty);
         let relative = matches!(view.base.ty, Ty::Slice(_));
@@ -55,6 +60,17 @@ impl Body<'_> {
             load_len(self);
             self.seq(&[I::I64GtU, I::I32Or]);
             self.trap_if(pos, "slice out of bounds");
+        }
+        if exclusive && !relative {
+            // Distinct values may still share a GC buffer. A reborrow already has a unique one.
+            let (id, root, fields) = view.place();
+            self.emit(I::LocalGet(id as u32));
+            self.replace(root, &fields, &mut |body| {
+                let new = body.copy_array(view.base.ty);
+                body.seq(&[I::LocalGet(new), I::LocalTee(base)]);
+                Ok(())
+            })?;
+            self.emit(I::LocalSet(id as u32));
         }
         self.emit(I::LocalGet(base));
         if relative {

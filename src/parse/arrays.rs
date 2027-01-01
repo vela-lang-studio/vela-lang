@@ -39,10 +39,14 @@ impl Parser<'_, '_> {
         pos: usize,
         exclusive: bool,
     ) -> Result<Expr, Diagnostic> {
-        if exclusive {
-            return Err(Diagnostic::new(pos, "expected a shared array borrow"));
+        let local = &self.functions[self.current].locals[id];
+        let ty = local.ty;
+        if exclusive && !(local.mutable || ty.is_exclusive()) {
+            return Err(Diagnostic::new(
+                pos,
+                "expected a mutable array or exclusive slice",
+            ));
         }
-        let ty = self.functions[self.current].locals[id].ty;
         let mut base = Expr {
             kind: if ty.is_borrow() {
                 Kind::Borrow(id)
@@ -63,7 +67,7 @@ impl Parser<'_, '_> {
         }
         let item = match base.ty {
             Ty::Array(a) => a.item,
-            Ty::Slice(item) => item,
+            Ty::Slice(s) => s.item,
             _ => return Err(Diagnostic::new(pos, "expected an array to borrow")),
         };
         let mut view = View {
@@ -91,7 +95,7 @@ impl Parser<'_, '_> {
         self.functions[self.current].uses_aggregates = true;
         Ok(Expr {
             kind: Kind::View(Box::new(view)),
-            ty: Ty::Slice(item),
+            ty: Ty::Slice(Slice { item, exclusive }),
             pos: at,
         })
     }

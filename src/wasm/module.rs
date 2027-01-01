@@ -98,43 +98,18 @@ impl Usage {
     }
 
     fn expr(&mut self, expr: &Expr) {
-        self.ty(expr.ty);
-        match &expr.kind {
-            Kind::Builtin(_, args) | Kind::Call(_, args) | Kind::Array(args) => {
-                match expr.kind {
-                    Kind::Builtin(Builtin::Read, _) => self.read = true,
-                    Kind::Builtin(Builtin::Write, _) => self.write = true,
-                    Kind::Builtin(Builtin::Print | Builtin::Println, _) => {
-                        self.write = true;
-                        self.decimal |= args[0].ty == Ty::I64;
-                    }
-                    _ => {}
+        expr.walk(&mut |e| {
+            self.ty(e.ty);
+            match &e.kind {
+                Kind::Builtin(Builtin::Read, _) => self.read = true,
+                Kind::Builtin(Builtin::Write, _) => self.write = true,
+                Kind::Builtin(Builtin::Print | Builtin::Println, args) => {
+                    self.write = true;
+                    self.decimal |= args[0].ty == Ty::I64;
                 }
-                for arg in args {
-                    self.expr(arg);
-                }
+                _ => {}
             }
-            Kind::Record(fields) => {
-                for (_, value) in fields {
-                    self.expr(value);
-                }
-            }
-            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
-                self.expr(left);
-                self.expr(right);
-            }
-            Kind::View(view) => {
-                for operand in view.operands() {
-                    self.expr(operand);
-                }
-            }
-            Kind::Length(arg)
-            | Kind::Field(arg, _)
-            | Kind::Cast(arg)
-            | Kind::Neg(arg)
-            | Kind::Not(arg) => self.expr(arg),
-            _ => {}
-        }
+        });
     }
 }
 
