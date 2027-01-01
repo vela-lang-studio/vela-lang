@@ -66,7 +66,11 @@ fn build(
         (
             reflect_loop(body, function.params, pos)?,
             "Loop.",
-            include_str!("../proof/Loop.lean"),
+            concat!(
+                include_str!("../proof/Loop.lean"),
+                "\n",
+                include_str!("../proof/Steps.lean")
+            ),
         )
     } else {
         (reflect_block(body, 256, function.params)?, "", "")
@@ -104,11 +108,11 @@ theorem object_correct : {scope}Certified subject text :=
 theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
         )
     };
-    let lean = format!(
-        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n#print axioms Vela.object_correct\n",
+    let mut lean = format!(
+        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
         model = include_str!("../proof/Compiler.lean")
     );
-    lean::check(&lean)?;
+    lean::check(&mut lean, loop_pos.is_some())?;
     Ok(Certificate {
         object,
         lean,

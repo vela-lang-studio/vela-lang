@@ -1,0 +1,32 @@
+pub struct Frame { channel:u16, data:[u8;8] }
+
+pub fn write_field(frame:Frame, at:i64, field:u16)->Frame
+    requires 0 <= at && at <= frame.data.len() - 2;
+    ensures result.channel == frame.channel;
+    ensures ((u16(result.data[at]) << 8) | u16(result.data[at + 1])) == field;
+    ensures at == 0 || result.data[0] == old(frame.data[0]);
+    ensures at == 0 || at == 1 || result.data[1] == frame.data[1];
+    ensures at == 1 || at == 2 || result.data[2] == frame.data[2];
+    ensures at == 2 || at == 3 || result.data[3] == frame.data[3];
+    ensures at == 3 || at == 4 || result.data[4] == frame.data[4];
+    ensures at == 4 || at == 5 || result.data[5] == frame.data[5];
+    ensures at == 5 || at == 6 || result.data[6] == frame.data[6];
+    ensures at == 6 || result.data[7] == frame.data[7];
+{
+    let mut next = frame;
+    next.data[at] = u8(field >> 8);
+    next.data[at + 1] = u8(field & u16(255));
+    return next;
+}
+
+fn main()->i64
+    ensures result == 42;
+{
+    assert mem::size_of(Frame) == 10;
+    let frame = Frame { channel:u16(3), data:[u8(0xff);8] };
+    let sent = write_field(frame, 5, u16(0x802a));
+    assert frame.data[5] == u8(0xff);
+    assert sent.data[4] == u8(0xff) && sent.data[7] == u8(0xff);
+    assert sent.data[5] == u8(0x80);
+    return i64(sent.data[6]);
+}

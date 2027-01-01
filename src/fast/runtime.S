@@ -264,3 +264,4 @@ vec_drop:
 failure _vec_empty, "cannot pop an empty vector"
 failure _vec_bounds, "vector index out of bounds"
 failure _vec_allocation, "vector allocation failed"
+failure array_bounds, "array index out of bounds"

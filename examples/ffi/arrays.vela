@@ -1,0 +1,23 @@
+pub struct Address { octets:[u8;4], port:u16 }
+pub struct Frame { peer:Address, flags:u16, payload:[u8;16] }
+
+extern "C" fn c_route(frame:Frame, route:Address)->Frame;
+
+pub extern "C" fn v_rewrite(route:Address, last:u8)->Address
+    ensures result.octets[0] == old(route.octets[0]);
+    ensures result.octets[3] == last;
+    ensures result.port == route.port;
+{
+    let mut changed = route;
+    changed.octets[3] = last;
+    return changed;
+}
+
+pub extern "C" fn v_send_frame(input:Frame, route:Address, slot:i64)->Frame
+    requires 0 <= slot && slot < input.payload.len();
+    ensures result.payload[slot] == old(input.peer.octets[3]);
+{
+    let mut output = c_route(input, route);
+    output.payload[slot] = input.peer.octets[3];
+    return output;
+}

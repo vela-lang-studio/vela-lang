@@ -1353,3 +1353,80 @@ fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
 }
+
+#[test]
+fn filling_a_freestanding_page_has_no_host_memory_calls() {
+    let program = compile(
+        r#"
+        pub struct Page { data:[u8;4096] }
+        pub extern "C" fn fill_page(byte:u8, offset:i64)->Page
+            requires 0 <= offset && offset < 4096;
+        {
+            let mut page=Page { data:[byte;4096] };
+            page.data[offset]=u8(7);
+            return page;
+        }
+    "#,
+    )
+    .unwrap();
+    let dir = ArtifactDir::new();
+    let object = dir.0.join("page.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&object));
+    assert!(
+        undefined.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&undefined.stdout)
+    );
+    let public = success(
+        Command::new("nm")
+            .args(["-g", "--defined-only"])
+            .arg(&object),
+    );
+    assert_eq!(String::from_utf8(public.stdout).unwrap().lines().count(), 1);
+    fs::write(dir.0.join("api.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"
+        #include "api.h"
+        _Static_assert(sizeof(struct Page)==4096,"size");
+        int main(void) {
+            struct Page p=fill_page(0xab,4094);
+            for (int i=0; i<4096; ++i)
+                if (p.data[i] != (i==4094?7:0xab)) return 1;
+            return 0;
+        }"#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-Wall", "-Werror", "client.c", "page.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}
+
+#[test]
+fn inline_arrays_survive_c_callbacks_and_struct_returns() {
+    let dir = ArtifactDir::new();
+    let src = fs::read_to_string("examples/ffi/arrays.vela").unwrap();
+    let program = compile(&src).unwrap();
+    let object = dir.0.join("arrays.o");
+    program
+        .build_native(NativeTarget::Object, &object, &[])
+        .unwrap();
+    fs::write(dir.0.join("arrays.h"), program.c_header()).unwrap();
+    fs::copy("examples/ffi/arrays.c", dir.0.join("client.c")).unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11",
+        "-pedantic-errors",
+        "-O3",
+        "-Wall",
+        "-Werror",
+        "client.c",
+        "arrays.o",
+        "-o",
+        "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}

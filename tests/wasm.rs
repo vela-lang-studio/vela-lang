@@ -750,3 +750,46 @@ fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
         "assert.equal(api.main(), 42n);",
     );
 }
+
+#[test]
+fn inline_arrays_are_private_to_the_module_even_when_returned_by_a_function() {
+    in_engine(
+        "fn replace(a:[u64; 3], i:i64) -> [u64; 3] {
+            let mut next = a;
+            next[i] = u64(0xffffffffffffffff);
+            return next;
+        }
+        fn sample(i:i64)->i64 {
+            let a = [u64(0);3];
+            let b = replace(a, i);
+            assert a[i] == u64(0);
+            return i64(b[i] >> 62);
+        }
+        fn main()->i64 { return sample(1); }",
+        "assert.equal(api.main(), 3n);
+         assert.equal(api.replace, undefined);
+         assert.equal(api.sample(2n), 3n);
+         for (const i of [-1n, 3n, 4294967296n])
+             assert.throws(() => api.sample(i), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn layout_only_arrays_do_not_require_gc_types_in_the_module() {
+    let simple = compile("fn main()->i64 {return 42;}")
+        .unwrap()
+        .emit_wasm()
+        .unwrap();
+    for src in [
+        "fn main()->i64 {return mem::size_of([u8;42]);}",
+        "struct Unused { words:[i16;21] } fn main()->i64 {return mem::size_of(Unused);}",
+    ] {
+        assert_eq!(compile(src).unwrap().emit_wasm().unwrap(), simple);
+    }
+    in_engine(
+        "struct Data { words:[u8;4] } struct Outer { nested:Data }
+        fn hidden(x:Outer)->i64 {return 1;}
+        fn main()->i64 {return 42;}",
+        "assert.equal(api.main(),42n);assert.equal(api.hidden,undefined);",
+    );
+}

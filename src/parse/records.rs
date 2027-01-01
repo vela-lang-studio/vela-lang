@@ -31,6 +31,7 @@ impl<'s> Parser<'s, '_> {
                     }
                     (nested.size, nested.align)
                 }
+                Ty::Array(a) => (a.size(), a.align()),
                 _ if ty.is_integer() => (ty.bits() / 8, ty.bits() / 8),
                 _ => return Err(Diagnostic::new(pos, "expected an integer or struct field")),
             };
@@ -184,7 +185,18 @@ impl<'s> Parser<'s, '_> {
     pub(super) fn layout_query(&mut self, name: &str, pos: usize) -> Result<Expr, Diagnostic> {
         let token = self.peek();
         let ty = self.ty()?;
-        let value = if let Ty::Record(id) = ty {
+        let value = if let Ty::Array(a) = ty {
+            match name {
+                "size_of" => a.size(),
+                "align_of" => a.align(),
+                _ => {
+                    return Err(Diagnostic::new(
+                        token.pos,
+                        "expected a struct for offset_of",
+                    ));
+                }
+            }
+        } else if let Ty::Record(id) = ty {
             match name {
                 "size_of" => self.records[id].size,
                 "align_of" => self.records[id].align,
