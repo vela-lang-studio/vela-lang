@@ -39,7 +39,7 @@ printf abc | node scripts/wasm.cjs .vela/bytes.wasm
 cargo test --locked
 ```
 
-`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、结构体、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
+`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、结构体、数组、[切片读写](examples/verified/packed_frame.vela)、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
 
 ## 复核原生目标文件
 

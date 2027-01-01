@@ -344,3 +344,20 @@ fn proving_a_fixed_window_needs_no_shifts_as_wide_as_the_page() {
         assert!(err.message.contains("slice out of bounds"), "{err:?}");
     }
 }
+
+#[test]
+fn packed_fields_use_their_declared_order_across_the_execution_modes() {
+    let src = include_str!("../examples/verified/packed_frame.vela");
+    check(src, b"42\n");
+    compile(src).unwrap().verify_total().unwrap();
+    for op in ["store_u16_be", "store_u32_le", "store_u64_be"] {
+        let reversed = if op.ends_with("_be") {
+            op.replace("_be", "_le")
+        } else {
+            op.replace("_le", "_be")
+        };
+        let p = compile(&src.replace(op, &reversed)).unwrap();
+        let err = p.verify_total().unwrap_err();
+        assert!(err.message.contains("counterexample"), "{err:?}");
+    }
+}
