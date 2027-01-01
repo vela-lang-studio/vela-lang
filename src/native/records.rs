@@ -28,9 +28,12 @@ impl Program {
             let ty = record.c_type(id);
             // Linked C sources can see this declaration through both a generated
             // header and the driver's implicit include.
-            if record.c_abi {
-                let guard = format!("vela_rt_decl_{}", record.name);
-                writeln!(out, "#ifndef {guard}\n#define {guard}").unwrap();
+            let count = record.fields.len();
+            let guard = record
+                .c_abi
+                .then(|| format!("vela_rt_decl_{}", record.name));
+            if let Some(guard) = &guard {
+                writeln!(out, "#ifndef {guard}\n#define {guard} {count}").unwrap();
             }
             writeln!(out, "{ty} {{").unwrap();
             for (index, field) in record.fields.iter().enumerate() {
@@ -43,8 +46,13 @@ impl Program {
                 .unwrap();
             }
             writeln!(out, "}};").unwrap();
-            if record.c_abi {
-                out.push_str("#endif\n");
+            if let Some(guard) = guard {
+                // A new field can fit entirely within existing tail padding.
+                writeln!(
+                    out,
+                    "#endif\n_Static_assert({guard} == {count}, \"{ty} field count\");"
+                )
+                .unwrap();
             }
             writeln!(
                 out,

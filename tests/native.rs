@@ -1316,3 +1316,33 @@ fn copying_a_page_in_a_freestanding_object_does_not_need_libc() {
     ]));
     success(&mut Command::new(dir.0.join("client")));
 }
+
+#[test]
+fn independent_headers_must_agree_even_on_fields_that_fit_in_tail_padding() {
+    let dir = ArtifactDir::new();
+    for (label, extra) in [("long", ", extra:u8"), ("short", "")] {
+        let program = compile(&format!(
+            r#"pub struct Bits {{ w:u32, x:u8{extra} }}
+               pub extern "C" fn {label}_bits(value:Bits)->Bits {{ return value; }}"#
+        ))
+        .unwrap();
+        fs::write(dir.0.join(format!("{label}.h")), program.c_header()).unwrap();
+    }
+    for (first, second) in [("long", "short"), ("short", "long"), ("long", "long")] {
+        fs::write(
+            dir.0.join("client.c"),
+            format!("#include \"{first}.h\"\n#include \"{second}.h\"\n"),
+        )
+        .unwrap();
+        let output = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .current_dir(&dir.0)
+            .args(["-std=c11", "-Wall", "-Werror", "-fsyntax-only", "client.c"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            first == second,
+            "{first} then {second}: {output:?}"
+        );
+    }
+}
