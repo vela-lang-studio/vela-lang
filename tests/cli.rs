@@ -52,3 +52,35 @@ fn checking_an_assertion_never_executes_it() {
             .contains("assertion failed")
     );
 }
+
+#[test]
+fn verify_emits_replayable_obligations_without_running_the_program() {
+    let output = std::env::temp_dir().join(format!("vela-proof-{}.smt2", std::process::id()));
+    let result = Command::new(env!("CARGO_BIN_EXE_vela"))
+        .args(["verify", "examples/verified/clamp.vela", "--emit-smt"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("verified scalar IR")
+    );
+    let script = std::fs::read_to_string(&output).unwrap();
+    let replay = Command::new("z3").arg(&output).output().unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert!(replay.status.success());
+    let expected: Vec<_> = script
+        .lines()
+        .filter_map(|s| s.split_once("expect ").map(|(_, r)| r))
+        .collect();
+    assert!(expected.contains(&"sat") && expected.contains(&"unsat"));
+    assert_eq!(
+        String::from_utf8(replay.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        expected
+    );
+}

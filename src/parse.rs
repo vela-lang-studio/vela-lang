@@ -7,7 +7,44 @@ struct Token<'s> {
     pos: usize,
 }
 
-fn lex(mut source: &str) -> Vec<Token<'_>> {
+fn string_length(source: &str, pos: usize) -> Result<usize, Diagnostic> {
+    let mut chars = source.char_indices().skip(1);
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '"' => return Ok(i + 1),
+            '\\' => {
+                if chars.next().is_none() {
+                    break;
+                }
+            }
+            '\r' | '\n' => break,
+            _ => {}
+        }
+    }
+    Err(Diagnostic::new(pos, "unterminated string literal"))
+}
+
+fn unescape(token: Token) -> Result<String, Diagnostic> {
+    let mut output = String::new();
+    let mut chars = token.text[1..token.text.len() - 1].char_indices();
+    while let Some((i, ch)) = chars.next() {
+        if ch != '\\' {
+            output.push(ch);
+            continue;
+        }
+        output.push(match chars.next().map(|(_, c)| c) {
+            Some('n') => '\n',
+            Some('t') => '\t',
+            Some('r') => '\r',
+            Some('0') => '\0',
+            Some(c @ ('\\' | '"')) => c,
+            _ => return Err(Diagnostic::new(token.pos + 1 + i, "unknown string escape")),
+        });
+    }
+    Ok(output)
+}
+
+fn lex(mut source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
     let size = source.len();
     let mut tokens = Vec::new();
     loop {
@@ -19,9 +56,11 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
         let pos = size - source.len();
         let Some(first) = source.chars().next() else {
             tokens.push(Token { text: "", pos });
-            return tokens;
+            return Ok(tokens);
         };
-        let len = if first.is_ascii_alphabetic() || first == '_' {
+        let len = if first == '"' {
+            string_length(source, pos)?
+        } else if first.is_ascii_alphabetic() || first == '_' {
             source
                 .bytes()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
@@ -30,7 +69,7 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
             source.bytes().take_while(u8::is_ascii_digit).count()
         } else if matches!(
             source.get(..2),
-            Some("->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
+            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
         ) {
             2
         } else {
@@ -92,6 +131,8 @@ impl<'s> Parser<'s> {
                 | "while"
                 | "i64"
                 | "bool"
+                | "str"
+                | "Vec"
                 | "pub"
                 | "extern"
                 | "requires"
@@ -107,8 +148,32 @@ impl<'s> Parser<'s> {
     }
 
     fn ty(&mut self) -> Result<Ty, Diagnostic> {
-        if self.eat("i64") {
+        if matches!(self.peek().text, "Vec" | "&") {
+            let ty = if self.eat("&") {
+                if self.eat("mut") {
+                    Ty::Exclusive
+                } else {
+                    Ty::Shared
+                }
+            } else {
+                Ty::Vector
+            };
+            for token in ["Vec", "<", "i64"] {
+                self.expect(token)?;
+            }
+            if self.peek().text == ">=" {
+                self.tokens[self.at] = Token {
+                    text: "=",
+                    pos: self.peek().pos + 1,
+                };
+            } else {
+                self.expect(">")?;
+            }
+            Ok(ty)
+        } else if self.eat("i64") {
             Ok(Ty::I64)
+        } else if self.eat("str") {
+            Ok(Ty::Str)
         } else if self.eat("bool") {
             Ok(Ty::Bool)
         } else {
@@ -145,6 +210,12 @@ impl<'s> Parser<'s> {
             }
         }
         let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+        if ret.is_borrow() {
+            return Err(Diagnostic::new(
+                name.pos,
+                "a call borrow cannot escape through return",
+            ));
+        }
         if name.text == "main" && (!locals.is_empty() || !matches!(ret, Ty::I64 | Ty::Unit)) {
             return Err(Diagnostic::new(
                 name.pos,
@@ -202,14 +273,13 @@ impl<'s> Parser<'s> {
 
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
-        if self.eat("(") {
+        let module = self.eat("::");
+        let name = if module { self.ident()?.text } else { text };
+        if module || self.peek().text == "(" {
+            self.expect("(")?;
             if self.mode != Mode::Code {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
-            let id = *self
-                .ids
-                .get(text)
-                .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?;
             let mut args = Vec::new();
             while !self.eat(")") {
                 args.push(self.expr(0)?);
@@ -218,6 +288,34 @@ impl<'s> Parser<'s> {
                     break;
                 }
             }
+            if module {
+                let (builtin, params, ty) =
+                    Builtin::lookup(text, name, &args).ok_or_else(|| {
+                        Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
+                    })?;
+                if args.len() != params.len() {
+                    return Err(Diagnostic::new(
+                        pos,
+                        format!(
+                            "'{text}::{name}' expects {} arguments, found {}",
+                            params.len(),
+                            args.len()
+                        ),
+                    ));
+                }
+                for (arg, &ty) in args.iter().zip(params) {
+                    arg.require(ty)?;
+                }
+                return Ok(Expr {
+                    kind: Kind::Builtin(builtin, args),
+                    ty,
+                    pos,
+                });
+            }
+            let id = *self
+                .ids
+                .get(text)
+                .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?;
             let function = &self.functions[id];
             if args.len() != function.params {
                 return Err(Diagnostic::new(
@@ -242,7 +340,11 @@ impl<'s> Parser<'s> {
             let locals = &self.functions[self.current].locals;
             let id = self.local(Token { text, pos })?;
             Ok(Expr {
-                kind: Kind::Local(id),
+                kind: if locals[id].ty.is_borrow() {
+                    Kind::Borrow(id)
+                } else {
+                    Kind::Local(id)
+                },
                 ty: locals[id].ty,
                 pos,
             })
@@ -268,6 +370,25 @@ impl<'s> Parser<'s> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
+        } else if self.eat("&") {
+            let exclusive = self.eat("mut");
+            let name = self.ident()?;
+            let id = self.local(name)?;
+            let local = &self.functions[self.current].locals[id];
+            if local.ty != Ty::Vector && !local.ty.is_borrow() {
+                return Err(Diagnostic::new(pos, "expected vector to borrow"));
+            }
+            if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
+                return Err(Diagnostic::new(
+                    pos,
+                    "exclusive borrow needs a mutable vector",
+                ));
+            }
+            Expr {
+                kind: Kind::Borrow(id),
+                ty: if exclusive { Ty::Exclusive } else { Ty::Shared },
+                pos,
+            }
         } else if self.eat("-") || self.eat("!") {
             let (kind, ty) = if first.text == "-"
                 && self.peek().text.trim_start_matches('0') == "9223372036854775808"
@@ -285,6 +406,13 @@ impl<'s> Parser<'s> {
                 }
             };
             Expr { kind, ty, pos }
+        } else if first.text.starts_with('"') {
+            self.at += 1;
+            Expr {
+                kind: Kind::Str(unescape(first)?.into()),
+                ty: Ty::Str,
+                pos,
+            }
         } else if self.mode == Mode::Post && self.eat("result") {
             let ty = self.functions[self.current].ret;
             if ty == Ty::Unit {
@@ -382,6 +510,9 @@ impl<'s> Parser<'s> {
                 };
                 self.expect("=")?;
                 let value = self.expression()?;
+                if value.ty.is_borrow() {
+                    return Err(Diagnostic::new(value.pos, "a call borrow cannot be stored"));
+                }
                 if value.ty == Ty::Unit {
                     return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
                 }
@@ -415,7 +546,11 @@ impl<'s> Parser<'s> {
                 self.expect(";")?;
                 block.returns = true;
                 Stmt::Return(value)
-            } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "(") {
+            } else if self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|t| matches!(t.text, "(" | "::"))
+            {
                 let value = self.expression()?;
                 value.require(Ty::Unit)?;
                 self.expect(";")?;
@@ -461,7 +596,7 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
     let mut parser = Parser {
         mode: Mode::Code,
         remaining: 0,
-        tokens: lex(source),
+        tokens: lex(source)?,
         at: 0,
         functions: Vec::new(),
         ids: HashMap::new(),

@@ -1,25 +1,64 @@
 use super::{Diagnostic, Program, ir::*};
 use std::io::{Read, Write};
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Clone)]
+enum Value {
+    Number(i64),
+    Vector(Rc<RefCell<Vec<i64>>>),
+    Text(std::sync::Arc<str>),
+}
+
+impl Value {
+    fn number(&self) -> i64 {
+        let Self::Number(n) = self else {
+            unreachable!("type-checked number")
+        };
+        *n
+    }
+
+    fn vector(&self) -> &RefCell<Vec<i64>> {
+        let Self::Vector(vec) = self else {
+            unreachable!("type-checked vector")
+        };
+        vec
+    }
+
+    fn text(&self) -> &[u8] {
+        let Self::Text(text) = self else {
+            unreachable!("type-checked string")
+        };
+        text.as_bytes()
+    }
+}
 
 impl Program {
-    pub fn run(&self, _input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
+    pub fn run(&self, input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
         let id = self.entry()?;
-        let result = self.call(id, Vec::new(), 0)?;
+        let result = self.call(id, Vec::new(), 0, &mut Io { input, output })?;
         if self.functions[id].ret == Ty::I64 {
-            writeln!(output, "{result}").map_err(|err| Diagnostic::new(0, err.to_string()))?;
+            writeln!(output, "{}", result.number())
+                .map_err(|err| Diagnostic::new(0, err.to_string()))?;
         }
         Ok(())
     }
 
-    fn call(&self, id: usize, args: Vec<i64>, depth: usize) -> Result<i64, Diagnostic> {
+    fn call(
+        &self,
+        id: usize,
+        args: Vec<Value>,
+        depth: usize,
+        io: &mut Io,
+    ) -> Result<Value, Diagnostic> {
         let function = &self.functions[id];
         let mut args = args;
-        args.resize(function.locals.len(), 0);
+        args.resize(function.locals.len(), Value::Number(0));
         let mut frame = Frame {
             program: self,
+            io,
             locals: args,
             depth,
-            result: 0,
+            result: Value::Number(0),
         };
         for cond in &function.requires {
             frame.check(cond, "precondition")?;
@@ -32,29 +71,38 @@ impl Program {
     }
 }
 
-struct Frame<'p> {
-    program: &'p Program,
-    locals: Vec<i64>,
-    depth: usize,
-    result: i64,
+struct Io<'a> {
+    input: &'a mut dyn Read,
+    output: &'a mut dyn Write,
 }
 
-impl Frame<'_> {
+struct Frame<'p, 'a, 'io> {
+    io: &'a mut Io<'io>,
+    program: &'p Program,
+    locals: Vec<Value>,
+    depth: usize,
+    result: Value,
+}
+
+impl Frame<'_, '_, '_> {
     fn check(&mut self, expr: &Expr, label: &str) -> Result<(), Diagnostic> {
-        if self.eval(expr)? == 0 {
+        if self.eval(expr)?.number() == 0 {
             return Err(Diagnostic::new(expr.pos, format!("{label} failed")));
         }
         Ok(())
     }
 
-    fn run_block(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
+    fn run_block(&mut self, block: &Block) -> Result<Option<Value>, Diagnostic> {
         self.depth += 1;
         let value = self.statements(block);
+        for id in block.owned_vectors() {
+            self.locals[id] = Value::Number(0);
+        }
         self.depth -= 1;
         value
     }
 
-    fn statements(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
+    fn statements(&mut self, block: &Block) -> Result<Option<Value>, Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
@@ -65,7 +113,7 @@ impl Frame<'_> {
                     for inv in invariants {
                         self.check(inv, "loop invariant")?;
                     }
-                    if self.eval(cond)? == 0 {
+                    if self.eval(cond)?.number() == 0 {
                         break;
                     }
                     if let Some(value) = self.run_block(body)? {
@@ -77,7 +125,11 @@ impl Frame<'_> {
                 }
                 Stmt::Return(value) => return self.eval(value).map(Some),
                 Stmt::If(cond, yes, no) => {
-                    let branch = if self.eval(cond)? != 0 { yes } else { no };
+                    let branch = if self.eval(cond)?.number() != 0 {
+                        yes
+                    } else {
+                        no
+                    };
                     if let Some(value) = self.run_block(branch)? {
                         return Ok(Some(value));
                     }
@@ -87,7 +139,7 @@ impl Frame<'_> {
         Ok(None)
     }
 
-    fn eval(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
+    fn eval(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         if self.depth >= 192 {
             return Err(Diagnostic::new(
                 expr.pos,
@@ -100,29 +152,112 @@ impl Frame<'_> {
         value
     }
 
-    fn value(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
+    fn value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         use Op::*;
         match &expr.kind {
-            Kind::Result => Some(self.result),
+            Kind::Result => return Ok(self.result.clone()),
+            Kind::Str(s) => return Ok(Value::Text(s.clone())),
             Kind::Unit => Some(0),
-            Kind::Local(id) => Some(self.locals[*id]),
+            Kind::Local(id) if expr.ty == Ty::Vector => {
+                return Ok(std::mem::replace(&mut self.locals[*id], Value::Number(0)));
+            }
+            Kind::Local(id) | Kind::Borrow(id) => return Ok(self.locals[*id].clone()),
             Kind::Call(id, args) => {
                 let values = args
                     .iter()
                     .map(|arg| self.eval(arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                return self.program.call(*id, values, self.depth + 1);
+                return self.program.call(*id, values, self.depth + 1, self.io);
+            }
+            Kind::Builtin(builtin, args) => {
+                let io_error = |e: std::io::Error| Diagnostic::new(expr.pos, e.to_string());
+                match builtin {
+                    Builtin::VecNew => return Ok(Value::Vector(Rc::default())),
+                    Builtin::VecLen => {
+                        let vec = self.eval(&args[0])?;
+                        return Ok(Value::Number(vec.vector().borrow().len() as i64));
+                    }
+                    Builtin::VecPop => {
+                        let vec = self.eval(&args[0])?;
+                        let item = vec.vector().borrow_mut().pop().ok_or_else(|| {
+                            Diagnostic::new(expr.pos, "cannot pop an empty vector")
+                        })?;
+                        return Ok(Value::Number(item));
+                    }
+                    Builtin::VecPush => {
+                        let vec = self.eval(&args[0])?;
+                        let item = self.eval(&args[1])?.number();
+                        vec.vector().borrow_mut().push(item);
+                    }
+                    Builtin::VecGet | Builtin::VecSet => {
+                        let vec = self.eval(&args[0])?;
+                        let index = self.eval(&args[1])?.number();
+                        let bounds = || Diagnostic::new(expr.pos, "vector index out of bounds");
+                        if *builtin == Builtin::VecGet {
+                            return Ok(Value::Number(
+                                *vec.vector()
+                                    .borrow()
+                                    .get(usize::try_from(index).map_err(|_| bounds())?)
+                                    .ok_or_else(bounds)?,
+                            ));
+                        }
+                        let item = self.eval(&args[2])?.number();
+                        *vec.vector()
+                            .borrow_mut()
+                            .get_mut(usize::try_from(index).map_err(|_| bounds())?)
+                            .ok_or_else(bounds)? = item;
+                    }
+                    Builtin::Print | Builtin::Println => {
+                        let value = self.eval(&args[0])?;
+                        if args[0].ty == Ty::Str {
+                            self.io.output.write_all(value.text()).map_err(io_error)?;
+                        } else {
+                            write!(self.io.output, "{}", value.number()).map_err(io_error)?;
+                        }
+                        if *builtin == Builtin::Println {
+                            self.io.output.write_all(b"\n").map_err(io_error)?;
+                        }
+                    }
+                    Builtin::TextLen => {
+                        return Ok(Value::Number(self.eval(&args[0])?.text().len() as i64));
+                    }
+                    Builtin::TextByte => {
+                        let text = self.eval(&args[0])?;
+                        let index = self.eval(&args[1])?.number();
+                        let byte = text
+                            .text()
+                            .get(usize::try_from(index).unwrap_or(usize::MAX))
+                            .ok_or_else(|| Diagnostic::new(expr.pos, "text index out of bounds"))?;
+                        return Ok(Value::Number(i64::from(*byte)));
+                    }
+                    Builtin::Read => {
+                        let mut byte = [0u8];
+                        return match self.io.input.read_exact(&mut byte) {
+                            Ok(()) => Ok(Value::Number(i64::from(byte[0]))),
+                            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                                Ok(Value::Number(-1))
+                            }
+                            Err(e) => Err(io_error(e)),
+                        };
+                    }
+                    Builtin::Write => {
+                        let byte = u8::try_from(self.eval(&args[0])?.number())
+                            .map_err(|_| Diagnostic::new(expr.pos, "byte out of range"))?;
+                        self.io.output.write_all(&[byte]).map_err(io_error)?;
+                    }
+                }
+                Some(0)
             }
             Kind::Int(value) => Some(*value),
             Kind::Bool(value) => Some(i64::from(*value)),
-            Kind::Not(inner) => Some(i64::from(self.eval(inner)? == 0)),
-            Kind::Neg(inner) => self.eval(inner)?.checked_neg(),
+            Kind::Not(inner) => Some(i64::from(self.eval(inner)?.number() == 0)),
+            Kind::Neg(inner) => self.eval(inner)?.number().checked_neg(),
             Kind::Binary(op, left, right) => {
-                let a = self.eval(left)?;
+                let a = self.eval(left)?.number();
                 if (*op == And && a == 0) || (*op == Or && a != 0) {
-                    return Ok(a);
+                    return Ok(Value::Number(a));
                 }
-                let b = self.eval(right)?;
+                let b = self.eval(right)?.number();
                 match op {
                     And | Or => Some(b),
                     Eq => Some(i64::from(a == b)),
@@ -142,6 +277,7 @@ impl Frame<'_> {
                 }
             }
         }
+        .map(Value::Number)
         .ok_or_else(|| Diagnostic::new(expr.pos, "integer overflow"))
     }
 }
