@@ -9,6 +9,8 @@ use std::fmt::Write;
 pub struct Verification {
     pub obligations: usize,
     pub smt2: String,
+    /// Whether the queries model vectors or UTF-8 text.
+    pub uses_sequences: bool,
 }
 
 struct Goal<'a> {
@@ -43,17 +45,17 @@ struct Proof<'a> {
 }
 
 impl Program {
-    /// Prove scalar safety and partial correctness without requiring termination.
+    /// Prove safety and partial correctness for scalars, vectors and UTF-8 text.
     pub fn verify(&self) -> Result<Verification, Diagnostic> {
-        self.verify_scalar(false)
+        self.verify_ir(false)
     }
 
-    /// Also prove termination under the scalar IR semantics, assuming sufficient resources.
+    /// Also prove termination under the modeled IR semantics, assuming sufficient resources.
     pub fn verify_total(&self) -> Result<Verification, Diagnostic> {
-        self.verify_scalar(true)
+        self.verify_ir(true)
     }
 
-    fn verify_scalar(&self, total: bool) -> Result<Verification, Diagnostic> {
+    fn verify_ir(&self, total: bool) -> Result<Verification, Diagnostic> {
         if let Some(import) = self.first_c_import() {
             return Err(Diagnostic::new(
                 import.pos,
@@ -85,9 +87,7 @@ fn sort(ty: Ty) -> &'static str {
         Ty::Bool => "Bool",
         Ty::I64 => "(_ BitVec 64)",
         Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))",
-        Ty::Unit => {
-            unreachable!("expected a scalar proof term")
-        }
+        Ty::Unit => unreachable!("unit has no proof term"),
     }
 }
 
@@ -543,6 +543,7 @@ impl<'a> Proof<'a> {
         Ok(Verification {
             obligations: self.goals.len(),
             smt2: self.script,
+            uses_sequences: self.uses_sequences,
         })
     }
 }

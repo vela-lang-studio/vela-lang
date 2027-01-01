@@ -493,3 +493,44 @@ fn out_of_bounds_diagnostics_include_the_queried_index_and_length_without_parame
         assert!(error.message.contains(expected), "{error:?}");
     }
 }
+
+#[test]
+fn verification_marks_sequence_use_even_for_in_place_literal_observations() {
+    for (source, sequences, logic) in [
+        ("fn f()->i64 {return 42;}", false, "QF_BV"),
+        ("fn f()->i64 {return text::len(\"abc\");}", true, "QF_AUFBV"),
+        ("fn f(xs: &Vec<i64>){return;}", true, "QF_AUFBV"),
+    ] {
+        let program = compile(source).unwrap();
+        for proof in [program.verify().unwrap(), program.verify_total().unwrap()] {
+            assert_eq!(proof.uses_sequences, sequences, "{source}");
+            assert!(proof.smt2.starts_with(&format!("(set-logic {logic})")));
+        }
+    }
+}
+
+#[test]
+fn copying_utf8_bytes_to_a_vector_produces_replayable_sequence_obligations() {
+    use std::{fs, process::Command};
+
+    let program = compile(include_str!("../examples/verified/text_bytes.vela")).unwrap();
+    let proof = program.verify_total().unwrap();
+    assert!(proof.uses_sequences);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("text-bytes.smt2");
+    fs::write(&path, &proof.smt2).unwrap();
+    let replay = Command::new("z3").arg(&path).output().unwrap();
+    assert!(replay.status.success(), "{replay:?}");
+    let answers = String::from_utf8(replay.stdout).unwrap();
+    assert_eq!(answers.lines().count(), proof.obligations);
+    assert_eq!(answers.lines().filter(|l| *l == "sat").count(), 2);
+    assert!(
+        answers.lines().eq(proof
+            .smt2
+            .lines()
+            .filter_map(|line| line.split_once("expect ").map(|(_, expected)| expected)))
+    );
+    let mut output = Vec::new();
+    program.run(&mut &b""[..], &mut output).unwrap();
+    assert_eq!(output, b"42\n");
+}
