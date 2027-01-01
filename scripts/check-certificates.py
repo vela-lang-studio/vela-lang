@@ -45,7 +45,7 @@ def main(vela, tmp):
     examples = Path(__file__).resolve().parents[1] / "proof/examples"
     cases = {
         name: certify(vela, examples, tmp, name)
-        for name in ("successor", "maximum", "swap")
+        for name in ("successor", "maximum", "swap", "magnitude")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -81,7 +81,25 @@ def main(vela, tmp):
     hole = tmp / "hole.lean"
     hole.write_text("by sorry")
     reject("Lean certificate rejected", term=hole)
-    print("changed machine code, stale source and incomplete proof rejected")
+    obj, text = cases["magnitude"]
+    replay = (tmp / "magnitude.lean").read_text()
+    for sequence, offset, mask in [
+        ("48 89 84 24 00 00 00 00", 4, 8),  # write above the only local slot
+        ("4d 85 db 0f 85", 4, 1),  # jnz -> jz
+    ]:
+        edited = bytearray(text)
+        edited[text.index(bytes.fromhex(sequence)) + offset] ^= mask
+        changed.write_bytes(obj.read_bytes().replace(text, edited, 1))
+        reject("certified object mismatch", examples / "magnitude.vela", changed,
+               examples / "magnitude.lean")
+        proof_file = tmp / "Altered.lean"
+        proof_file.write_text(replay.replace(str(list(text)), str(list(edited)), 1))
+        checked = subprocess.run(
+            ["lean", "-DwarningAsError=true", proof_file], text=True, capture_output=True
+        )
+        if checked.returncode <= 0 or "rfl" not in checked.stdout:
+            raise SystemExit(f"expected Lean to reject a changed instruction: {checked}")
+    print("changed code, stale source, proof hole, wrong stack write and branch rejected")
 
 
 if __name__ == "__main__":
