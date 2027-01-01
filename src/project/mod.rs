@@ -10,6 +10,7 @@ mod elf;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub use elf::DevelopmentElf;
 mod lock;
+mod publish;
 mod resolve;
 
 pub use build::Artifact;
@@ -34,6 +35,19 @@ fn reject_link(path: &Path) -> Result<(), String> {
         return Err(format!("{}: symlink not allowed", path.display()));
     }
     Ok(())
+}
+
+// The directory stays in place while the manifest and lock are replaced.
+#[cfg(unix)]
+fn lock_directory(root: &Path, mode: LockMode) -> Result<fs::File, String> {
+    let error = |e| format!("cannot lock project {}: {e}", root.display());
+    let dir = fs::File::open(root).map_err(error)?;
+    if mode == LockMode::Locked {
+        dir.lock_shared().map_err(error)?;
+    } else {
+        dir.lock().map_err(error)?;
+    }
+    Ok(dir)
 }
 
 pub fn init(root: &Path, name: &str) -> Result<(), String> {

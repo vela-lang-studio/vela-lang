@@ -361,11 +361,15 @@ pub(super) fn project_root(manifest: &Path) -> Result<PathBuf, String> {
 
 pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
     let root = project_root(manifest)?;
+    #[cfg(unix)]
+    let _guard = super::lock_directory(&root, mode)?;
     let lock_path = root.join("Vela.lock");
     let previous = Lock::read(&lock_path, mode)?;
     let text = read_text(&root.join("Vela.toml"))?;
-    let (project, lock) = plan(&root, &text, previous.as_ref(), mode)?;
-    lock.commit(&lock_path, previous.as_ref(), mode)?;
+    let (project, lock) = plan(&root, &text, previous.as_ref().map(|old| &old.lock), mode)?;
+    if let Some(change) = lock.prepare(&lock_path, previous.as_ref(), mode)? {
+        change.publish()?;
+    }
     Ok(project)
 }
 

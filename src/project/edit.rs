@@ -1,8 +1,7 @@
-use std::{fs, io::Write, path::Path};
-use tempfile::NamedTempFile;
+use std::path::Path;
 use toml_edit::{DocumentMut, InlineTable, table, value};
 
-use super::{LockMode, lock::Lock, read_text, resolve, validate_name};
+use super::{LockMode, lock::Lock, publish::Change, read_text, resolve, validate_name};
 
 pub enum DependencyEdit<'a> {
     Path {
@@ -62,6 +61,8 @@ pub fn edit_dependency(
 ) -> Result<(), String> {
     validate_name(name)?;
     let root = resolve::project_root(manifest)?;
+    #[cfg(unix)]
+    let _guard = super::lock_directory(&root, LockMode::Default)?;
     let manifest = root.join("Vela.toml");
     let lock_path = root.join("Vela.lock");
     let previous = Lock::read(&lock_path, LockMode::Default)?;
@@ -97,26 +98,22 @@ pub fn edit_dependency(
         }
     };
     let edited = render(&doc, &original);
-    let (_, next) = resolve::plan(&root, &edited, previous.as_ref(), LockMode::Default)?;
-
-    let permissions = fs::metadata(&manifest)
-        .map_err(|e| e.to_string())?
-        .permissions();
-    let stage = |text: &str| -> std::io::Result<NamedTempFile> {
-        let mut file = NamedTempFile::new_in(&root)?;
-        file.write_all(text.as_bytes())?;
-        file.as_file().set_permissions(permissions.clone())?;
-        Ok(file)
+    let (_, next) = resolve::plan(
+        &root,
+        &edited,
+        previous.as_ref().map(|old| &old.lock),
+        LockMode::Default,
+    )?;
+    let lock = next.prepare(&lock_path, previous.as_ref(), LockMode::Default)?;
+    let replacement = Change::stage(&manifest, Some(&original), &edited)?;
+    let Some(lock) = lock else {
+        return replacement.publish();
     };
-    let replacement = stage(&edited).map_err(|e| e.to_string())?;
-    let backup = stage(&original).map_err(|e| e.to_string())?;
-    if read_text(&manifest)? != original {
-        return Err(format!("{} changed during resolution", manifest.display()));
-    }
-    replacement.persist(&manifest).map_err(|e| e.to_string())?;
-    if let Err(error) = next.commit(&lock_path, previous.as_ref(), LockMode::Default) {
+    let backup = Change::stage(&manifest, Some(&edited), &original)?;
+    replacement.publish()?;
+    if let Err(error) = lock.publish() {
         backup
-            .persist(&manifest)
+            .publish()
             .map_err(|e| format!("{error}, cannot restore manifest: {e}"))?;
         return Err(error);
     }

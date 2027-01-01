@@ -187,3 +187,87 @@ fn removing_a_dependency_keeps_bom_and_notes_but_never_uses_hashes_inside_string
     assert!(!text.ends_with('\n'));
     ok(root, &["tree", "--locked"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn concurrent_additions_are_serialized_without_losing_successful_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    ok(app, &["init", "--name", "app"]);
+    let names: Vec<_> = (0..16).map(|i| format!("dep{i:02}")).collect();
+    for name in &names {
+        library(&app.join(name), name, "1.0.0", "");
+    }
+    let children: Vec<_> = names
+        .iter()
+        .map(|name| {
+            Command::new(env!("CARGO_BIN_EXE_vela"))
+                .current_dir(app)
+                .args(["add", name, "--path", name])
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let tree = ok(app, &["tree", "--locked"]);
+    assert_eq!(
+        tree.lines().last().unwrap(),
+        format!("app 0.1.0 -> {}", names.join(", "))
+    );
+}
+
+fn rejected(root: &Path, args: &[&str], reason: &str) {
+    let manifest = root.join("Vela.toml");
+    let lock = root.join("Vela.lock");
+    let original = fs::read(&manifest).ok();
+    let previous = fs::read(&lock).ok();
+    let output = vela(root, args);
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(reason),
+        "{args:?}: {output:?}"
+    );
+    assert_eq!(
+        fs::read(&manifest).ok(),
+        original,
+        "changed the manifest for {args:?}"
+    );
+    assert_eq!(
+        fs::read(&lock).ok(),
+        previous,
+        "changed the lock for {args:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_files_are_not_replaced_and_read_only_projects_still_run_locked() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    library(&root.join("lib"), "lib", "1.0.0", "");
+    for file in ["Vela.toml", "Vela.lock"] {
+        let path = root.join(file);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        rejected(root, &["add", "lib", "--path", "lib"], "read-only");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    ok(root, &["add", "lib", "--path", "lib"]);
+    for file in ["Vela.toml", "Vela.lock"] {
+        let path = root.join(file);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+    fs::set_permissions(root, fs::Permissions::from_mode(0o555)).unwrap();
+    let out = vela(root, &["run", "--locked", "--offline"]);
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(out.stdout, b"42\n", "{out:?}");
+    assert!(out.status.success());
+}
