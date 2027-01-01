@@ -38,3 +38,22 @@ fn an_outside_write_is_forbidden_even_if_it_restores_the_same_value() {
     assert_eq!(error.offset, source.rfind("vec::set"));
     assert!(error.message.contains("outside modifies"), "{error:?}");
 }
+
+#[test]
+fn every_wire_writer_must_preserve_all_elements_outside_its_field() {
+    for width in [2, 4, 8] {
+        let ty = format!("u{}", width * 8);
+        for order in ["le", "be"] {
+            let source = format!(
+                "fn encode(data:&mut Vec<i64>, at:i64, v:{ty}, i:i64)
+                requires 0 <= at && at <= vec::len(data) - {width};
+                requires 0 <= i && i < vec::len(data);
+                requires i < at || i >= at + {width};
+                ensures vec::len(data) == old(vec::len(data));
+                ensures vec::get(data, i) == old(vec::get(data, i));
+            {{ bytes::write_{ty}_{order}(data, at, v); return; }}"
+            );
+            compile(&source).unwrap().verify_total().unwrap();
+        }
+    }
+}
