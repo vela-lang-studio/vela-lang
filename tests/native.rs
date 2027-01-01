@@ -836,3 +836,36 @@ fn repeated_vectors_leave_each_iteration_before_returning_a_single_owner() {
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"4095\n");
 }
+
+#[test]
+fn native_prompts_are_visible_before_waiting_for_input() {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("prompt");
+    let p = compile(r#"fn main() -> i64 { io::print("ready"); return io::read(); }"#).unwrap();
+    p.build_native(NativeTarget::Executable, &exe, &[]).unwrap();
+    let mut child = Command::new(exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut prompt = [0; 5];
+        stdout.read_exact(&mut prompt).unwrap();
+        tx.send(prompt).unwrap();
+        let mut answer = Vec::new();
+        stdout.read_to_end(&mut answer).unwrap();
+        answer
+    });
+    let prompt = rx.recv_timeout(Duration::from_secs(2));
+    child.stdin.take().unwrap().write_all(b"*").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(reader.join().unwrap(), b"42\n");
+    assert_eq!(prompt.unwrap(), *b"ready");
+}
