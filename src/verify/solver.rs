@@ -89,7 +89,7 @@ fn model<'a>(
     const PREFIX: usize = 4;
     let mut terms = Vec::new();
     for (i, param) in f.locals[..f.params].iter().enumerate() {
-        if matches!(param.ty, Ty::I64 | Ty::Bool) {
+        if param.ty.is_integer() || param.ty == Ty::Bool {
             terms.push(format!("p{i}"));
         } else {
             terms.push(format!("(select p{i} {LENGTH})"));
@@ -130,7 +130,7 @@ fn model<'a>(
     let mut args = vec![];
     for param in &f.locals[..f.params] {
         let name = &param.name;
-        if matches!(param.ty, Ty::I64 | Ty::Bool) {
+        if param.ty.is_integer() || param.ty == Ty::Bool {
             args.push(format!("{name}={}", read(param.ty)?));
         } else {
             let len = read(Ty::I64)?.parse::<u64>().map_err(|_| invalid())?;
@@ -166,9 +166,18 @@ fn model<'a>(
 fn decode(raw: &str, ty: Ty) -> Option<String> {
     match ty {
         Ty::Bool => Some(raw.parse::<bool>().ok()?.to_string()),
-        Ty::I64 if raw.len() == 18 => {
-            let bits = u64::from_str_radix(raw.strip_prefix("#x")?, 16).ok()?;
-            Some((bits as i64).to_string())
+        t if t.is_integer() && raw.len() == 2 + t.bits() as usize / 4 => {
+            let digits = raw.strip_prefix("#x")?;
+            if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let bits = i128::from_str_radix(digits, 16).ok()?;
+            let value = if t.signed() && bits > t.max() {
+                bits - (1i128 << t.bits())
+            } else {
+                bits
+            };
+            Some(value.to_string())
         }
         _ => None,
     }

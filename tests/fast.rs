@@ -276,6 +276,110 @@ fn native_io_errors_report_the_failing_byte_offset() {
 }
 
 #[test]
+fn narrowing_checks_the_result_of_sign_or_zero_extension() {
+    for (ty, lo, hi) in [
+        ("i8", -128, 127),
+        ("u8", 0, 255),
+        ("i16", -32768, 32767),
+        ("u16", 0, 65535),
+        ("i32", -2147483648, 2147483647),
+        ("u32", 0, 4294967295i64),
+    ] {
+        for n in [lo, hi, lo - 1, hi + 1] {
+            let source = format!("fn main()->i64 {{ return i64({ty}({n})); }}");
+            if (lo..=hi).contains(&n) {
+                result(&source, b"", format!("{n}\n").as_bytes());
+            } else {
+                let output = execute(&source, b"");
+                assert_eq!(output.status.code(), Some(1), "{source}");
+                let pos = source.find(ty).unwrap();
+                assert_eq!(
+                    output.stderr,
+                    format!("error at byte {pos}: integer overflow\n").as_bytes()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_arithmetic_reports_the_overflowing_operator() {
+    for (expr, op) in [
+        ("-i8(-128)", "-"),
+        ("u8(255) + u8(1)", "+"),
+        ("u16(0) - u16(1)", "-"),
+        ("i16(256) * i16(128)", "*"),
+        ("i32(-2147483648) / i32(-1)", "/"),
+        ("i8(-128) % i8(-1)", "%"),
+    ] {
+        let source = format!("fn main() {{ let v = i64({expr}); return; }}");
+        let out = execute(&source, b"");
+        let pos = source.find(op).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{source}");
+        assert_eq!(
+            out.stderr,
+            format!("error at byte {pos}: integer overflow\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn fixed_width_shifts_discard_high_bits_and_check_counts_before_shifting() {
+    result(include_str!("../examples/integers.vela"), b"", b"42\n");
+    result(
+        "fn main()->i64 { return i64(i8(1) << 7 >> 2); }",
+        b"",
+        b"-32\n",
+    );
+    for expr in ["i8(1) << 8", "u16(1) >> 16", "u32(1) << 32"] {
+        let source = format!("fn main() {{ let v = {expr}; return; }}");
+        let output = execute(&source, b"");
+        assert_eq!(output.status.code(), Some(1), "{source}");
+        let pos = source.find(['<', '>']).unwrap();
+        assert_eq!(
+            output.stderr,
+            format!("error at byte {pos}: shift count out of range\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn unsigned_operations_use_the_high_bit_for_magnitude() {
+    result(
+        "fn main()->i64 {
+        let hi = u64(1) << 63;
+        let max = ~u64(0);
+        assert hi > u64(0) && hi >= u64(1);
+        assert u64(0) < hi && hi <= max;
+        assert hi - u64(1) + u64(1) == hi;
+        assert hi * u64(1) == hi;
+        assert max / hi == u64(1) && u64(0) % max == u64(0);
+        assert max >> 1 == u64(9223372036854775807);
+        return i64(max % hi);
+    }",
+        b"",
+        b"9223372036854775807\n",
+    );
+    for expr in [
+        "u64(-1)",
+        "i64(~u64(0))",
+        "i8(~u64(0))",
+        "-u64(1)",
+        "u64(0) - u64(1)",
+        "~u64(0) + u64(1)",
+        "u64(2) * (u64(1) << 63)",
+    ] {
+        let source = format!("fn main() {{ let n = {expr}; return; }}");
+        let out = execute(&source, b"");
+        assert_eq!(out.status.code(), Some(1), "{source}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).ends_with("integer overflow\n"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
 fn result_contracts_borrow_the_return_slot_without_consuming_it() {
     let src = include_str!("../examples/verified/returned.vela");
     let got = execute(src, b"");

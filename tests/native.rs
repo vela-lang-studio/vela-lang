@@ -206,6 +206,7 @@ fn optimized_programs_run_independently_and_observe_both_entry_signatures() {
     for (source, expected) in [
         ("fn main()->i64 { return 42; }", "42\n"),
         (include_str!("../examples/verified/bitfield.vela"), "42\n"),
+        (include_str!("../examples/integers.vela"), "42\n"),
         ("fn main() { return; }", ""),
     ] {
         let result = run_native(source);
@@ -342,6 +343,11 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         ("1 << 63", i64::MIN),
         ("-0x8000_0000_0000_0000 << 63", 0),
         ("-3 >> 1", -2),
+        ("i64(i8(1) << 7)", -128),
+        ("i64(u8(255) << 1)", 254),
+        ("i64(i16(-3) >> 1)", -2),
+        ("i64(u32(0xffff_ffff) >> 31)", 1),
+        ("i64(i32(-1) << 31)", i32::MIN as i64),
         ("~0 >> 63", -1),
     ] {
         let result = run_native(&format!("fn main()->i64 {{ return {expr}; }}"));
@@ -357,7 +363,24 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         ("9223372036854775807 + 1", "integer overflow"),
         ("-9223372036854775808 - 1", "integer overflow"),
         ("3037000500 * 3037000500", "integer overflow"),
+        ("i64(-i8(-128))", "integer overflow"),
+        ("i64(u8(255) + u8(1))", "integer overflow"),
+        ("i64(u16(0) - u16(1))", "integer overflow"),
+        ("i64(u32(65536) * u32(65536))", "integer overflow"),
+        ("i64(i16(-32768) / i16(-1))", "integer overflow"),
+        ("i64(i32(-2147483648) % i32(-1))", "integer overflow"),
+        ("i64(u32(4294967295) / u32(0))", "division by zero"),
+        ("i64(u64(-1))", "integer overflow"),
+        ("i64(i8(~u64(0)))", "integer overflow"),
+        ("i64(u64(1) << 63)", "integer overflow"),
+        ("i64(-u64(1))", "integer overflow"),
+        ("i64(~u64(0) + u64(1))", "integer overflow"),
+        ("i64(u64(0) - u64(1))", "integer overflow"),
+        ("i64((u64(1) << 63) * u64(2))", "integer overflow"),
         ("-3 << -1", "shift count out of range"),
+        ("i64(u8(0) << 8)", "shift count out of range"),
+        ("i64(i16(-1) >> 16)", "shift count out of range"),
+        ("i64(u32(0) >> 32)", "shift count out of range"),
         ("7 >> 64", "shift count out of range"),
         ("8 << 0x1_0000_0000", "shift count out of range"),
         ("1 >> -0x8000_0000_0000_0000", "shift count out of range"),
@@ -548,6 +571,8 @@ fn freestanding_shifts_use_the_full_runtime_count_and_no_host_symbols() {
         r#"
         pub extern "C" fn v_left(x:i64, n:i64)->i64 { return x << n; }
         pub extern "C" fn v_right(x:i64, n:i64)->i64 { return x >> n; }
+        pub extern "C" fn v_byte(x:u32, n:i64)->u8 { return u8(x >> n); }
+        pub extern "C" fn v_product(x:i16, y:i16)->i32 { return i32(x) * i32(y); }
     "#,
     )
     .unwrap();
@@ -565,13 +590,20 @@ fn freestanding_shifts_use_the_full_runtime_count_and_no_host_symbols() {
         #include "api.h"
         #include <signal.h>
         #include <stdlib.h>
+        _Static_assert(sizeof(int8_t) == 1 && _Alignof(uint8_t) == 1, "byte layout");
+        _Static_assert(sizeof(int16_t) == 2 && _Alignof(uint16_t) == 2, "word layout");
+        _Static_assert(sizeof(int32_t) == 4 && _Alignof(uint32_t) == 4, "dword layout");
         static void trapped(int sig) { _Exit(sig == SIGILL ? 0 : 1); }
         int main(int argc, char **argv) {
             if (v_left(-1, 63) != INT64_MIN || v_left(INT64_MIN, 1) != 0) return 1;
             if (v_right(INT64_MIN, 0) != INT64_MIN || v_right(-3, 1) != -2) return 2;
+            if (v_byte(UINT32_MAX, 24) != UINT8_MAX) return 5;
+            if (v_product(INT16_MIN, 2) != -65536) return 6;
             if (argc == 1) return 0;
             if (signal(SIGILL, trapped) == SIG_ERR) return 3;
             if (argv[1][0] == 'l') v_left(1, INT64_C(4294967296));
+            else if (argv[1][0] == 'c') v_byte(256, 0);
+            else if (argv[1][0] == 'n') v_byte(1, 32);
             else v_right(-1, -1);
             return 4;
         }
@@ -584,7 +616,7 @@ fn freestanding_shifts_use_the_full_runtime_count_and_no_host_symbols() {
     let caller = dir.0.join("caller");
     success(&mut Command::new(&caller));
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    for op in ["left", "right"] {
+    for op in ["left", "right", "cast", "narrow_shift"] {
         success(Command::new(&caller).arg(op));
     }
 }
@@ -967,6 +999,110 @@ fn division_and_remainder_keep_sign_and_width_around_u32_limits() {
     let out = run_native(&source);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"42\n");
+}
+
+#[test]
+fn converting_to_an_integer_checks_the_original_value_before_narrowing() {
+    let source = "fn main()->i64 {
+        let byte = u8(io::read());
+        return i64(i8(i64(byte) - 128));
+    }";
+    let result = run_with_input(source, &[255]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"127\n");
+    let result = run_with_input(source, &[]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        result.stderr,
+        format!(
+            "vela: byte {}: integer overflow\n",
+            source.find("u8").unwrap()
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn mixed_width_c_calls_round_trip_through_registers_and_the_stack() {
+    let dir = ArtifactDir::new();
+    let api = dir.0.join("api.c");
+    fs::write(
+        &api,
+        r#"
+        #include <stdint.h>
+        int8_t host(int8_t a, uint8_t b, int16_t c, uint16_t d,
+                    int32_t e, uint32_t f, int8_t g, uint16_t h) {
+            if (a != INT8_MIN || b != UINT8_MAX || c != INT16_MIN || d != UINT16_MAX ||
+                e != INT32_MIN || f != UINT32_MAX || g != -42 || h != 65535) return 0;
+            uint32_t (*callback)(int8_t, uint8_t, int16_t, uint16_t,
+                                 int32_t, uint32_t, int8_t, uint16_t) = v_check;
+            return callback(a,b,c,d,e,f,g,h) == UINT32_MAX ? g : 0;
+        }
+    "#,
+    )
+    .unwrap();
+    let program = compile(
+        r#"
+        extern "C" fn host(a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i8,h:u16)->i8;
+        pub extern "C" fn v_check(a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i8,h:u16)->u32 {
+            assert a == i8(-128) && b == u8(255);
+            assert c == i16(-32768) && d == u16(65535);
+            assert e == i32(-2147483648) && f == u32(4294967295);
+            assert g == i8(-42) && h == u16(65535);
+            return f;
+        }
+        fn main()->i64 {
+            return -i64(host(i8(-128),u8(255),i16(-32768),u16(65535),
+                             i32(-2147483648),u32(4294967295),i8(-42),u16(65535)));
+        }
+    "#,
+    )
+    .unwrap();
+    let exe = dir.0.join("run");
+    program
+        .build_native(NativeTarget::Executable, &exe, &[api])
+        .unwrap();
+    assert_eq!(success(&mut Command::new(exe)).stdout, b"42\n");
+}
+
+#[test]
+fn unsigned_literals_and_results_keep_their_full_range_across_c_calls() {
+    let source = r#"
+        extern "C" fn send(n:u64)->u64;
+        pub extern "C" fn invert(n:u64)->u64 { return ~n; }
+        fn main()->i64 {
+            assert u64(0xffff_ffff_ffff_ffff) > u64(0);
+            assert u64(1) << 63 == u64(9223372036854775808);
+            let high = send(u64(18446744073709551615));
+            assert high == u64(0x8000_0000_0000_0000);
+            assert high - u64(1) + u64(1) == high;
+            assert u64(0xffff_ffff_ffff_ffff) / high == u64(1);
+            assert high * u64(1) >> 63 == u64(1);
+            return i64(~u64(0) % high);
+        }
+    "#;
+    let dir = ArtifactDir::new();
+    let c = dir.0.join("host.c");
+    fs::write(
+        &c,
+        r#"
+        #include <stdint.h>
+        uint64_t send(uint64_t n) {
+            if (n != UINT64_MAX || invert(n) != 0 || invert(0) != UINT64_MAX) return 0;
+            return UINT64_C(1) << 63;
+        }
+    "#,
+    )
+    .unwrap();
+    let exe = dir.0.join("run");
+    compile(source)
+        .unwrap()
+        .build_native(NativeTarget::Executable, &exe, &[c])
+        .unwrap();
+    assert_eq!(
+        success(&mut Command::new(exe)).stdout,
+        b"9223372036854775807\n"
+    );
 }
 
 #[test]

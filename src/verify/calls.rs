@@ -136,7 +136,9 @@ pub(super) fn expression(
             }
             args
         }
-        Kind::Neg(arg) | Kind::Not(arg) => return expression(functions, arg, visit),
+        Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+            return expression(functions, arg, visit);
+        }
         Kind::Binary(_, left, right) => {
             expression(functions, left, visit)?;
             return expression(functions, right, visit);
