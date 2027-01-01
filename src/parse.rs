@@ -1,6 +1,36 @@
 use super::{Diagnostic, Program, ir::*};
 use std::collections::{HashMap, HashSet};
 
+// C11 keywords, generated symbols, and names used by the C headers and runtime.
+fn reserved_c_symbol(name: &str) -> bool {
+    const NAMES: &str = "
+        main auto break case char const continue default do double enum float for goto inline
+        int long register restrict short signed sizeof static struct switch typedef union
+        unsigned void volatile NULL FILE EOF errno stdin stdout stderr size_t ptrdiff_t
+        max_align_t offsetof
+        div_t ldiv_t lldiv_t EXIT_FAILURE EXIT_SUCCESS RAND_MAX MB_CUR_MAX
+        BUFSIZ FOPEN_MAX FILENAME_MAX L_tmpnam SEEK_CUR SEEK_END SEEK_SET TMP_MAX
+        SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX
+        wchar_t fpos_t va_list bool true false exit abort atexit at_quick_exit quick_exit
+        malloc calloc realloc aligned_alloc free bsearch qsort getenv system rand srand
+        abs labs llabs div ldiv lldiv atol atoi atoll atof strtol strtoll strtoul strtoull
+        strtod strtof strtold mblen mbtowc wctomb mbstowcs wcstombs
+        remove rename tmpfile tmpnam fclose fflush fopen freopen setbuf setvbuf fprintf
+        fscanf printf scanf snprintf sprintf sscanf vfprintf vfscanf vprintf vscanf
+        vsnprintf vsprintf vsscanf fgetc fgets fputc fputs getc getchar putc putchar puts
+        ungetc fread fwrite fgetpos fseek fsetpos ftell rewind clearerr feof ferror perror
+        memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat
+        strncat strchr strstr strerror strtok strspn strcspn strpbrk strrchr strcoll strxfrm";
+    name.starts_with('_')
+        || name.starts_with("vela_rt_")
+        || (name.ends_with("_t") && (name.starts_with("int") || name.starts_with("uint")))
+        || matches!(
+            name.split(|c: char| c.is_ascii_digit() || c == '_').next(),
+            Some("INT" | "UINT" | "INTPTR" | "UINTPTR" | "INTMAX" | "UINTMAX" | "SIZE" | "PTRDIFF")
+        )
+        || NAMES.split_ascii_whitespace().any(|word| name == word)
+}
+
 #[derive(Clone, Copy)]
 struct Token<'s> {
     text: &'s str,
@@ -182,8 +212,24 @@ impl<'s> Parser<'s> {
     }
 
     fn header(&mut self) -> Result<usize, Diagnostic> {
+        let abi = if self.eat("pub") {
+            self.expect("extern")?;
+            self.expect("\"C\"")?;
+            Abi::ExportC
+        } else if self.eat("extern") {
+            self.expect("\"C\"")?;
+            Abi::ImportC
+        } else {
+            Abi::Vela
+        };
         self.expect("fn")?;
         let name = self.ident()?;
+        if abi != Abi::Vela && reserved_c_symbol(name.text) {
+            return Err(Diagnostic::new(
+                name.pos,
+                format!("reserved C symbol '{}'", name.text),
+            ));
+        }
         if self.ids.insert(name.text, self.functions.len()).is_some() {
             return Err(Diagnostic::new(
                 name.pos,
@@ -210,6 +256,14 @@ impl<'s> Parser<'s> {
             }
         }
         let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+        if abi != Abi::Vela
+            && (!matches!(ret, Ty::Unit | Ty::I64) || locals.iter().any(|p| p.ty != Ty::I64))
+        {
+            return Err(Diagnostic::new(
+                name.pos,
+                "C ABI requires i64 parameters and an i64 or unit return",
+            ));
+        }
         if ret.is_borrow() {
             return Err(Diagnostic::new(
                 name.pos,
@@ -223,6 +277,7 @@ impl<'s> Parser<'s> {
             ));
         }
         self.functions.push(Function {
+            abi,
             name: name.text.into(),
             pos: name.pos,
             params: locals.len(),
@@ -233,6 +288,10 @@ impl<'s> Parser<'s> {
             body: Block::default(),
         });
         let body = self.at;
+        if abi == Abi::ImportC {
+            self.expect(";")?;
+            return Ok(body);
+        }
         while matches!(self.peek().text, "requires" | "ensures") {
             while !self.eat(";") {
                 if matches!(self.peek().text, "" | "{" | "}") {
@@ -611,6 +670,9 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
         return Err(Diagnostic::new(0, "expected a function"));
     }
     for (id, start) in starts.into_iter().enumerate() {
+        if parser.functions[id].abi == Abi::ImportC {
+            continue;
+        }
         parser.current = id;
         parser.at = start;
         parser.scope.clear();

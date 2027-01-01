@@ -34,6 +34,12 @@ impl Value {
 
 impl Program {
     pub fn run(&self, input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
+        if let Some(import) = self.first_c_import() {
+            return Err(Diagnostic::new(
+                import.pos,
+                "interpreter cannot execute programs with C imports",
+            ));
+        }
         let id = self.entry()?;
         let result = self.call(id, Vec::new(), 0, &mut Io { input, output })?;
         if self.functions[id].ret == Ty::I64 {

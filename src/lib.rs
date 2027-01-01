@@ -3,10 +3,12 @@ mod eval;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod fast;
 mod ir;
+mod native;
 mod ownership;
 mod parse;
 mod verify;
 use ir::*;
+pub use native::NativeTarget;
 pub use verify::Verification;
 
 #[derive(Debug)]

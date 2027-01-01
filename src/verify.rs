@@ -36,6 +36,12 @@ struct Proof<'a> {
 
 impl Program {
     pub fn verify(&self) -> Result<Verification, Diagnostic> {
+        if let Some(import) = self.first_c_import() {
+            return Err(Diagnostic::new(
+                import.pos,
+                "unsupported C import in verification",
+            ));
+        }
         for function in &self.functions {
             let types = function
                 .locals
