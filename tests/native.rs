@@ -1432,15 +1432,18 @@ fn inline_arrays_survive_c_callbacks_and_struct_returns() {
 }
 
 #[test]
-fn freestanding_byte_loads_keep_the_borrow_inside_the_c_entry_point() {
+fn freestanding_byte_operations_keep_borrows_inside_the_c_entry_points() {
     let src = fs::read_to_string("examples/ffi/header.vela").unwrap();
-    let wrong_order = compile(&src.replace("load_u16_be", "load_u16_le")).unwrap();
-    let err = wrong_order.verify_total().unwrap_err();
-    assert!(
-        err.message
-            .contains("postcondition obligation counterexample"),
-        "{err:?}"
-    );
+    for op in ["load", "store"] {
+        let wrong_order =
+            compile(&src.replace(&format!("{op}_u16_be"), &format!("{op}_u16_le"))).unwrap();
+        let err = wrong_order.verify_total().unwrap_err();
+        assert!(
+            err.message
+                .contains("postcondition obligation counterexample"),
+            "{err:?}"
+        );
+    }
     let program = compile(&src).unwrap();
     program.verify_total().unwrap();
     let dir = ArtifactDir::new();

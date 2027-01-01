@@ -6,7 +6,7 @@
 
 借鉴 [Rust 切片类型](https://doc.rust-lang.org/reference/types/slice.html)和 [Zig 切片](https://ziglang.org/documentation/master/#Slices)，使用运行时长度和已知元素类型。Vela 选择 `&[T]` 作为只读形参，`&a[lo..hi]` 表示相对于当前视图的半开区间。来自调用者的形参还能继续借给下一层。所有来源都可追到当前函数的局部绑定或形参，不允许借用临时值、把借用存入值或通过返回传出。这个词法边界足以在当前语言里确定存活期，无需显式标记。将来支持存储引用时必须重新论证。
 
-[Rust 的别名规则](https://doc.rust-lang.org/reference/behavior-considered-undefined.html)和 [split_at_mut](https://doc.rust-lang.org/std/primitive.slice.html#method.split_at_mut)说明了为何仅有下标检查还不够。共享视图允许重复出现。要加入写入，须明确同一所有者的访问冲突、按值副本何时分离，以及子区间写入如何满足调用者的 `modifies`。两个静态不相交的字段也可能属于同一个可被整体替换的变量。优先让根绑定决定冲突，分离证明可留给以后的细化。
+[Rust 的别名规则](https://doc.rust-lang.org/reference/behavior-considered-undefined.html)和 [split_at_mut](https://doc.rust-lang.org/std/primitive.slice.html#method.split_at_mut)说明了为何仅有下标检查还不够。共享视图允许重复出现。独占形参 `&mut [T]` 在调用期间需要唯一访问，允许缩小范围或临时降低权限。任何按值副本在后续写入前都必须取得独立的值语义。调用者的 `modifies` 限制子区间内可能发生的写入，借出的视图可以更大。两个静态不相交的字段也可能属于同一个可被整体替换的变量。当前由根绑定决定冲突，分离证明可留给以后的细化。
 
 ## 接口与可信边界
 
