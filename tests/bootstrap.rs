@@ -535,6 +535,31 @@ fn array_inputs(session: &Session) {
 }
 
 fn array_limits(session: &Session) {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    for (setup, access) in [
+        ("let a=[io::read();8192];", "a["),
+        ("let p=P{a:[io::read();8192]};", "p.a["),
+    ] {
+        let source = format!(
+            "struct P{{a:[i64;8192]}} fn main()->i64{{{setup} return {}0{};}}",
+            access.repeat(100),
+            "]".repeat(100)
+        );
+        let program = session.compile_program(&source);
+        let mut expected = vec![];
+        program.run(&mut &b"*"[..], &mut expected).unwrap();
+        assert_eq!(expected, b"42\n");
+        let out = Command::new("sh")
+            .args([
+                "-c",
+                r#"ulimit -c 0 && ulimit -S -s 1024 && printf '*' | "$0""#,
+            ])
+            .arg(session.work.path().join("program"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{access} {out:?}");
+        assert_eq!(out.stdout, expected);
+    }
     let items = vec!["0"; 127].join(",");
     let src = format!("fn main()->i64{{let a=[{items}];return a.len()-85;}}");
     session.expect(&src, b"", b"42\n");

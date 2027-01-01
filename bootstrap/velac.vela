@@ -1011,7 +1011,19 @@ fn release_loans(state: &mut Vec<i64>, first: i64) {
     return;
 }
 
-fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> i64 {
+// A projected local can remain in its own slot until we know whether the
+// caller needs the value, just its length, or one checked element.
+struct Operand { id: i64, binding: i64 }
+
+fn evaluated(id: i64) -> Operand {
+    return Operand { id: id, binding: -1 };
+}
+
+fn postfix(s: &Vec<i64>, state: &Vec<i64>) -> bool {
+    return matches(s, cursor(state), "[") || matches(s, cursor(state), ".");
+}
+
+fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> Operand {
     let i = local(s, state, name);
     check(i >= 0, name, "unknown local");
     let original = vec::get(state, i + 1);
@@ -1024,10 +1036,10 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
         ty = borrow;
     }
     // A postcondition loan must not overlap an earlier entry observation.
-    if collecting(mode) { return fresh(state, ty); }
+    if collecting(mode) { return evaluated(fresh(state, ty)); }
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
-    if mode != 0 && ty == 4 { return fresh(state, ty); }
+    if mode != 0 && ty == 4 { return evaluated(fresh(state, ty)); }
     let loan = vec::get(state, i + 4);
     if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
     if loan != 0 && (loan < 0 || ty != 5) { record_use_error(state, pos, 0); }
@@ -1048,8 +1060,11 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
             vec::set(state, i + 4, -id);
         }
     }
-    if emitting(mode) { emit_local(out, state, i, id); }
-    return id;
+    if emitting(mode) {
+        if ty >= 16 && postfix(s, state) { return Operand { id: id, binding: i }; }
+        emit_local(out, state, i, id);
+    }
+    return evaluated(id);
 }
 
 fn drop_locals(out: &mut Vec<i64>, state: &Vec<i64>, base: i64) {
@@ -1124,17 +1139,27 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     check(remaining > 0, cursor(state), "expression complexity limit exceeded");
     vec::set(state, 2, remaining - 1);
     let mut root = cursor(state);
-    let mut left = primary(out, s, functions, state);
+    let first = primary(out, s, functions, state);
+    let mut left = first.id;
+    let mut binding = first.binding;
+    let mut fields = vec::new();
     if matches(s, root, "(") {
         root = vec::get(state, 4);
     }
-    while matches(s, cursor(state), "[") || matches(s, cursor(state), ".") {
+    while postfix(s, state) {
         let ty = type_of(left);
         root = cursor(state);
         if eat(s, state, "[") {
             let index = array_index(out, s, functions, state, ty, root);
             let id = fresh(state, element_type(ty));
-            if emit { emit_index(out, functions, left, index, id); }
+            if emit {
+                if binding >= 0 {
+                    emit_local_index(out, state, binding, &fields, index, id);
+                } else {
+                    emit_index(out, functions, left, index, id);
+                }
+            }
+            binding = -1;
             left = id;
         } else {
             step(s, state);
@@ -1143,13 +1168,24 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
                 expect(s, state, "(");
                 expect(s, state, ")");
                 let id = fresh(state, 14);
-                if emit { emit_length(out, functions, ty, id); }
+                if emit {
+                    if binding >= 0 {
+                        emit_constant(out, id, array_count(ty));
+                    } else {
+                        emit_length(out, functions, ty, id);
+                    }
+                }
+                binding = -1;
                 left = id;
             } else {
-                let fields = field_path(s, functions, state, ty, true);
+                fields = field_path(s, functions, state, ty, true);
                 root = vec::get(state, 4);
                 let id = fresh(state, vec::get(&fields, 1));
-                if emit { emit_field(out, functions, left, &fields, id); }
+                if emit && !(binding >= 0 && is_array(type_of(id)) && postfix(s, state)) {
+                    if binding >= 0 { emit_local(out, state, binding, left); }
+                    emit_field(out, functions, left, &fields, id);
+                    binding = -1;
+                }
                 left = id;
             }
         }
@@ -1299,7 +1335,7 @@ fn array_literal(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: 
     return id;
 }
 
-fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> Operand {
     let pos = cursor(state);
     let mode = vec::get(state, 3);
     let emit = emitting(mode);
@@ -1307,20 +1343,20 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         let borrowed = matches(s, pos, "&") && matches(s, skip(s, end(s, pos)), "result");
         check(!borrowed && !matches(s, pos, "result"), pos, "result is unavailable at entry");
     }
-    if eat(s, state, "[") { return array_literal(out, s, functions, state); }
+    if eat(s, state, "[") { return evaluated(array_literal(out, s, functions, state)); }
     if mode > 1 && eat(s, state, "result") {
         let ret = (mode - 2) / 2;
         check(ret != 0, pos, "unit function has no result");
         let id = fresh(state, ret);
         if emit && ret != 4 { emit_result(out, functions, id); }
-        return id;
+        return evaluated(id);
     }
     if eat(s, state, "&") {
         if mode > 1 && eat(s, state, "result") {
             check((mode - 2) / 2 == 4, pos, "expected a returned vector to borrow");
             let id = fresh(state, 5);
             if emit { emit_result(out, functions, id); }
-            return id;
+            return evaluated(id);
         }
         let mut borrow = 5;
         if eat(s, state, "mut") {
@@ -1330,36 +1366,36 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         return read_local(out, s, state, name, pos, borrow);
     }
     if byte(s, pos) == 34 {
-        return literal(out, s, state);
+        return evaluated(literal(out, s, state));
     }
     if eat(s, state, "true") || eat(s, state, "false") {
         let id = fresh(state, 2);
-        if !emit { return id; }
+        if !emit { return evaluated(id); }
         if matches(s, pos, "true") {
             emit_constant(out, id, 1);
         } else {
             emit_constant(out, id, 0);
         }
-        return id;
+        return evaluated(id);
     }
     if eat(s, state, "~") {
         let operand = expression(out, s, functions, state, 11);
         check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer");
         let id = fresh(state, type_of(operand));
         if emit { emit_not(out, id, operand); }
-        return id;
+        return evaluated(id);
     }
     if eat(s, state, "!") {
         let operand = expression(out, s, functions, state, 11);
         check(type_of(operand) == 2, vec::get(state, 4), "expected boolean");
         let id = fresh(state, 2);
         if emit { emit_not(out, id, operand); }
-        return id;
+        return evaluated(id);
     }
     if eat(s, state, "(") {
         let inner = expression(out, s, functions, state, 1);
         expect(s, state, ")");
-        return inner;
+        return evaluated(inner);
     }
     let negative = eat(s, state, "-");
     if negative && !digit(byte(s, cursor(state))) {
@@ -1367,13 +1403,13 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer operands");
         let id = fresh(state, type_of(operand));
         if emit { emit_operator(out, s, pos, -1, operand, id); }
-        return id;
+        return evaluated(id);
     }
     if digit(byte(s, cursor(state))) {
         let n = number(s, state, negative, false);
         let id = fresh(state, 14);
         if emit { emit_constant(out, id, n); }
-        return id;
+        return evaluated(id);
     }
     let target = integer_type(s, pos);
     if target != 0 {
@@ -1385,25 +1421,25 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
             expect(s, state, ")");
             let id = fresh(state, target);
             if emit { emit_constant(out, id, bits); }
-            return id;
+            return evaluated(id);
         }
         let inner = expression(out, s, functions, state, 1);
         check(is_integer(type_of(inner)), vec::get(state, 4), "expected integer");
         expect(s, state, ")");
         let id = fresh(state, target);
         if emit { emit_cast(out, inner, id, pos); }
-        return id;
+        return evaluated(id);
     }
     let name = ident(s, state);
     let ty = constructor_type(s, functions, state, name);
-    if ty != 0 { return construct(out, s, functions, state, name, ty); }
+    if ty != 0 { return evaluated(construct(out, s, functions, state, name, ty)); }
     if eat(s, state, "::") {
         let member = ident(s, state);
         expect(s, state, "(");
-        return call(out, s, functions, state, name, member);
+        return evaluated(call(out, s, functions, state, name, member));
     }
     if eat(s, state, "(") {
-        return call(out, s, functions, state, name, -1);
+        return evaluated(call(out, s, functions, state, name, -1));
     }
     return read_local(out, s, state, name, name, 0);
 }
@@ -2040,6 +2076,16 @@ fn subscript(index: i64) {
     io::print(".items[");
     temp(index);
     io::print("]");
+    return;
+}
+
+fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, index: i64, id: i64) {
+    declare(id);
+    io::print("x");
+    io::print(vec::get(state, binding));
+    write_path(fields);
+    subscript(index);
+    io::println(";");
     return;
 }
 
