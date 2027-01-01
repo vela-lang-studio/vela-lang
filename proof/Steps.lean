@@ -77,4 +77,69 @@ theorem countCorrect (f : Function) (text : List Nat) (s : CPU) (n : Nat) :
   cases decodeAt text (span (compile f).entry) (span (compile f).cycle) <;>
     simp only [countRunCorrect, countVisitsCorrect]
 
+theorem countRunBound (code : List Inst) (s : CPU) :
+    (countRun code s).2 ≤ code.length := by
+  induction code generalizing s with
+  | nil => exact Nat.le_refl _
+  | cons i rest ih =>
+    have cost : (if s.skip = 0 then 1 else 0 : Nat) ≤ 1 := by split <;> decide
+    cases h : step s i with
+    | error => simp only [countRun, h, List.length_cons]; omega
+    | ok t =>
+      have := ih t
+      simp only [countRun, h, List.length_cons]
+      omega
+
+-- A transition can charge a back jump or part of the exit, never both.
+theorem countTurnBound (code : Code) (s : CPU) :
+    (countTurn code s).2 ≤ code.cycle.length +
+      match (countTurn code s).1 with
+      | .ok _ => 1
+      | .error _ => code.exit.length := by
+  have round := countRunBound code.cycle s
+  simp only [countTurn]
+  cases (countRun code.cycle s).1 with
+  | error => exact Nat.le_trans round (Nat.le_add_right _ _)
+  | ok t =>
+    by_cases back : t.skip = 0
+    · simp only [if_pos back]
+      omega
+    · by_cases short : t.skip < 5
+      · simp only [if_neg back, if_pos short]
+        omega
+      · have last := countRunBound code.exit {t with skip := t.skip - 5}
+        simp only [if_neg back, if_neg short]
+        cases (countRun code.exit {t with skip := t.skip - 5}).1 <;>
+          exact Nat.add_le_add round last
+
+theorem countVisitsBound (code : Code) (n : Nat) (state : Except Stop CPU) :
+    (countVisits code n state).2 ≤ n * (code.cycle.length + 1) + code.exit.length := by
+  induction n generalizing state with
+  | zero => cases state <;> simp [countVisits]
+  | succ n ih =>
+    cases state with
+    | error => simp [countVisits]
+    | ok s =>
+      have first := countTurnBound code s
+      simp only [countVisits, Nat.succ_mul]
+      cases h : (countTurn code s).1 with
+      | error =>
+        simp only [h] at first
+        simp only [countVisits]
+        omega
+      | ok t =>
+        simp only [h] at first
+        have := ih (.ok t)
+        omega
+
+def Code.stepBound (code : Code) (n : Nat) : Nat :=
+  code.entry.length + n * (code.cycle.length + 1) + code.exit.length
+
+theorem countBound (f : Function) (text : List Nat) (code : Code)
+    (decoded : decodeAt text (span (compile f).entry) (span (compile f).cycle) = some code)
+    (s : CPU) (n : Nat) :
+    (countObject f text s n).2 ≤ code.stepBound n := by
+  simp only [countObject, decoded, Code.stepBound, Nat.add_assoc]
+  exact Nat.add_le_add (countRunBound code.entry s) (countVisitsBound code n _)
+
 end Loop

@@ -32,6 +32,15 @@ example (s : CPU) (n : Nat) :
     (Loop.countObject subject text s n).1 = Loop.runObject subject text s n :=
   Loop.countCorrect subject text s n
 
+set_option maxRecDepth 8192 in
+example (s : CPU) (n : Nat) :
+    (Loop.countObject subject text s n).2 ≤ 83 + 125 * n := by
+  have bound := Loop.countBound subject text (Loop.compile subject) object_correct.1 s n
+  have sizes : (Loop.compile subject).entry.length = 28 ∧
+      (Loop.compile subject).cycle.length = 124 ∧ (Loop.compile subject).exit.length = 55 := by decide
+  rw [Loop.Code.stepBound, sizes.1, sizes.2.1, sizes.2.2] at bound
+  omega
+
 -- Manual counts follow the JZ/JMP destinations in the disassembly.
 def quotaCPU (request capacity : Word) : CPU where
   args
