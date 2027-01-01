@@ -1,3 +1,4 @@
+mod records;
 use super::{Diagnostic, Program, ir::*};
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +35,7 @@ fn reserved_c_symbol(name: &str) -> bool {
 pub(super) fn is_identifier(name: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "fn",
+        "struct",
         "return",
         "if",
         "else",
@@ -221,6 +223,7 @@ struct Parser<'s, 'm> {
     at: usize,
     functions: &'m mut Vec<Function>,
     ids: Namespace<'s>,
+    records: HashMap<&'s str, records::Record>,
     imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
     scope: HashMap<String, usize>,
@@ -415,18 +418,8 @@ impl<'s> Parser<'s, '_> {
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            if module && text == "mem" && matches!(name, "size_of" | "align_of") {
-                let start = self.peek();
-                let ty = self.ty()?;
-                if !ty.is_integer() {
-                    return Err(Diagnostic::new(start.pos, "type has no public layout"));
-                }
-                self.expect(")")?;
-                return Ok(Expr {
-                    kind: Kind::Int(i64::from(ty.bits() / 8)),
-                    ty: Ty::I64,
-                    pos,
-                });
+            if module && text == "mem" && matches!(name, "size_of" | "align_of" | "offset_of") {
+                return self.layout_query(name, pos);
             }
             let observation = module
                 && matches!(
@@ -835,13 +828,20 @@ fn definitions<'s>(
         at: 0,
         functions,
         ids: HashMap::new(),
+        records: HashMap::new(),
         imports,
         current: first,
         scope: HashMap::new(),
     };
     let mut starts = Vec::new();
     while !parser.peek().text.is_empty() {
-        starts.push(parser.header()?);
+        if parser.peek().text == "struct"
+            || (parser.peek().text == "pub" && parser.tokens[parser.at + 1].text == "struct")
+        {
+            parser.record()?;
+        } else {
+            starts.push(parser.header()?);
+        }
     }
     for (offset, start) in starts.into_iter().enumerate() {
         let id = first + offset;
