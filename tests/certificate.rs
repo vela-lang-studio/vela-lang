@@ -790,3 +790,16 @@ end Vela
         .unwrap();
     assert!(out.status.success(), "{out:?}");
 }
+
+#[test]
+fn unmodeled_function_measures_cannot_disappear_from_a_certificate_request() {
+    for rank in ["x", "i64(u8(256))"] {
+        let source =
+            format!(r#"pub extern "C" fn ranked(x:i64)->i64 decreases {rank}; {{return x;}}"#);
+        let error = certify(&source, None).unwrap_err();
+        assert!(error.message.contains("decreases"), "{error:?}");
+        assert_eq!(error.offset, source.find(&format!("{rank};")));
+        let check = vela::check_certificate(&source, b"", None).unwrap_err();
+        assert_eq!(error.message, check.message);
+    }
+}

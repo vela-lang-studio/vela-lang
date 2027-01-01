@@ -44,6 +44,12 @@ fn build(
             "certified parameters must be i64",
         ));
     }
+    if let Some(measure) = &function.body.decreases {
+        return Err(Diagnostic::new(
+            measure.pos,
+            "unsupported decreases clause in a certified object",
+        ));
+    }
     let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires, function.params)?;
     let term = reflect_block(body, 256, function.params)?;
