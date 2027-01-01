@@ -15,6 +15,8 @@ impl Program {
                 "interpreter call depth exceeded",
             ));
         }
+        let mut args = args;
+        args.resize(function.locals.len(), 0);
         let mut frame = Frame {
             program: self,
             locals: args,
@@ -34,6 +36,16 @@ impl Frame<'_> {
     fn run_block(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
+                Stmt::Let(id, value) | Stmt::Assign(id, value) => {
+                    self.locals[*id] = self.eval(value)?
+                }
+                Stmt::While(cond, body) => {
+                    while self.eval(cond)? != 0 {
+                        if let Some(value) = self.run_block(body)? {
+                            return Ok(Some(value));
+                        }
+                    }
+                }
                 Stmt::Return(value) => return self.eval(value).map(Some),
                 Stmt::If(cond, yes, no) => {
                     let branch = if self.eval(cond)? != 0 { yes } else { no };

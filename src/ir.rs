@@ -23,6 +23,9 @@ pub struct Block {
 
 #[derive(Debug)]
 pub enum Stmt {
+    Let(usize, Expr),
+    Assign(usize, Expr),
+    While(Expr, Block),
     Return(Expr),
     If(Expr, Block, Block),
 }
@@ -112,6 +115,7 @@ impl Op {
 
 #[derive(Debug)]
 pub struct Local {
+    pub mutable: bool,
     pub name: String,
     pub ty: Ty,
 }

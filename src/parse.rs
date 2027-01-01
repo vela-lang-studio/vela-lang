@@ -12,6 +12,10 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();
     loop {
         source = source.trim_start();
+        if source.starts_with("//") {
+            source = source.split_once('\n').map_or("", |(_, rest)| rest);
+            continue;
+        }
         let pos = size - source.len();
         let Some(first) = source.chars().next() else {
             tokens.push(Token { text: "", pos });
@@ -46,6 +50,7 @@ struct Parser<'s> {
     functions: Vec<Function>,
     ids: HashMap<&'s str, usize>,
     current: usize,
+    scope: Vec<usize>,
 }
 
 impl<'s> Parser<'s> {
@@ -119,6 +124,7 @@ impl<'s> Parser<'s> {
             }
             self.expect(":")?;
             locals.push(Local {
+                mutable: false,
                 name: param.text.into(),
                 ty: self.ty()?,
             });
@@ -153,6 +159,16 @@ impl<'s> Parser<'s> {
             self.at += 1;
         }
         Ok(body)
+    }
+
+    fn local(&self, token: Token) -> Result<usize, Diagnostic> {
+        let locals = &self.functions[self.current].locals;
+        self.scope
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| locals[id].name == token.text)
+            .ok_or_else(|| Diagnostic::new(token.pos, format!("unknown binding '{}'", token.text)))
     }
 
     fn named(&mut self) -> Result<Expr, Diagnostic> {
@@ -192,10 +208,7 @@ impl<'s> Parser<'s> {
             })
         } else {
             let locals = &self.functions[self.current].locals;
-            let id = locals
-                .iter()
-                .position(|local| local.name == text)
-                .ok_or_else(|| Diagnostic::new(pos, format!("unknown binding '{text}'")))?;
+            let id = self.local(Token { text, pos })?;
             Ok(Expr {
                 kind: Kind::Local(id),
                 ty: locals[id].ty,
@@ -263,6 +276,7 @@ impl<'s> Parser<'s> {
 
     fn block(&mut self) -> Result<Block, Diagnostic> {
         self.expect("{")?;
+        let start = self.scope.len();
         let mut block = Block::default();
         while !self.eat("}") {
             if block.returns {
@@ -279,16 +293,61 @@ impl<'s> Parser<'s> {
                 };
                 block.returns = yes.returns && no.returns;
                 Stmt::If(condition, yes, no)
-            } else {
-                self.expect("return")?;
+            } else if self.eat("while") {
+                let test = self.expr(0)?;
+                test.require(Ty::Bool)?;
+                Stmt::While(test, self.block()?)
+            } else if self.eat("let") {
+                let mutable = self.eat("mut");
+                let name = self.ident()?;
+                if self.local(name).is_ok() {
+                    return Err(Diagnostic::new(name.pos, "binding already in scope"));
+                }
+                let annotation = if self.eat(":") {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.expect("=")?;
+                let value = self.expr(0)?;
+                if let Some(ty) = annotation {
+                    value.require(ty)?;
+                }
+                self.expect(";")?;
+                let locals = &mut self.functions[self.current].locals;
+                let id = locals.len();
+                locals.push(Local {
+                    name: name.text.into(),
+                    ty: value.ty,
+                    mutable,
+                });
+                self.scope.push(id);
+                Stmt::Let(id, value)
+            } else if self.eat("return") {
                 let value = self.expr(0)?;
                 value.require(self.functions[self.current].ret)?;
                 self.expect(";")?;
                 block.returns = true;
                 Stmt::Return(value)
+            } else {
+                let name = self.ident()?;
+                let id = self.local(name)?;
+                self.expect("=")?;
+                let value = self.expr(0)?;
+                let binding = &self.functions[self.current].locals[id];
+                if !binding.mutable {
+                    return Err(Diagnostic::new(
+                        name.pos,
+                        "cannot assign to immutable binding",
+                    ));
+                }
+                value.require(binding.ty)?;
+                self.expect(";")?;
+                Stmt::Assign(id, value)
             };
             block.stmts.push(statement);
         }
+        self.scope.truncate(start);
         Ok(block)
     }
 
@@ -312,6 +371,7 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
         functions: Vec::new(),
         ids: HashMap::new(),
         current: 0,
+        scope: Vec::new(),
     };
     let mut starts = Vec::new();
     while !parser.peek().text.is_empty() {
@@ -323,6 +383,8 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
     for (id, start) in starts.into_iter().enumerate() {
         parser.current = id;
         parser.at = start;
+        parser.scope.clear();
+        parser.scope.extend(0..parser.functions[id].params);
         let body = parser.block()?;
         let function = &mut parser.functions[id];
         if !body.returns {

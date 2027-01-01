@@ -107,3 +107,39 @@ fn calls_resolve_forward_references_and_use_distinct_stack_frames() {
         assert!(compile(source).is_err(), "accepted {source}");
     }
 }
+
+#[test]
+fn mutable_locals_are_scoped_and_loops_propagate_returns() {
+    assert_eq!(
+        output(
+            "fn main()->i64 {
+        // The inner binding ends at the closing brace.
+        let mut count: i64 = 0;
+        let mut total = 0;
+        while count < 7 {
+            let step = 6;
+            total = total + step;
+            count = count + 1;
+            if total > 40 { return total; }
+        }
+        return -1;
+    }"
+        ),
+        "42\n"
+    );
+    for body in [
+        "let x = 1; x = 2; return x;",
+        "let mut x = 1; x = true; return x;",
+        "let x: bool = 1; return 0;",
+        "if true { let x = 1; } return x;",
+        "let x = 1 return x;",
+        "while 1 { return 2; } return 0;",
+        "let x = 1; let x = 2; return x;",
+        "let x = x; return x;",
+    ] {
+        assert!(
+            compile(&format!("fn main()->i64 {{ {body} }}")).is_err(),
+            "{body}"
+        );
+    }
+}
