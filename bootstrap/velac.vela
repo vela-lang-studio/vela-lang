@@ -808,8 +808,8 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
 }
 
 // State starts with cursor, temporary counter, expression budget, predicate mode,
-// root offset, end of the name index, newest borrowed local, next entry value
-// first ownership error in an expression and newest vector owner.
+// root offset, end of the name index, newest borrowed local, next entry value,
+// first ownership error in the function and newest vector owner.
 // Modes are -2 for a proof-only range, -1 for old, 0 in code, 1 in other
 // contracts and 2 + twice the return type for postconditions. Add 1 during collection.
 fn buckets_start() -> i64 {
@@ -945,12 +945,9 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
     if mode != 0 && ty == 4 { return fresh(state, ty); }
-    // Finish typing all fields and operands before reporting ownership errors.
     let loan = vec::get(state, i + 4);
-    if vec::get(state, 8) < 0 {
-        if vec::get(state, i + 3) != 0 { vec::set(state, 8, 2 * pos + 1); }
-        if loan != 0 && (loan < 0 || ty != 5) { vec::set(state, 8, 2 * pos); }
-    }
+    if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
+    if loan != 0 && (loan < 0 || ty != 5) { record_use_error(state, pos, 0); }
     if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
         vec::set(state, i + 7, pos);
     }
@@ -1007,20 +1004,26 @@ fn precedence(s: &Vec<i64>, pos: i64) -> i64 {
     return 0;
 }
 
+// Ownership is checked after parsing and typing. Keep only the first failure.
+fn record_use_error(state: &mut Vec<i64>, pos: i64, kind: i64) {
+    if vec::get(state, 8) < 0 { vec::set(state, 8, 4 * pos + kind); }
+    return;
+}
+
 fn check_uses(state: &Vec<i64>) {
     let issue = vec::get(state, 8);
     if issue >= 0 {
-        check((issue & 1) == 0, issue / 2, "use of moved vector");
-        error(issue / 2, "conflicting borrow", "");
+        let pos = issue / 4;
+        check((issue & 3) != 2, pos, "vector may have moved on a previous iteration");
+        check((issue & 3) != 1, pos, "use of moved vector");
+        error(pos, "conflicting borrow", "");
     }
     return;
 }
 
 fn value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     vec::set(state, 2, 128);
-    let id = expression(out, s, functions, state, 1);
-    if emitting(vec::get(state, 3)) { check_uses(state); }
-    return id;
+    return expression(out, s, functions, state, 1);
 }
 
 fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> i64 {
@@ -1322,7 +1325,7 @@ fn check_loop_inputs(state: &mut Vec<i64>, outer: &Vec<i64>, exit: &Vec<i64>, co
         i = vec::get(state, i + 9);
         j = j + 2;
     }
-    check(first < 0, first, "vector may have moved on a previous iteration");
+    if first >= 0 { record_use_error(state, first, 2); }
     return;
 }
 
@@ -1378,8 +1381,6 @@ fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         vec::set(state, 1, temporary);
         vec::set(state, 3, 0);
     }
-    // Ranges and entry captures precede the optional decreases clause.
-    check_uses(state);
     return;
 }
 
@@ -1582,6 +1583,7 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     while eat(s, &mut state, "ensures") {
         predicate(out, s, functions, &mut state, 2 + 2 * ret, 2);
     }
+    check_uses(&state);
     end_function(out, ret);
     return;
 }
