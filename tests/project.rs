@@ -728,3 +728,18 @@ fn offline_example_is_self_contained_and_uses_its_checked_in_lock() {
     assert_eq!(project.app().dependencies, ["scale", "units"]);
     assert_eq!(project.packages()[1].dependencies, ["units"]);
 }
+
+#[test]
+fn missing_transitive_versions_skip_unrelated_alternatives() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    package(root, "app", "0.1.0", "a = '1'\nz = '1'", "app");
+    vendor(root, "z", "1.1.0", "missing = '1'");
+    vendor(root, "z", "1.0.0", "");
+    vendor(root, "a", "1.1.0", "");
+    // The older version of 'a' need not even be opened to rule out 'z' 1.1.0.
+    fs::create_dir(root.join("vendor/a/1.0.0")).unwrap();
+    let p = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
+    assert_eq!(p.packages()[0].version, "1.1.0");
+    assert_eq!(p.packages()[1].version, "1.0.0");
+}

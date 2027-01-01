@@ -152,10 +152,11 @@ impl Choices<'_> {
     fn choose(
         &mut self,
         root: &Path,
-        parent: &str,
+        parents: &[String],
         name: &str,
         req: &VersionReq,
     ) -> Result<Version, Failure> {
+        let parent = parents.last().expect("the requesting package is active");
         let request = format!("{parent} requires {name} {req}");
         if let Some(choice) = self.picks.iter().find(|p| p.name == name) {
             let selected = choice.versions.last().unwrap();
@@ -200,10 +201,15 @@ impl Choices<'_> {
             }
             available
         };
-        let selected = versions
-            .last()
-            .ok_or_else(|| Failure::Conflict(format!("{request}, no compatible vendor version")))?
-            .clone();
+        let Some(selected) = versions.last().cloned() else {
+            // Changing a sibling cannot create a matching version. Only a different
+            // ancestor can remove this requirement from the graph.
+            let keep = self.picks.iter().rposition(|p| parents.contains(&p.name));
+            self.picks.truncate(keep.map_or(0, |i| i + 1));
+            return Err(Failure::Conflict(format!(
+                "{request}, no compatible vendor version"
+            )));
+        };
         self.picks.push(Choice {
             name: name.into(),
             first_request: request,
@@ -280,7 +286,7 @@ fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
                             (child, origin, version.as_ref(), None)
                         }
                         Dependency::Requirement(req) | Dependency::Vendor { version: req } => {
-                            let version = choices.choose(root, &name, dep_name, req)?;
+                            let version = choices.choose(root, &active, dep_name, req)?;
                             let key = format!("{dep_name}/{version}");
                             (
                                 directory(&root.join("vendor").join(&key))?,
