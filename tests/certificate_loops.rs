@@ -258,3 +258,25 @@ fn repeated_writes_use_current_values_and_keep_read_only_slots_intact() {
     "#,
     );
 }
+
+#[test]
+fn branches_reuse_the_current_slots_and_carry_writes_into_the_next_iteration() {
+    let source = include_str!("../proof/examples/quota_grant.vela");
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t quota_grant(int64_t, int64_t);
+        int main(void) {
+            if (quota_grant(INT64_MAX, 0) != 0) return 1;
+            if (quota_grant(INT64_MAX, 23) != 23) return 2;
+            if (quota_grant(100001, INT64_MAX) != 100001) return 3;
+            for (int64_t request = 0; request < 64; ++request)
+                for (int64_t cap = 0; cap < 64; ++cap)
+                    if (quota_grant(request, cap) != (request < cap ? request : cap)) return 4;
+            return 0;
+        }
+    "#,
+    );
+}

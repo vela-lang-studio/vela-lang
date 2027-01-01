@@ -1,0 +1,25 @@
+pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
+    requires requested >= 0;
+    requires capacity >= 0;
+    ensures result <= requested;
+    ensures result <= capacity;
+    ensures result == requested || result == capacity;
+{
+    let mut granted = 0;
+    let mut pending = requested;
+    while pending > 0
+        invariant 0 <= granted && granted <= capacity;
+        invariant granted <= requested;
+        invariant 0 <= pending;
+        invariant granted == capacity || pending == requested - granted;
+        decreases pending;
+    {
+        if granted < capacity {
+            granted = granted + 1;
+            pending = requested - granted;
+        } else {
+            pending = 0;
+        }
+    }
+    return granted;
+}
