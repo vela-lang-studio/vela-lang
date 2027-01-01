@@ -1,4 +1,5 @@
 mod build;
+mod evidence;
 mod input;
 use input::Input;
 use std::{fs, io, io::Write};
@@ -8,6 +9,7 @@ const USAGE: &str = "usage: vela init [dir] [--name NAME]
        vela <lock|update|tree> [project]
        vela check [input]
        vela build [input] [--verified] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
        vela run [input] [--jit]
        vela verify [input] [--emit-smt FILE]
 input: file.vela, project directory, or Vela.toml (default: current directory)
@@ -54,8 +56,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unexpected argument '{flag}'\n{USAGE}")),
         }
     }
-    build.validate()?;
-    let input = Input::open(path.unwrap_or("."), mode)?;
+    let path = path.unwrap_or(".");
+    build.validate(path)?;
+    let input = Input::open(path, mode)?;
     if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {
             return Err("expected a project directory or Vela.toml".into());

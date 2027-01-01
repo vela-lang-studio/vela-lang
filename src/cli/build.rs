@@ -1,4 +1,4 @@
-use super::input::Input;
+use super::{evidence::Evidence, input::Input};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,7 @@ fn elf(_: &Input<'_>, _: &vela::Program, _: &Path) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Development,
+    Certified,
     Native(NativeTarget),
     Header,
     C,
@@ -77,6 +78,7 @@ pub struct Options {
     links: Vec<PathBuf>,
     allow_ffi: bool,
     verified: bool,
+    evidence: Evidence,
 }
 
 impl Options {
@@ -89,6 +91,7 @@ impl Options {
             "-o" if self.output.is_none() => {
                 self.output = Some(PathBuf::from(super::value(flag, flags)?))
             }
+            "--proof" | "--emit-lean" => self.evidence.option(flag, flags)?,
             "--link" => self.links.push(PathBuf::from(super::value(flag, flags)?)),
             "--verified" if !self.verified => self.verified = true,
             "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
@@ -98,6 +101,7 @@ impl Options {
             "--emit" | "--target" if self.target.is_none() => {
                 self.target = Some(match super::value(flag, flags)? {
                     "wasm" => Target::Wasm,
+                    "certified-obj" if flag == "--emit" => Target::Certified,
                     "obj" if flag == "--emit" => Target::Native(NativeTarget::Object),
                     "freestanding" if flag == "--emit" => {
                         Target::Native(NativeTarget::Freestanding)
@@ -112,7 +116,9 @@ impl Options {
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self, path: &str) -> Result<(), String> {
+        self.evidence
+            .validate(self.target == Some(Target::Certified), path)?;
         if !self.links.is_empty() {
             if self.target != Some(Target::Native(NativeTarget::Executable)) {
                 return Err("--link requires --release".into());
@@ -131,6 +137,7 @@ impl Options {
         let target = self.target.unwrap_or(Target::Development);
         let (extension, key) = match target {
             Target::Development => ("", Some("native")),
+            Target::Certified => (".o", None),
             Target::Wasm => (".wasm", Some("wasm")),
             Target::Native(NativeTarget::Executable) => ("", None),
             Target::Native(NativeTarget::Object) => (".o", None),
@@ -152,6 +159,9 @@ impl Options {
             None
         };
         let emit = |out: &Path| {
+            if target == Target::Certified {
+                return self.evidence.build(input, out);
+            }
             let program = verified.map_or_else(|| input.compile(), Ok)?;
             if program.has_c_imports() && !self.allow_ffi && target != Target::Header {
                 return Err("C imports and link inputs require --allow-ffi".into());
@@ -162,6 +172,7 @@ impl Options {
                         .build_native(native, out, &self.links)
                         .map_err(report);
                 }
+                Target::Certified => unreachable!("already checked before regular lowering"),
                 Target::Development => return elf(input, &program, out),
                 Target::Wasm => program.emit_wasm().map_err(report)?,
                 Target::Header => program.c_header().into_bytes(),
