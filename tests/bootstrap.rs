@@ -195,6 +195,7 @@ fn check_programs(session: Session) {
     sequence_contracts(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
+    loop_ownership(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
 }
@@ -658,6 +659,62 @@ fn sequence_diagnostics(session: &Session) {
         "fn consume(xs:Vec<i64>) ensures vec::len(&xs) == 0; {return;}
         fn main(){return;}",
         "postconditions cannot borrow owned vector parameters",
+    );
+}
+
+fn loop_ownership(session: &Session) {
+    session.expect(
+        "fn main()->i64 {
+            let mut xs=vec::new();
+            let mut n=0;
+            while n<2 invariant n<=2; {
+                if n==0 {xs=vec::new();} else {xs=vec::new();}
+                vec::push(&mut xs, 21);
+                let moved=xs;
+                n=n+vec::len(&moved);
+            }
+            return n*21;
+        }",
+        b"",
+        b"42\n",
+    );
+    for body in [
+        "while vec::len(&xs)==0 invariant vec::len(&xs)==0; {let moved=xs;}",
+        "while true decreases vec::len(&xs); {let moved=xs;}",
+        "while true {if true {xs=vec::new();} let moved=xs;}",
+        "while true {while false invariant vec::len(&xs)==0; {} let moved=xs;}",
+        "while true {while false {xs=vec::new();} let moved=xs;}",
+        "while true {if true {let n=vec::len(&xs); return;} let moved=xs;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let mut xs=vec::new(); {body} return;}}"),
+            "vector may have moved on a previous iteration",
+        );
+    }
+    for body in [
+        "let moved=xs; while false invariant vec::len(&xs)==0; {}",
+        "let moved=xs; while false decreases vec::len(&xs); {}",
+        "while false {xs=vec::new();let moved=xs;} let n=vec::len(&xs);",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let mut xs=vec::new(); {body} return;}}"),
+            "use of moved vector",
+        );
+    }
+    session.expect(
+        "fn main()->i64 {
+            let mut xs=vec::new();
+            let mut n=0;
+            while n<2 {
+                if n<0 {return 0;} else {xs=vec::new();}
+                while false invariant vec::len(&xs)==0; {}
+                let moved=xs;
+                n=n+1;
+            }
+            return n*21;
+        }",
+        b"",
+        b"42\n",
     );
 }
 

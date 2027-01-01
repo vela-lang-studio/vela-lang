@@ -537,10 +537,10 @@ fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
     return 7 + hash;
 }
 
-// Each local stores name, type, mutability, move state, loan, and links to
-// the previous bucket entry and the previous active loan.
+// Local slots: name, type, mutability, moved, loan, previous bucket and loan,
+// first use of a loop input, definitely written in this iteration.
 fn local_size() -> i64 {
-    return 7;
+    return 9;
 }
 
 fn local(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
@@ -571,6 +571,8 @@ fn bind(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
     vec::push(state, 0);
     vec::push(state, previous);
     vec::push(state, -1);
+    vec::push(state, -1);
+    vec::push(state, 1);
     return;
 }
 
@@ -603,6 +605,9 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
     check(vec::get(state, i + 3) == 0, pos, "use of moved vector");
     let loan = vec::get(state, i + 4);
     check(loan == 0 || loan > 0 && ty == 5, pos, "conflicting borrow");
+    if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
+        vec::set(state, i + 7, pos);
+    }
     let id = fresh(state, ty);
     if ty == 4 {
         vec::set(state, i + 3, 1);
@@ -845,26 +850,63 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     return read_local(out, s, state, name, name, 0);
 }
 
-fn moves(state: &Vec<i64>) -> Vec<i64> {
+fn path(state: &Vec<i64>) -> Vec<i64> {
     let mut saved = vec::new();
     let mut i = locals_start(state);
     while i < vec::len(state) {
         vec::push(&mut saved, vec::get(state, i + 3));
+        vec::push(&mut saved, vec::get(state, i + 8));
         i = i + local_size();
     }
     return saved;
 }
 
-fn restore_moves(state: &mut Vec<i64>, saved: &Vec<i64>, join: bool) {
+// At a join either branch can move an owner, but both must write to replace it.
+fn restore_path(state: &mut Vec<i64>, saved: &Vec<i64>, join: bool) {
+    let mut i = locals_start(state);
     let mut j = 0;
     while j < vec::len(saved) {
         let moved = vec::get(saved, j);
-        if !join || moved == 1 {
-            let slot = locals_start(state) + local_size() * j + 3;
-            vec::set(state, slot, moved);
-        }
-        j = j + 1;
+        let written = vec::get(saved, j + 1);
+        if !join || moved == 1 { vec::set(state, i + 3, moved); }
+        if !join || written == 0 { vec::set(state, i + 8, written); }
+        i = i + local_size();
+        j = j + 2;
     }
+    return;
+}
+
+fn start_loop_inputs(state: &mut Vec<i64>) -> Vec<i64> {
+    let mut outer = vec::new();
+    let mut i = locals_start(state);
+    while i < vec::len(state) {
+        vec::push(&mut outer, vec::get(state, i + 7));
+        vec::push(&mut outer, vec::get(state, i + 8));
+        vec::set(state, i + 7, -1);
+        vec::set(state, i + 8, 0);
+        i = i + local_size();
+    }
+    return outer;
+}
+
+fn check_loop_inputs(state: &mut Vec<i64>, outer: &Vec<i64>, exit: &Vec<i64>, complete: bool) {
+    let mut first = -1;
+    let mut i = locals_start(state);
+    let mut j = 0;
+    while j < vec::len(outer) {
+        let pos = vec::get(state, i + 7);
+        if !complete && vec::get(state, i + 3) == 1 && pos >= 0 && (first < 0 || pos < first) {
+            first = pos;
+        }
+        // A loop can run zero times. Its reads count in the outer loop, its writes do not.
+        if complete || vec::get(exit, j) == 1 { vec::set(state, i + 3, vec::get(exit, j)); }
+        let written = vec::get(outer, j + 1);
+        if written == 1 || vec::get(outer, j) >= 0 { vec::set(state, i + 7, vec::get(outer, j)); }
+        vec::set(state, i + 8, written);
+        i = i + local_size();
+        j = j + 2;
+    }
+    check(first < 0, first, "vector may have moved on a previous iteration");
     return;
 }
 
@@ -925,10 +967,10 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let condition = value(out, s, functions, state);
         check(type_of(condition) == 2, pos, "expected boolean");
         let mut done = begin_if(out, condition);
-        let before = moves(state);
+        let before = path(state);
         let yes = block(out, s, functions, state, ret);
-        let after_yes = moves(state);
-        restore_moves(state, &before, false);
+        let after_yes = path(state);
+        restore_path(state, &before, false);
         let mut no = false;
         if eat(s, state, "else") {
             done = begin_else(out, done);
@@ -936,29 +978,19 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         }
         end_if(out, done);
         if !yes {
-            restore_moves(state, &after_yes, !no);
+            restore_path(state, &after_yes, !no);
         }
         return yes && no;
     }
     if eat(s, state, "while") {
         let head = begin_loop(out);
-        let incoming = moves(state);
+        let outer = start_loop_inputs(state);
         let condition = loop_test(out, s, functions, state);
         check(type_of(condition) == 2, pos, "expected boolean");
         let done = emit_loop_test(out, condition);
-        let exit = moves(state);
+        let exit = path(state);
         let complete = block(out, s, functions, state, ret);
-        // shortcut: require every back edge to preserve live owners until write-before-read analysis exists.
-        if !complete {
-            let mut j = 0;
-            while j < vec::len(&incoming) {
-                let i = locals_start(state) + j * local_size();
-                check(vec::get(&incoming, j) == 1 || vec::get(state, i + 3) == 0,
-                    pos, "vector may have moved on a previous iteration");
-                j = j + 1;
-            }
-        }
-        restore_moves(state, &exit, false);
+        check_loop_inputs(state, &outer, &exit, complete);
         end_loop(out, head, done);
         return false;
     }
@@ -1003,6 +1035,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         if type_of(id) == 4 {
             emit_drop(out, state, i);
             vec::set(state, i + 3, 0);
+            vec::set(state, i + 8, 1);
         }
         emit_assign(out, state, i, id, false);
         expect(s, state, ";");
