@@ -174,7 +174,13 @@ impl<'a> Emitter<'a> {
         if let Kind::Binary(op, left, right) = &expr.kind
             && let Some(cc) = comparison(*op, left.ty)
         {
-            if matches!(right.kind, Kind::Int(0) | Kind::Bool(false)) {
+            if let Kind::Local(id) = left.kind
+                && let Some(reg) = local_register(self.function, id)
+                && let Kind::Int(n) = right.kind
+                && let Ok(bound) = i32::try_from(n)
+            {
+                self.signed_immediate(0x81, 0xf8, reg, bound); // cmp reg, imm
+            } else if matches!(right.kind, Kind::Int(0) | Kind::Bool(false)) {
                 self.expr(left)?;
                 self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
             } else {
@@ -465,10 +471,16 @@ impl<'a> Emitter<'a> {
             Op::Mul => (0x69, 0xc0), // imul rax, rax, n
             _ => unreachable!(),
         };
+        self.signed_immediate(opcode, modrm, 0, n);
+    }
+
+    fn signed_immediate(&mut self, opcode: u8, mode: u8, reg: u8, n: i32) {
+        let rex = 0x48 | (reg >> 3);
+        let modrm = mode | (reg & 7);
         if let Ok(short) = i8::try_from(n) {
-            self.bytes.extend([0x48, opcode | 2, modrm, short as u8]);
+            self.bytes.extend([rex, opcode | 2, modrm, short as u8]);
         } else {
-            self.bytes.extend([0x48, opcode, modrm]);
+            self.bytes.extend([rex, opcode, modrm]);
             self.bytes.extend(n.to_le_bytes());
         }
     }
