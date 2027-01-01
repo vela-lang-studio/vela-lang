@@ -115,3 +115,38 @@ fn a_record_counterexample_names_fields_and_ignores_padding() {
         assert!(err.message.contains(fact), "{err:?}");
     }
 }
+
+const COUNTER: &str = "struct Counter { left:u8, total:i64, right:u16 }
+    fn advance(c:Counter) -> Counter
+        requires c.total >= 0 && c.total < 42;
+        ensures result.left == c.left && result.right == c.right;
+        ensures result.total == c.total + 1;
+    {
+        let mut next = c;
+        next.total = next.total + 1;
+        return next;
+    }
+    fn main() -> i64 ensures result == 42; {
+        let old = Counter { total: 39, right: u16(10), left: u8(255) };
+        let mut now = old;
+        while now.total < 42
+            invariant now.total >= 39 && now.total <= 42;
+            invariant now.left == u8(255) && now.right == u16(10);
+            decreases 42 - now.total;
+        { now = advance(now); }
+        assert old.total == 39;
+        now.left = u8(7);
+        now.right = u16(0);
+        assert old.left == u8(255) && old.right == u16(10);
+        assert now.left == u8(7) && now.right == u16(0);
+        return now.total;
+    }";
+
+#[test]
+fn field_updates_preserve_siblings_and_value_copies_across_loops() {
+    let program = compile(COUNTER).unwrap();
+    program.verify_total().unwrap();
+    let mut out = Vec::new();
+    program.run(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+}

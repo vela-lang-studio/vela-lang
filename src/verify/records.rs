@@ -37,3 +37,24 @@ impl Proof<'_> {
         Ok(self.bind(ty, packed))
     }
 }
+
+pub(super) fn replace(
+    record: &super::Record,
+    index: usize,
+    original: String,
+    mut update: String,
+) -> String {
+    let field = &record.fields[index];
+    let low = field.offset * 8;
+    let high = low + field.ty.bits();
+    if low > 0 {
+        update = format!("(concat {update} ((_ extract {} 0) {original}))", low - 1);
+    }
+    if high < record.size * 8 {
+        update = format!(
+            "(concat ((_ extract {} {high}) {original}) {update})",
+            record.size * 8 - 1
+        );
+    }
+    update
+}

@@ -812,17 +812,38 @@ impl<'s> Parser<'s, '_> {
             } else {
                 let name = self.ident()?;
                 let id = self.local(name)?;
+                let ty = self.functions[self.current].locals[id].ty;
+                let field = if self.eat(".") {
+                    let field = self.ident()?;
+                    Some(self.member(ty, field)?)
+                } else {
+                    None
+                };
                 self.expect("=")?;
                 let value = self.expression()?;
-                let binding = &self.functions[self.current].locals[id];
-                if !binding.mutable {
+                if !self.functions[self.current].locals[id].mutable {
                     return Err(Diagnostic::new(
                         name.pos,
                         "cannot assign to immutable binding",
                     ));
                 }
-                value.require(binding.ty)?;
                 self.expect(";")?;
+                let value = if let Some((index, expected)) = field {
+                    value.require(expected)?;
+                    let base = Expr {
+                        kind: Kind::Local(id),
+                        ty,
+                        pos: name.pos,
+                    };
+                    Expr {
+                        kind: Kind::Update(Box::new(base), index, Box::new(value)),
+                        ty,
+                        pos: name.pos,
+                    }
+                } else {
+                    value.require(ty)?;
+                    value
+                };
                 Stmt::Assign(id, value)
             };
             block.stmts.push(statement);

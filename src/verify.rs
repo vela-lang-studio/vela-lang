@@ -367,6 +367,12 @@ impl<'a> Proof<'a> {
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
             Kind::Record(fields) => self.construct(state, expr.ty, fields),
+            Kind::Update(base, index, value) => {
+                let original = self.expr(state, base)?;
+                let update = self.expr(state, value)?;
+                let record = self.program.record(base.ty);
+                Ok(self.bind(expr.ty, records::replace(record, *index, original, update)))
+            }
             Kind::Field(base, index) => {
                 let value = self.expr(state, base)?;
                 let record = self.program.record(base.ty);

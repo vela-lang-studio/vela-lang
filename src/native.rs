@@ -322,7 +322,9 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
-            Kind::Record(_) | Kind::Field(_, _) => unreachable!("checked record-free program"),
+            Kind::Record(_) | Kind::Field(_, _) | Kind::Update(..) => {
+                unreachable!("checked record-free program")
+            }
             Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),
             Kind::Result => "vela_rt_result".into(),
             Kind::Builtin(op, args) => self.builtin(*op, args, expr)?,

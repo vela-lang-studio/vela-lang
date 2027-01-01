@@ -181,6 +181,7 @@ pub enum Kind {
     // Indices address declaration order. Expressions stay in source order.
     Record(Vec<(usize, Expr)>),
     Field(Box<Expr>, usize),
+    Update(Box<Expr>, usize, Box<Expr>),
     Str(std::sync::Arc<str>),
     Result,
     Unit,
@@ -422,7 +423,7 @@ impl Expr {
             Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
                 arg.call_targets(visit)
             }
-            Kind::Binary(_, lhs, rhs) => {
+            Kind::Update(lhs, _, rhs) | Kind::Binary(_, lhs, rhs) => {
                 lhs.call_targets(visit);
                 rhs.call_targets(visit);
             }

@@ -145,7 +145,7 @@ pub(super) fn expression(
         Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
             return expression(functions, arg, visit);
         }
-        Kind::Binary(_, left, right) => {
+        Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
             expression(functions, left, visit)?;
             return expression(functions, right, visit);
         }

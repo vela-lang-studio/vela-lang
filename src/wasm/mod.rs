@@ -243,7 +243,9 @@ impl Body<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
-            Kind::Record(_) | Kind::Field(_, _) => unreachable!("checked record-free program"),
+            Kind::Record(_) | Kind::Field(_, _) | Kind::Update(..) => {
+                unreachable!("checked record-free program")
+            }
             Kind::Str(text) => {
                 let bytes = self.strings.get_or_insert_default();
                 let offset = bytes.len();

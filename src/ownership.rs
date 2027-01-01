@@ -164,7 +164,7 @@ impl State<'_> {
                 }
             }
             Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
-            Kind::Binary(_, left, right) => {
+            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;
             }
