@@ -97,3 +97,76 @@ fn changing_an_application_to_a_library_never_reuses_its_cached_entry() {
         "src/lib.vela:1:4: error: a library cannot define main",
     );
 }
+
+#[test]
+fn commands_requiring_main_reject_a_library_before_opening_outputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "--lib", "units"]);
+    ok(root, &["init", "--lib", "calc"]);
+    ok(
+        root,
+        &["add", "units", "--path", "../units", "--project", "calc"],
+    );
+    for args in [
+        &["run", "calc", "--locked"][..],
+        &["run", "calc", "--jit"],
+        &["build", "calc"],
+        &["build", "calc", "--release"],
+        &["build", "calc", "--verified"],
+    ] {
+        rejected(
+            root,
+            args,
+            "calc/src/lib.vela: an application with main is required",
+        );
+    }
+    assert!(!root.join("calc/.vela").exists());
+    assert!(!root.join(".test-cache").exists());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_c_caller_can_link_a_verified_library_including_its_dependency() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "--lib", "units"]);
+    ok(root, &["init", "--lib", "calc"]);
+    ok(
+        root,
+        &["add", "units", "--path", "../units", "--project", "calc"],
+    );
+    fs::write(
+        root.join("calc/src/lib.vela"),
+        r#"pub extern "C" fn calc_answer() -> i64 ensures result == 42; { return units::answer(); }"#,
+    ).unwrap();
+    ok(root, &["build", "calc", "--locked", "--emit", "header"]);
+    fs::write(
+        root.join("client.c"),
+        "#include \"calc.h\"\nint main(void) { return calc_answer() == 42 ? 0 : 1; }\n",
+    )
+    .unwrap();
+    for (target, name) in [
+        ("obj", "calc.o"),
+        ("freestanding", "calc.bare.o"),
+        ("c", "calc.c"),
+    ] {
+        ok(
+            root,
+            &["build", "calc", "--locked", "--total", "--emit", target],
+        );
+        let link = Command::new("cc")
+            .current_dir(root)
+            .args(["-std=c11", "-Icalc/.vela", "client.c", "-o", "client"])
+            .arg(root.join("calc/.vela").join(name))
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "{link:?}");
+        assert!(
+            Command::new(root.join("client"))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}

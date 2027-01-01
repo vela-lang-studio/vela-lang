@@ -105,6 +105,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     if let Some(file) = object {
         return evidence.verify(&input, file);
     }
+    if command == "run" {
+        input.require_application()?;
+    }
     let report = |err| input.render(err);
     let program = input.compile()?;
     if command == "verify" {

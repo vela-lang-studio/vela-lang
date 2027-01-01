@@ -31,6 +31,23 @@ impl<'a> Input<'a> {
         .map_err(|err| self.render(err))
     }
 
+    pub fn library(&self) -> Option<&project::Package> {
+        match self {
+            Self::Project(project) if project.app().is_library() => Some(project.app()),
+            _ => None,
+        }
+    }
+
+    pub fn require_application(&self) -> Result<(), String> {
+        if let Some(library) = self.library() {
+            return Err(format!(
+                "{}: an application with main is required. Build a library with --emit wasm or a C ABI target",
+                library.path.display()
+            ));
+        }
+        Ok(())
+    }
+
     pub fn render(&self, err: vela::Diagnostic) -> String {
         match self {
             Self::File { path, source } => err.render(path, source),

@@ -125,6 +125,12 @@ impl Options {
 
     pub fn run(&self, input: &Input<'_>) -> Result<(), String> {
         let target = self.target.unwrap_or(Target::Development);
+        if matches!(
+            target,
+            Target::Development | Target::Native(NativeTarget::Executable)
+        ) {
+            input.require_application()?;
+        }
         let (extension, key) = match target {
             Target::Development => ("", Some("native")),
             Target::Certified => (".o", None),
@@ -174,10 +180,14 @@ impl Options {
                 Target::Development => return elf(input, &program, out),
                 Target::Wasm => program.emit_wasm().map_err(report)?,
                 Target::Header => program.c_header().into_bytes(),
-                Target::C => program
-                    .emit_c(NativeTarget::Executable)
-                    .map_err(report)?
-                    .into_bytes(),
+                Target::C => {
+                    let native = if input.library().is_some() {
+                        NativeTarget::Object
+                    } else {
+                        NativeTarget::Executable
+                    };
+                    program.emit_c(native).map_err(report)?.into_bytes()
+                }
             };
             fs::write(out, bytes).map_err(|e| e.to_string())
         };
