@@ -38,7 +38,7 @@ impl Program {
         let result = self.call(id, Vec::new(), 0, &mut Io { input, output })?;
         if self.functions[id].ret == Ty::I64 {
             writeln!(output, "{}", result.number())
-                .map_err(|err| Diagnostic::new(0, err.to_string()))?;
+                .map_err(|err| Diagnostic::new(self.functions[id].pos, err.to_string()))?;
         }
         Ok(())
     }

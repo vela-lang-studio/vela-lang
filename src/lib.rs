@@ -16,7 +16,11 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn render(&self, file: &str, source: &str) -> String {
-        let at = source.floor_char_boundary(self.offset.min(source.len()));
+        self.render_at(file, source, self.offset)
+    }
+
+    fn render_at(&self, file: &str, source: &str, offset: usize) -> String {
+        let at = source.floor_char_boundary(offset.min(source.len()));
         let prefix = &source[..at];
         let number = prefix.bytes().filter(|&c| c == b'\n').count() + 1;
         let start = prefix.rfind('\n').map_or(0, |i| i + 1);
@@ -54,7 +58,18 @@ impl Program {
 }
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
-    let program = parse::program(source)?;
+    compile_modules([parse::Module {
+        name: None,
+        dependencies: &[],
+        source,
+        base: 0,
+    }])
+}
+
+fn compile_modules<'s>(
+    modules: impl IntoIterator<Item = parse::Module<'s>>,
+) -> Result<Program, Diagnostic> {
+    let program = parse::program(modules)?;
     for function in &program.functions {
         ownership::check(function)?;
     }

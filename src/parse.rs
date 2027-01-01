@@ -1,6 +1,40 @@
 use super::{Diagnostic, Program, ir::*};
 use std::collections::{HashMap, HashSet};
 
+pub(super) fn is_identifier(name: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "fn",
+        "return",
+        "if",
+        "else",
+        "true",
+        "false",
+        "let",
+        "mut",
+        "while",
+        "i64",
+        "bool",
+        "str",
+        "Vec",
+        "pub",
+        "extern",
+        "requires",
+        "ensures",
+        "result",
+        "invariant",
+        "assert",
+    ];
+    matches!(
+        name.as_bytes().first(),
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
+    ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !KEYWORDS.contains(&name)
+}
+
+pub(super) fn builtin_module(name: &str) -> bool {
+    matches!(name, "io" | "vec" | "text" | "math" | "std")
+}
+
 #[derive(Clone, Copy)]
 struct Token<'s> {
     text: &'s str,
@@ -44,7 +78,7 @@ fn unescape(token: Token) -> Result<String, Diagnostic> {
     Ok(output)
 }
 
-fn lex(mut source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
+fn lex(mut source: &str, base: usize) -> Result<Vec<Token<'_>>, Diagnostic> {
     let size = source.len();
     let mut tokens = Vec::new();
     loop {
@@ -53,7 +87,7 @@ fn lex(mut source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
             source = source.split_once('\n').map_or("", |(_, rest)| rest);
             continue;
         }
-        let pos = size - source.len();
+        let pos = base + (size - source.len());
         let Some(first) = source.chars().next() else {
             tokens.push(Token { text: "", pos });
             return Ok(tokens);
@@ -90,18 +124,33 @@ enum Mode {
     Post,
 }
 
-struct Parser<'s> {
+pub(super) struct Module<'s> {
+    pub name: Option<&'s str>,
+    pub dependencies: &'s [String],
+    pub source: &'s str,
+    pub base: usize,
+}
+
+struct Binding {
+    id: usize,
+    public: bool,
+}
+
+type Namespace<'s> = HashMap<&'s str, Binding>;
+
+struct Parser<'s, 'm> {
     mode: Mode,
     remaining: usize,
     tokens: Vec<Token<'s>>,
     at: usize,
-    functions: Vec<Function>,
-    ids: HashMap<&'s str, usize>,
+    functions: &'m mut Vec<Function>,
+    ids: Namespace<'s>,
+    imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
     scope: HashMap<String, usize>,
 }
 
-impl<'s> Parser<'s> {
+impl<'s> Parser<'s, '_> {
     fn peek(&self) -> Token<'s> {
         self.tokens[self.at]
     }
@@ -116,31 +165,7 @@ impl<'s> Parser<'s> {
 
     fn ident(&mut self) -> Result<Token<'s>, Diagnostic> {
         let token = self.peek();
-        if !matches!(
-            token.text.as_bytes().first(),
-            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
-        ) || matches!(
-            token.text,
-            "fn" | "return"
-                | "if"
-                | "else"
-                | "true"
-                | "false"
-                | "let"
-                | "mut"
-                | "while"
-                | "i64"
-                | "bool"
-                | "str"
-                | "Vec"
-                | "pub"
-                | "extern"
-                | "requires"
-                | "ensures"
-                | "result"
-                | "invariant"
-                | "assert"
-        ) {
+        if !is_identifier(token.text) {
             return Err(Diagnostic::new(token.pos, "expected identifier"));
         }
         self.at += 1;
@@ -182,9 +207,20 @@ impl<'s> Parser<'s> {
     }
 
     fn header(&mut self) -> Result<usize, Diagnostic> {
+        let public = self.eat("pub");
         self.expect("fn")?;
         let name = self.ident()?;
-        if self.ids.insert(name.text, self.functions.len()).is_some() {
+        if self
+            .ids
+            .insert(
+                name.text,
+                Binding {
+                    id: self.functions.len(),
+                    public,
+                },
+            )
+            .is_some()
+        {
             return Err(Diagnostic::new(
                 name.pos,
                 format!("duplicate function '{}'", name.text),
@@ -288,7 +324,7 @@ impl<'s> Parser<'s> {
                     break;
                 }
             }
-            if module {
+            if module && builtin_module(text) {
                 let (builtin, params, ty) =
                     Builtin::lookup(text, name, &args).ok_or_else(|| {
                         Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
@@ -312,10 +348,26 @@ impl<'s> Parser<'s> {
                     pos,
                 });
             }
-            let id = *self
-                .ids
-                .get(text)
-                .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?;
+            let id = if module {
+                let namespace = self.imports.get(text).ok_or_else(|| {
+                    Diagnostic::new(pos, format!("'{text}' is not a direct dependency"))
+                })?;
+                let binding = namespace.get(name).ok_or_else(|| {
+                    Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
+                })?;
+                if !binding.public {
+                    return Err(Diagnostic::new(
+                        pos,
+                        format!("function '{text}::{name}' is private"),
+                    ));
+                }
+                binding.id
+            } else {
+                self.ids
+                    .get(text)
+                    .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?
+                    .id
+            };
             let function = &self.functions[id];
             if args.len() != function.params {
                 return Err(Diagnostic::new(
@@ -592,51 +644,81 @@ impl<'s> Parser<'s> {
     }
 }
 
-pub fn program(source: &str) -> Result<Program, Diagnostic> {
-    let mut parser = Parser {
-        mode: Mode::Code,
-        remaining: 0,
-        tokens: lex(source)?,
-        at: 0,
-        functions: Vec::new(),
-        ids: HashMap::new(),
-        current: 0,
-        scope: HashMap::new(),
-    };
-    let mut starts = Vec::new();
-    while !parser.peek().text.is_empty() {
-        starts.push(parser.header()?);
-    }
-    if starts.is_empty() {
-        return Err(Diagnostic::new(0, "expected a function"));
-    }
-    for (id, start) in starts.into_iter().enumerate() {
-        parser.current = id;
-        parser.at = start;
-        parser.scope.clear();
-        for (id, local) in parser.functions[id].locals.iter().enumerate() {
-            parser.scope.insert(local.name.clone(), id);
+pub(super) fn program<'s>(
+    modules: impl IntoIterator<Item = Module<'s>>,
+) -> Result<Program, Diagnostic> {
+    let mut functions = Vec::new();
+    let mut namespaces = HashMap::new();
+    let mut main = None;
+    let mut modules = modules.into_iter().peekable();
+    while let Some(module) = modules.next() {
+        let mut imports = HashMap::new();
+        for name in module.dependencies {
+            let namespace = namespaces.get(name.as_str()).ok_or_else(|| {
+                Diagnostic::new(module.base, format!("missing dependency '{name}'"))
+            })?;
+            imports.insert(name.as_str(), namespace);
         }
-        while parser.eat("requires") {
-            let pre = parser.predicate(Mode::Predicate)?;
-            parser.functions[id].requires.push(pre);
+        let first = functions.len();
+        let mut parser = Parser {
+            mode: Mode::Code,
+            remaining: 0,
+            tokens: lex(module.source, module.base)?,
+            at: 0,
+            functions: &mut functions,
+            ids: HashMap::new(),
+            imports,
+            current: first,
+            scope: HashMap::new(),
+        };
+        let mut starts = Vec::new();
+        while !parser.peek().text.is_empty() {
+            starts.push(parser.header()?);
         }
-        while parser.eat("ensures") {
-            let post = parser.predicate(Mode::Post)?;
-            parser.functions[id].ensures.push(post);
-        }
-        let body = parser.block()?;
-        let function = &mut parser.functions[id];
-        if !body.returns {
+        main = parser.ids.get("main").map(|binding| binding.id);
+        if modules.peek().is_some()
+            && let Some(id) = main
+        {
             return Err(Diagnostic::new(
-                function.pos,
-                "missing explicit return on some paths",
+                parser.functions[id].pos,
+                "a library cannot define main",
             ));
         }
-        function.body = body;
+        if modules.peek().is_none() && module.name.is_some() && main.is_none() {
+            return Err(Diagnostic::new(module.base, "missing main function"));
+        }
+        if starts.is_empty() {
+            return Err(Diagnostic::new(module.base, "expected a function"));
+        }
+        for (offset, start) in starts.into_iter().enumerate() {
+            let id = first + offset;
+            parser.current = id;
+            parser.at = start;
+            parser.scope.clear();
+            for (id, local) in parser.functions[id].locals.iter().enumerate() {
+                parser.scope.insert(local.name.clone(), id);
+            }
+            while parser.eat("requires") {
+                let pre = parser.predicate(Mode::Predicate)?;
+                parser.functions[id].requires.push(pre);
+            }
+            while parser.eat("ensures") {
+                let post = parser.predicate(Mode::Post)?;
+                parser.functions[id].ensures.push(post);
+            }
+            let body = parser.block()?;
+            let function = &mut parser.functions[id];
+            if !body.returns {
+                return Err(Diagnostic::new(
+                    function.pos,
+                    "missing explicit return on some paths",
+                ));
+            }
+            function.body = body;
+        }
+        if let Some(name) = module.name {
+            namespaces.insert(name, parser.ids);
+        }
     }
-    Ok(Program {
-        main: parser.ids.get("main").copied(),
-        functions: parser.functions,
-    })
+    Ok(Program { main, functions })
 }

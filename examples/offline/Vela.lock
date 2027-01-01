@@ -4,7 +4,7 @@ format = 1
 name = "units"
 version = "1.2.0"
 source = "vendor:units/1.2.0"
-checksum = "3fd1aed512e026e1555887d8361e5613629ae566d7ce85cfa0cc933b86eb66c1"
+checksum = "fecf42bd6aa8fd30b5ad458b530ee11d3b4170e9482facdb83daedf10963c345"
 dependencies = []
 
 [[package]]

@@ -17,38 +17,7 @@ fn create(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
-    const RESERVED: &[&str] = &[
-        "fn",
-        "pub",
-        "let",
-        "mut",
-        "if",
-        "else",
-        "while",
-        "return",
-        "true",
-        "false",
-        "extern",
-        "io",
-        "vec",
-        "text",
-        "math",
-        "std",
-        "i64",
-        "bool",
-        "str",
-        "Vec",
-        "requires",
-        "ensures",
-        "result",
-        "invariant",
-        "assert",
-    ];
-    if name.is_empty()
-        || name.as_bytes()[0].is_ascii_digit()
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        || RESERVED.contains(&name)
-    {
+    if !crate::parse::is_identifier(name) || crate::parse::builtin_module(name) {
         return Err(format!("invalid package name {name:?}"));
     }
     Ok(())
@@ -97,6 +66,39 @@ pub struct Project {
 }
 
 impl Project {
+    fn sources(&self) -> impl Iterator<Item = (usize, &Package)> {
+        self.packages.iter().scan(0, |next, package| {
+            let base = *next;
+            // Each file owns its EOF position too.
+            *next += package.source.len() + 1;
+            Some((base, package))
+        })
+    }
+
+    pub fn compile(&self) -> Result<crate::Program, crate::Diagnostic> {
+        crate::compile_modules(self.sources().map(|(base, package)| crate::parse::Module {
+            name: Some(&package.name),
+            dependencies: &package.dependencies,
+            source: &package.source,
+            base,
+        }))
+    }
+
+    pub fn render(&self, err: &crate::Diagnostic) -> String {
+        let Some((base, package)) = self
+            .sources()
+            .take_while(|(base, _)| *base <= err.offset)
+            .last()
+        else {
+            return format!("error: {}", err.message);
+        };
+        err.render_at(
+            &package.path.to_string_lossy(),
+            &package.source,
+            err.offset - base,
+        )
+    }
+
     pub fn app(&self) -> &Package {
         self.packages
             .last()
