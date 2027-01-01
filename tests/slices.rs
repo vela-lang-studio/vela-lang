@@ -221,3 +221,19 @@ fn slices_do_not_escape_their_call_or_change_the_element_type() {
         assert!(err.message.contains(why), "{src}: {err:?}");
     }
 }
+
+#[test]
+fn loads_from_tight_bytes_check_width_and_order_at_the_start_of_a_slice() {
+    let src = r#"fn main()->i64 ensures result==42; {
+        let payload=[u8(1),u8(0x80),u8(0x2a),u8(0),u8(0xff),u8(8),u8(7),u8(6),u8(5),u8(2)];
+        assert bytes::load_u16_be(&payload[1..])==u16(0x802a);
+        assert bytes::load_u16_le(&payload[1..3])==u16(0x2a80);
+        assert bytes::load_u32_be(&payload[1..5])==u32(0x802a00ff);
+        assert bytes::load_u32_le(&payload[1..])==u32(0xff002a80);
+        assert bytes::load_u64_be(&payload[1..9])==u64(0x802a00ff08070605);
+        assert bytes::load_u64_le(&payload[1..])==u64(0x05060708ff002a80);
+        return 42;
+    }"#;
+    check(src, b"42\n");
+    compile(src).unwrap().verify_total().unwrap();
+}
