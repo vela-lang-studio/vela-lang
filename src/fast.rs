@@ -1,7 +1,9 @@
 //! Direct, position-independent Linux x86-64 code generation for development builds.
+mod division;
 mod elf;
 mod fragment;
 mod records;
+mod vector;
 
 pub(crate) use fragment::Fragment;
 
@@ -73,6 +75,35 @@ struct Emitter<'a> {
     relocations: Option<fragment::Relocations>,
 }
 
+// These registers are untouched by the runtime. Preserve them across Vela calls.
+const SAVED: [u8; 4] = [13, 14, 15, 3]; // r13, r14, r15, rbx
+
+fn local_register(f: &Function, id: usize) -> Option<u8> {
+    // Later declarations tend to include the innermost loop's temporaries.
+    let index = f.locals.len().checked_sub(id + 1)?;
+    let &reg = SAVED.get(index)?;
+    let ty = f.locals[id].ty;
+    (id >= f.params && (ty.is_integer() || ty == Ty::Bool)).then_some(reg)
+}
+
+// The low four bits select the same condition for Jcc and SETcc.
+fn comparison(op: Op, ty: Ty) -> Option<u8> {
+    use Op::*;
+    Some(match op {
+        Eq => 4,
+        Ne => 5,
+        Lt if !ty.signed() => 2,
+        Le if !ty.signed() => 6,
+        Gt if !ty.signed() => 7,
+        Ge if !ty.signed() => 3,
+        Lt => 12,
+        Le => 14,
+        Gt => 15,
+        Ge => 13,
+        _ => return None,
+    })
+}
+
 impl<'a> Emitter<'a> {
     fn functions(
         &mut self,
@@ -139,10 +170,27 @@ impl<'a> Emitter<'a> {
         self.runtime_at(site, handler);
     }
 
-    fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
+    fn false_branch(&mut self, expr: &Expr) -> Result<u8, Diagnostic> {
+        if let Kind::Binary(op, left, right) = &expr.kind
+            && let Some(cc) = comparison(*op, left.ty)
+        {
+            if matches!(right.kind, Kind::Int(0) | Kind::Bool(false)) {
+                self.expr(left)?;
+                self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
+            } else {
+                self.operands(left, right)?;
+                self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
+            }
+            return Ok(0x80 | (cc ^ 1));
+        }
         self.expr(expr)?;
         self.bytes.extend([0x48, 0x85, 0xc0]);
-        Ok(self.branch(&[0x0f, 0x84]))
+        Ok(0x84)
+    }
+
+    fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
+        let branch = self.false_branch(expr)?;
+        Ok(self.branch(&[0x0f, branch]))
     }
 
     fn call(&mut self, id: usize, args: &[Expr]) -> Result<(), Diagnostic> {
@@ -169,6 +217,16 @@ impl<'a> Emitter<'a> {
 
     // The caller pushes arguments left-to-right. Owned locals and the result sit below rbp.
     fn slot(&mut self, opcode: u8, id: usize) {
+        self.frame(opcode, id, 0);
+    }
+
+    fn frame(&mut self, opcode: u8, id: usize, reg: u8) {
+        if let Some(local) = local_register(self.function, id) {
+            debug_assert!(opcode != 0x8d, "scalar locals have no exposed addresses");
+            self.bytes
+                .extend([0x48 | local >> 3, opcode, 0xc0 | reg << 3 | (local & 7)]);
+            return;
+        }
         let params = self.function.params as i32;
         let distance = params - id as i32;
         let offset = if distance > 0 {
@@ -176,14 +234,19 @@ impl<'a> Emitter<'a> {
         } else {
             distance - 1
         };
-        self.bytes.extend([0x48, opcode, 0x85]);
-        self.bytes.extend((offset * 8).to_le_bytes());
+        let displacement = offset * 8;
+        if let Ok(short) = i8::try_from(displacement) {
+            self.bytes
+                .extend([0x48, opcode, 0x45 | reg << 3, short as u8]);
+        } else {
+            self.bytes.extend([0x48, opcode, 0x85 | reg << 3]);
+            self.bytes.extend(displacement.to_le_bytes());
+        }
     }
 
     fn check(&mut self, expr: &Expr, handler: usize) -> Result<(), Diagnostic> {
-        self.expr(expr)?;
-        self.bytes.extend([0x48, 0x85, 0xc0]);
-        self.trap(0x84, expr.pos, handler);
+        let branch = self.false_branch(expr)?;
+        self.trap(branch, expr.pos, handler);
         Ok(())
     }
 
@@ -211,6 +274,16 @@ impl<'a> Emitter<'a> {
         if f.uses_records {
             self.record_slots()?;
         }
+        let saved = (f.params..result)
+            .rev()
+            .take(SAVED.len())
+            .filter_map(|id| local_register(f, id));
+        for reg in saved.clone() {
+            if reg >= 8 {
+                self.bytes.push(0x41);
+            }
+            self.bytes.push(0x50 | (reg & 7)); // push register
+        }
         for condition in &f.requires {
             self.check(condition, rt::PRECONDITION)?;
         }
@@ -231,6 +304,12 @@ impl<'a> Emitter<'a> {
             }
         }
         self.slot(0x8b, result);
+        for reg in saved.rev() {
+            if reg >= 8 {
+                self.bytes.push(0x41);
+            }
+            self.bytes.push(0x58 | (reg & 7)); // pop register
+        }
         self.bytes.extend([0xc9, 0xc3]); // leave / ret
         if let Some(site) = frame_count {
             self.bytes[site..site + 4].copy_from_slice(&(self.frame_size / 8).to_le_bytes());
@@ -313,26 +392,35 @@ impl<'a> Emitter<'a> {
                 }
                 self.check_width(expr.ty, expr.pos);
             }
-            Kind::Int(value) => {
-                self.bytes.extend([0x48, 0xb8]); // movabs rax, value
-                self.bytes.extend(value.to_le_bytes());
-            }
+            Kind::Int(value) => self.immediate(0, *value),
             Kind::Bool(value) => self.bytes.extend([0xb8, *value as u8, 0, 0, 0]),
             Kind::Not(value) => {
                 self.expr(value)?;
                 self.bytes.extend([0x83, 0xf0, 0x01]); // xor eax, 1
             }
             Kind::Binary(op, left, right) => {
-                self.expr(left)?;
                 if matches!(op, Op::And | Op::Or) {
+                    self.expr(left)?;
                     self.bytes.extend([0x48, 0x85, 0xc0]);
                     let end = self.branch(&[0x0f, if *op == Op::And { 0x84 } else { 0x85 }]);
                     self.expr(right)?;
                     self.patch(end, self.bytes.len());
+                } else if matches!(op, Op::Div | Op::Rem)
+                    && left.ty == Ty::I64
+                    && let Kind::Int(d) = right.kind
+                    && d > 0
+                {
+                    self.expr(left)?;
+                    self.positive_divisor(*op, d);
+                } else if let Kind::Int(value) = right.kind
+                    && let Ok(n) = i32::try_from(value)
+                    && (matches!(op, Op::Add | Op::Sub) || (*op == Op::Mul && left.ty.signed()))
+                {
+                    self.expr(left)?;
+                    self.arithmetic_immediate(*op, n);
+                    self.check_arithmetic(left.ty, expr.pos);
                 } else {
-                    self.bytes.push(0x50); // push rax
-                    self.expr(right)?;
-                    self.bytes.extend([0x48, 0x89, 0xc1, 0x58]); // mov rcx, rax / pop rax
+                    self.operands(left, right)?;
                     self.binary(*op, left.ty, expr.pos);
                 }
             }
@@ -355,6 +443,61 @@ impl<'a> Emitter<'a> {
             }
             Kind::Result if expr.ty == Ty::Shared => self.slot(0x8d, self.function.locals.len()),
             Kind::Result => self.slot(0x8b, self.function.locals.len()),
+        }
+        Ok(())
+    }
+
+    fn immediate(&mut self, reg: u8, value: i64) {
+        if let Ok(n) = u32::try_from(value) {
+            self.bytes.push(0xb8 | reg); // mov r32, imm32 zero-extends
+            self.bytes.extend(n.to_le_bytes());
+        } else {
+            self.bytes.extend([0x48, 0xb8 | reg]);
+            self.bytes.extend(value.to_le_bytes());
+        }
+    }
+
+    fn arithmetic_immediate(&mut self, op: Op, n: i32) {
+        // Both operand encodings sign-extend to 64 bits and set overflow flags.
+        let (opcode, modrm) = match op {
+            Op::Add => (0x81, 0xc0),
+            Op::Sub => (0x81, 0xe8),
+            Op::Mul => (0x69, 0xc0), // imul rax, rax, n
+            _ => unreachable!(),
+        };
+        if let Ok(short) = i8::try_from(n) {
+            self.bytes.extend([0x48, opcode | 2, modrm, short as u8]);
+        } else {
+            self.bytes.extend([0x48, opcode, modrm]);
+            self.bytes.extend(n.to_le_bytes());
+        }
+    }
+
+    fn operands(&mut self, left: &Expr, right: &Expr) -> Result<(), Diagnostic> {
+        let scalar = |expr: &Expr| {
+            matches!(
+                expr.kind,
+                Kind::Int(_) | Kind::Bool(_) | Kind::Local(_) | Kind::Result
+            )
+        };
+        // A scalar leaf has no effects or traps and cannot be modified through
+        // a call borrow. All other operands must still run left to right.
+        if scalar(left) && !scalar(right) {
+            self.expr(right)?;
+            self.bytes.extend([0x48, 0x89, 0xc1]); // mov rcx, rax
+            return self.expr(left);
+        }
+        self.expr(left)?;
+        match right.kind {
+            Kind::Int(n) => self.immediate(1, n),
+            Kind::Bool(b) => self.immediate(1, i64::from(b)),
+            Kind::Local(id) => self.frame(0x8b, id, 1),
+            Kind::Result => self.frame(0x8b, self.function.locals.len(), 1),
+            _ => {
+                self.bytes.push(0x50); // push rax
+                self.expr(right)?;
+                self.bytes.extend([0x48, 0x89, 0xc1, 0x58]); // mov rcx, rax / pop rax
+            }
         }
         Ok(())
     }
@@ -394,25 +537,7 @@ impl<'a> Emitter<'a> {
                 self.bytes.extend([0x0f, 0xb6, 0x44, 0x01, 8]); // movzx eax, [rcx+rax+8]
             }
             VecNew => self.bytes.extend([0x31, 0xc0]),
-            VecLen | VecPop | VecPush | VecGet | VecSet => {
-                for arg in args {
-                    self.expr(arg)?;
-                    self.bytes.push(0x50);
-                }
-                // Restore arguments into rdi, rsi, rdx in reverse order.
-                self.bytes
-                    .extend([0x5f, 0x5e, 0x5a][..args.len()].iter().rev());
-                self.bytes.push(0xb9);
-                self.source_position(pos);
-                self.runtime(match builtin {
-                    VecLen => rt::VEC_LEN,
-                    VecPop => rt::VEC_POP,
-                    VecPush => rt::VEC_PUSH,
-                    VecGet => rt::VEC_GET,
-                    VecSet => rt::VEC_SET,
-                    _ => unreachable!(),
-                });
-            }
+            VecLen | VecPop | VecPush | VecGet | VecSet => self.vector(builtin, args, pos)?,
         }
         Ok(())
     }
@@ -469,40 +594,9 @@ impl<'a> Emitter<'a> {
             Sub => self.bytes.extend([0x48, 0x29, 0xc8]),
             Mul if ty.signed() => self.bytes.extend([0x48, 0x0f, 0xaf, 0xc1]), // imul rax, rcx
             Mul => self.bytes.extend([0x48, 0xf7, 0xe1]),                      // mul rcx
-            Div | Rem => {
-                self.bytes.extend([0x48, 0x85, 0xc9]); // test rcx, rcx
-                self.trap(0x84, pos, rt::ZERO);
-                if ty.signed() {
-                    self.bytes.extend([0x48, 0x83, 0xf9, 0xff]); // cmp rcx, -1
-                    let divide = self.branch(&[0x0f, 0x85]);
-                    self.bytes.extend([0x48, 0xba]);
-                    self.bytes.extend((ty.min() as i64).to_le_bytes());
-                    self.bytes.extend([0x48, 0x39, 0xd0]); // cmp rax, rdx
-                    self.trap(0x84, pos, rt::OVERFLOW);
-                    self.patch(divide, self.bytes.len());
-                    self.bytes.extend([0x48, 0x99, 0x48, 0xf7, 0xf9]); // cqo / idiv rcx
-                } else {
-                    self.bytes.extend([0x31, 0xd2, 0x48, 0xf7, 0xf1]); // xor edx, edx / div rcx
-                }
-                if op == Rem {
-                    self.bytes.extend([0x48, 0x89, 0xd0]);
-                }
-                return;
-            }
+            Div | Rem => return self.divide(op, ty, pos),
             Eq | Ne | Lt | Le | Gt | Ge => {
-                let set = match op {
-                    Eq => 0x94,
-                    Ne => 0x95,
-                    Lt if !ty.signed() => 0x92,
-                    Le if !ty.signed() => 0x96,
-                    Gt if !ty.signed() => 0x97,
-                    Ge if !ty.signed() => 0x93,
-                    Lt => 0x9c,
-                    Le => 0x9e,
-                    Gt => 0x9f,
-                    Ge => 0x9d,
-                    _ => unreachable!(),
-                };
+                let set = 0x90 | comparison(op, ty).unwrap();
                 self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
                 self.bytes.extend([0x0f, set, 0xc0, 0x0f, 0xb6, 0xc0]); // setcc al / movzx eax, al
                 return;
