@@ -18,6 +18,10 @@ impl<'a> Change<'a> {
             if !meta.is_file() {
                 return Err(format!("{}: expected a regular file", path.display()));
             }
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                return Err(format!("{}: hard link not allowed", path.display()));
+            }
             if meta.permissions().readonly() {
                 return Err(format!("{} is read-only", path.display()));
             }

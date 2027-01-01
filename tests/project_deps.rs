@@ -271,3 +271,116 @@ fn read_only_files_are_not_replaced_and_read_only_projects_still_run_locked() {
     assert_eq!(out.stdout, b"42\n", "{out:?}");
     assert!(out.status.success());
 }
+
+#[cfg(unix)]
+#[test]
+fn dependency_edits_reject_linked_inputs_even_in_ancestor_components() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    library(&root.join("local/lib"), "lib", "1.0.0", "");
+    let add = ["add", "lib", "--path", "local/lib"];
+    for file in [
+        "Vela.toml",
+        "Vela.lock",
+        "local/lib/Vela.toml",
+        "local/lib/src/lib.vela",
+    ] {
+        let path = root.join(file);
+        let real = path.with_extension("original");
+        fs::rename(&path, &real).unwrap();
+        symlink(&real, &path).unwrap();
+        let previous = fs::read(&real).unwrap();
+        rejected(root, &add, "symlink");
+        assert_eq!(fs::read(&real).unwrap(), previous);
+        assert!(path.is_symlink());
+        fs::remove_file(&path).unwrap();
+        fs::rename(&real, &path).unwrap();
+    }
+    symlink(root.join("local"), root.join("linked")).unwrap();
+    rejected(root, &["add", "lib", "--path", "linked/lib"], "symlink");
+    symlink(root, root.join("alias")).unwrap();
+    rejected(
+        root,
+        &[
+            "add",
+            "lib",
+            "--path",
+            "local/lib",
+            "--project",
+            "alias/local/..",
+        ],
+        "symlink",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_never_severs_a_hard_link_or_replaces_a_non_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    library(&root.join("lib"), "lib", "1.0.0", "");
+    let args = ["add", "lib", "--path", "lib"];
+    for name in ["Vela.toml", "Vela.lock"] {
+        let path = root.join(name);
+        let other = root.join("elsewhere");
+        fs::hard_link(&path, &other).unwrap();
+        rejected(root, &args, "hard link");
+        fs::remove_file(&other).unwrap();
+        fs::rename(&path, &other).unwrap();
+        fs::create_dir(&path).unwrap();
+        rejected(root, &args, "regular file");
+        assert!(path.is_dir());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&other, &path).unwrap();
+    }
+}
+
+#[test]
+fn malformed_edits_fail_before_writing_the_manifest_or_a_first_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    vela::project::init(root, "app").unwrap();
+    library(&root.join("src#lib"), "lib", "1.0.2", "");
+    for (args, reason) in [
+        (vec!["add", "lib"], "requires"),
+        (vec!["add", "lib@1", "--path", "."], "requires"),
+        (vec!["add", "lib@1", "--version", "2"], "requires"),
+        (vec!["add", "lib@oops"], "invalid version requirement"),
+        (
+            vec!["add", "lib", "--path", "src#lib", "--version", "oops"],
+            "invalid version requirement",
+        ),
+        (
+            vec!["add", "lib", "--path", "src#lib", "--version", "2"],
+            "found 1.0.2",
+        ),
+        (vec!["add", "other", "--path", "src#lib"], "found lib"),
+        (vec!["add", "x.y@1"], "invalid package name"),
+        (vec!["add", "fn@1"], "invalid package name"),
+        (vec!["add", "io@1"], "invalid package name"),
+        (vec!["add", "missing@1"], "no compatible vendor version"),
+        (vec!["add", "lib", "--path"], "missing value"),
+        (vec!["add", "lib@1", "--locked"], "unexpected argument"),
+        (
+            vec!["add", "lib@1", "--path", "src#lib", "--path", "lib"],
+            "unexpected argument",
+        ),
+        (
+            vec!["remove", "lib", "--version", "1"],
+            "unexpected argument",
+        ),
+        (vec!["remove", "lib"], "no direct dependency"),
+        (
+            vec!["remove", "lib", "--project", "src/main.vela"],
+            "expected Vela.toml",
+        ),
+    ] {
+        rejected(root, &args, reason);
+    }
+    assert!(!root.join("Vela.lock").exists());
+    ok(root, &["add", "lib", "--path", "src#lib"]);
+    rejected(root, &["add", "lib@1"], "already exists");
+}

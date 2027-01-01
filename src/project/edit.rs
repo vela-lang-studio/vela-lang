@@ -12,6 +12,12 @@ pub enum DependencyEdit<'a> {
     Remove,
 }
 
+fn requirement(text: &str) -> Result<toml_edit::Value, String> {
+    semver::VersionReq::parse(text)
+        .map_err(|e| format!("invalid version requirement {text:?}: {e}"))?;
+    Ok(text.into())
+}
+
 fn comments(text: &str) -> impl Iterator<Item = &str> {
     let source = toml_parser::Source::new(text);
     source
@@ -89,12 +95,12 @@ pub fn edit_dependency(
             let mut spec = InlineTable::new();
             spec.insert("path", resolve::relative(&root, &dir)?.into());
             if let Some(req) = version {
-                spec.insert("version", req.into());
+                spec.insert("version", requirement(req)?);
             }
             dependencies.insert(name, value(spec));
         }
         DependencyEdit::Vendor(req) => {
-            dependencies.insert(name, value(req));
+            dependencies.insert(name, value(requirement(req)?));
         }
     };
     let edited = render(&doc, &original);
