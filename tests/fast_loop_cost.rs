@@ -478,3 +478,22 @@ fn scaled_operands_cover_all_saved_register_pairs_and_do_not_cancel_a_trap() {
         );
     }
 }
+
+#[test]
+fn a_guarded_pop_writes_the_length_before_early_return_and_postconditions() {
+    compare(
+        "fn take(v:&mut Vec<i64>)->i64
+            ensures vec::len(v)==0 || vec::len(v)+1==old(vec::len(v));
+        {
+            while vec::len(v)>0 {return vec::pop(v);}
+            return -1;
+        }
+        fn main()->i64{
+            let mut a=vec::new(); vec::push(&mut a,40); vec::push(&mut a,3);
+            let first=take(&mut a);
+            assert vec::len(&a)==1;
+            return first+take(&mut a)+take(&mut a);
+        }",
+        &[],
+    );
+}

@@ -267,6 +267,9 @@ fn cached_arithmetic_relocates_branches_and_traps_after_a_dependency_edit() {
     let source = "fn main()->i64 {
         let mut xs=vec::new();
         let d=lib::divisor();
+        let mut i=0;
+        while i<521 {vec::push(&mut xs,i*7+d);i=i+1;}
+        while vec::len(&xs)>0 {let last=vec::pop(&mut xs);}
         vec::push(&mut xs,100%11);
         let x=vec::pop(&mut xs);
         if d<0 { return vec::pop(&mut xs); }
@@ -275,7 +278,10 @@ fn cached_arithmetic_relocates_branches_and_traps_after_a_dependency_edit() {
     fs::write(root.join("app/src/main.vela"), source).unwrap();
     let exe = root.join("app/.vela/app");
     let _lock = START.lock().unwrap();
-    for (index, body) in ["2", "0+0", "-1", "4294967296"].iter().enumerate() {
+    for (index, body) in ["2", "0+0", "-1", "4294967296", "9223372036854775807"]
+        .iter()
+        .enumerate()
+    {
         let dep = format!("pub fn divisor()->i64 {{return {body};}}");
         fs::write(root.join("lib/src/lib.vela"), &dep).unwrap();
         let build = Command::new(env!("CARGO_BIN_EXE_vela"))
@@ -309,10 +315,11 @@ fn cached_arithmetic_relocates_branches_and_traps_after_a_dependency_edit() {
                 }
             );
         } else {
-            let (token, message) = if index == 1 {
-                ("/", "division by zero")
-            } else {
-                ("vec::pop", "cannot pop an empty vector")
+            let (token, message) = match index {
+                1 => ("/", "division by zero"),
+                2 => ("vec::pop", "cannot pop an empty vector"),
+                4 => ("+d", "integer overflow"),
+                _ => unreachable!(),
             };
             let offset = dep.len() + 1 + source.rfind(token).unwrap();
             assert_eq!(out.status.code(), Some(1));
