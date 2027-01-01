@@ -226,3 +226,23 @@ fn both_arms_share_the_statement_limit_and_reject_unmodeled_control_flow() {
         }
     }
 }
+
+#[test]
+fn both_branches_can_reach_the_shared_statement_limit() {
+    let source = format!(
+        r#"pub extern "C" fn consume(n: i64) -> i64
+        requires n>=0;
+        ensures result==0;
+    {{
+        let mut left=n;
+        while left>0 invariant left>=0; decreases left; {{
+            if left<10 {{ {} }} else {{ {} }}
+            left=left-1;
+        }}
+        return left;
+    }}"#,
+        "left=left;".repeat(125),
+        "left=left;".repeat(126)
+    );
+    certify(&source, None).unwrap();
+}

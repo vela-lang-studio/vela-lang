@@ -8,17 +8,29 @@ import tempfile
 from pathlib import Path
 
 
-def code(path, name):
+def instructions(path, name):
     result = subprocess.check_output(
         ["objdump", f"--disassemble={name}", "--insn-width=16", path], text=True
     )
     if f"<{name}>:" not in result:
         raise SystemExit(f"missing {name} symbol in {path}")
-    return b"".join(
-        bytes.fromhex(line.split("\t")[1])
+    return {
+        int(line.split(":")[0], 16): bytes.fromhex(line.split("\t")[1])
         for line in result.splitlines()
         if line.count("\t") >= 2
-    )
+    }
+
+
+def code(path, name):
+    return b"".join(instructions(path, name).values())
+
+
+def verify_jump(boundaries, before, after, displacement):
+    end = displacement + 4
+    for text in (before, after):
+        delta = int.from_bytes(text[displacement:end], "little", signed=True)
+        if end + delta not in boundaries:
+            raise SystemExit("branch must target an instruction in the same function")
 
 
 def certify(vela, examples, tmp, name):
@@ -97,7 +109,15 @@ def main(vela, tmp):
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
         edited = bytearray(text)
-        edited[text.index(bytes.fromhex(sequence)) + offset] ^= mask
+        site = text.index(bytes.fromhex(sequence))
+        edited[site + offset] ^= mask
+        if name == "quota_grant":
+            starts = instructions(obj, name)
+            base = min(starts)
+            boundaries = {address - base for address in starts}
+            if site not in boundaries:
+                raise SystemExit("expected a branch at this offset")
+            verify_jump(boundaries, text, edited, site + offset)
         changed.write_bytes(obj.read_bytes().replace(text, edited, 1))
         reject("certified object mismatch", examples / f"{name}.vela", changed,
                examples / f"{name}.lean")

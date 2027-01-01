@@ -27,6 +27,8 @@ target/release/vela run examples/verified/alignment.vela
 target/release/vela verify examples/verified/clamp.vela
 target/release/vela verify examples/verified/termination.vela --total
 target/release/vela verify examples/verified/returned.vela --total
+target/release/vela verify examples/verified/byte_order.vela --total
+target/release/vela verify examples/verified/packet.vela --total
 target/release/vela run examples/offline --jit --locked
 target/release/vela build examples/offline --locked --verified
 examples/offline/.vela/answer
@@ -37,7 +39,7 @@ printf abc | node scripts/wasm.cjs .vela/bytes.wasm
 cargo test --locked
 ```
 
-`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
+`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、结构体、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
 
 ## 复核原生目标文件
 
@@ -45,18 +47,21 @@ cargo test --locked
 python3 scripts/check-certificates.py target/release/vela
 ```
 
-脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)和[局部变量交换](proof/examples/swap.lean)三份手写证明，独立重放 Lean 定理，将 C 调用者与三个目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的独立单函数后端。普通构建与一般 C 代码不在这项证明内。
+脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)和[按请求分配额度](proof/examples/quota_grant.lean)七份手写证明，独立重放 Lean 定理，将 C 调用者与七个目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的独立单函数后端。普通构建与一般 C 代码不在这项证明内。
 
 ## 复现自举
 
 ```sh
-VELA="$PWD/target/release/vela" scripts/bootstrap.sh
+export VELA="$PWD/target/release/vela"
+scripts/bootstrap-native.sh
+scripts/bootstrap.sh
+scripts/bootstrap-native.sh --cross
 ```
 
-用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。脚本比较第二代和第三代的 C 文件及 ELF，并运行新程序和反例。自举子集使用宿主 C 工具链，项目管理、多后端和静态验证仍由 Rust 种子提供。
+用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[序列契约](docs/bootstrap-observations.md)与[入口值](docs/bootstrap-old.md)。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
 
 ## 文档
 
-[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [项目与依赖](docs/packages.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [序列契约](docs/heap-proof.md) · [机器码证书](docs/certificates.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
+[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [定宽整数](docs/integers.md) · [结构体和布局](docs/records.md) · [项目与依赖](docs/packages.md) · [增量构建](docs/incremental.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [字节序](docs/bytes.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [序列契约](docs/heap-proof.md) · [入口值](docs/entry-values.md) · [写入范围](docs/write-ranges.md) · [机器码证书](docs/certificates.md) · [分支证明及栈上界](docs/certificate-joins.md) · [循环与回跳证明](docs/certificate-loops.md) · [多个局部的更新](docs/certificate-state.md) · [循环内分支](docs/certificate-branches.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 
 [无标注安全模型调研](https://github.com/vela-lang-studio/vela-lang/blob/91bff32172eb042f1ba86b4585a3310fcfc9edbb/docs/research/safety.md) · [性能与后端调研](https://github.com/vela-lang-studio/vela-lang/blob/94887591d51cbda42ba20b3f816603102b48990f/docs/research/backends.md) · [形式化验证调研](https://github.com/vela-lang-studio/vela-lang/blob/85cca650b35ed51575eca5a2615babb003c99326/docs/research/proofs.md)

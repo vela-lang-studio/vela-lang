@@ -1,4 +1,8 @@
+mod link;
+mod records;
+
 use super::{Diagnostic, Program, ir::*};
+pub(super) use link::{Group, Module, bind, program};
 use std::collections::{HashMap, HashSet};
 
 // C11 keywords, generated symbols, and names used by the C headers and runtime.
@@ -34,6 +38,7 @@ fn reserved_c_symbol(name: &str) -> bool {
 pub(super) fn is_identifier(name: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "fn",
+        "struct",
         "return",
         "if",
         "else",
@@ -179,7 +184,7 @@ fn lex(mut source: &str, base: usize) -> Result<Vec<Token<'_>>, Diagnostic> {
                 .count()
         } else if matches!(
             source.get(..2),
-            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>")
+            Some("::" | ".." | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>")
         ) {
             2
         } else {
@@ -198,13 +203,7 @@ enum Mode {
     Code,
     Spec,
     Post,
-}
-
-pub(super) struct Module<'s> {
-    pub name: Option<&'s str>,
-    pub dependencies: &'s [String],
-    pub source: &'s str,
-    pub base: usize,
+    Entry,
 }
 
 struct Binding {
@@ -212,15 +211,21 @@ struct Binding {
     public: bool,
 }
 
-type Namespace<'s> = HashMap<&'s str, Binding>;
+#[derive(Default)]
+struct Namespace<'s> {
+    functions: HashMap<&'s str, Binding>,
+    records: HashMap<&'s str, usize>,
+}
 
 struct Parser<'s, 'm> {
+    package: Option<&'s str>,
     mode: Mode,
     remaining: usize,
     tokens: Vec<Token<'s>>,
     at: usize,
     functions: &'m mut Vec<Function>,
     ids: Namespace<'s>,
+    records: &'m mut Vec<Record>,
     imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
     scope: HashMap<String, usize>,
@@ -274,6 +279,18 @@ impl<'s> Parser<'s, '_> {
         } else if let Some(ty) = Ty::integer(self.peek().text) {
             self.at += 1;
             Ok(ty)
+        } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "::") {
+            let module = self.ident()?;
+            self.expect("::")?;
+            let name = self.ident()?;
+            Ok(Ty::Record(self.imported_record(
+                module.text,
+                name.text,
+                module.pos,
+            )?))
+        } else if let Some(&id) = self.ids.records.get(self.peek().text) {
+            self.at += 1;
+            Ok(Ty::Record(id))
         } else if self.eat("str") {
             Ok(Ty::Str)
         } else if self.eat("bool") {
@@ -301,6 +318,7 @@ impl<'s> Parser<'s, '_> {
         }
         if self
             .ids
+            .functions
             .insert(
                 name.text,
                 Binding {
@@ -335,13 +353,32 @@ impl<'s> Parser<'s, '_> {
             }
         }
         let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
-        if abi != Abi::Vela
-            && ((ret != Ty::Unit && !ret.is_integer()) || locals.iter().any(|p| !p.ty.is_integer()))
+        if public
+            && locals
+                .iter()
+                .map(|l| l.ty)
+                .chain([ret])
+                .any(|t| matches!(t, Ty::Record(id) if !self.records[id].public))
         {
             return Err(Diagnostic::new(
                 name.pos,
-                "C ABI requires integer parameters and an integer or unit return",
+                "public signature uses a private struct",
             ));
+        }
+        if abi != Abi::Vela {
+            for ty in locals.iter().map(|p| p.ty).chain([ret]) {
+                match ty {
+                    Ty::Record(id) => self.expose_record(id, name.pos)?,
+                    Ty::Unit => {}
+                    t if t.is_integer() => {}
+                    _ => {
+                        return Err(Diagnostic::new(
+                            name.pos,
+                            "C ABI requires integer parameters or public structs and a compatible or unit return",
+                        ));
+                    }
+                }
+            }
         }
         if ret.is_borrow() {
             return Err(Diagnostic::new(
@@ -355,7 +392,13 @@ impl<'s> Parser<'s, '_> {
                 "expected fn main() or fn main() -> i64",
             ));
         }
+        let uses_records = locals
+            .iter()
+            .map(|l| l.ty)
+            .chain([ret])
+            .any(|ty| matches!(ty, Ty::Record(_)));
         self.functions.push(Function {
+            uses_records,
             abi,
             name: name.text.into(),
             pos: name.pos,
@@ -363,6 +406,8 @@ impl<'s> Parser<'s, '_> {
             ret,
             locals,
             requires: Vec::new(),
+            modifies: Vec::new(),
+            captures: Vec::new(),
             ensures: Vec::new(),
             body: Block::default(),
         });
@@ -371,13 +416,22 @@ impl<'s> Parser<'s, '_> {
             self.expect(";")?;
             return Ok(body);
         }
-        while matches!(self.peek().text, "requires" | "ensures" | "decreases") {
-            while !self.eat(";") {
-                if matches!(self.peek().text, "" | "{" | "}") {
-                    return Err(Diagnostic::new(
-                        self.peek().pos,
-                        "expected ';' after contract",
-                    ));
+        while matches!(
+            self.peek().text,
+            "requires" | "modifies" | "ensures" | "decreases"
+        ) {
+            let mut braces = 0;
+            while braces != 0 || !self.eat(";") {
+                match self.peek().text {
+                    "{" => braces += 1,
+                    "}" if braces > 0 => braces -= 1,
+                    "" | ";" | "}" => {
+                        return Err(Diagnostic::new(
+                            self.peek().pos,
+                            "expected ';' after contract",
+                        ));
+                    }
+                    _ => {}
                 }
                 self.at += 1;
             }
@@ -409,12 +463,58 @@ impl<'s> Parser<'s, '_> {
             .ok_or_else(|| Diagnostic::new(token.pos, format!("unknown binding '{}'", token.text)))
     }
 
+    fn capture(&mut self, pos: usize) -> Result<Expr, Diagnostic> {
+        self.mode = Mode::Entry;
+        let expr = self.expr(0)?;
+        self.mode = Mode::Post;
+        self.expect(")")?;
+        let ty = expr.ty;
+        if ty == Ty::Vector || ty.is_borrow() || ty == Ty::Unit {
+            return Err(Diagnostic::new(pos, "old needs a copyable value"));
+        }
+        let f = &mut self.functions[self.current];
+        let id = f.locals.len();
+        f.locals.push(Local {
+            name: String::new(),
+            ty,
+            mutable: false,
+        });
+        f.captures.push(expr);
+        Ok(Expr {
+            kind: Kind::Local(id),
+            ty,
+            pos,
+        })
+    }
+
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
+        if self.peek().text == "{"
+            && let Some(&id) = self.ids.records.get(text)
+            && !self.scope.contains_key(text)
+        {
+            return self.construct(id, pos);
+        }
         let module = self.eat("::");
         let name = if module { self.ident()?.text } else { text };
+        if module && self.peek().text == "{" {
+            let id = self.imported_record(text, name, pos)?;
+            return self.construct(id, pos);
+        }
         if module || self.peek().text == "(" {
             self.expect("(")?;
+            if !module && text == "old" && self.mode != Mode::Code {
+                if self.mode != Mode::Post {
+                    return Err(Diagnostic::new(
+                        pos,
+                        "old is only allowed in a postcondition",
+                    ));
+                }
+                return self.capture(pos);
+            }
+            if module && text == "mem" && matches!(name, "size_of" | "align_of" | "offset_of") {
+                return self.layout_query(name, pos);
+            }
             let observation = module
                 && matches!(
                     (text, name),
@@ -467,7 +567,7 @@ impl<'s> Parser<'s, '_> {
                 let namespace = self.imports.get(text).ok_or_else(|| {
                     Diagnostic::new(pos, format!("'{text}' is not a direct dependency"))
                 })?;
-                let binding = namespace.get(name).ok_or_else(|| {
+                let binding = namespace.functions.get(name).ok_or_else(|| {
                     Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
                 })?;
                 if !binding.public {
@@ -479,6 +579,7 @@ impl<'s> Parser<'s, '_> {
                 binding.id
             } else {
                 self.ids
+                    .functions
                     .get(text)
                     .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?
                     .id
@@ -486,7 +587,7 @@ impl<'s> Parser<'s, '_> {
             let function = &self.functions[id];
             check_arity(function.params)?;
             for (arg, param) in args.iter().zip(&function.locals) {
-                arg.require(param.ty)?;
+                self.require(arg, param.ty)?;
             }
             Ok(Expr {
                 kind: Kind::Call(id, args),
@@ -523,6 +624,12 @@ impl<'s> Parser<'s, '_> {
         self.remaining -= 1;
         let first = self.peek();
         let pos = first.pos;
+        if self.mode == Mode::Entry
+            && (first.text == "result"
+                || first.text == "&" && self.tokens[self.at + 1].text == "result")
+        {
+            return Err(Diagnostic::new(pos, "result is unavailable at entry"));
+        }
         let mut lhs = if self.eat("(") {
             let inner = self.expr(0)?;
             self.expect(")")?;
@@ -644,6 +751,18 @@ impl<'s> Parser<'s, '_> {
         } else {
             self.named()?
         };
+        if matches!(lhs.ty, Ty::Record(_)) {
+            self.functions[self.current].uses_records = true;
+        }
+        while self.eat(".") {
+            let field = self.ident()?;
+            let (index, ty) = self.member(lhs.ty, field)?;
+            lhs = Expr {
+                kind: Kind::Field(Box::new(lhs), index),
+                ty,
+                pos: field.pos,
+            };
+        }
         while let Some((op, precedence)) = Op::parse(self.peek().text) {
             if precedence < min {
                 break;
@@ -658,6 +777,40 @@ impl<'s> Parser<'s, '_> {
             };
         }
         Ok(lhs)
+    }
+
+    fn write_range(&mut self) -> Result<WriteRange, Diagnostic> {
+        let name = self.ident()?;
+        let param = self.local(name)?;
+        let f = &self.functions[self.current];
+        if f.locals[param].ty != Ty::Exclusive {
+            return Err(Diagnostic::new(
+                name.pos,
+                "modifies needs an exclusive vector parameter",
+            ));
+        }
+        if f.modifies.iter().any(|w| w.param == param) {
+            return Err(Diagnostic::new(
+                name.pos,
+                "duplicate modifies range for parameter",
+            ));
+        }
+        self.expect("[")?;
+        self.mode = Mode::Entry;
+        let start = self.expression()?;
+        start.require(Ty::I64)?;
+        self.expect("..")?;
+        let end = self.expression()?;
+        end.require(Ty::I64)?;
+        self.expect("]")?;
+        self.expect(";")?;
+        self.mode = Mode::Code;
+        Ok(WriteRange {
+            pos: name.pos,
+            param,
+            start,
+            end,
+        })
     }
 
     fn clause(&mut self, mode: Mode, ty: Ty) -> Result<Expr, Diagnostic> {
@@ -734,7 +887,7 @@ impl<'s> Parser<'s, '_> {
                     return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
                 }
                 if let Some(ty) = annotation {
-                    value.require(ty)?;
+                    self.require(&value, ty)?;
                 }
                 self.expect(";")?;
                 let locals = &mut self.functions[self.current].locals;
@@ -757,7 +910,7 @@ impl<'s> Parser<'s, '_> {
                     }
                 } else {
                     let value = self.expression()?;
-                    value.require(ret)?;
+                    self.require(&value, ret)?;
                     value
                 };
                 self.expect(";")?;
@@ -769,23 +922,43 @@ impl<'s> Parser<'s, '_> {
                 .is_some_and(|t| matches!(t.text, "(" | "::"))
             {
                 let value = self.expression()?;
-                value.require(Ty::Unit)?;
+                self.require(&value, Ty::Unit)?;
                 self.expect(";")?;
                 Stmt::Eval(value)
             } else {
                 let name = self.ident()?;
                 let id = self.local(name)?;
+                let ty = self.functions[self.current].locals[id].ty;
+                let field = if self.eat(".") {
+                    Some(self.field_path(ty)?)
+                } else {
+                    None
+                };
                 self.expect("=")?;
                 let value = self.expression()?;
-                let binding = &self.functions[self.current].locals[id];
-                if !binding.mutable {
+                if !self.functions[self.current].locals[id].mutable {
                     return Err(Diagnostic::new(
                         name.pos,
                         "cannot assign to immutable binding",
                     ));
                 }
-                value.require(binding.ty)?;
                 self.expect(";")?;
+                let value = if let Some((path, expected)) = field {
+                    self.require(&value, expected)?;
+                    let base = Expr {
+                        kind: Kind::Local(id),
+                        ty,
+                        pos: name.pos,
+                    };
+                    Expr {
+                        kind: Kind::Update(Box::new(base), path, Box::new(value)),
+                        ty,
+                        pos: name.pos,
+                    }
+                } else {
+                    self.require(&value, ty)?;
+                    value
+                };
                 Stmt::Assign(id, value)
             };
             block.stmts.push(statement);
@@ -810,25 +983,39 @@ impl<'s> Parser<'s, '_> {
 }
 
 fn definitions<'s>(
+    package: Option<&'s str>,
     tokens: Vec<Token<'s>>,
     functions: &mut Vec<Function>,
+    records: &mut Vec<Record>,
     imports: HashMap<&'s str, &Namespace<'s>>,
+    signatures_only: bool,
 ) -> Result<Namespace<'s>, Diagnostic> {
     let first = functions.len();
     let mut parser = Parser {
+        package,
         mode: Mode::Code,
         remaining: 0,
         tokens,
         at: 0,
         functions,
-        ids: HashMap::new(),
+        ids: Namespace::default(),
+        records,
         imports,
         current: first,
         scope: HashMap::new(),
     };
     let mut starts = Vec::new();
     while !parser.peek().text.is_empty() {
-        starts.push(parser.header()?);
+        if parser.peek().text == "struct"
+            || (parser.peek().text == "pub" && parser.tokens[parser.at + 1].text == "struct")
+        {
+            parser.record()?;
+        } else {
+            starts.push(parser.header()?);
+        }
+    }
+    if signatures_only {
+        return Ok(parser.ids);
     }
     for (offset, start) in starts.into_iter().enumerate() {
         let id = first + offset;
@@ -845,6 +1032,10 @@ fn definitions<'s>(
             let pre = parser.clause(Mode::Spec, Ty::Bool)?;
             parser.functions[id].requires.push(pre);
         }
+        while parser.eat("modifies") {
+            let range = parser.write_range()?;
+            parser.functions[id].modifies.push(range);
+        }
         while parser.eat("ensures") {
             let post = parser.clause(Mode::Post, Ty::Bool)?;
             parser.functions[id].ensures.push(post);
@@ -860,77 +1051,4 @@ fn definitions<'s>(
         function.body = body;
     }
     Ok(parser.ids)
-}
-
-pub(super) fn program<'s>(
-    modules: impl IntoIterator<Item = Module<'s>>,
-) -> Result<Program, Diagnostic> {
-    let mut functions = Vec::new();
-    let mut namespaces = HashMap::new();
-    let mut main = None;
-    let mut exported = 0..0;
-    let mut loaded = HashMap::new();
-    let modules: Vec<_> = modules.into_iter().collect();
-    let std_base = modules.last().map_or(0, |m| m.base + m.source.len() + 1);
-    let mut modules = modules.into_iter().peekable();
-    while let Some(module) = modules.next() {
-        let mut imports = HashMap::new();
-        for name in module.dependencies {
-            let namespace = namespaces.get(name.as_str()).ok_or_else(|| {
-                Diagnostic::new(module.base, format!("missing dependency '{name}'"))
-            })?;
-            imports.insert(name.as_str(), namespace);
-        }
-        let tokens = lex(module.source, module.base)?;
-        for (base, lib) in crate::stdlib::sources(std_base) {
-            if !loaded.contains_key(lib.name)
-                && tokens
-                    .windows(2)
-                    .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
-            {
-                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new())?;
-                loaded.insert(lib.name, ids);
-            }
-        }
-        imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
-        let first = functions.len();
-        let ids = definitions(tokens, &mut functions, imports)?;
-        main = ids.get("main").map(|binding| binding.id);
-        if modules.peek().is_some()
-            && let Some(id) = main
-        {
-            return Err(Diagnostic::new(
-                functions[id].pos,
-                "a library cannot define main",
-            ));
-        }
-        if modules.peek().is_none() && module.name.is_some() && main.is_none() {
-            return Err(Diagnostic::new(module.base, "missing main function"));
-        }
-        if ids.is_empty() {
-            return Err(Diagnostic::new(module.base, "expected a function"));
-        }
-        if let Some(name) = module.name {
-            namespaces.insert(name, ids);
-            if let Some(id) = main {
-                exported = id..id + 1;
-            }
-        } else {
-            exported = first..functions.len();
-        }
-    }
-    let mut program = Program {
-        main,
-        functions,
-        exported,
-    };
-    if !loaded.is_empty() {
-        crate::stdlib::link(
-            &mut program,
-            loaded
-                .values()
-                .flat_map(|ns| ns.values().map(|item| item.id)),
-        );
-    }
-    Ok(program)
 }

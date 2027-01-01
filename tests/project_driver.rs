@@ -370,3 +370,26 @@ fn names_in_comments_and_strings_do_not_import_standard_code() {
     };
     assert_eq!(output("foo::align_up").len(), output("mem::align_up").len());
 }
+
+#[test]
+fn public_records_can_be_named_and_constructed_through_direct_dependencies() {
+    let units = "pub struct Code { n:u16 }";
+    let calc = "pub struct Container { code: units::Code, count:i64 }
+        pub fn make(n:u16)->Container
+            ensures result.code.n == n && result.count == 40;
+        {
+            let code:units::Code = units::Code { n:n };
+            return Container { code:code, count:40 };
+        }";
+    let main = "fn main()->i64 ensures result == 42; {
+        let input:calc::Container = calc::make(u16(3));
+        let mut changed = calc::Container { count:input.count, code:input.code };
+        changed.code.n = u16(2);
+        assert mem::offset_of(calc::Container, count) == 8;
+        assert input.code.n == u16(3);
+        return changed.count + i64(changed.code.n);
+    }";
+    let project = packages(units, calc, main);
+    assert_eq!(output(&project), b"42\n");
+    project.compile().unwrap().verify_total().unwrap();
+}

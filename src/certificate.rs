@@ -44,6 +44,12 @@ fn build(
             "certified parameters must be i64",
         ));
     }
+    if let Some(value) = function.captures.first() {
+        return Err(Diagnostic::new(
+            value.pos,
+            "unsupported old expression in a certified object",
+        ));
+    }
     if let Some(measure) = &function.body.decreases {
         return Err(Diagnostic::new(
             measure.pos,
@@ -91,14 +97,14 @@ fn build(
             r#"
 theorem user_contract : {scope}Meets subject := inputProof r{delimiter}"{term}"{delimiter}
 
-set_option maxRecDepth 8192 in
+set_option maxRecDepth 16384 in
 theorem object_correct : {scope}Certified subject text :=
   {scope}link ({scope}translation subject text (by rfl)) user_contract"#
         )
     } else {
         program.verify_total()?;
         format!(
-            "set_option maxRecDepth 8192 in
+            "set_option maxRecDepth 16384 in
 theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
         )
     };

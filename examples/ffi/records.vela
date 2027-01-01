@@ -1,0 +1,16 @@
+pub struct Pair { left: i8, right: u32 }
+pub struct Message { tag: u8, count: u32, stamp: i64, flags: u16 }
+
+extern "C" fn c_adjust(message: Message, pair: Pair) -> Message;
+
+pub extern "C" fn v_swap(pair: Pair) -> Pair {
+    return Pair { right: pair.right + u32(1), left: -pair.left };
+}
+
+pub extern "C" fn v_send(pair: Pair, message: Message) -> Message {
+    assert mem::size_of(Message) == 24;
+    assert mem::offset_of(Message, stamp) == 8;
+    let mut next = c_adjust(message, pair);
+    next.flags = next.flags | u16(0x8000);
+    return next;
+}
