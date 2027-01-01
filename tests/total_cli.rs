@@ -187,3 +187,46 @@ fn callers_see_sequence_coverage_when_a_proof_depends_on_the_heap_model() {
         "{report}"
     );
 }
+
+#[test]
+fn cached_unchecked_code_cannot_hide_an_out_of_frame_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    assert!(vela(dir, &["init", "app"]).status.success());
+    let app = dir.join("app");
+    let source = "fn put(xs:&mut Vec<i64>) requires vec::len(xs) == 1;
+        modifies xs[0..0]; { vec::set(xs, 0, 42); return; }
+        fn main()->i64 {
+            let mut data = vec::new();
+            vec::push(&mut data, 0);
+            put(&mut data);
+            return vec::get(&data, 0);
+        }";
+    fs::write(app.join("src/main.vela"), source).unwrap();
+    let build = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_vela"))
+            .current_dir(&app)
+            .env("VELA_CACHE_DIR", dir.join("cache"))
+            .arg("build")
+            .args(options)
+            .args(["-o", "program"])
+            .output()
+            .unwrap()
+    };
+    let ordinary = build(&[]);
+    assert!(ordinary.status.success(), "{ordinary:?}");
+    let program = app.join("program");
+    let run = Command::new(&program).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"42\n");
+    fs::remove_file(&program).unwrap();
+    for option in ["--verified", "--total"] {
+        let result = build(&[option]);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("write outside modifies"),
+            "{result:?}"
+        );
+        assert!(!program.exists());
+    }
+}

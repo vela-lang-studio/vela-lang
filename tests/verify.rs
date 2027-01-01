@@ -260,6 +260,14 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
     {
         use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
         if let Ok(expected) = env::var("VELA_EXPECT_VERIFICATION_ERROR") {
+            // The isolated child has no concurrent spawns that could inherit
+            // a writable descriptor for the executable.
+            let body = env::var("VELA_SOLVER_OUTPUT_SCRIPT").unwrap();
+            if !body.is_empty() {
+                let binary = std::path::PathBuf::from(env::var_os("PATH").unwrap()).join("z3");
+                fs::write(&binary, format!("#!/bin/sh\ninput=$(/bin/cat)\n{body}\n")).unwrap();
+                fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            }
             let err = compile("fn test(x:i64){ assert true; return; }")
                 .unwrap()
                 .verify()
@@ -274,7 +282,6 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
             .unwrap()
             .join(format!("target/solver-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let binary = dir.join("z3");
         for (body, expected) in [
             ("", "cannot run z3"),
             ("echo sat; echo unsat; echo 'solver error' >&2", "z3 failed"),
@@ -296,16 +303,13 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
             ("echo sat; echo unsat; echo extra", "unexpected z3 output"),
             ("echo sat; echo unsat; exit 1", "z3 failed"),
         ] {
-            if !body.is_empty() {
-                fs::write(&binary, format!("#!/bin/sh\ninput=$(/bin/cat)\n{body}\n")).unwrap();
-                fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-            }
             let child = Command::new(env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "a_missing_or_inconclusive_solver_never_produces_evidence",
                 ])
                 .env("VELA_EXPECT_VERIFICATION_ERROR", expected)
+                .env("VELA_SOLVER_OUTPUT_SCRIPT", body)
                 .env("PATH", &dir)
                 .output()
                 .unwrap();

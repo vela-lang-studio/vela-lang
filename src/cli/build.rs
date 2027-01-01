@@ -25,8 +25,13 @@ fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn elf(input: &Input<'_>, program: &vela::Program, out: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let bytes = program.emit_elf().map_err(|err| input.render(err))?;
+    write_elf(out, bytes)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn write_elf(out: &Path, bytes: Vec<u8>) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
     fs::write(out, bytes)
         .and_then(|_| fs::set_permissions(out, fs::Permissions::from_mode(0o755)))
         .map_err(|e| e.to_string())
@@ -139,7 +144,22 @@ impl Options {
         } else {
             None
         };
+        let mut packages = String::new();
         let emit = |out: &Path| {
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            if let Input::Project(project) = input
+                && target == Target::Development
+                && verified.is_none()
+            {
+                let elf = project.emit_elf(self.allow_ffi)?;
+                let reused = elf.reused_packages;
+                let compiled = project.packages().len() - reused;
+                packages = format!(
+                    "\nELF packages compiled={compiled} reused={reused} checked_functions={}",
+                    elf.checked_functions
+                );
+                return write_elf(out, elf.bytes);
+            }
             let program = verified.map_or_else(|| input.compile(), Ok)?;
             if program.has_c_imports() && !self.allow_ffi && target != Target::Header {
                 return Err("C imports and link inputs require --allow-ffi".into());
@@ -189,7 +209,7 @@ impl Options {
         };
         let _ = writeln!(
             std::io::stderr().lock(),
-            "{} {}",
+            "{} {}{packages}",
             if cached { "cached" } else { "built" },
             path.display()
         );

@@ -1,0 +1,546 @@
+// Linux x86-64 static PIE emitter.
+// Before the ELF bytes, out holds the ELF start, return label, parameter count,
+// then a label per function indexed by the front end's signature offset.
+
+fn machine(out: &mut Vec<i64>, hex: str) {
+    let mut i = 0;
+    while i < text::len(hex) {
+        let high = digit_value(text::byte(hex, i));
+        let low = digit_value(text::byte(hex, i + 1));
+        assert high < 16 && low < 16;
+        vec::push(out, high * 16 + low);
+        i = i + 2;
+    }
+    return;
+}
+
+fn dword(out: &mut Vec<i64>, n: i64) {
+    vec::push(out, n & 255);
+    vec::push(out, n >> 8 & 255);
+    vec::push(out, n >> 16 & 255);
+    vec::push(out, n >> 24 & 255);
+    return;
+}
+
+fn qword(out: &mut Vec<i64>, n: i64) {
+    dword(out, n);
+    dword(out, n >> 32);
+    return;
+}
+
+fn set_dword(out: &mut Vec<i64>, at: i64, n: i64) {
+    vec::set(out, at, n & 255);
+    vec::set(out, at + 1, n >> 8 & 255);
+    vec::set(out, at + 2, n >> 16 & 255);
+    vec::set(out, at + 3, n >> 24 & 255);
+    return;
+}
+
+fn branch(out: &mut Vec<i64>, op: i64) -> i64 {
+    if op >= 0x80 && op <= 0x8f { vec::push(out, 0x0f); }
+    vec::push(out, op);
+    let site = vec::len(out);
+    dword(out, 0);
+    return site;
+}
+
+fn patch(out: &mut Vec<i64>, site: i64, target: i64) {
+    set_dword(out, site, target - site - 4);
+    return;
+}
+
+fn patch_here(out: &mut Vec<i64>, site: i64) {
+    let here = vec::len(out);
+    patch(out, site, here);
+    return;
+}
+
+// A positive label is bound. Otherwise it heads a chain of unresolved sites.
+// Until binding, the first slot of each displacement holds the previous link.
+fn reference(out: &mut Vec<i64>, op: i64, label: i64) {
+    let address = vec::get(out, label);
+    let site = branch(out, op);
+    if address > 0 {
+        patch(out, site, address);
+    } else {
+        vec::set(out, site, address);
+        vec::set(out, label, -site);
+    }
+    return;
+}
+
+fn define(out: &mut Vec<i64>, label: i64) {
+    let mut address = vec::get(out, label);
+    let here = vec::len(out);
+    while address < 0 {
+        let site = -address;
+        address = vec::get(out, site);
+        patch(out, site, here);
+    }
+    assert address == 0;
+    vec::set(out, label, here);
+    return;
+}
+
+fn runtime_branch(out: &mut Vec<i64>, op: i64, offset: i64) {
+    let target = vec::get(out, 0) + 176 + offset;
+    let site = branch(out, op);
+    patch(out, site, target);
+    return;
+}
+
+fn trap(out: &mut Vec<i64>, op: i64, pos: i64, offset: i64) {
+    vec::push(out, 0xbf); // mov edi, pos preserves flags
+    dword(out, pos);
+    runtime_branch(out, op, offset);
+    return;
+}
+
+fn stream(out: &mut Vec<i64>, offset: i64, pos: i64) {
+    machine(out, "41bc"); // mov r12d, pos
+    dword(out, pos);
+    runtime_branch(out, 0xe8, offset);
+    return;
+}
+
+fn print_number(out: &mut Vec<i64>, newline: bool, pos: i64) {
+    machine(out, "4889c7be"); // mov rdi, rax / mov esi, newline
+    if newline { dword(out, 1); } else { dword(out, 0); }
+    machine(out, "ba01000000"); // mov edx, stdout
+    stream(out, rt_print_i64(), pos);
+    return;
+}
+
+fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = 3 + vec::len(functions);
+    while vec::len(out) < h + 176 { vec::push(out, 0); }
+    vec::set(out, 0, h);
+    machine(out, runtime_image());
+    let start = vec::len(out) - h;
+
+    // ELF64, little-endian, ET_DYN, EM_X86_64. No interpreter or section table.
+    set_dword(out, h, 0x464c457f);
+    set_dword(out, h + 4, 0x010102);
+    set_dword(out, h + 16, 0x003e0003);
+    set_dword(out, h + 20, 1);
+    set_dword(out, h + 24, start);
+    set_dword(out, h + 32, 64);
+    set_dword(out, h + 52, 0x00380040);
+    set_dword(out, h + 56, 2);
+    // PT_LOAD (RX) and PT_GNU_STACK (RW).
+    set_dword(out, h + 64, 1);
+    set_dword(out, h + 68, 5);
+    set_dword(out, h + 112, 4096);
+    set_dword(out, h + 120, 0x6474e551);
+    set_dword(out, h + 124, 6);
+    set_dword(out, h + 168, 16);
+
+    reference(out, 0xe8, 3 + entry);
+    if vec::get(functions, entry + 1) == 14 {
+        print_number(out, true, vec::get(functions, entry));
+    }
+    machine(out, "31ffb83c0000000f05"); // exit(0)
+    return;
+}
+
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = vec::get(out, 0);
+    let size = vec::len(out) - h;
+    // This also bounds all relative displacements, including calls and literals.
+    check(size <= 0x7fffffff, 0, "program exceeds the 2 GiB relative-address range");
+    set_dword(out, h + 96, size);
+    set_dword(out, h + 104, size);
+    let mut i = h;
+    while i < vec::len(out) {
+        io::write(vec::get(out, i));
+        i = i + 1;
+    }
+    return;
+}
+
+// The caller pushes arguments left to right. The callee reserves [rbp-8]
+// for its result, then pushes each local as its declaration executes.
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
+    define(out, 3 + f);
+    vec::set(out, 1, 0);
+    vec::set(out, 2, vec::get(functions, f + 3));
+    machine(out, "554889e56a00"); // push rbp / mov rbp, rsp / push 0
+    return;
+}
+
+fn emit_return_value(out: &mut Vec<i64>, id: i64) {
+    machine(out, "488945f8"); // mov [rbp-8], rax
+    return;
+}
+
+fn emit_return(out: &mut Vec<i64>) {
+    reference(out, 0xe9, 1);
+    return;
+}
+
+fn begin_postconditions(out: &mut Vec<i64>) {
+    define(out, 1);
+    return;
+}
+
+fn emit_result(out: &mut Vec<i64>, id: i64) {
+    if type_of(id) == 5 {
+        machine(out, "488d45f8"); // lea rax, [rbp-8]
+    } else {
+        machine(out, "488b45f8"); // mov rax, [rbp-8]
+    }
+    return;
+}
+
+fn end_function(out: &mut Vec<i64>, ret: i64) {
+    if ret != 0 { emit_result(out, 0); }
+    machine(out, "c9c3"); // leave / ret
+    return;
+}
+
+fn save_operand(out: &mut Vec<i64>) {
+    vec::push(out, 0x50); // push rax
+    return;
+}
+
+fn discard_slots(out: &mut Vec<i64>, count: i64) {
+    if count > 0 {
+        check(count <= 0x7fffffff / 8, 0, "native frame too large");
+        machine(out, "4881c4"); // add rsp, count * 8
+        dword(out, count * 8);
+    }
+    return;
+}
+
+fn emit_call(out: &mut Vec<i64>, f: i64, args: &Vec<i64>, id: i64) {
+    reference(out, 0xe8, 3 + f);
+    discard_slots(out, vec::len(args));
+    return;
+}
+
+fn begin_block(out: &mut Vec<i64>) {
+    return;
+}
+
+fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) {
+    if !complete { discard_slots(out, locals); }
+    return;
+}
+
+fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
+    let index = (i - locals_start(state)) / local_size();
+    let distance = vec::get(out, 2) - index;
+    let mut offset = (distance - 2) * 8;
+    if distance > 0 { offset = (distance + 1) * 8; }
+    check(offset >= -0x80000000 && offset <= 0x7fffffff, vec::get(state, i), "native frame too large");
+    vec::push(out, 0x48);
+    vec::push(out, op);
+    vec::push(out, 0x85);
+    dword(out, offset);
+    return;
+}
+
+fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
+    if vec::get(state, i + 1) == 4 {
+        slot(out, state, i, 0x8d); // lea rax, [rbp+offset]
+        if type_of(id) == 4 {
+            // Move the mapping out and clear its owner in one exchange.
+            machine(out, "31c94887084889c8"); // xor ecx, ecx / xchg [rax], rcx / mov rax, rcx
+        }
+    } else {
+        slot(out, state, i, 0x8b); // mov rax, [rbp+offset]
+    }
+    return;
+}
+
+fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
+    if declaration {
+        save_operand(out);
+    } else {
+        slot(out, state, i, 0x89); // mov [rbp+offset], rax
+    }
+    return;
+}
+
+fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) {
+    save_operand(out); // Preserve the right-hand side of an assignment.
+    slot(out, state, i, 0x8d);
+    runtime_branch(out, 0xe8, rt_vec_drop());
+    vec::push(out, 0x58); // pop rax
+    return;
+}
+
+fn begin_short(out: &mut Vec<i64>, left: i64, level: i64) -> i64 {
+    machine(out, "4885c0"); // test rax, rax
+    if level == 1 { return branch(out, 0x85); } // or: jnz
+    return branch(out, 0x84); // and: jz
+}
+
+fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
+    patch_here(out, site);
+    return;
+}
+
+fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 {
+    machine(out, "4885c0");
+    return branch(out, 0x84);
+}
+
+fn begin_else(out: &mut Vec<i64>, site: i64) -> i64 {
+    let done = branch(out, 0xe9);
+    patch_here(out, site);
+    return done;
+}
+
+fn end_if(out: &mut Vec<i64>, site: i64) {
+    patch_here(out, site);
+    return;
+}
+
+fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    return vec::len(out);
+}
+
+fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 {
+    return begin_if(out, condition);
+}
+
+fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
+    let site = branch(out, 0xe9);
+    patch(out, site, head);
+    patch_here(out, done);
+    return;
+}
+
+fn begin_measure(out: &mut Vec<i64>) -> i64 {
+    return branch(out, 0xe9);
+}
+
+fn end_measure(out: &mut Vec<i64>, resume: i64) {
+    patch_here(out, resume);
+    return;
+}
+
+fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
+    let mut handler = rt_assertion();
+    if kind == 1 { handler = rt_precondition(); }
+    if kind == 2 { handler = rt_postcondition(); }
+    if kind == 3 { handler = rt_invariant(); }
+    machine(out, "4885c0");
+    trap(out, 0x84, pos, handler);
+    return;
+}
+
+fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
+    // lea rax, [rip+5] addresses the length field. Jump over the literal.
+    machine(out, "488d0505000000e9");
+    dword(out, vec::len(bytes) + 8);
+    qword(out, vec::len(bytes));
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        vec::push(out, vec::get(bytes, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn extend(out: &mut Vec<i64>, ty: i64) {
+    if ty == 8 { machine(out, "480fbec0"); } // movsx rax, al
+    if ty == 9 { machine(out, "0fb6c0"); } // movzx eax, al
+    if ty == 10 { machine(out, "480fbfc0"); } // movsx rax, ax
+    if ty == 11 { machine(out, "0fb7c0"); } // movzx eax, ax
+    if ty == 12 { machine(out, "4863c0"); } // movsxd rax, eax
+    if ty == 13 { machine(out, "89c0"); } // mov eax, eax
+    return;
+}
+
+fn check_width(out: &mut Vec<i64>, ty: i64, pos: i64) {
+    if ty < 14 {
+        machine(out, "4889c1"); // mov rcx, rax
+        extend(out, ty);
+        machine(out, "4839c8"); // cmp rax, rcx
+        trap(out, 0x85, pos, rt_overflow());
+    }
+    return;
+}
+
+fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
+    let source = type_of(inner);
+    let target = type_of(id);
+    // Crossing the u64 sign bit can change the value even when all bits fit.
+    if source == 15 && is_signed(target) || target == 15 && is_signed(source) {
+        machine(out, "4885c0"); // test rax, rax
+        trap(out, 0x88, pos, rt_overflow()); // js
+    }
+    check_width(out, target, pos);
+    return;
+}
+
+fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
+    machine(out, "48b8"); // movabs rax, n
+    qword(out, n);
+    return;
+}
+
+fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
+    if is_integer(type_of(id)) {
+        machine(out, "48f7d0"); // not rax
+        extend(out, type_of(id));
+    } else {
+        machine(out, "83f001"); // xor eax, 1
+    }
+    return;
+}
+
+fn comparison(s: &Vec<i64>, pos: i64, ty: i64) -> i64 {
+    if matches(s, pos, "==") { return 0x94; }
+    if matches(s, pos, "!=") { return 0x95; }
+    if !is_signed(ty) {
+        if matches(s, pos, "<") { return 0x92; } // setb
+        if matches(s, pos, "<=") { return 0x96; } // setbe
+        if matches(s, pos, ">") { return 0x97; } // seta
+        assert matches(s, pos, ">=");
+        return 0x93; // setae
+    }
+    if matches(s, pos, "<") { return 0x9c; }
+    if matches(s, pos, "<=") { return 0x9e; }
+    if matches(s, pos, ">") { return 0x9f; }
+    assert matches(s, pos, ">=");
+    return 0x9d;
+}
+
+fn divide(out: &mut Vec<i64>, ty: i64, pos: i64, remainder: bool) {
+    machine(out, "4885c9"); // test rcx, rcx
+    trap(out, 0x84, pos, rt_zero());
+    if is_signed(ty) {
+        machine(out, "4883f9ff"); // cmp rcx, -1
+        let safe = branch(out, 0x85);
+        machine(out, "48ba"); // movabs rdx, signed minimum
+        qword(out, -1 << (width(ty) - 1));
+        machine(out, "4839d0"); // cmp rax, rdx
+        trap(out, 0x84, pos, rt_overflow());
+        patch_here(out, safe);
+        machine(out, "489948f7f9"); // cqo / idiv rcx
+    } else {
+        machine(out, "31d248f7f1"); // xor edx, edx / div rcx
+    }
+    if remainder { machine(out, "4889d0"); } // mov rax, rdx
+    return;
+}
+
+fn check_arithmetic(out: &mut Vec<i64>, ty: i64, pos: i64) {
+    if is_signed(ty) {
+        trap(out, 0x80, pos, rt_overflow()); // jo
+    } else {
+        trap(out, 0x82, pos, rt_overflow()); // jc
+    }
+    check_width(out, ty, pos);
+    return;
+}
+
+fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
+    if a == -1 {
+        machine(out, "48f7d8"); // neg rax
+        check_arithmetic(out, type_of(id), pos);
+        return;
+    }
+    machine(out, "4889c158"); // mov rcx, rax / pop rax
+    if type_of(id) == 2 {
+        machine(out, "4839c80f"); // cmp rax, rcx
+        vec::push(out, comparison(s, pos, type_of(a)));
+        machine(out, "c00fb6c0"); // setcc al / movzx eax, al
+        return;
+    }
+    if matches(s, pos, "&") { machine(out, "4821c8"); return; }
+    if matches(s, pos, "|") { machine(out, "4809c8"); return; }
+    if matches(s, pos, "^") { machine(out, "4831c8"); return; }
+    if matches(s, pos, "<<") || matches(s, pos, ">>") {
+        let ty = type_of(id);
+        machine(out, "4883f9"); // cmp rcx, width
+        vec::push(out, width(ty));
+        trap(out, 0x83, pos, rt_shift_range()); // jae rejects negatives too
+        if matches(s, pos, "<<") {
+            machine(out, "48d3e0"); // shl rax, cl
+            extend(out, ty);
+        } else {
+            if is_signed(ty) {
+                machine(out, "48d3f8"); // sar rax, cl
+            } else {
+                machine(out, "48d3e8"); // shr rax, cl
+            }
+        }
+        return;
+    }
+    if matches(s, pos, "/") || matches(s, pos, "%") {
+        divide(out, type_of(id), pos, matches(s, pos, "%"));
+        return;
+    }
+    if matches(s, pos, "+") { machine(out, "4801c8"); }
+    if matches(s, pos, "-") { machine(out, "4829c8"); }
+    if matches(s, pos, "*") {
+        if is_signed(type_of(id)) {
+            machine(out, "480fafc1"); // imul rax, rcx
+        } else {
+            machine(out, "48f7e1"); // mul rcx
+        }
+    }
+    check_arithmetic(out, type_of(id), pos);
+    return;
+}
+
+fn vec_handler(s: &Vec<i64>, member: i64) -> i64 {
+    if matches(s, member, "len") { return rt_vec_len(); }
+    if matches(s, member, "pop") { return rt_vec_pop(); }
+    if matches(s, member, "get") { return rt_vec_get(); }
+    if matches(s, member, "set") { return rt_vec_set(); }
+    assert matches(s, member, "push");
+    return rt_vec_push();
+}
+
+fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    if matches(s, name, "vec") {
+        if vec::len(args) == 0 {
+            machine(out, "31c0"); // xor eax, eax
+            return;
+        }
+        // Restore the arguments in reverse order into rdi, rsi and rdx.
+        if vec::len(args) == 3 { vec::push(out, 0x5a); }
+        if vec::len(args) >= 2 { vec::push(out, 0x5e); }
+        machine(out, "5fb9"); // pop rdi / mov ecx, pos
+        dword(out, name);
+        runtime_branch(out, 0xe8, vec_handler(s, member));
+        return;
+    }
+    if matches(s, member, "read") {
+        stream(out, rt_read_byte(), name);
+        return;
+    }
+    vec::push(out, 0x58); // pop rax
+    if matches(s, name, "text") {
+        if matches(s, member, "len") {
+            machine(out, "488b00"); // mov rax, [rax]
+        } else {
+            machine(out, "59483b01"); // pop rcx / cmp rax, [rcx]
+            trap(out, 0x83, name, rt_text_bounds());
+            machine(out, "0fb6440108"); // movzx eax, [rcx+rax+8]
+        }
+        return;
+    }
+    if matches(s, member, "write") {
+        machine(out, "483dff000000"); // cmp rax, 255
+        trap(out, 0x87, name, rt_byte_range());
+        stream(out, rt_write_byte(), name);
+        return;
+    }
+    let newline = matches(s, member, "println");
+    if type_of(vec::get(args, 0)) == 14 {
+        print_number(out, newline, name);
+    } else {
+        stream(out, rt_print_text(), name);
+        if newline {
+            machine(out, "b80a000000");
+            stream(out, rt_write_byte(), name);
+        }
+    }
+    return;
+}

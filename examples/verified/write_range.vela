@@ -1,0 +1,29 @@
+fn clear(buf: &mut Vec<i64>, first: i64, end: i64)
+    requires 0 <= first && first <= end && end <= vec::len(buf);
+    modifies buf[first..end];
+{
+    let mut i = first;
+    while i < end
+        invariant first <= i && i <= end;
+        decreases end - i;
+    {
+        vec::set(buf, i, 0);
+        i = i + 1;
+    }
+    return;
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let mut packet = vec::new();
+    vec::push(&mut packet, 0);
+    vec::push(&mut packet, 0);
+    vec::push(&mut packet, 17);
+    vec::push(&mut packet, 19);
+    vec::push(&mut packet, 0xff);
+    bytes::write_u16_be(&mut packet, 0, u16(42));
+    clear(&mut packet, 2, 4);
+    assert vec::get(&packet, 4) == 0xff;
+    return i64(bytes::read_u16_be(&packet, 0));
+}

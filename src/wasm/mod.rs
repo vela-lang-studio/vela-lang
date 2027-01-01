@@ -1,20 +1,25 @@
 mod builtins;
 mod jit;
 mod module;
+mod records;
 mod vector;
 
 use crate::{Diagnostic, ir::*};
 use wasm_encoder::{
     self as wasm,
     BlockType::Empty,
-    Instruction as I, ValType,
+    Encode, Instruction as I, ValType,
     ValType::{I32, I64},
 };
 
 struct Body<'a> {
     errors: &'a mut Vec<&'static str>,
     strings: &'a mut Option<Vec<u8>>,
-    code: wasm::Function,
+    code: Vec<u8>,
+    locals: Vec<ValType>,
+    params: u32,
+    records: &'a [Record],
+    record_ids: &'a [Option<u32>],
     temp: u32,
     result_temp: u32,
     vector_temp: u32,
@@ -38,6 +43,10 @@ impl Body<'_> {
         for condition in &f.requires {
             self.check(condition, "precondition failed")?;
         }
+        for (slot, expr) in f.entry_values() {
+            self.expr(expr)?;
+            self.emit(I::LocalSet(slot as u32));
+        }
         // Every return branches to a single epilogue, including returns from a loop.
         self.emit(I::Block(result.map_or(Empty, wasm::BlockType::Result)));
         self.block(&f.body, 0)?;
@@ -53,12 +62,12 @@ impl Body<'_> {
     }
 
     fn emit(&mut self, instruction: I) {
-        self.code.instruction(&instruction);
+        instruction.encode(&mut self.code);
     }
 
     fn seq(&mut self, ops: &[I]) {
         for op in ops {
-            self.code.instruction(op);
+            op.encode(&mut self.code);
         }
     }
 
@@ -243,6 +252,15 @@ impl Body<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Record(fields) => self.construct(expr.ty, fields)?,
+            Kind::Field(base, index) => {
+                self.expr(base)?;
+                self.get_field(base.ty, *index);
+            }
+            Kind::Update(base, path, value) => {
+                self.expr(base)?;
+                self.update(base.ty, &path.indices, value)?;
+            }
             Kind::Str(text) => {
                 let bytes = self.strings.get_or_insert_default();
                 let offset = bytes.len();

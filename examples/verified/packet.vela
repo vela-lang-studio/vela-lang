@@ -1,0 +1,37 @@
+pub struct Address { host: u32, port: u16 }
+pub struct Packet { version: u8, to: Address, from: Address, length: u64 }
+
+fn redirect(packet: Packet, new_port: u16) -> Packet
+    ensures result.to.port == new_port;
+    ensures result.to.host == packet.to.host;
+    ensures result.from.host == packet.from.host;
+    ensures result.from.port == packet.from.port;
+    ensures result.version == packet.version && result.length == packet.length;
+{
+    let mut next = packet;
+    next.to.port = new_port;
+    return next;
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let sender = Address { port: u16(7), host: u32(0x7f000001) };
+    let receiver = Address { host: u32(0x7f000002), port: u16(80) };
+    let packet = Packet {
+        length: u64(65536),
+        to: receiver,
+        from: sender,
+        version: u8(4),
+    };
+    let mut updated = redirect(packet, u16(42));
+    assert packet.to.port == u16(80);
+    assert updated.to.host == receiver.host;
+    assert updated.from.port == sender.port;
+    updated.from = updated.to;
+    assert mem::size_of(Packet) == 32;
+    assert mem::offset_of(Packet, to) == 4;
+    assert mem::offset_of(Packet, to.port) == 8;
+    assert mem::offset_of(Packet, length) == 24;
+    return i64(updated.from.port);
+}

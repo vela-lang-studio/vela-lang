@@ -1,4 +1,4 @@
-use super::{Diagnostic, Goal, Ty, sequence::LENGTH};
+use super::{Diagnostic, Goal, Ty, sequence::length};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -87,19 +87,35 @@ fn model<'a>(
     let invalid = || Diagnostic::new(goal.pos, "invalid z3 counterexample");
     // Query a bounded prefix instead of parsing a solver-specific array representation.
     const PREFIX: usize = 4;
-    let mut terms = Vec::new();
+    // A short chain of nested declarations can describe 65,536 scalar fields.
+    let mut remaining_fields = 64;
+    let mut omitted = false;
+    let mut inputs = vec![];
     for (i, param) in f.locals[..f.params].iter().enumerate() {
-        if param.ty.is_integer() || param.ty == Ty::Bool {
-            terms.push(format!("p{i}"));
+        let term = format!("p{i}");
+        if let Ty::Record(id) = param.ty {
+            omitted |= super::records::inputs(
+                goal.records,
+                id,
+                0,
+                &param.name,
+                &term,
+                &mut inputs,
+                &mut remaining_fields,
+            );
         } else {
-            terms.push(format!("(select p{i} {LENGTH})"));
-            let access = if param.ty == Ty::Str {
-                "text_byte"
-            } else {
-                "select"
-            };
+            inputs.push((param.name.clone(), param.ty, term));
+        }
+    }
+    let mut terms = Vec::new();
+    for (_, ty, term) in &inputs {
+        if ty.is_integer() || *ty == Ty::Bool {
+            terms.push(term.clone());
+        } else {
+            terms.push(length(term, *ty));
+            let access = if *ty == Ty::Str { "text_byte " } else { "" };
             for index in 0..PREFIX {
-                terms.push(format!("({access} p{i} #x{index:016x})"));
+                terms.push(format!("({access}{term} #x{index:016x})"));
             }
         }
     }
@@ -128,17 +144,16 @@ fn model<'a>(
             .ok_or_else(invalid)
     };
     let mut args = vec![];
-    for param in &f.locals[..f.params] {
-        let name = &param.name;
-        if param.ty.is_integer() || param.ty == Ty::Bool {
-            args.push(format!("{name}={}", read(param.ty)?));
+    for (name, ty, _) in inputs {
+        if ty.is_integer() || ty == Ty::Bool {
+            args.push(format!("{name}={}", read(ty)?));
         } else {
             let len = read(Ty::I64)?.parse::<u64>().map_err(|_| invalid())?;
             args.push(format!("len({name})={len}"));
             for index in 0..PREFIX {
                 let value = read(Ty::I64)?;
                 if (index as u64) < len {
-                    args.push(if param.ty == Ty::Str {
+                    args.push(if ty == Ty::Str {
                         format!("byte({name}, {index})={value}")
                     } else {
                         format!("{name}[{index}]={value}")
@@ -146,6 +161,9 @@ fn model<'a>(
                 }
             }
         }
+    }
+    if omitted {
+        args.push("... (additional struct fields omitted)".into());
     }
     let mut witness = format!("{}({})", f.name, args.join(", "));
     if goal.access.is_some() {
