@@ -553,29 +553,62 @@ fn call(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, mem
     return id;
 }
 
-// State starts with cursor, temporary counter, expression budget, predicate mode and root offset.
-// Each local stores its declaration offset, type, mutability, move and loan state.
-fn locals_start() -> i64 {
-    return 5;
+// State starts with cursor, temporary counter, expression budget, predicate mode,
+// root offset and the end of the name index. Buckets and bindings use stable slots.
+fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
+    let next = next_function(functions, f);
+    let mut stop = vec::len(s);
+    if next < vec::len(functions) {
+        stop = vec::get(functions, next);
+    }
+    let mut buckets = 8;
+    while buckets < (stop - vec::get(functions, f)) / 16 {
+        buckets = buckets * 2;
+    }
+    vec::push(state, 6 + buckets);
+    while vec::len(state) < 6 + buckets {
+        vec::push(state, -1);
+    }
+    return;
 }
 
+fn locals_start(state: &Vec<i64>) -> i64 {
+    return vec::get(state, 5);
+}
+
+fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
+    let mask = locals_start(state) - 7;
+    let mut hash = 0;
+    let mut i = name;
+    while letter(byte(s, i)) || digit(byte(s, i)) {
+        hash = (hash * 31 + byte(s, i)) & mask;
+        i = i + 1;
+    }
+    return 6 + hash;
+}
+
+// Each local stores its name, type, mutability, move state, loan and previous bucket head.
 fn local_size() -> i64 {
-    return 5;
+    return 6;
 }
 
 fn local(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
-    let mut i = locals_start();
-    while i < vec::len(state) {
+    let mut i = vec::get(state, bucket(s, state, name));
+    while i >= 0 {
         if same_name(s, vec::get(state, i), name) {
             return i;
         }
-        i = i + local_size();
+        i = vec::get(state, i + 5);
     }
     return -1;
 }
 
 fn bind(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
     check(local(s, state, name) < 0, name, "duplicate local");
+    let head = bucket(s, state, name);
+    let previous = vec::get(state, head);
+    let index = vec::len(state);
+    vec::set(state, head, index);
     vec::push(state, name);
     vec::push(state, ty);
     if mutable {
@@ -585,12 +618,13 @@ fn bind(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
     }
     vec::push(state, 0);
     vec::push(state, 0);
+    vec::push(state, previous);
     return;
 }
 
 // The oldest active temporary owns the loan. A negative number means exclusive.
 fn release_loans(state: &mut Vec<i64>, first: i64) {
-    let mut i = locals_start();
+    let mut i = locals_start(state);
     while i < vec::len(state) {
         let loan = vec::get(state, i + 4);
         if loan >= first || loan <= -first {
@@ -954,7 +988,7 @@ fn assign(name: i64, id: i64) {
 
 fn moves(state: &Vec<i64>) -> Vec<i64> {
     let mut saved = vec::new();
-    let mut i = locals_start();
+    let mut i = locals_start(state);
     while i < vec::len(state) {
         vec::push(&mut saved, vec::get(state, i + 3));
         i = i + local_size();
@@ -967,7 +1001,8 @@ fn restore_moves(state: &mut Vec<i64>, saved: &Vec<i64>, join: bool) {
     while j < vec::len(saved) {
         let moved = vec::get(saved, j);
         if !join || moved == 1 {
-            vec::set(state, locals_start() + local_size() * j + 3, moved);
+            let slot = locals_start(state) + local_size() * j + 3;
+            vec::set(state, slot, moved);
         }
         j = j + 1;
     }
@@ -1046,7 +1081,7 @@ fn statement(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64)
         if !complete {
             let mut j = 0;
             while j < vec::len(&incoming) {
-                let i = locals_start() + j * local_size();
+                let i = locals_start(state) + j * local_size();
                 check(vec::get(&incoming, j) == 1 || vec::get(state, i + 3) == 0,
                     pos, "vector may have moved on a previous iteration");
                 j = j + 1;
@@ -1064,7 +1099,8 @@ fn statement(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64)
             temp(id);
             io::println(";");
         }
-        drop_locals(state, locals_start());
+        let start = locals_start(state);
+        drop_locals(state, start);
         io::println("goto finish;");
         expect(s, state, ";");
         return true;
@@ -1128,7 +1164,14 @@ fn block(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64) -> 
         drop_locals(state, base);
     }
     while vec::len(state) > base {
-        let discarded = vec::pop(state);
+        let last = vec::len(state) - local_size();
+        let name = vec::get(state, last);
+        let head = bucket(s, state, name);
+        let previous = vec::get(state, last + 5);
+        vec::set(state, head, previous);
+        while vec::len(state) > last {
+            let discarded = vec::pop(state);
+        }
     }
     io::println("}");
     return complete;
@@ -1141,6 +1184,7 @@ fn function(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     vec::push(&mut state, 0);
     vec::push(&mut state, 0);
     vec::push(&mut state, 0);
+    init_bindings(s, functions, &mut state, f);
     let mut i = f + 4;
     while i < next_function(functions, f) {
         bind(s, &mut state, vec::get(functions, i), vec::get(functions, i + 1), false);

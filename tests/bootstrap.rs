@@ -119,6 +119,16 @@ fn bootstrapped_programs_match_the_seed_interpreter() {
 }
 
 fn functions_and_control_flow(session: &Session) {
+    session.expect(
+        "fn main()->i64 {
+        let Aa = 7;
+        if true { let BB = 2; assert Aa + BB == 9; }
+        let BB = 6;
+        return BB * Aa;
+    }",
+        b"",
+        b"42\n",
+    );
     session.reject(
         "fn main()->i64 { let mut i=0; while i<1invariant i>=0; { i=i+1; } return i; }",
         "invalid integer literal",
