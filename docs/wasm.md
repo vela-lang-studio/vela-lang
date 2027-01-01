@@ -43,6 +43,8 @@ printf abc | node scripts/wasm.cjs bytes.wasm
 
 [结构体](records.md)在模块内表示为不可变的 Wasm GC 结构体。更新时沿字段路径生成新结构体，其他值保持共享。构造器先按源码顺序求值，再按声明顺序建值。只使用布局常量无需生成对应 GC 类型。以 Node 24 为运行目标，每个运行时结构体最多 10,000 个字段，超过时生成器给出诊断。
 
+[临时槽](../src/wasm/locals.rs)按 Wasm 类型复用。表达式结束后只在操作数栈上留下结果，内层表达式不能占用外层仍在用的槽。依照 [V8 的目标限制](https://github.com/v8/v8/blob/main/src/wasm/wasm-limits.h)和[局部计数检查](https://github.com/v8/v8/blob/main/src/wasm/function-body-decoder-impl.h)，编译器对超过 1,000 个参数或总共 50,000 个局部槽的函数报错。后者包括参数、源码绑定和最大同时使用的临时量。这些是当前运行目标的限制。
+
 编译器按所有函数体中的实际 I/O 操作选择导入。只有输出时只需要 `vela.write`。十进制格式化、UTF-8 文本输出、集合操作和错误检查均由模块完成。没有 I/O 时不需要任何导入。内存、向量和内部辅助函数均不导出。
 
 ## 执行语义
