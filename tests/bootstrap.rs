@@ -236,6 +236,8 @@ fn check_programs(session: Session) {
     record_inputs(&session);
     record_diagnostics(&session);
     record_limits(&session);
+    slice_lengths(&session);
+    slice_reads(&session);
     array_layout(&session);
     array_types(&session);
     array_lengths(&session);
@@ -253,6 +255,38 @@ fn check_programs(session: Session) {
     loop_ownership(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
+}
+
+fn slice_lengths(session: &Session) {
+    session.expect(
+        "fn size(xs:&[u16])->i64 {return xs.len();}
+        fn main()->i64 {
+            let a=[u16(1);40];
+            let b=[u16(2);2];
+            return size(&a)+size(&b);
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn slice_reads(session: &Session) {
+    let src = "fn at(xs:&[i16],i:i64)->i16
+        ensures result==old(xs[i]);
+        {return xs[i];}
+        fn forward(s:&[i16],j:i64)->i16 {return at(s,j);}
+        fn main()->i64{
+            let a=[i16(-32768),i16(42)];
+            assert forward(&a,0)==i16(-32768);
+            return i64(forward(&a,1));
+        }";
+    session.expect(src, b"", b"42\n");
+    for i in [-1, 2, 1_i64 << 32, i64::MAX] {
+        session.trap(
+            &src.replace("&a,1", &format!("&a,{i}")),
+            "array index out of bounds",
+        );
+    }
 }
 
 fn array_layout(session: &Session) {
@@ -609,7 +643,7 @@ fn array_rejections(session: &Session) {
         ("a=[u8(1);3];", "expected [u8; 2], found [u8; 3]"),
         ("x[0]=u8(2);", "immutable"),
         ("let y=0;y[0]=2;", "expected a fixed array"),
-        ("let b=&mut a;", "expected vector to borrow"),
+        ("let b=&mut a;", "expected a shared array borrow"),
         ("assert a==x;", "invalid comparison"),
     ] {
         session.reject_at_seed_offset(

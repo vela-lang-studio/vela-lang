@@ -227,7 +227,7 @@ fn is_signed(ty: i64) -> bool {
     return (ty & 1) == 0;
 }
 
-fn is_borrow(ty: i64) -> bool {
+fn is_vector_borrow(ty: i64) -> bool {
     return ty == 5 || ty == 6;
 }
 
@@ -285,12 +285,20 @@ fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
 
 // A struct tag indexes the table. Arrays encode their extent and integer
 // tag directly, so a literal in a function needs no new layout entry.
-fn is_array(ty: i64) -> bool {
-    return ty >= 0x8000_0000;
+fn is_record(ty: i64) -> bool {
+    return ty >= 16 && ty < 0x8000_0000;
 }
 
-fn is_record(ty: i64) -> bool {
-    return ty >= 16 && !is_array(ty);
+fn is_array(ty: i64) -> bool {
+    return ty >= 0x8000_0000 && ty < 0x9000_0000;
+}
+
+fn is_slice(ty: i64) -> bool {
+    return ty >= 0x9000_0000;
+}
+
+fn slice_type(element: i64) -> i64 {
+    return 0x9000_0000 + element;
 }
 
 fn element_type(ty: i64) -> i64 {
@@ -405,6 +413,13 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if matches(s, cursor(state), "Vec") || matches(s, cursor(state), "&") {
         let mut ty = 4;
         if eat(s, state, "&") {
+            if eat(s, state, "[") {
+                let item = integer_type(s, cursor(state));
+                check(item != 0, cursor(state), "expected an integer slice element type");
+                step(s, state);
+                expect(s, state, "]");
+                return slice_type(item);
+            }
             ty = 5;
             if eat(s, state, "mut") {
                 ty = 6;
@@ -500,7 +515,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
     let name = ident(s, state);
     expect(s, state, "{");
     let ty = vec::len(types);
-    check(!is_array(ty), name, "type table too large");
+    check(is_record(ty), name, "type table too large");
     vec::push(types, 0);
     vec::push(types, 1);
     vec::push(types, 1);
@@ -520,7 +535,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
         expect(s, state, ":");
         let pos = cursor(state);
         let item = parse_type(s, types, state);
-        check(item >= 8, pos, "expected an integer or struct field");
+        check(item >= 8 && !is_slice(item), pos, "expected an integer or struct field");
         if is_record(item) {
             check(!public || vec::get(types, item + 3) == 1, pos, "public field uses a private struct");
             let nested = vec::get(types, item + 2) + 1;
@@ -653,7 +668,7 @@ fn signatures(s: &Vec<i64>) -> Vec<i64> {
             vec::set(&mut functions, f + 3, n);
             if eat(s, &mut state, "->") {
                 let ret = parse_type(s, &types, &mut state);
-                check(!is_borrow(ret), name, "cannot return a borrow");
+                check(!is_vector_borrow(ret) && !is_slice(ret), name, "cannot return a borrow");
                 vec::set(&mut functions, f + 1, ret);
             }
             if public {
@@ -717,7 +732,7 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         check(n == count, name, "invalid arguments");
         let actual = type_of(vec::get(args, 0));
         if sequence == 5 {
-            check(is_borrow(actual), first_pos, "expected vector borrow");
+            check(is_vector_borrow(actual), first_pos, "expected vector borrow");
         } else {
             check(actual == sequence, first_pos, "expected text");
         }
@@ -729,7 +744,7 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
             check(n == 0, name, "invalid arguments");
             return 4;
         }
-        check(n >= 1 && is_borrow(type_of(vec::get(args, 0))), name, "expected vector borrow");
+        check(n >= 1 && is_vector_borrow(type_of(vec::get(args, 0))), name, "expected vector borrow");
         check(type_of(vec::get(args, 0)) == 6, name, "expected exclusive borrow");
         if matches(s, member, "pop") {
             check(n == 1, name, "invalid arguments");
@@ -790,7 +805,7 @@ fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &m
         vec::set(state, 3, mode);
         expect(s, state, ")");
         let ty = type_of(id);
-        check(ty >= 8 || ty == 2 || ty == 3, name, "old needs a copyable value");
+        check(ty >= 8 && !is_slice(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
         // A hidden local has no name lookup. Its bucket link holds the resume offset.
         let i = vec::len(state);
         let resume = cursor(state);
@@ -819,7 +834,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         let pos = cursor(state);
         let ty = parse_type(s, functions, state);
         let offset = matches(s, member, "offset_of");
-        check(ty >= 16 || is_integer(ty) && !offset, pos, "expected a type with the requested layout");
+        check(ty >= 16 && !is_slice(ty) || is_integer(ty) && !offset, pos, "expected a type with the requested layout");
         check(!offset || !is_array(ty), pos, "expected a struct for offset_of");
         let mut n = layout_size(functions, ty);
         if matches(s, member, "align_of") { n = alignment(functions, ty); }
@@ -854,7 +869,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
             if vec::len(&args) == 0 {
                 first_pos = vec::get(state, 4);
                 // A text parameter cannot carry a vector loan into the index.
-                if sequence == 3 && is_borrow(type_of(arg)) { release_loans(state, first); }
+                if sequence == 3 && is_vector_borrow(type_of(arg)) { release_loans(state, first); }
             }
             let index = vec::len(&args);
             if f >= 0 && bad_arg < 0 && index < vec::get(functions, f + 3) {
@@ -945,6 +960,7 @@ fn local_size() -> i64 {
 
 fn words(types: &Vec<i64>, ty: i64) -> i64 {
     if ty < 16 { return 1; }
+    if is_slice(ty) { return 2; }
     return (layout_size(types, ty) + 7) / 8;
 }
 
@@ -1029,8 +1045,15 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
     let original = vec::get(state, i + 1);
     let mode = vec::get(state, 3);
     let mut ty = original;
+    if borrow != 0 && is_array(original) {
+        check(borrow == 5, pos, "expected a shared array borrow");
+        check(!matches(s, cursor(state), "["), cursor(state), "expected ..");
+        let id = fresh(state, slice_type(element_type(original)));
+        if emitting(mode) { emit_view(out, state, i, original, id); }
+        return evaluated(id);
+    }
     if borrow != 0 {
-        check(original == 4 || is_borrow(original), pos, "expected vector to borrow");
+        check(original == 4 || is_vector_borrow(original), pos, "expected vector to borrow");
         check(mode <= 1 || original != 4, pos, "postconditions cannot borrow owned vector parameters");
         check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
         ty = borrow;
@@ -1050,7 +1073,7 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
     if ty == 4 {
         vec::set(state, i + 3, 1);
     }
-    if is_borrow(ty) && loan == 0 {
+    if is_vector_borrow(ty) && loan == 0 {
         let previous = vec::get(state, 6);
         vec::set(state, i + 6, previous);
         vec::set(state, 6, i);
@@ -1061,7 +1084,7 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
         }
     }
     if emitting(mode) {
-        if ty >= 16 && postfix(s, state) { return Operand { id: id, binding: i }; }
+        if ty >= 16 && !is_slice(ty) && postfix(s, state) { return Operand { id: id, binding: i }; }
         emit_local(out, state, i, id);
     }
     return evaluated(id);
@@ -1124,12 +1147,12 @@ fn value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec
     return expression(out, s, functions, state, 1);
 }
 
-fn array_index(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ty: i64, pos: i64) -> i64 {
-    check(is_array(ty), pos, "expected a fixed array before indexing");
+fn array_index(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ty: i64, base: i64, pos: i64) -> i64 {
+    check(is_array(ty) || base != 0 && is_slice(ty), pos, "expected a fixed array before indexing");
     let index = expression(out, s, functions, state, 1);
     require_kind(type_of(index), 14, vec::get(state, 4));
     expect(s, state, "]");
-    if emitting(vec::get(state, 3)) { emit_bounds(out, ty, index, pos); }
+    if emitting(vec::get(state, 3)) { emit_bounds(out, ty, base, index, pos); }
     return index;
 }
 
@@ -1150,7 +1173,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
         let ty = type_of(left);
         root = cursor(state);
         if eat(s, state, "[") {
-            let index = array_index(out, s, functions, state, ty, root);
+            let index = array_index(out, s, functions, state, ty, left, root);
             let id = fresh(state, element_type(ty));
             if emit {
                 if binding >= 0 {
@@ -1164,7 +1187,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
         } else {
             step(s, state);
             root = cursor(state);
-            if is_array(ty) && eat(s, state, "len") {
+            if (is_array(ty) || is_slice(ty)) && eat(s, state, "len") {
                 expect(s, state, "(");
                 expect(s, state, ")");
                 let id = fresh(state, 14);
@@ -1172,7 +1195,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
                     if binding >= 0 {
                         emit_constant(out, id, array_count(ty));
                     } else {
-                        emit_length(out, functions, ty, id);
+                        emit_length(out, functions, left, id);
                     }
                 }
                 binding = -1;
@@ -1646,7 +1669,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let id = value(out, s, functions, state);
         let initial = vec::get(state, 4);
         check(id != 0, initial, "cannot bind empty value");
-        check(!is_borrow(type_of(id)), initial, "cannot store a borrow");
+        check(!is_vector_borrow(type_of(id)) && !is_slice(type_of(id)), initial, "cannot store a borrow");
         if ty != 0 { require_type(s, functions, type_of(id), ty, initial, "binding type mismatch"); }
         let i = vec::len(state);
         bind(s, functions, state, name, type_of(id), mutable);
@@ -1669,7 +1692,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let mut index = 0;
         if eat(s, state, "[") {
             vec::set(state, 2, 128);
-            index = array_index(out, s, functions, state, target, bracket);
+            index = array_index(out, s, functions, state, target, 0, bracket);
             target = element_type(target);
             save_operand(out);
         }
@@ -1857,8 +1880,14 @@ fn check_layout(types: &Vec<i64>, ty: i64) {
     return;
 }
 
-// C arrays need a wrapper for by-value arguments and results.
-fn array_body(ty: i64) {
+// Pass arrays by value and slice descriptors by value with a borrowed pointer.
+fn sequence_body(ty: i64) {
+    if is_slice(ty) {
+        io::print("{const ");
+        io::print(c_type(element_type(ty)));
+        io::print(" *items;int64_t len;}");
+        return;
+    }
     io::print("{");
     io::print(c_type(element_type(ty)));
     io::print(" items[");
@@ -1867,7 +1896,7 @@ fn array_body(ty: i64) {
     return;
 }
 
-fn declared_array(out: &Vec<i64>, ty: i64) -> bool {
+fn declared_sequence(out: &Vec<i64>, ty: i64) -> bool {
     let mut i = 0;
     while i < vec::len(out) {
         if vec::get(out, i) == ty { return true; }
@@ -1876,13 +1905,13 @@ fn declared_array(out: &Vec<i64>, ty: i64) -> bool {
     return false;
 }
 
-fn declare_array(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
-    if is_array(ty) && !declared_array(out, ty) {
+fn declare_sequence(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
+    if (is_array(ty) || is_slice(ty)) && !declared_sequence(out, ty) {
         vec::push(out, ty);
         write_type(ty);
-        array_body(ty);
+        sequence_body(ty);
         io::println(";");
-        check_layout(types, ty);
+        if is_array(ty) { check_layout(types, ty); }
     }
     return;
 }
@@ -1890,7 +1919,7 @@ fn declare_array(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
 fn write_record(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
     let mut p = first_field(types, ty);
     while p < next_record(types, ty) {
-        declare_array(out, types, vec::get(types, p + 1));
+        declare_sequence(out, types, vec::get(types, p + 1));
         p = p + 4;
     }
     write_type(ty);
@@ -2046,9 +2075,9 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
 // A shape used only inside function bodies has no file-scope declaration.
 // Its anonymous values cross storage boundaries only through byte copies.
 fn write_storage(out: &Vec<i64>, ty: i64) {
-    if is_array(ty) && !declared_array(out, ty) {
+    if (is_array(ty) || is_slice(ty)) && !declared_sequence(out, ty) {
         io::print("struct");
-        array_body(ty);
+        sequence_body(ty);
     } else {
         write_type(ty);
     }
@@ -2063,11 +2092,16 @@ fn aggregate_temp(out: &Vec<i64>, id: i64) {
     return;
 }
 
-fn emit_bounds(out: &mut Vec<i64>, ty: i64, index: i64, pos: i64) {
+fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) {
     io::print("if((uint64_t)");
     temp(index);
     io::print(">=");
-    io::print(array_count(ty));
+    if is_slice(ty) {
+        temp(base);
+        io::print(".len");
+    } else {
+        io::print(array_count(ty));
+    }
     trap(pos, "array index out of bounds");
     return;
 }
@@ -2097,8 +2131,27 @@ fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i
     return;
 }
 
-fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64, id: i64) {
-    emit_constant(out, id, array_count(ty));
+fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, ty: i64, id: i64) {
+    aggregate_temp(out, id);
+    temp(id);
+    io::print(".items=x");
+    io::print(vec::get(state, binding));
+    io::println(".items;");
+    temp(id);
+    io::print(".len=");
+    io::print(array_count(ty));
+    io::println(";");
+    return;
+}
+
+fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, id: i64) {
+    if is_slice(type_of(base)) {
+        declare(id);
+        temp(base);
+        io::println(".len;");
+    } else {
+        emit_constant(out, id, array_count(type_of(base)));
+    }
     return;
 }
 
@@ -2542,10 +2595,10 @@ fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     }
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
-        declare_array(out, functions, vec::get(functions, f + 1));
+        declare_sequence(out, functions, vec::get(functions, f + 1));
         let mut i = f + 4;
         while i < next_function(functions, f) {
-            declare_array(out, functions, vec::get(functions, i + 1));
+            declare_sequence(out, functions, vec::get(functions, i + 1));
             i = i + 2;
         }
         signature(functions, f);

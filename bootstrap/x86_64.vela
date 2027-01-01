@@ -282,9 +282,13 @@ fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
 }
 
 // Aggregate expressions leave their value inline on the stack, padded to words.
-fn emit_bounds(out: &mut Vec<i64>, ty: i64, index: i64, pos: i64) {
-    machine(out, "483d"); // cmp rax, count
-    dword(out, array_count(ty));
+fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) {
+    if is_slice(ty) {
+        machine(out, "483b442408"); // cmp rax, [rsp+8]
+    } else {
+        machine(out, "483d"); // cmp rax, count
+        dword(out, array_count(ty));
+    }
     trap(out, 0x83, pos, rt_array_bounds()); // unsigned jae includes negative indices
     return;
 }
@@ -303,19 +307,41 @@ fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: 
 }
 
 fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i64) {
+    let mut address = 4; // [rsp+rax*scale]
+    let mut count = words(types, type_of(base));
+    if is_slice(type_of(base)) {
+        vec::push(out, 0x59); // pop rcx
+        address = 1; // [rcx+rax*scale]
+        count = count - 1;
+    }
     let size = width(type_of(id));
-    if size == 8 { machine(out, "8a0404"); } // mov al, [rsp+rax]
-    if size == 16 { machine(out, "668b0444"); }
-    if size == 32 { machine(out, "8b0484"); }
-    if size == 64 { machine(out, "488b04c4"); }
+    if size == 8 { machine(out, "8a04"); }
+    if size == 16 { machine(out, "668b04"); }
+    if size == 32 { machine(out, "8b04"); }
+    if size == 64 { machine(out, "488b04"); }
+    vec::push(out, address + 64 * ((type_of(id) - 8) / 2));
     extend(out, type_of(id));
-    discard_slots(out, words(types, type_of(base)));
+    discard_slots(out, count);
     return;
 }
 
-fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64, id: i64) {
-    discard_slots(out, words(types, ty));
-    emit_constant(out, id, array_count(ty));
+// Stack descriptors contain the data address and length in that order.
+fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, ty: i64, id: i64) {
+    vec::push(out, 0x68); // push count
+    dword(out, array_count(ty));
+    slot(out, state, binding, 0x8d);
+    save_operand(out);
+    return;
+}
+
+fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, id: i64) {
+    let ty = type_of(base);
+    if is_slice(ty) {
+        machine(out, "5958"); // pop rcx / pop rax
+    } else {
+        discard_slots(out, words(types, ty));
+        emit_constant(out, id, array_count(ty));
+    }
     return;
 }
 
