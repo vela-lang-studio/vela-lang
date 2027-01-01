@@ -44,6 +44,12 @@ fn build(
             "certified parameters must be i64",
         ));
     }
+    if let Some(value) = function.captures.first() {
+        return Err(Diagnostic::new(
+            value.pos,
+            "unsupported old expression in a certified object",
+        ));
+    }
     if let Some(measure) = &function.body.decreases {
         return Err(Diagnostic::new(
             measure.pos,

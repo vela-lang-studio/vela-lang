@@ -43,6 +43,10 @@ impl Body<'_> {
         for condition in &f.requires {
             self.check(condition, "precondition failed")?;
         }
+        for (slot, expr) in f.entry_values() {
+            self.expr(expr)?;
+            self.emit(I::LocalSet(slot as u32));
+        }
         // Every return branches to a single epilogue, including returns from a loop.
         self.emit(I::Block(result.map_or(Empty, wasm::BlockType::Result)));
         self.block(&f.body, 0)?;

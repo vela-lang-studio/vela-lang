@@ -70,6 +70,9 @@ impl Program {
         for cond in &function.requires {
             frame.check(cond, "precondition")?;
         }
+        for (slot, expr) in function.entry_values() {
+            frame.locals[slot] = frame.eval(expr)?;
+        }
         frame.result = frame.run_block(&function.body)?.expect("checked return");
         for cond in &function.ensures {
             frame.check(cond, "postcondition")?;

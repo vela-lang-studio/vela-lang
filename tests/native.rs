@@ -1346,3 +1346,10 @@ fn independent_headers_must_agree_even_on_fields_that_fit_in_tail_padding() {
         );
     }
 }
+
+#[test]
+fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
+    let output = run_with_input(include_str!("../examples/verified/take.vela"), b"");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"42\n");
+}
