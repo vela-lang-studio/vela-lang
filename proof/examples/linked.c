@@ -4,6 +4,7 @@ extern int64_t successor(int64_t);
 extern int64_t maximum(int64_t, int64_t);
 extern int64_t swap(int64_t, int64_t);
 extern int64_t magnitude(int64_t);
+extern int64_t batch_remainder(int64_t, int64_t);
 
 int main(void) {
     const int64_t values[] = {INT64_MIN, -1, 0, 41, INT64_MAX - 1, INT64_MAX};
@@ -17,5 +18,10 @@ int main(void) {
             if (swap(x, y) != x) return 3;
         }
     }
+    if (batch_remainder(INT64_MAX, INT64_MAX - 17) != 17) return 5;
+    if (batch_remainder(1000003, 2) != 1) return 6;
+    for (int64_t n = 0; n < 512; ++n)
+        for (int64_t size = 1; size <= 32; ++size)
+            if (batch_remainder(n, size) != n % size) return 7;
     return 0;
 }

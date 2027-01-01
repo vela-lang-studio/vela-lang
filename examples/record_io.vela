@@ -1,0 +1,16 @@
+// Input bytes 2, 39 produce 42. The right field consumes the first byte.
+struct Pair { left: i64, right: u8 }
+
+fn take(data: &mut Vec<i64>) -> Pair
+    ensures result.right == u8(2);
+{
+    return Pair { right: u8(io::read()), left: vec::pop(data) + io::read() };
+}
+
+fn main() -> i64 {
+    let mut data = vec::new();
+    vec::push(&mut data, 1);
+    let pair = take(&mut data);
+    assert vec::len(&data) == 0;
+    return pair.left + i64(pair.right);
+}

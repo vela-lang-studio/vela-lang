@@ -1118,3 +1118,231 @@ fn a_returned_owner_is_still_live_when_its_contract_reads_the_vector() {
         "{bad:?}"
     );
 }
+
+#[test]
+fn small_and_large_records_cross_the_c_boundary_in_both_directions() {
+    let dir = ArtifactDir::new();
+    let program = compile(include_str!("../examples/ffi/records.vela")).unwrap();
+    let object = dir.0.join("records.o");
+    program
+        .build_native(NativeTarget::Object, &object, &[])
+        .unwrap();
+    fs::write(dir.0.join("records.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        include_str!("../examples/ffi/records.c"),
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11",
+        "-O3",
+        "-Wall",
+        "-Werror",
+        "client.c",
+        "records.o",
+        "-o",
+        "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}
+
+#[test]
+fn a_linked_c_source_sees_the_public_record_once() {
+    let dir = ArtifactDir::new();
+    let program = compile(
+        r#"pub struct Pixel { red:u8, green:u8, blue:u8 }
+        extern "C" fn c_tint(p:Pixel) -> Pixel;
+        fn main() -> i64 {
+            let p = Pixel { blue: u8(2), red: u8(40), green: u8(3) };
+            return i64(c_tint(p).red);
+        }"#,
+    )
+    .unwrap();
+    let source = dir.0.join("tint.c");
+    fs::write(
+        &source,
+        "struct Pixel c_tint(struct Pixel p) { p.red += p.blue; return p; }",
+    )
+    .unwrap();
+    let exe = dir.0.join("tinted");
+    program
+        .build_native(NativeTarget::Executable, &exe, &[source])
+        .unwrap();
+    let result = success(&mut Command::new(&exe));
+    assert_eq!(result.stdout, b"42\n");
+}
+
+#[test]
+fn a_freestanding_record_return_uses_no_runtime_symbols() {
+    let dir = ArtifactDir::new();
+    let program = compile(
+        r#"pub struct Frame { seq:u64, code:i8, value:i64 }
+        pub extern "C" fn step(f:Frame) -> Frame
+            requires f.seq < ~u64(0);
+            ensures result.seq == f.seq + u64(1);
+            ensures result.code == f.code && result.value == f.value;
+        {
+            let mut next = f;
+            next.seq = f.seq + u64(1);
+            return next;
+        }"#,
+    )
+    .unwrap();
+    program.verify_total().unwrap();
+    let object = dir.0.join("step.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&object));
+    assert!(undefined.stdout.is_empty(), "{undefined:?}");
+    fs::write(dir.0.join("api.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"#include "api.h"
+        #include "api.h"
+        int main(void) {
+            struct Frame f = step((struct Frame){UINT64_MAX-1,-128,INT64_MIN});
+            return f.seq == UINT64_MAX && f.code == -128 && f.value == INT64_MIN ? 0 : 1;
+        }"#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-Wall", "-Werror", "client.c", "step.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}
+
+#[test]
+fn record_copies_keep_local_names_private_and_evaluate_each_field_once() {
+    for result in [
+        run_native(include_str!("../examples/verified/counter.vela")),
+        run_with_input(include_str!("../examples/record_io.vela"), &[2, 39]),
+        run_native(
+            "struct switch { errno:i64 } fn main()->i64 { return switch { errno:42 }.errno; }",
+        ),
+    ] {
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"42\n");
+    }
+}
+
+#[test]
+fn c_and_vela_agree_on_nested_fields_and_padded_return_values() {
+    let src = include_str!("../examples/verified/packet.vela");
+    let result = run_native(src);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    let library = src
+        .split_once("fn main")
+        .unwrap()
+        .0
+        .replace("fn redirect", "pub extern \"C\" fn redirect");
+    let program = compile(&library).unwrap();
+    program.verify_total().unwrap();
+    let dir = ArtifactDir::new();
+    let object = dir.0.join("packet.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&object));
+    assert!(undefined.stdout.is_empty(), "{undefined:?}");
+    fs::write(dir.0.join("packet.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"#include "packet.h"
+        _Static_assert(sizeof(struct Packet) == 32, "packet");
+        _Static_assert(offsetof(struct Packet, to.port) == 8, "port");
+        int main(void) {
+            struct Packet a={4,{1234,80},{42,1234},UINT64_MAX};
+            struct Packet b=redirect(a,65535);
+            if (a.to.port != 80 || b.to.port != 65535) return 1;
+            if (b.version != 4 || b.length != UINT64_MAX) return 2;
+            return b.from.port != 1234 || b.from.host != 42 || b.to.host != 1234;
+        }"#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-Wall", "-Werror", "client.c", "packet.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}
+
+#[test]
+fn copying_a_page_in_a_freestanding_object_does_not_need_libc() {
+    let mut src = String::from("pub struct Pair0 { word:u64 }\n");
+    for i in 1..=9 {
+        src.push_str(&format!(
+            "pub struct Pair{i} {{ x:Pair{}, y:Pair{} }}\n",
+            i - 1,
+            i - 1
+        ));
+    }
+    src.push_str(r#"pub extern "C" fn echo_page(value:Pair9)->Pair9 { return value; }"#);
+    let program = compile(&src).unwrap();
+    let dir = ArtifactDir::new();
+    let object = dir.0.join("page.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&object));
+    assert!(
+        undefined.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&undefined.stdout)
+    );
+    let public = success(
+        Command::new("nm")
+            .args(["-g", "--defined-only"])
+            .arg(&object),
+    );
+    assert_eq!(String::from_utf8(public.stdout).unwrap().lines().count(), 1);
+    fs::write(dir.0.join("api.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"#include "api.h"
+        #include <string.h>
+        _Static_assert(sizeof(struct Pair9)==4096,"size");
+        int main(void) {
+            struct Pair9 page;
+            unsigned char *p=(unsigned char*)&page;
+            for (size_t i=0;i<sizeof page;i++) p[i]=(unsigned char)(i*13+5);
+            struct Pair9 returned=echo_page(page);
+            return memcmp(&returned,&page,sizeof page)!=0;
+        }"#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-Wall", "-Werror", "client.c", "page.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}
+
+#[test]
+fn independent_headers_must_agree_even_on_fields_that_fit_in_tail_padding() {
+    let dir = ArtifactDir::new();
+    for (label, extra) in [("long", ", extra:u8"), ("short", "")] {
+        let program = compile(&format!(
+            r#"pub struct Bits {{ w:u32, x:u8{extra} }}
+               pub extern "C" fn {label}_bits(value:Bits)->Bits {{ return value; }}"#
+        ))
+        .unwrap();
+        fs::write(dir.0.join(format!("{label}.h")), program.c_header()).unwrap();
+    }
+    for (first, second) in [("long", "short"), ("short", "long"), ("long", "long")] {
+        fs::write(
+            dir.0.join("client.c"),
+            format!("#include \"{first}.h\"\n#include \"{second}.h\"\n"),
+        )
+        .unwrap();
+        let output = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .current_dir(&dir.0)
+            .args(["-std=c11", "-Wall", "-Werror", "-fsyntax-only", "client.c"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            first == second,
+            "{first} then {second}: {output:?}"
+        );
+    }
+}

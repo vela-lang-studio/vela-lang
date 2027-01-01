@@ -1,5 +1,6 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
 mod calls;
+mod records;
 mod scalar;
 mod sequence;
 mod solver;
@@ -12,23 +13,26 @@ pub struct Verification {
     pub smt2: String,
     /// Whether the queries model vectors or UTF-8 text.
     pub uses_sequences: bool,
+    pub uses_records: bool,
 }
 
 impl Verification {
     pub fn scope(&self) -> &'static str {
-        Self::model(self.uses_sequences).1
+        Self::model(self.uses_sequences, self.uses_records).1
     }
 
-    fn model(sequences: bool) -> (&'static str, &'static str) {
-        if sequences {
-            ("QF_AUFBV", "scalar and sequence IR")
-        } else {
-            ("QF_BV", "scalar IR")
+    fn model(sequences: bool, records: bool) -> (&'static str, &'static str) {
+        match (sequences, records) {
+            (true, true) => ("QF_AUFBV", "scalar, struct and sequence IR"),
+            (true, false) => ("QF_AUFBV", "scalar and sequence IR"),
+            (false, true) => ("QF_BV", "scalar and struct IR"),
+            (false, false) => ("QF_BV", "scalar IR"),
         }
     }
 }
 
 struct Goal<'a> {
+    records: &'a [Record],
     function: &'a Function,
     callee: Option<&'a str>,
     access: Option<[String; 2]>,
@@ -97,14 +101,17 @@ impl Program {
     }
 }
 
-fn sort(ty: Ty) -> &'static str {
+fn sort(records: &[Record], ty: Ty) -> std::borrow::Cow<'static, str> {
     match ty {
-        Ty::Bool => "Bool",
-        Ty::I8 | Ty::U8 => "(_ BitVec 8)",
-        Ty::I16 | Ty::U16 => "(_ BitVec 16)",
-        Ty::I32 | Ty::U32 => "(_ BitVec 32)",
-        Ty::I64 | Ty::U64 => "(_ BitVec 64)",
-        Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))",
+        Ty::Bool => "Bool".into(),
+        Ty::Record(id) => format!("(_ BitVec {})", records[id].size * 8).into(),
+        Ty::I8 | Ty::U8 => "(_ BitVec 8)".into(),
+        Ty::I16 | Ty::U16 => "(_ BitVec 16)".into(),
+        Ty::I32 | Ty::U32 => "(_ BitVec 32)".into(),
+        Ty::I64 | Ty::U64 => "(_ BitVec 64)".into(),
+        Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => {
+            "(Array (_ BitVec 64) (_ BitVec 64))".into()
+        }
         Ty::Unit => unreachable!("unit has no proof term"),
     }
 }
@@ -125,7 +132,12 @@ impl<'a> Proof<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Ty) {
-        writeln!(self.script, "(declare-const {name} {})", sort(ty)).unwrap();
+        writeln!(
+            self.script,
+            "(declare-const {name} {})",
+            sort(&self.program.records, ty)
+        )
+        .unwrap();
         if matches!(ty, Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str) {
             self.uses_sequences = true;
             self.uses_text |= ty == Ty::Str;
@@ -140,7 +152,12 @@ impl<'a> Proof<'a> {
 
     fn bind(&mut self, ty: Ty, term: String) -> String {
         let name = self.name();
-        writeln!(self.script, "(define-fun {name} () {} {term})", sort(ty)).unwrap();
+        writeln!(
+            self.script,
+            "(define-fun {name} () {} {term})",
+            sort(&self.program.records, ty)
+        )
+        .unwrap();
         name
     }
 
@@ -349,6 +366,18 @@ impl<'a> Proof<'a> {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
+            Kind::Record(fields) => self.construct(state, expr.ty, fields),
+            Kind::Update(base, path, value) => {
+                let original = self.expr(state, base)?;
+                let update = self.expr(state, value)?;
+                let record = self.program.record(base.ty);
+                Ok(self.bind(expr.ty, records::replace(record, path, original, update)))
+            }
+            Kind::Field(base, index) => {
+                let value = self.expr(state, base)?;
+                let record = self.program.record(base.ty);
+                Ok(self.bind(expr.ty, records::select(&record.fields[*index], &value)))
+            }
             Kind::Int(n) => Ok(scalar::literal(expr.ty, *n)),
             Kind::Cast(inner) => {
                 let value = self.expr(state, inner)?;
@@ -460,6 +489,7 @@ impl<'a> Proof<'a> {
         )
         .unwrap();
         self.goals.push(Goal {
+            records: &self.program.records,
             function,
             callee: None,
             access: None,
@@ -472,7 +502,8 @@ impl<'a> Proof<'a> {
     }
 
     fn check(mut self) -> Result<Verification, Diagnostic> {
-        let (logic, scope) = Verification::model(self.uses_sequences);
+        let uses_records = !self.program.records.is_empty();
+        let (logic, scope) = Verification::model(self.uses_sequences, uses_records);
         let mut prelude = format!("(set-logic {logic})\n(set-option :produce-models true)\n");
         if self.total {
             writeln!(prelude, "; total correctness of {scope}").unwrap();
@@ -489,6 +520,7 @@ impl<'a> Proof<'a> {
             obligations: self.goals.len(),
             smt2: self.script,
             uses_sequences: self.uses_sequences,
+            uses_records,
         })
     }
 }

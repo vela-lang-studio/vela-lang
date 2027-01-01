@@ -181,13 +181,52 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 
 fn check_programs(session: Session) {
     functions_and_control_flow(&session);
+    operand_diagnostics(&session);
+    fixed_width_integers(&session);
+    fixed_width_bits(&session);
+    fixed_width_arithmetic(&session);
     scalar_expressions(&session);
     contracts(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
 }
 
+fn operand_diagnostics(session: &Session) {
+    for expr in [
+        "i8(1) + (u8(2) * u8(2))",
+        "1 + i32(8)",
+        "u32(false)",
+        "u8((true && false))",
+        "u32(1) >> i8(1)",
+        "i8(1) < u8(1)",
+        "false == i64(1)",
+        "true + 1",
+        "(true || false) > 4",
+        "true && i32(1)",
+        "u8(2) || true",
+        "!(2 - 1)",
+        "~false",
+        "-(true == false)",
+    ] {
+        let source = format!("fn main() {{ let n = {expr}; return; }}");
+        let pos = vela::compile(&source).unwrap_err().offset.unwrap();
+        let out = session.run("stage2", source.as_bytes());
+        assert_eq!(out.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&out.stdout);
+        let expected = format!("#error byte {pos} ");
+        assert!(
+            text.lines().any(|line| line.starts_with(&expected)),
+            "{expr} expected {expected}, got {}",
+            text.lines().last().unwrap_or_default()
+        );
+    }
+}
+
 fn functions_and_control_flow(session: &Session) {
+    session.reject(
+        "fn struct() { return; } fn main() { return; }",
+        "expected identifier",
+    );
     for name in ["i8", "u8", "i16", "u16", "i32", "u32", "u64"] {
         session.reject(
             &format!("fn {name}(x:i64)->i64 {{return x;}} fn main()->i64 {{return {name}(256);}}"),
@@ -672,6 +711,247 @@ fn text_and_byte_streams(session: &Session) {
             .unwrap();
         assert_eq!(flush.status.code(), Some(1), "{flush:?}");
         assert!(String::from_utf8_lossy(&flush.stderr).contains("output error"));
+    }
+}
+
+fn fixed_width_integers(session: &Session) {
+    session.expect(
+        "fn copy(a:i8, b:u8, c:i16, d:u16, e:i32, f:u32, g:u64) -> u32 {
+            assert i64(a) == -128 && i64(b) == 255;
+            assert i64(c) == -32768 && i64(d) == 65535;
+            assert i64(e) == -2147483648 && i64(g) == 42;
+            return f;
+        }
+        fn main() -> i64 {
+            let mut n:u32 = u32(0);
+            n = copy(i8(-128), u8(255), i16(-32768), u16(65535), i32(-2147483648),
+                     u32(0xffff_ffff), u64(42));
+            return i64(n);
+        }",
+        b"",
+        b"4294967295\n",
+    );
+    for expr in [
+        "u8(-1)",
+        "u8(256)",
+        "i8(-129)",
+        "i8(u8(128))",
+        "u16(i8(-1))",
+        "u16(65536)",
+        "i16(-32769)",
+        "i16(32768)",
+        "u32(-1)",
+        "u32(4294967296)",
+        "i32(-2147483649)",
+        "i32(u32(2147483648))",
+        "u64(-1)",
+        "u64(i8(-1))",
+    ] {
+        session.trap(
+            &format!("fn main() {{let value = {expr}; return;}}"),
+            "integer overflow",
+        );
+    }
+    session.expect(
+        "fn main() {
+            let max:u64 = u64(18_446_744_073_709_551_615);
+            assert max == u64(0xffff_ffff_ffff_ffff);
+            assert max != u64(0);
+            return;
+        }",
+        b"",
+        b"",
+    );
+    session.expect(
+        "fn high(n:u64) -> u64
+            requires n > u64(0);
+            ensures result >= u64(0x8000_0000_0000_0000);
+        { return n; }
+        fn main() -> i64 {
+            let max = high(u64(0xffff_ffff_ffff_ffff));
+            assert u64(1) < max && u64(0) <= max;
+            assert i8(-1) < i8(127) && u8(255) > u8(127);
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+    for literal in [
+        "18446744073709551615",
+        "u64(18446744073709551616)",
+        "u64(0x1_0000_0000_0000_0000)",
+        "u64(9223372036854775808 + 0)",
+        "u64((9223372036854775808))",
+    ] {
+        session.reject(
+            &format!("fn main() {{ let n = {literal}; return; }}"),
+            "integer out of range",
+        );
+    }
+    for expr in [
+        "i8(u64(0xffff_ffff_ffff_ffff))",
+        "i64(u64(9223372036854775808))",
+        "u32(u64(4294967296))",
+    ] {
+        session.trap(
+            &format!("fn main() {{ let n = {expr}; return; }}"),
+            "integer overflow",
+        );
+    }
+    session.reject(
+        "fn main() {let n=u64(0x_1); return;}",
+        "invalid integer literal",
+    );
+    session.reject("fn main() {let n=u32(false); return;}", "expected integer");
+    session.reject(
+        "fn main() {let n:u16=u8(1); return;}",
+        "binding type mismatch",
+    );
+    session.reject(
+        "fn main() {let mut n:u8=u8(1); n=1; return;}",
+        "assignment type mismatch",
+    );
+    session.reject(
+        "fn main() {if i8(1)==u8(1) {} return;}",
+        "invalid comparison",
+    );
+    session.reject(
+        "fn main() {let x=u16(1); let y=&x; return;}",
+        "expected vector to borrow",
+    );
+    session.reject(
+        "fn main() {let n=vec::len(u8(1)); return;}",
+        "expected vector borrow",
+    );
+    session.reject("fn main() {io::print(u8(1)); return;}", "invalid arguments");
+    session.reject("fn main() -> i8 { return i8(42); }", "main must");
+    session.reject(
+        "fn f(n:u8){return;} fn main(){f(1);return;}",
+        "argument type mismatch",
+    );
+    session.reject(
+        "fn f()->i32{return 42;} fn main(){return;}",
+        "return type mismatch",
+    );
+}
+
+fn fixed_width_arithmetic(session: &Session) {
+    session.expect(
+        "fn add(a:i8, b:i8)->i8
+            requires a >= i8(-100);
+            ensures result == a + b;
+        {return a+b;}
+        fn main() -> i64 {
+            assert add(i8(-3), i8(1)) == -i8(2);
+            assert i32(-2147483647)-i32(1) == i32(-2147483648);
+            assert -u8(0) == u8(0);
+            let n = u32(65535);
+            return i64(n * n);
+        }",
+        b"",
+        b"4294836225\n",
+    );
+    for expr in [
+        "i8(127)+i8(1)",
+        "u8(0)-u8(1)",
+        "-i16(-32768)",
+        "-u16(1)",
+        "u32(65536)*u32(65536)",
+        "u32(4294967295)*u32(4294967295)",
+        "u64(0)-u64(1)",
+        "u64(0xffff_ffff_ffff_ffff)+u64(1)",
+        "u64(0x8000_0000_0000_0000)*u64(2)",
+        "-u64(0xffff_ffff_ffff_ffff)",
+    ] {
+        session.trap(
+            &format!("fn main()->i64 {{return i64({expr});}}"),
+            "integer overflow",
+        );
+    }
+    session.expect(
+        "fn main() -> i64 {
+            let high = u64(0x8000_0000_0000_0000);
+            let max = u64(0xffff_ffff_ffff_ffff);
+            assert u64(9223372036854775807) + u64(1) == high;
+            assert high * u64(1) == high;
+            assert high - u64(1) == u64(9223372036854775807);
+            assert i16(-29) / i16(6) == i16(-4) && i16(-29) % i16(6) == i16(-5);
+            assert u16(65535) / u16(255) == u16(257);
+            assert high / max == u64(0);
+            assert max / high == u64(1);
+            return i64(max % high);
+        }",
+        b"",
+        b"9223372036854775807\n",
+    );
+    for op in ["/", "%"] {
+        for (ty, min) in [("i8", -128), ("i16", -32768), ("i32", i32::MIN)] {
+            let source = format!("fn main() {{let x={ty}({min}) {op} {ty}(-1);return;}}");
+            session.trap(&source, "integer overflow");
+        }
+        session.trap(
+            &format!("fn main() {{let x=u64(1) {op} u64(0);return;}}"),
+            "division by zero",
+        );
+    }
+}
+
+fn fixed_width_bits(session: &Session) {
+    session.expect(
+        "fn main() -> i64 {
+            assert ~u8(0) == u8(255) && ~i8(0) == i8(-1);
+            assert ~u64(0) == u64(0xffff_ffff_ffff_ffff);
+            assert i8(-128) & i8(-1) == i8(-128);
+            assert (u8(240) | u8(3)) ^ u8(15) == u8(252);
+            return i64(~u16(0));
+        }",
+        b"",
+        b"65535\n",
+    );
+    session.expect(include_str!("../examples/integers.vela"), b"", b"42\n");
+    let dynamic = "fn main() -> i64 {
+        let high = u64(io::read()) << 63;
+        let low = u8(io::read());
+        return i64(high >> 63) + i64(low);
+    }";
+    session.expect(dynamic, &[1, 41], b"42\n");
+    session.trap(dynamic, "integer overflow");
+    session.expect(
+        "fn main()->i64 {
+            assert i8(1) << 7 == i8(-128);
+            assert i8(-3) >> 1 == i8(-2);
+            assert u16(0x8001) << 1 == u16(2);
+            assert i16(1) << 15 == i16(-32768);
+            assert i32(0x40000000) << 1 == i32(-2147483648);
+            assert u32(0xffff_ffff) >> 31 == u32(1);
+            assert u64(1) << 63 == u64(0x8000_0000_0000_0000);
+            return i64(u64(0xffff_ffff_ffff_ffff) >> 63);
+        }",
+        b"",
+        b"1\n",
+    );
+    for (ty, count) in [
+        ("u8", 8),
+        ("i8", -1),
+        ("i16", 16),
+        ("u16", 1_i64 << 32),
+        ("i32", 32),
+        ("u32", 63),
+        ("u64", 64),
+    ] {
+        for op in ["<<", ">>"] {
+            let source = format!("fn main() {{let x={ty}(1) {op} {count};return;}}");
+            session.trap(&source, "shift count out of range");
+        }
+    }
+    for expr in [
+        "i8(1) + 1",
+        "i8(1) & u8(1)",
+        "u8(1) << u8(1)",
+        "u8(1) >> i32(1)",
+    ] {
+        let source = format!("fn main() {{let x={expr};return;}}");
+        session.reject(&source, "expected integer operands");
     }
 }
 

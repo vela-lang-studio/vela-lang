@@ -455,3 +455,74 @@ fn reused_vector_postconditions_and_checked_casts_track_the_new_offsets() {
         );
     }
 }
+
+#[test]
+fn a_changed_public_layout_rechecks_callers_of_the_same_named_type() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lib = "pub struct Header { tag:i64, code:i64 }
+        pub fn header()->Header {return Header{tag:1,code:42};}";
+    package(root, "lib", "", lib);
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64{return lib::header().code;}",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    package(
+        root,
+        "lib",
+        "",
+        &lib.replace("tag:i64, code:i64", "code:i64, tag:i64"),
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+}
+
+#[test]
+fn changing_only_a_record_producer_body_still_reuses_its_consumer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lib = "pub struct Status { code:i64 }
+        pub fn status()->Status { return Status { code:42 }; }";
+    package(root, "lib", "", lib);
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64{return lib::status().code;}",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    package(root, "lib", "", &lib.replace("code:42", "code:43"));
+    assert_eq!(build(root, 1, 1).stdout, b"43\n");
+}
+
+#[test]
+fn a_constructor_cannot_take_the_import_slot_of_a_removed_function() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = "pub struct T{x:i64} pub fn old()->i64{return 40;}";
+    package(root, "lib", "", original);
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64{let p=lib::T{x:2};return lib::old()+p.x;}",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    let out = root.join("app/.vela/app");
+    let old = fs::read(&out).unwrap();
+    package(
+        root,
+        "lib",
+        "",
+        &original.replace("old()", "T()").replace("40", "70"),
+    );
+    let result = command(root).output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("unknown function 'lib::old'"),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(out).unwrap(), old);
+}
