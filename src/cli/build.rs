@@ -1,4 +1,5 @@
-use super::input::Input;
+use super::output::{destination, publish, same_file};
+use super::{evidence::Evidence, input::Input};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,31 +23,6 @@ fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
-fn destination(input: &Input<'_>, output: &Path) -> Result<(), String> {
-    if matches!(
-        output.file_name().and_then(|n| n.to_str()),
-        Some("Vela.toml" | "Vela.lock")
-    ) || output.extension().is_some_and(|ext| ext == "vela")
-        || output.symlink_metadata().is_ok_and(|m| !m.is_file())
-        || matches!(input, Input::File {path,..} if output.exists() && output.canonicalize().ok() == Path::new(path).canonicalize().ok())
-    {
-        return Err(format!("refusing to overwrite {}", output.display()));
-    }
-    Ok(())
-}
-
-fn publish(out: &Path, emit: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
-    let parent = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let report = |err| format!("{}: {err}", out.display());
-    let staged = tempfile::tempdir_in(parent).map_err(report)?;
-    let temp = staged.path().join("artifact");
-    emit(&temp)?;
-    fs::rename(temp, out).map_err(report)
-}
-
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn elf(input: &Input<'_>, program: &vela::Program, out: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -64,6 +40,7 @@ fn elf(_: &Input<'_>, _: &vela::Program, _: &Path) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Development,
+    Certified,
     Native(NativeTarget),
     Header,
     C,
@@ -77,6 +54,7 @@ pub struct Options {
     links: Vec<PathBuf>,
     allow_ffi: bool,
     verified: bool,
+    evidence: Evidence,
 }
 
 impl Options {
@@ -89,6 +67,7 @@ impl Options {
             "-o" if self.output.is_none() => {
                 self.output = Some(PathBuf::from(super::value(flag, flags)?))
             }
+            "--proof" | "--emit-lean" => self.evidence.option(flag, flags)?,
             "--link" => self.links.push(PathBuf::from(super::value(flag, flags)?)),
             "--verified" if !self.verified => self.verified = true,
             "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
@@ -98,6 +77,7 @@ impl Options {
             "--emit" | "--target" if self.target.is_none() => {
                 self.target = Some(match super::value(flag, flags)? {
                     "wasm" => Target::Wasm,
+                    "certified-obj" if flag == "--emit" => Target::Certified,
                     "obj" if flag == "--emit" => Target::Native(NativeTarget::Object),
                     "freestanding" if flag == "--emit" => {
                         Target::Native(NativeTarget::Freestanding)
@@ -112,7 +92,12 @@ impl Options {
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self, path: &str) -> Result<(), String> {
+        self.evidence
+            .validate(self.target == Some(Target::Certified), path)?;
+        if self.target == Some(Target::Certified) && (self.verified || self.allow_ffi) {
+            return Err("certified-obj already checks its contract and cannot use --verified or --allow-ffi".into());
+        }
         if !self.links.is_empty() {
             if self.target != Some(Target::Native(NativeTarget::Executable)) {
                 return Err("--link requires --release".into());
@@ -131,6 +116,7 @@ impl Options {
         let target = self.target.unwrap_or(Target::Development);
         let (extension, key) = match target {
             Target::Development => ("", Some("native")),
+            Target::Certified => (".o", None),
             Target::Wasm => (".wasm", Some("wasm")),
             Target::Native(NativeTarget::Executable) => ("", None),
             Target::Native(NativeTarget::Object) => (".o", None),
@@ -162,6 +148,7 @@ impl Options {
                         .build_native(native, out, &self.links)
                         .map_err(report);
                 }
+                Target::Certified => unreachable!("already checked before regular lowering"),
                 Target::Development => return elf(input, &program, out),
                 Target::Wasm => program.emit_wasm().map_err(report)?,
                 Target::Header => program.c_header().into_bytes(),
@@ -177,15 +164,16 @@ impl Options {
             None => default_path(input, extension)?,
         };
         destination(input, &path)?;
-        if let Ok(existing) = path.canonicalize()
-            && self
-                .links
-                .iter()
-                .any(|link| link.canonicalize().as_ref().ok() == Some(&existing))
-        {
-            return Err("cannot overwrite a link input".into());
+        self.evidence.check_outputs(input, &path)?;
+        for link in &self.links {
+            if same_file(link, &path)? {
+                return Err("cannot overwrite a link input".into());
+            }
         }
-        let cached = if let (Input::Project(project), Some(key)) = (input, key) {
+        let cached = if target == Target::Certified {
+            self.evidence.build(input, &path)?;
+            false
+        } else if let (Input::Project(project), Some(key)) = (input, key) {
             let artifact = project.build(key, b"", emit)?;
             publish(&path, |out| {
                 fs::copy(&artifact.path, out)

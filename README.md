@@ -17,7 +17,7 @@ fn main() -> i64 {
 
 ## 从源码运行
 
-使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。在仓库根目录执行以下命令。
+使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，机器码证明和完整测试还需要 Lean 4.19.0，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。在仓库根目录执行以下命令。
 
 ```sh
 cargo build --release --locked
@@ -36,6 +36,14 @@ cargo test --locked
 
 `check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 对标量程序检查所有允许的输入，支持循环归纳和反例。证明范围是带类型 IR 上的部分正确性。
 
+## 复核原生目标文件
+
+```sh
+python3 scripts/check-certificates.py target/release/vela
+```
+
+脚本用[手写证明](proof/examples/successor.lean)验证一个导出函数，重放 Lean 定理，再将 C 调用者与对象链接，比较证明、对象和可执行文件中的指令字节。另有[比较两个参数的例子](proof/examples/maximum.vela)。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的独立单函数后端。普通构建与一般 C 代码不在这项证明内。
+
 ## 复现自举
 
 ```sh
@@ -46,6 +54,6 @@ VELA="$PWD/target/release/vela" scripts/bootstrap.sh
 
 ## 文档
 
-[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [项目与依赖](docs/packages.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
+[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [项目与依赖](docs/packages.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [机器码证书](docs/certificates.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 
 [无标注安全模型调研](https://github.com/vela-lang-studio/vela-lang/blob/91bff32172eb042f1ba86b4585a3310fcfc9edbb/docs/research/safety.md) · [性能与后端调研](https://github.com/vela-lang-studio/vela-lang/blob/94887591d51cbda42ba20b3f816603102b48990f/docs/research/backends.md) · [形式化验证调研](https://github.com/vela-lang-studio/vela-lang/blob/85cca650b35ed51575eca5a2615babb003c99326/docs/research/proofs.md)

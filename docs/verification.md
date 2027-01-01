@@ -36,7 +36,7 @@ z3 clamp.smt2 > actual.txt && diff -u expected.txt actual.txt
 
 反例针对证明义务。抽象循环头和调用结果可能满足公开契约，却不能从给出的参数真实运行到达。需结合实际执行或加强不变式、后置条件判断。诊断中的参数是候选值。前置矛盾则直接报告，不伪造输入。
 
-此阶段信任前端、类型检查和 IR 语义、义务生成、SMT 编码、Z3 及其调用与结果解析。程序资源耗尽不在定理内。这里仅覆盖 `i64`、`bool`、无值返回和上述控制流，未证明堆内存、外部 C 代码、IO 或所有后端产物。断言和不变式能手工分解目标，重放仍依赖求解器。达到 [Rattle 的手工证明](https://github.com/anthropics/rattle/blob/main/rattle/docs/BY_HAND.md) 和 [产物精化](https://github.com/anthropics/rattle/blob/main/rattle/compiler/backend/refinement/README.md) 目标还需独立的证明项检查和相应目标模型上的语义保持定理。
+此阶段信任前端、类型检查和 IR 语义、义务生成、SMT 编码、Z3 及其调用与结果解析。程序资源耗尽不在定理内。这里仅覆盖 `i64`、`bool`、无值返回和上述控制流，未证明堆内存、外部 C 代码、IO 或所有后端产物。断言和不变式能手工分解目标，重放仍依赖求解器。另有[专用后端的机器码证书](certificates.md)，允许手写 Lean 契约证明并直接核对单个导出函数的 AMD64 指令。
 
 ## 将证明作为构建条件
 
