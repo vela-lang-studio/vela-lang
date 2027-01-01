@@ -1,4 +1,5 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
+mod calls;
 mod solver;
 use crate::{Diagnostic, Program, ir::*};
 use std::fmt::Write;
@@ -28,9 +29,10 @@ struct State {
 struct Proof<'a> {
     program: &'a Program,
     total: bool,
+    entry_measure: Option<String>,
     current: usize,
     next: usize,
-    calls: Vec<Vec<usize>>,
+    component: Vec<usize>,
     script: String,
     goals: Vec<Goal<'a>>,
 }
@@ -75,9 +77,10 @@ impl Program {
         let mut proof = Proof {
             program: self,
             total,
+            entry_measure: None,
             current: 0,
             next: 0,
-            calls: vec![vec![]; self.functions.len()],
+            component: calls::components(&self.functions, total)?,
             script: "(set-logic QF_BV)\n(set-option :produce-models true)\n".into(),
             goals: vec![],
         };
@@ -144,11 +147,13 @@ impl<'a> Proof<'a> {
             self.assume(&mut state, &pre);
         }
         self.query(f.pos, "inconsistent preconditions", "sat", &state.path);
-        if self.total
+        self.entry_measure = if self.total
             && let Some(measure) = &f.body.decreases
         {
-            self.measure(&mut state, measure)?;
-        }
+            Some(self.measure(&mut state, measure)?)
+        } else {
+            None
+        };
         if !f.ensures.is_empty() {
             // Specifications must be safe for an arbitrary result, even if the body diverges.
             let mut spec = state.clone();
@@ -399,7 +404,6 @@ impl<'a> Proof<'a> {
                 Ok(value)
             }
             Kind::Call(id, args) => {
-                self.calls[self.current].push(*id);
                 let f = &self.program.functions[*id];
                 let mut locals = Vec::with_capacity(args.len());
                 for arg in args {
@@ -415,6 +419,22 @@ impl<'a> Proof<'a> {
                     let pre = self.expr(&mut call, cond)?;
                     self.prove(&call, expr.pos, "call precondition", &pre);
                     self.assume(&mut call, &pre);
+                }
+                if self.component[self.current] == self.component[*id] {
+                    // Only after proving descent may the induction hypothesis be used.
+                    let measure = f
+                        .body
+                        .decreases
+                        .as_ref()
+                        .expect("ranked recursive function");
+                    let after = self.measure(&mut call, measure)?;
+                    let before = self.entry_measure.as_ref().expect("ranked function");
+                    self.prove(
+                        &call,
+                        expr.pos,
+                        "recursive call decrease",
+                        &format!("(bvslt {after} {before})"),
+                    );
                 }
                 for cond in &f.ensures {
                     let post = self.expr(&mut call, cond)?;
@@ -461,35 +481,7 @@ impl<'a> Proof<'a> {
         self.script.push_str("(pop 1)\n");
     }
 
-    fn reject_recursion(&self) -> Result<(), Diagnostic> {
-        let mut seen = vec![false; self.calls.len()];
-        let mut done = vec![false; self.calls.len()];
-        for root in 0..self.calls.len() {
-            let mut stack = vec![(root, false)];
-            while let Some((id, leaving)) = stack.pop() {
-                if done[id] {
-                    continue;
-                }
-                if leaving {
-                    done[id] = true;
-                } else if seen[id] {
-                    let f = &self.program.functions[id];
-                    return Err(Diagnostic::new(
-                        f.pos,
-                        format!("unsupported recursion in {}", f.name),
-                    ));
-                } else {
-                    seen[id] = true;
-                    stack.push((id, true));
-                    stack.extend(self.calls[id].iter().map(|&next| (next, false)));
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn check(self) -> Result<Verification, Diagnostic> {
-        self.reject_recursion()?;
         solver::check(&self.script, &self.goals)?;
         Ok(Verification {
             obligations: self.goals.len(),

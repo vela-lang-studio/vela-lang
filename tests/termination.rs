@@ -102,3 +102,62 @@ fn every_back_edge_must_descend_from_its_own_loop_head() {
     let fixed = source.replace("i > 1", "i > 0");
     compile(&fixed).unwrap().verify_total().unwrap();
 }
+
+#[test]
+fn a_recursive_summary_can_only_be_used_for_smaller_arguments() {
+    let source = "fn down(n: i64) -> i64
+        requires n >= 0;
+        ensures result == 0;
+        decreases n;
+    {
+        if n == 0 { return 0; }
+        return down(n - 1);
+    }";
+    let program = compile(source).unwrap();
+    program.verify_total().unwrap();
+    let error = program.verify().unwrap_err();
+    assert!(error.message.contains("unsupported recursion"), "{error:?}");
+
+    let bad = source.replace("down(n - 1)", "down(n)");
+    let error = compile(&bad).unwrap().verify_total().unwrap_err();
+    assert_eq!(error.offset, bad.rfind("down"));
+    assert!(
+        error.message.contains("recursive call decrease"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn mutually_recursive_calls_use_the_callees_measure_and_actual_argument_order() {
+    let source = "fn left(n: i64, base: i64) -> i64
+        requires 0 <= base && base <= n && n <= 100;
+        ensures result == base;
+        decreases n - base;
+    {
+        if n == base { return base; }
+        return right(base, n - 1 - base);
+    }
+    fn right(origin: i64, distance: i64) -> i64
+        requires origin >= 0 && distance >= 0;
+        requires origin <= 100 && distance <= 100;
+        requires origin + distance <= 100;
+        ensures result == origin;
+        decreases distance;
+    {
+        if distance == 0 { return origin; }
+        return left(origin + distance - 1, origin);
+    }
+    fn helper() -> i64 decreases 0; { return left(6, 2); }";
+    compile(source).unwrap().verify_total().unwrap();
+    for (before, after) in [
+        ("n - 1 - base", "n - base"),
+        ("origin + distance - 1", "origin + distance"),
+    ] {
+        let bad = source.replace(before, after);
+        let error = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(
+            error.message.contains("recursive call decrease"),
+            "{error:?}"
+        );
+    }
+}
