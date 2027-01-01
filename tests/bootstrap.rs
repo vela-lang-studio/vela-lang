@@ -366,6 +366,29 @@ fn contracts(session: &Session) {
 }
 
 fn vectors_and_borrows(session: &Session) {
+    session.expect(
+        "fn combine(xs:&Vec<i64>, n:i64, ys:&mut Vec<i64>) {
+            vec::push(ys, vec::len(xs) + n); return;
+        }
+        fn main()->i64 {
+            let mut xs = vec::new(); let mut ys = vec::new();
+            vec::push(&mut xs, 1);
+            combine(&xs, vec::len(&ys) + vec::len(&xs), &mut ys);
+            vec::push(&mut xs, vec::pop(&mut ys) + 40);
+            return vec::get(&xs,1);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.reject(
+        "fn conflict(a:&Vec<i64>, n:i64, b:&mut Vec<i64>) {return;}
+        fn main() {
+            let mut xs=vec::new(); let ys=vec::new();
+            conflict(&xs, vec::len(&ys) + vec::len(&xs), &mut xs);
+            return;
+        }",
+        "conflicting borrow",
+    );
     session.trap(
         "fn main()->i64{let x=vec::new();return vec::get(&x,-1);}",
         "vector index out of bounds",

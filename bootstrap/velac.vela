@@ -554,7 +554,7 @@ fn call(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, mem
 }
 
 // State starts with cursor, temporary counter, expression budget, predicate mode,
-// root offset and the end of the name index. Buckets and bindings use stable slots.
+// root offset, end of the name index and newest borrowed local.
 fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
     let next = next_function(functions, f);
     let mut stop = vec::len(s);
@@ -565,8 +565,9 @@ fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i6
     while buckets < (stop - vec::get(functions, f)) / 16 {
         buckets = buckets * 2;
     }
-    vec::push(state, 6 + buckets);
-    while vec::len(state) < 6 + buckets {
+    vec::push(state, 7 + buckets);
+    vec::push(state, -1);
+    while vec::len(state) < 7 + buckets {
         vec::push(state, -1);
     }
     return;
@@ -577,19 +578,20 @@ fn locals_start(state: &Vec<i64>) -> i64 {
 }
 
 fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
-    let mask = locals_start(state) - 7;
+    let mask = locals_start(state) - 8;
     let mut hash = 0;
     let mut i = name;
     while letter(byte(s, i)) || digit(byte(s, i)) {
         hash = (hash * 31 + byte(s, i)) & mask;
         i = i + 1;
     }
-    return 6 + hash;
+    return 7 + hash;
 }
 
-// Each local stores its name, type, mutability, move state, loan and previous bucket head.
+// Each local stores name, type, mutability, move state, loan, and links to
+// the previous bucket entry and the previous active loan.
 fn local_size() -> i64 {
-    return 6;
+    return 7;
 }
 
 fn local(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
@@ -619,18 +621,19 @@ fn bind(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
     vec::push(state, 0);
     vec::push(state, 0);
     vec::push(state, previous);
+    vec::push(state, -1);
     return;
 }
 
 // The oldest active temporary owns the loan. A negative number means exclusive.
 fn release_loans(state: &mut Vec<i64>, first: i64) {
-    let mut i = locals_start(state);
-    while i < vec::len(state) {
+    let mut i = vec::get(state, 6);
+    while i >= 0 {
         let loan = vec::get(state, i + 4);
-        if loan >= first || loan <= -first {
-            vec::set(state, i + 4, 0);
-        }
-        i = i + local_size();
+        if loan > -first && loan < first { return; }
+        vec::set(state, i + 4, 0);
+        i = vec::get(state, i + 6);
+        vec::set(state, 6, i);
     }
     return;
 }
@@ -654,11 +657,15 @@ fn read_local(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, borrow: i64) -> i64
         vec::set(state, i + 3, 1);
         io::print("vela_rt_take(");
     }
-    if ty == 5 && loan == 0 {
-        vec::set(state, i + 4, id);
-    }
-    if ty == 6 {
-        vec::set(state, i + 4, -id);
+    if ty >= 5 && loan == 0 {
+        let previous = vec::get(state, 6);
+        vec::set(state, i + 6, previous);
+        vec::set(state, 6, i);
+        if ty == 5 {
+            vec::set(state, i + 4, id);
+        } else {
+            vec::set(state, i + 4, -id);
+        }
     }
     if original == 4 {
         io::print("&");
