@@ -304,6 +304,10 @@ fn dependency_edits_reject_linked_inputs_even_in_ancestor_components() {
         fs::remove_file(&path).unwrap();
         fs::rename(&real, &path).unwrap();
     }
+    symlink(root.join("local/lib"), root.join("pkg")).unwrap();
+    for path in ["pkg/", "pkg/.", "./pkg//.", "pkg/././"] {
+        rejected(root, &["add", "lib", "--path", path], "symlink");
+    }
     symlink(root.join("local"), root.join("linked")).unwrap();
     rejected(root, &["add", "lib", "--path", "linked/lib"], "symlink");
     symlink(root, root.join("alias")).unwrap();
