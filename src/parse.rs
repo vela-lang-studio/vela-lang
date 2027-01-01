@@ -203,6 +203,7 @@ enum Mode {
     Code,
     Spec,
     Post,
+    Entry,
 }
 
 struct Binding {
@@ -405,6 +406,7 @@ impl<'s> Parser<'s, '_> {
             ret,
             locals,
             requires: Vec::new(),
+            captures: Vec::new(),
             ensures: Vec::new(),
             body: Block::default(),
         });
@@ -457,6 +459,30 @@ impl<'s> Parser<'s, '_> {
             .ok_or_else(|| Diagnostic::new(token.pos, format!("unknown binding '{}'", token.text)))
     }
 
+    fn capture(&mut self, pos: usize) -> Result<Expr, Diagnostic> {
+        self.mode = Mode::Entry;
+        let expr = self.expr(0)?;
+        self.mode = Mode::Post;
+        self.expect(")")?;
+        let ty = expr.ty;
+        if ty == Ty::Vector || ty.is_borrow() || ty == Ty::Unit {
+            return Err(Diagnostic::new(pos, "old needs a copyable value"));
+        }
+        let f = &mut self.functions[self.current];
+        let id = f.locals.len();
+        f.locals.push(Local {
+            name: String::new(),
+            ty,
+            mutable: false,
+        });
+        f.captures.push(expr);
+        Ok(Expr {
+            kind: Kind::Local(id),
+            ty,
+            pos,
+        })
+    }
+
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
         if self.peek().text == "{"
@@ -473,6 +499,15 @@ impl<'s> Parser<'s, '_> {
         }
         if module || self.peek().text == "(" {
             self.expect("(")?;
+            if !module && text == "old" && self.mode != Mode::Code {
+                if self.mode != Mode::Post {
+                    return Err(Diagnostic::new(
+                        pos,
+                        "old is only allowed in a postcondition",
+                    ));
+                }
+                return self.capture(pos);
+            }
             if module && text == "mem" && matches!(name, "size_of" | "align_of" | "offset_of") {
                 return self.layout_query(name, pos);
             }
@@ -585,6 +620,12 @@ impl<'s> Parser<'s, '_> {
         self.remaining -= 1;
         let first = self.peek();
         let pos = first.pos;
+        if self.mode == Mode::Entry
+            && (first.text == "result"
+                || first.text == "&" && self.tokens[self.at + 1].text == "result")
+        {
+            return Err(Diagnostic::new(pos, "result is unavailable at entry"));
+        }
         let mut lhs = if self.eat("(") {
             let inner = self.expr(0)?;
             self.expect(")")?;

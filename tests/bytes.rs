@@ -34,6 +34,31 @@ fn both_orders_read_overlapping_words_at_an_unaligned_offset() {
     );
 }
 
+#[test]
+fn each_byte_can_be_recovered_from_an_arbitrary_u64_read() {
+    for order in ["be", "le"] {
+        let mut contract = String::new();
+        for i in 0..8 {
+            contract.push_str(&format!("requires vec::get(buf, at + {i}) & ~0xff == 0;\n"));
+        }
+        for i in 0..8 {
+            let shift = 8 * if order == "be" { 7 - i } else { i };
+            contract.push_str(&format!(
+                "ensures i64(result >> {shift} & u64(0xff)) == vec::get(buf, at + {i});\n"
+            ));
+        }
+        let source = format!(
+            "fn read(buf: &Vec<i64>, at: i64) -> u64
+                requires 0 <= at && at <= vec::len(buf) - 8;
+                {contract}
+            {{
+                return bytes::read_u64_{order}(buf, at);
+            }}"
+        );
+        compile(&source).unwrap().verify_total().unwrap();
+    }
+}
+
 fn prove_roundtrip(ty: &str, width: usize, order: &str) {
     let source = format!(
         "fn roundtrip(buf: &mut Vec<i64>, at: i64, value: {ty}) -> {ty}
@@ -165,5 +190,31 @@ fn adjacent_fields_keep_their_sentinels_and_wire_bytes_on_each_backend() {
     {
         run(vela, &["build", "fields.vela", "-o", "dev"]);
         assert_eq!(run("./dev", &[]), expected);
+    }
+}
+
+#[test]
+fn the_eight_observed_bytes_uniquely_determine_the_word_in_both_orders() {
+    for order in ["be", "le"] {
+        let mut contract = String::new();
+        for i in 0..8 {
+            let shift = 8 * if order == "be" { 7 - i } else { i };
+            contract.push_str(&format!(
+                "requires i64(word >> {shift} & u64(0xff)) == vec::get(buf, at + {i});\n"
+            ));
+        }
+        let source = format!(
+            "fn decode(buf: &Vec<i64>, at: i64, word: u64) -> u64
+                requires 0 <= at && at <= vec::len(buf) - 8;
+                {contract}
+                ensures result == word;
+            {{
+                return bytes::read_u64_{order}(buf, at);
+            }}"
+        );
+        let bad = source.replace(">> 56", ">> 57");
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("postcondition"), "{err:?}");
+        compile(&source).unwrap().verify_total().unwrap();
     }
 }

@@ -117,7 +117,7 @@ impl Program {
             for local in &f.locals {
                 used.ty(local.ty);
             }
-            for clause in f.requires.iter().chain(&f.ensures) {
+            for clause in f.requires.iter().chain(&f.captures).chain(&f.ensures) {
                 used.expr(clause);
             }
             used.block(&f.body);

@@ -330,6 +330,8 @@ pub struct Function {
     pub ret: Ty,
     pub locals: Vec<Local>,
     pub requires: Vec<Expr>,
+    // Old values occupy private local slots immediately after the parameters.
+    pub captures: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub body: Block,
 }
@@ -380,8 +382,17 @@ impl Builtin {
 }
 
 impl Function {
+    pub fn entry_values(&self) -> impl Iterator<Item = (usize, &Expr)> {
+        (self.params..).zip(&self.captures)
+    }
+
     pub(crate) fn call_targets(&mut self, visit: &mut impl FnMut(&mut usize)) {
-        for clause in self.requires.iter_mut().chain(&mut self.ensures) {
+        for clause in self
+            .requires
+            .iter_mut()
+            .chain(&mut self.captures)
+            .chain(&mut self.ensures)
+        {
             clause.call_targets(visit);
         }
         self.body.call_targets(visit);

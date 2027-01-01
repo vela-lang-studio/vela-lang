@@ -176,7 +176,6 @@ impl<'a> Proof<'a> {
             locals: (0..f.params).map(|i| format!("p{i}")).collect(),
             result: String::new(),
         };
-        state.locals.resize(f.locals.len(), String::new());
         for cond in &f.requires {
             let pre = self.expr(&mut state, cond)?;
             if self.program.main == Some(self.current) {
@@ -185,6 +184,8 @@ impl<'a> Proof<'a> {
             self.assume(&mut state, &pre);
         }
         self.query(f.pos, "inconsistent preconditions", "sat", &state.path);
+        self.capture(&mut state, f)?;
+        state.locals.resize(f.locals.len(), String::new());
         self.entry_measure = if self.total
             && let Some(measure) = &f.body.decreases
         {
@@ -203,6 +204,17 @@ impl<'a> Proof<'a> {
         }
         self.block(&mut state, &f.body)?;
         self.script.push_str("(pop 1)\n");
+        Ok(())
+    }
+
+    fn capture(&mut self, state: &mut State, f: &Function) -> Result<(), Diagnostic> {
+        // Both the callee and each caller bind old values before an exclusive
+        // parameter is replaced with an unconstrained output.
+        for (slot, expr) in f.entry_values() {
+            debug_assert_eq!(slot, state.locals.len());
+            let value = self.expr(state, expr)?;
+            state.locals.push(value);
+        }
         Ok(())
     }
 
@@ -430,6 +442,7 @@ impl<'a> Proof<'a> {
                     self.prove(&call, expr.pos, "call precondition", &pre);
                     self.assume(&mut call, &pre);
                 }
+                self.capture(&mut call, f)?;
                 if self.component[self.current] == self.component[*id] {
                     // Only after proving descent may the induction hypothesis be used.
                     let measure = f

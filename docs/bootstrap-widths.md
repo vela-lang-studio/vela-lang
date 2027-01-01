@@ -34,24 +34,24 @@ CC=clang cargo test --locked --test bootstrap
 ```sh
 set -e
 work=$(mktemp -d)
-for rev in 0394f20 dbe62cb; do
+for rev in 0394f20 eda196d; do
     mkdir "$work/$rev"
     git archive "$rev" bootstrap scripts/bootstrap-native-source.py src/fast/runtime.S |
         tar -x -C "$work/$rev"
     "$work/$rev/scripts/bootstrap-native-source.py" > "$work/$rev.vela"
 done
-git show dbe62cb:examples/integers.vela > "$work/integers.vela"
+git show eda196d:examples/integers.vela > "$work/integers.vela"
 cargo build --locked --bin vela --target-dir "$work/seed"
 cd "$work"
 ./seed/debug/vela build 0394f20.vela -o old-stage1
-./seed/debug/vela build dbe62cb.vela -o fresh-stage1
+./seed/debug/vela build eda196d.vela -o fresh-stage1
 rm -r -- ./seed
 PATH=/nonexistent ./old-stage1 < 0394f20.vela > old
-PATH=/nonexistent ./fresh-stage1 < dbe62cb.vela > reference
+PATH=/nonexistent ./fresh-stage1 < eda196d.vela > reference
 chmod +x old
-PATH=/nonexistent ./old < dbe62cb.vela > upgraded
+PATH=/nonexistent ./old < eda196d.vela > upgraded
 chmod +x upgraded
-PATH=/nonexistent ./upgraded < dbe62cb.vela > rebuilt
+PATH=/nonexistent ./upgraded < eda196d.vela > rebuilt
 cmp upgraded rebuilt
 cmp reference rebuilt
 sha256sum old upgraded rebuilt reference
@@ -61,6 +61,20 @@ chmod +x integers
 ./integers
 ```
 
-在 Linux x86-64、Rust 1.99.1 和 GNU binutils 2.46 上，旧版第二代为 58,937 字节。升级产物、升级版重编的结果和独立对照均为 60,948 字节，SHA-256 为 `c6e4954043a0e1734886319ea7e70ee1d4cf8f0540e05bc525a08ebd7b3e39a2`。示例输出 `42` 和换行。通过 C 自举编译器和开启 ASan、UBSan 的 Clang 21.1.8 交叉重建，也得到相同的 ELF。工具版本变化可能改变散列，验收以本次比较为准。
+在 Linux x86-64、Rust 1.99.1 和 GNU binutils 2.46 上，旧版第二代为 58,937 字节。升级产物、升级版重编的结果和独立对照均为 61,289 字节，SHA-256 为 `c3f90ecc01df4a3c4d8d68beed9211faa74d59c73ce56b3d9f0eea136b4a134c`。示例输出 `42` 和换行。通过 C 自举编译器和开启 ASan、UBSan 的 Clang 21.1.8 交叉重建，也得到相同的 ELF。工具版本变化可能改变散列，验收以本次比较为准。
 
-另在 `dbe62cb` 上做了独立差分实验。取各类型的边界值组合和每种类型 12 对伪随机数，用 Python 任意精度整数计算预期结果，将标准输入的值引入运算，核对 7,087 条断言和 885 个不同的陷阱用例。直接 ELF、GCC 15.2 的 `-O3` 产物和启用 UBSan 的 Clang 21.1.8 的 `-O2` 产物均通过。这是额外抽样，固定点和运行对照均无法证明任意程序的语义保持。
+另在早期版本 `dbe62cb` 上做了独立差分实验。取各类型的边界值组合和每种类型 12 对伪随机数，用 Python 任意精度整数计算预期结果，将标准输入的值引入运算，核对 7,087 条断言和 885 个不同的陷阱用例。直接 ELF、GCC 15.2 的 `-O3` 产物和启用 UBSan 的 Clang 21.1.8 的 `-O2` 产物均通过。这是额外抽样，固定点和运行对照均无法证明任意程序的语义保持。
+
+## 升级路径和诊断对照
+
+在修订后版本 `eda196d`，用 `0394f20` 的第二代 C 编译器生成新编译器的 C 源码。旧前端对临时编号的编码不同，首次升级的 C 文本会有差异。用升级后的编译器再编一次，新源码与从 Rust 种子独立生成的第二、三代逐字节一致。GCC 和 Clang 两条路径的收敛结果如下。每次都从标准输入向宿主编译器提供 C 文本。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| C 文本，174,935 字节 | `49f8c95682ae656a01c3f7b0a72a52bc1d0ad723e9b6b655f31c2a5a4758efeb` |
+| GCC 15.2 优化的编译器 | `b2edea4c1e4010ad6bf8e2fbaedd2d2ab5d4d2ff7fc8ea11f9033cfd8a94339d` |
+| Clang 21.1.8 优化的编译器 | `9b00496504b1aa7d276e5f90e8e3b552e9519f928e405df9642674eb6b078b23` |
+
+二元、前缀和转换表达式的类型诊断采用不合要求的操作数根位置。`i8(1) + (u8(2) * u8(2))` 中，右操作数的根是乘号。运行时陷阱仍采用实际触发错误的运算符或转换位置。枚举八种整数两两组合与 16 个二元运算符，得到 128 个合法、896 个拒绝。另有 216 个字面量边界测试，其中 150 个合法、66 个拒绝。以上 962 个拒绝在种子、直接 ELF 和两种宿主 C 自举编译器上的诊断位置一致。其他类别的诊断不会因此自动一致。
+
+另按 Python 任意精度数值规则核验 9,038 组动态输入，含 64 种源与目标类型转换组合。种子解释器、升级后的直接 ELF、GCC `-O3` 以及开启 UBSan 的 Clang `-O2` 逐项核对输出、退出状态、陷阱原因及字节偏移。得到 7,500 组正常结果，770 组溢出、128 组除零、640 组移位越界。它们均与预期相同。
