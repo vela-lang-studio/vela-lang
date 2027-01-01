@@ -2,49 +2,89 @@ use std::fs;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
-struct Session(TempDir);
+enum Format {
+    C,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Elf,
+}
+
+struct Session {
+    work: TempDir,
+    format: Format,
+}
 
 impl Session {
-    fn bootstrap() -> Self {
-        let session = Self(tempfile::tempdir().unwrap());
-        let seed = Command::new(env!("CARGO_BIN_EXE_vela"))
-            .args(["build", "bootstrap/velac.vela", "--release", "-o"])
-            .arg(session.0.path().join("stage1"))
+    fn bootstrap(format: Format) -> Self {
+        let session = Self {
+            work: tempfile::tempdir().unwrap(),
+            format,
+        };
+        let mut seed = Command::new(env!("CARGO_BIN_EXE_vela"));
+        seed.arg("build");
+        let source = match session.format {
+            Format::C => {
+                seed.args(["bootstrap/velac.vela", "--release"]);
+                include_bytes!("../bootstrap/velac.vela").to_vec()
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Format::Elf => {
+                let source = Command::new("scripts/bootstrap-native-source.py")
+                    .output()
+                    .unwrap();
+                assert!(source.status.success(), "{source:?}");
+                let path = session.work.path().join("compiler.vela");
+                fs::write(&path, &source.stdout).unwrap();
+                seed.arg(path);
+                source.stdout
+            }
+        };
+        let output = seed
+            .arg("-o")
+            .arg(session.work.path().join("stage1"))
             .output()
             .unwrap();
-        assert!(seed.status.success(), "{seed:?}");
-        let stage2 = session.run("stage1", include_bytes!("../bootstrap/velac.vela"));
+        assert!(output.status.success(), "{output:?}");
+        let stage2 = session.run("stage1", &source);
         assert!(stage2.status.success(), "{stage2:?}");
-        session.compile_c(&stage2.stdout, "stage2");
+        session.install(&stage2.stdout, "stage2");
         session
     }
 
-    fn compile_c(&self, source: &[u8], binary: &str) {
-        let path = self.0.path().join("unit.c");
+    fn install(&self, source: &[u8], binary: &str) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Format::Elf = self.format {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(source.starts_with(b"\x7fELF\x02\x01"));
+            let path = self.work.path().join(binary);
+            fs::write(&path, source).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let path = self.work.path().join("unit.c");
         fs::write(&path, source).unwrap();
         let output = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
             .args(["-std=c11", "-I", "src/native", "-O3"])
             .arg(&path)
             .arg("-o")
-            .arg(self.0.path().join(binary))
+            .arg(self.work.path().join(binary))
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     }
 
     fn run(&self, binary: &str, input: &[u8]) -> Output {
-        let path = self.0.path().join("input");
+        let path = self.work.path().join("input");
         fs::write(&path, input).unwrap();
-        Command::new(self.0.path().join(binary))
+        Command::new(self.work.path().join(binary))
             .stdin(Stdio::from(fs::File::open(path).unwrap()))
             .output()
             .unwrap()
     }
 
     fn program(&self, source: &str, input: &[u8]) -> Output {
-        let c = self.run("stage2", source.as_bytes());
-        assert!(c.status.success(), "{c:?}");
-        self.compile_c(&c.stdout, "program");
+        let artifact = self.run("stage2", source.as_bytes());
+        assert!(artifact.status.success(), "{artifact:?}");
+        self.install(&artifact.stdout, "program");
         let output = self.run("program", input);
         let program =
             vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)));
@@ -57,7 +97,12 @@ impl Session {
         );
         assert_eq!(output.stdout, expected, "{source}");
         if let Err(error) = seed {
-            let reason = format!("vela: byte {}: {}\n", error.offset.unwrap(), error.message);
+            let prefix = match self.format {
+                Format::C => "vela: byte",
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                Format::Elf => "error at byte",
+            };
+            let reason = format!("{prefix} {}: {}\n", error.offset.unwrap(), error.message);
             assert_eq!(output.status.code(), Some(1), "{source}\n{output:?}");
             assert_eq!(String::from_utf8_lossy(&output.stderr), reason, "{source}");
         } else {
@@ -89,6 +134,11 @@ impl Session {
     fn reject_bytes(&self, source: &[u8], reason: &str) {
         let out = self.run("stage2", source);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Format::Elf = self.format {
+            // Even late errors must not publish part of an executable.
+            assert!(out.stdout.starts_with(b"\n#error byte "), "{out:?}");
+        }
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
             text.lines()
@@ -109,8 +159,27 @@ fn compiler_reaches_a_fixed_point_without_the_seed() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn compiler_reproduces_its_own_elf_without_a_host_toolchain() {
+    let output = Command::new("scripts/bootstrap-native.sh")
+        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
 fn bootstrapped_programs_match_the_seed_interpreter() {
-    let session = Session::bootstrap();
+    check_programs(Session::bootstrap(Format::C));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn bootstrapped_elf_programs_match_the_seed_interpreter() {
+    check_programs(Session::bootstrap(Format::Elf));
+}
+
+fn check_programs(session: Session) {
     functions_and_control_flow(&session);
     scalar_expressions(&session);
     contracts(&session);
@@ -597,11 +666,24 @@ fn text_and_byte_streams(session: &Session) {
             .write(true)
             .open("/dev/full")
             .unwrap();
-        let flush = Command::new(session.0.path().join("program"))
+        let flush = Command::new(session.work.path().join("program"))
             .stdout(full)
             .output()
             .unwrap();
         assert_eq!(flush.status.code(), Some(1), "{flush:?}");
         assert!(String::from_utf8_lossy(&flush.stderr).contains("output error"));
     }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn the_c_backend_built_by_stage_two_reconstructs_the_native_fixed_point() {
+    let output = Command::new("scripts/bootstrap-native.sh")
+        .arg("--cross")
+        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("C and direct ELF paths agree"), "{stdout}");
 }
