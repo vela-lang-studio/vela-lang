@@ -1386,12 +1386,14 @@ fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
 fn loop_test(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     // Invariants precede every evaluation of the test, including the final one.
     let start = cursor(state);
+    let mut field = false;
     while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "decreases") &&
         !matches(s, cursor(state), "{") {
         let token = cursor(state);
         check(token < vec::len(s), token, "expected {");
         step(s, state);
-        if constructor_type(s, functions, state, token) != 0 { skip_braces(s, state); }
+        if !field && constructor_type(s, functions, state, token) != 0 { skip_braces(s, state); }
+        field = matches(s, token, ".");
     }
     let stop = cursor(state);
     while eat(s, state, "invariant") {

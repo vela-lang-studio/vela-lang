@@ -407,6 +407,17 @@ fn record_updates(session: &Session) {
 
 fn record_contracts(session: &Session) {
     session.expect(
+        "struct Limit{x:i64} struct Row{Limit:i64}
+        fn main()->i64 {
+            let row=Row{Limit:42};
+            let mut i=40;
+            while i<row. Limit {i=i+1;}
+            return i;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
         "struct Step{x:i64}
         struct Limit{end:Step}
         fn Step(i:i64)->i64{return i+1;}
