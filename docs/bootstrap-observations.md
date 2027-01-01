@@ -36,7 +36,7 @@ CC=clang cargo test --locked --test bootstrap
 
 ## 从旧二代升级
 
-保留旧二代 ELF 和新版完整自举源码时，直接执行 `./old < new.vela > upgraded`，成功后设置执行权限。C 路径还需要用宿主 C 编译器编译产出的源码。下面从 Git 历史还原一次对照，种子只建立旧版和新版的第一代。初始生成完整原生编译器源码需要 Python 和 GNU binutils。升级时，过渡代使用旧编译器携带的固定运行时。当新版改变运行时时，从下一次重建开始比较连续两代和独立对照。
+保留旧二代 ELF 和新版完整自举源码时，直接执行 `./old < new.vela > upgraded`，成功后设置执行权限。C 路径还需要用宿主 C 编译器编译产出的源码。下面从 Git 历史还原一次对照，种子只建立旧版和新版的第一代。初始生成完整原生编译器源码需要 Python 和 GNU binutils。升级时，过渡代使用旧编译器携带的固定运行时。当新版改变运行时时，从下一次重建开始比较连续两代和独立对照。生成 C 的规则若有变化，过渡源码也可能不同。两条路径都用重建产物再编一代来验证固定点。
 
 ```sh
 set -eu
@@ -72,11 +72,13 @@ cmp rebuilt "$new-stage2"
 PATH=/nonexistent "./$old-c2" < "$new/bootstrap/velac.vela" > upgraded.c
 "$cc" -std=c11 -O3 -I"$new/src/native" -x c - -o upgraded-c < upgraded.c
 PATH=/nonexistent ./upgraded-c < "$new/bootstrap/velac.vela" > rebuilt.c
-cmp upgraded.c rebuilt.c
+"$cc" -std=c11 -O3 -I"$new/src/native" -x c - -o rebuilt-c < rebuilt.c
+PATH=/nonexistent ./rebuilt-c < "$new/bootstrap/velac.vela" > again.c
+cmp rebuilt.c again.c
 cmp rebuilt.c "$new.c"
-cmp upgraded-c "$new-c2"
-wc -c upgraded rebuilt upgraded.c upgraded-c
-sha256sum upgraded rebuilt upgraded.c upgraded-c
+cmp rebuilt-c "$new-c2"
+wc -c upgraded rebuilt upgraded.c rebuilt.c upgraded-c rebuilt-c
+sha256sum upgraded rebuilt upgraded.c rebuilt.c upgraded-c rebuilt-c
 printf '42\n' > expected
 for name in drain returned text_bytes; do
     PATH=/nonexistent ./upgraded < "examples/verified/$name.vela" > sample
