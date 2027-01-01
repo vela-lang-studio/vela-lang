@@ -253,9 +253,9 @@ impl Emitter {
             }
             Kind::Local(id) => self.load_argument(ARGUMENTS[*id]),
             Kind::Result => self.bytes.extend([0x4c, 0x89, 0xd0]),
-            Kind::Int(n) if expr.ty == Ty::I64 => self.immediate(*n),
+            Kind::Int(n) if matches!(expr.ty, Ty::I64 | Ty::U64) => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),
-            Kind::Neg(v) | Kind::Not(v) => {
+            Kind::Neg(v) | Kind::Not(v) if matches!(v.ty, Ty::I64 | Ty::Bool) => {
                 self.immediate(0);
                 self.binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v)?;
             }

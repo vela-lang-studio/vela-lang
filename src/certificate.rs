@@ -30,7 +30,7 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
-    fn reflect(&self, params: usize) -> Result<(String, &'static str, &'static str), Diagnostic> {
+    fn reflect(&self, f: &Function) -> Result<(String, &'static str, &'static str), Diagnostic> {
         // The prefix, the call itself and the continuation share the caller's budget.
         let remaining = 255usize
             .checked_sub(self.prefix.len())
@@ -41,14 +41,14 @@ impl Call<'_> {
                 .iter()
                 .map(|stmt| match stmt {
                     Stmt::Let(id, value) if matches!(value.ty, Ty::I64 | Ty::Bool) => {
-                        Ok(format!(".bind {id} ({})", reflect(value, params)?))
+                        Ok(format!(".bind {id} ({})", reflect(value, f)?))
                     }
                     Stmt::Assign(id, value)
-                        if *id >= params && matches!(value.ty, Ty::I64 | Ty::Bool) =>
+                        if *id >= f.params && matches!(value.ty, Ty::I64 | Ty::Bool) =>
                     {
-                        Ok(format!(".write {id} ({})", reflect(value, params)?))
+                        Ok(format!(".write {id} ({})", reflect(value, f)?))
                     }
-                    Stmt::Assert(test) => Ok(format!(".check ({})", reflect(test, params)?)),
+                    Stmt::Assert(test) => Ok(format!(".check ({})", reflect(test, f)?)),
                     _ => Err(Diagnostic::tool("unsupported certified call prefix")),
                 })
                 .collect::<Result<Vec<_>, _>>()?
@@ -68,7 +68,7 @@ impl Call<'_> {
             return Ok((String::new(), "", "translation"));
         };
         let suffix = if let Some((slot, rest)) = self.binding {
-            format!("some ⟨{slot}, {}⟩", reflect_block(rest, remaining, params)?)
+            format!("some ⟨{slot}, {}⟩", reflect_block(rest, remaining, f)?)
         } else {
             "none".into()
         };
@@ -93,13 +93,19 @@ fn build(
     };
     check_signature(function)?;
     let body = &function.body.stmts;
-    let pre = reflect_list(&function.requires, function.params)?;
+    let pre = reflect_list(&function.requires, function)?;
     let loop_pos = body.iter().rev().find_map(|stmt| match stmt {
         Stmt::While(test, ..) => Some(test.pos),
         _ => None,
     });
     let (term, scope, extra, call) = if let Some((id, h)) = helper {
         check_signature(h)?;
+        if function.ret == Ty::U64 || h.ret == Ty::U64 {
+            return Err(Diagnostic::new(
+                function.pos,
+                "unsupported certified unsigned call",
+            ));
+        }
         let at = body
             .iter()
             .position(|stmt| match stmt {
@@ -124,10 +130,10 @@ fn build(
         }
         let term = format!(
             "[{}], ⟨[{}], {}, [{}]⟩",
-            reflect_list(args, function.params)?,
-            reflect_list(&h.requires, h.params)?,
-            reflect_block(&h.body.stmts, 256, h.params)?,
-            reflect_list(&h.ensures, h.params)?,
+            reflect_list(args, function)?,
+            reflect_list(&h.requires, h)?,
+            reflect_block(&h.body.stmts, 256, h)?,
+            reflect_list(&h.ensures, h)?,
         );
         (
             term,
@@ -145,8 +151,11 @@ fn build(
             }),
         )
     } else if let Some(pos) = loop_pos {
+        if function.ret == Ty::U64 {
+            return Err(Diagnostic::new(pos, "unsupported certified unsigned loop"));
+        }
         (
-            reflect_loop(body, function.params, pos)?,
+            reflect_loop(body, function, pos)?,
             "Loop.",
             concat!(
                 include_str!("../proof/Loop.lean"),
@@ -156,13 +165,13 @@ fn build(
             None,
         )
     } else {
-        (reflect_block(body, 256, function.params)?, "", "", None)
+        (reflect_block(body, 256, function)?, "", "", None)
     };
     let (suffix, next, translation) = match &call {
-        Some(call) => call.reflect(function.params)?,
+        Some(call) => call.reflect(function)?,
         None => (String::new(), "", "translation"),
     };
-    let post = reflect_list(&function.ensures, function.params)?;
+    let post = reflect_list(&function.ensures, function)?;
     let stack_measure = if call.is_some() {
         format!(
             "-- Bound in words for the complete call, including the caller after return.\ndef objectStackWords : Nat := subject.stackWords{next}\n"
@@ -216,7 +225,7 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
 }
 
 fn check_signature(function: &Function) -> Result<(), Diagnostic> {
-    if function.ret != Ty::I64 || function.params > 6 {
+    if !matches!(function.ret, Ty::I64 | Ty::U64) || function.params > 6 {
         return Err(Diagnostic::new(
             function.pos,
             "unsupported certified function",
@@ -230,11 +239,11 @@ fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     }
     if function.locals[..function.params]
         .iter()
-        .any(|p| p.ty != Ty::I64)
+        .any(|p| p.ty != function.ret)
     {
         return Err(Diagnostic::new(
             function.pos,
-            "certified parameters must be i64",
+            format!("certified parameters must be {}", function.ret),
         ));
     }
     if let Some(value) = function.captures.first() {
@@ -252,7 +261,7 @@ fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diagnostic> {
+fn reflect_loop(body: &[Stmt], f: &Function, pos: usize) -> Result<String, Diagnostic> {
     let placement = || Diagnostic::new(pos, "unsupported certified loop placement");
     let [
         declarations @ ..,
@@ -276,7 +285,7 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
                 "certified loop locals must be i64",
             ));
         }
-        let init = reflect(value, params)?;
+        let init = reflect(value, f)?;
         locals = if locals.is_empty() {
             format!(".first {id} ({init})")
         } else {
@@ -286,7 +295,7 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
     if locals.is_empty() {
         return Err(placement());
     }
-    let changes = reflect_updates(&inner.stmts, params, pos, &mut budget)?;
+    let changes = reflect_updates(&inner.stmts, f, pos, &mut budget)?;
     if invariants.is_empty() {
         return Err(Diagnostic::new(
             test.pos,
@@ -299,17 +308,17 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
         .ok_or_else(|| Diagnostic::new(test.pos, "missing loop decreases clause"))?;
     Ok(format!(
         "({locals}), [{}], ({}), ({}), ({changes}), ({})",
-        reflect_list(invariants, params)?,
-        reflect(measure, params)?,
-        reflect(test, params)?,
-        reflect(result, params)?,
+        reflect_list(invariants, f)?,
+        reflect(measure, f)?,
+        reflect(test, f)?,
+        reflect(result, f)?,
     ))
 }
 
 // Both arms consume the same budget. A continuation appears once after the join.
 fn reflect_updates(
     body: &[Stmt],
-    params: usize,
+    f: &Function,
     pos: usize,
     budget: &mut usize,
 ) -> Result<String, Diagnostic> {
@@ -319,15 +328,15 @@ fn reflect_updates(
     let mut term = String::new();
     for stmt in body {
         match stmt {
-            Stmt::Assign(id, value) if *id >= params && value.ty == Ty::I64 => {
-                term.push_str(&format!(".write {id} ({}) (", reflect(value, params)?));
+            Stmt::Assign(id, value) if *id >= f.params && value.ty == Ty::I64 => {
+                term.push_str(&format!(".write {id} ({}) (", reflect(value, f)?));
             }
             Stmt::If(test, yes, no) => {
                 term.push_str(&format!(
                     ".choose ({}) ({}) ({}) (",
-                    reflect(test, params)?,
-                    reflect_updates(&yes.stmts, params, test.pos, budget)?,
-                    reflect_updates(&no.stmts, params, test.pos, budget)?,
+                    reflect(test, f)?,
+                    reflect_updates(&yes.stmts, f, test.pos, budget)?,
+                    reflect_updates(&no.stmts, f, test.pos, budget)?,
                 ));
             }
             _ => return Err(Diagnostic::new(pos, "unsupported certified loop body")),
@@ -338,29 +347,29 @@ fn reflect_updates(
     Ok(term)
 }
 
-fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, Diagnostic> {
+fn reflect_block(body: &[Stmt], budget: usize, f: &Function) -> Result<String, Diagnostic> {
     if body.is_empty() {
         return Ok(".fallthrough".into());
     }
     let next = budget
         .checked_sub(1)
         .ok_or_else(|| Diagnostic::tool("certificate statement depth exceeds 256"))?;
-    let block = |stmts| reflect_block(stmts, next, params);
+    let block = |stmts| reflect_block(stmts, next, f);
     match body {
-        [Stmt::Return(v)] => Ok(format!(".ret ({})", reflect(v, params)?)),
+        [Stmt::Return(v)] => Ok(format!(".ret ({})", reflect(v, f)?)),
         [Stmt::Let(id, value), rest @ ..] => Ok(format!(
             ".bind {id} ({}) ({})",
-            reflect(value, params)?,
+            reflect(value, f)?,
             block(rest)?
         )),
         [Stmt::Assign(id, value), rest @ ..] => Ok(format!(
             ".write {id} ({}) ({})",
-            reflect(value, params)?,
+            reflect(value, f)?,
             block(rest)?
         )),
         [Stmt::Assert(c), rest @ ..] => Ok(format!(
             ".choose ({}) ({}) .trap",
-            reflect(c, params)?,
+            reflect(c, f)?,
             block(rest)?
         )),
         [Stmt::If(c, yes, no), rest @ ..] => {
@@ -372,7 +381,7 @@ fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, 
             };
             let branch = format!(
                 ".choose ({}) ({}) ({})",
-                reflect(c, params)?,
+                reflect(c, f)?,
                 block(&yes.stmts)?,
                 block(other)?
             );
@@ -386,43 +395,56 @@ fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, 
     }
 }
 
-fn reflect_list(list: &[Expr], params: usize) -> Result<String, Diagnostic> {
+fn reflect_list(list: &[Expr], f: &Function) -> Result<String, Diagnostic> {
     Ok(list
         .iter()
-        .map(|e| reflect(e, params))
+        .map(|e| reflect(e, f))
         .collect::<Result<Vec<_>, _>>()?
         .join(", "))
 }
 
-fn reflect(expr: &Expr, params: usize) -> Result<String, Diagnostic> {
+fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
+    if expr.ty != f.ret && expr.ty != Ty::Bool {
+        return Err(Diagnostic::new(
+            expr.pos,
+            "unsupported certified expression",
+        ));
+    }
     match &expr.kind {
-        Kind::Local(id) if *id >= params => Ok(format!(".var {id}")),
+        Kind::Local(id) if *id >= f.params => Ok(format!(".var {id}")),
         Kind::Local(id) => Ok(format!(
             ".arg .{}",
             ["rdi", "rsi", "rdx", "rcx", "r8", "r9"][*id]
         )),
         Kind::Result => Ok(".result".into()),
         Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Int(n) if expr.ty == Ty::U64 => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
-        Kind::Neg(v) => Ok(format!(
-            ".bin (.arith .sub) (.lit 0) ({})",
-            reflect(v, params)?
-        )),
-        Kind::Not(v) => Ok(format!(
-            ".bin (.cmp .eq) (.lit 0) ({})",
-            reflect(v, params)?
-        )),
+        Kind::Neg(v) if expr.ty == Ty::I64 => {
+            Ok(format!(".bin (.arith .sub) (.lit 0) ({})", reflect(v, f)?))
+        }
+        Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v, f)?)),
         Kind::Binary(Op::And, a, b) => Ok(format!(
             ".choose ({}) ({}) (.lit 0)",
-            reflect(a, params)?,
-            reflect(b, params)?
+            reflect(a, f)?,
+            reflect(b, f)?
         )),
         Kind::Binary(Op::Or, a, b) => Ok(format!(
             ".choose ({}) (.lit 1) ({})",
-            reflect(a, params)?,
-            reflect(b, params)?
+            reflect(a, f)?,
+            reflect(b, f)?
         )),
         Kind::Binary(op, a, b) => {
+            let left = reflect(a, f)?;
+            let right = reflect(b, f)?;
+            if a.ty == Ty::U64
+                && !matches!(op, Op::Eq | Op::Ne | Op::BitAnd | Op::BitOr | Op::BitXor)
+            {
+                return Err(Diagnostic::new(
+                    expr.pos,
+                    "unsupported certified unsigned operation",
+                ));
+            }
             let name = match op {
                 Op::Add => "arith .add",
                 Op::Sub => "arith .sub",
@@ -442,11 +464,7 @@ fn reflect(expr: &Expr, params: usize) -> Result<String, Diagnostic> {
                 Op::Ge => "cmp .ge",
                 _ => return Err(Diagnostic::new(expr.pos, "unsupported certified operation")),
             };
-            Ok(format!(
-                ".bin (.{name}) ({}) ({})",
-                reflect(a, params)?,
-                reflect(b, params)?
-            ))
+            Ok(format!(".bin (.{name}) ({left}) ({right})"))
         }
         _ => Err(Diagnostic::new(
             expr.pos,
