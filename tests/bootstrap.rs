@@ -210,6 +210,7 @@ fn check_programs(session: Session) {
     entry_scope(&session);
     entry_rejections(&session);
     write_ranges(&session);
+    range_diagnostics(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -786,6 +787,45 @@ fn write_ranges(session: &Session) {
     let ranged = session.run("stage2", source.as_bytes());
     assert!(plain.status.success() && ranged.status.success());
     assert!(plain.stdout == ranged.stdout, "range changed emitted code");
+}
+
+fn range_diagnostics(session: &Session) {
+    for ty in ["i64", "Vec<i64>", "&Vec<i64>"] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:{ty}) modifies xs[0..1]; {{return;}} fn main(){{return;}}"),
+            "modifies needs an exclusive vector parameter",
+        );
+    }
+    session.reject_at_seed_offset(
+        "fn f(x:&mut Vec<i64>,xs:&mut Vec<i64>)
+            modifies xs[0..1]; modifies x[0..1]; modifies xs[1..2];
+        {return;} fn main(){return;}",
+        "duplicate modifies range for parameter",
+    );
+    for (clause, reason) in [
+        ("other[0..1]", "unknown local"),
+        ("xs[false..1]", "expected integer"),
+        ("xs[0..u8(1)]", "expected integer"),
+        ("xs[0..(1<2)]", "expected integer"),
+        ("xs[0..vec::pop(xs)]", "calls are not allowed"),
+        ("xs[io::read()..1]", "calls are not allowed"),
+        ("xs[0..helper()]", "calls are not allowed"),
+        ("xs[0..old(1)]", "old is only allowed in a postcondition"),
+        ("xs[result..1]", "result is unavailable at entry"),
+        ("xs[0..vec::len(&result)]", "result is unavailable at entry"),
+        ("xs[0..body_local]", "unknown local"),
+        ("xs[0..vec::get(xs,vec::len(&xs))]", "conflicting borrow"),
+        ("xs[vec::get(&xs,vec::len(xs))..0]", "conflicting borrow"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn helper()->i64{{return 0;}}
+                fn f(xs:&mut Vec<i64>)->Vec<i64> modifies {clause};
+                {{let body_local=1; return vec::new();}} fn main(){{return;}}"
+            ),
+            reason,
+        );
+    }
 }
 
 fn sequence_contracts(session: &Session) {

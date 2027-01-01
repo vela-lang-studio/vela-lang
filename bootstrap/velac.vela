@@ -1001,20 +1001,30 @@ fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     return;
 }
 
-fn write_range(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
-    let name = ident(s, state);
-    check(local(s, state, name) >= 0, name, "unknown local");
-    expect(s, state, "[");
+fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
+    if !matches(s, cursor(state), "modifies") { return; }
+    let mut seen = vec::new();
     // Calls need temporary numbers to track loans, but no operand survives here.
     let temporary = vec::get(state, 1);
     vec::set(state, 3, -2);
-    let first = value(out, s, functions, state);
-    check(type_of(first) == 14, vec::get(state, 4), "expected integer");
-    expect(s, state, "..");
-    let stop = value(out, s, functions, state);
-    check(type_of(stop) == 14, vec::get(state, 4), "expected integer");
-    expect(s, state, "]");
-    expect(s, state, ";");
+    while eat(s, state, "modifies") {
+        let name = ident(s, state);
+        let param = local(s, state, name);
+        check(param >= 0, name, "unknown local");
+        check(vec::get(state, param + 1) == 6, name, "modifies needs an exclusive vector parameter");
+        let index = (param - locals_start(state)) / local_size();
+        while vec::len(&seen) <= index { vec::push(&mut seen, 0); }
+        check(vec::get(&seen, index) == 0, name, "duplicate modifies range for parameter");
+        vec::set(&mut seen, index, 1);
+        expect(s, state, "[");
+        let first = value(out, s, functions, state);
+        check(type_of(first) == 14, vec::get(state, 4), "expected integer");
+        expect(s, state, "..");
+        let stop = value(out, s, functions, state);
+        check(type_of(stop) == 14, vec::get(state, 4), "expected integer");
+        expect(s, state, "]");
+        expect(s, state, ";");
+    }
     vec::set(state, 1, temporary);
     vec::set(state, 3, 0);
     return;
@@ -1199,9 +1209,7 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     while eat(s, &mut state, "requires") {
         predicate(out, s, functions, &mut state, 1, 1);
     }
-    while eat(s, &mut state, "modifies") {
-        write_range(out, s, functions, &mut state);
-    }
+    write_ranges(out, s, functions, &mut state);
     let post = cursor(&state);
     let first = vec::len(&state);
     vec::set(&mut state, 7, first);
