@@ -674,3 +674,28 @@ fn wasm_result_contracts_can_observe_a_vector_before_the_caller_reads_it() {
         "assert.throws(() => api.main(), WebAssembly.RuntimeError);",
     );
 }
+
+#[test]
+fn wasm_keeps_records_private_and_preserves_old_values_on_field_updates() {
+    in_engine(
+        include_str!("../examples/verified/counter.vela"),
+        "assert.equal(api.advance, undefined); assert.equal(api.main(), 42n);",
+    );
+}
+
+#[test]
+fn record_initializers_read_each_operand_once_in_source_order_with_vectors() {
+    let program = compile(include_str!("../examples/record_io.vela")).unwrap();
+    let mut out = Vec::new();
+    program.run_jit(&mut &[2, 39][..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+    check_module(
+        include_str!("../examples/record_io.vela"),
+        "
+        let data=[2,39];
+        const api = new WebAssembly.Instance(mod, {vela:{read:()=>data.shift()}}).exports;
+        assert.equal(api.main(),42n);
+        assert.equal(data.length,0);
+    ",
+    );
+}

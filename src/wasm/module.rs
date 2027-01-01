@@ -1,9 +1,12 @@
 use super::{Body, I32, I64, ValType, builtins, vector, wasm};
 use crate::{Diagnostic, Program, ir::*};
 
-fn value_type(ty: Ty) -> ValType {
+pub(super) fn value_type(ty: Ty, first_record: u32) -> ValType {
     match ty {
-        Ty::Record(_) => unreachable!("checked record-free program"),
+        Ty::Record(id) => ValType::Ref(wasm::RefType {
+            nullable: true,
+            heap_type: wasm::HeapType::Concrete(first_record + id as u32),
+        }),
         Ty::Bool => I32,
         Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
             I64
@@ -59,11 +62,18 @@ impl Usage {
                     self.expr(arg);
                 }
             }
-            Kind::Binary(_, left, right) => {
+            Kind::Record(fields) => {
+                for (_, value) in fields {
+                    self.expr(value);
+                }
+            }
+            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
                 self.expr(left);
                 self.expr(right);
             }
-            Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => self.expr(arg),
+            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+                self.expr(arg)
+            }
             _ => {}
         }
     }
@@ -79,9 +89,6 @@ fn uses_vectors(f: &Function) -> bool {
 impl Program {
     /// Encode a checked module, including libraries without a main function.
     pub fn emit_wasm(&self) -> Result<Vec<u8>, Diagnostic> {
-        if !self.records.is_empty() {
-            return Err(Diagnostic::tool("unsupported struct declarations"));
-        }
         self.require_vela_abi()?;
         let mut types = wasm::TypeSection::new();
         let mut functions = wasm::FunctionSection::new();
@@ -96,6 +103,16 @@ impl Program {
         }
         if self.functions.iter().any(uses_vectors) {
             vector::declare(&mut types);
+        }
+        let first_record = types.len();
+        let value_type = |ty| value_type(ty, first_record);
+        for record in &self.records {
+            types
+                .ty()
+                .struct_(record.fields.iter().map(|field| wasm::FieldType {
+                    element_type: wasm::StorageType::Val(value_type(field.ty)),
+                    mutable: false,
+                }));
         }
         let mut imports = wasm::ImportSection::new();
         if used.read {
@@ -132,7 +149,11 @@ impl Program {
                 .chain(refs.into_iter().flatten());
             let temp = f.locals.len() as u32;
             let mut body = Body {
-                code: wasm::Function::new_with_locals_types(locals),
+                code: Vec::new(),
+                locals: locals.collect(),
+                params: f.params as u32,
+                records: &self.records,
+                first_record,
                 temp,
                 result_temp: temp + 3,
                 vector_temp: temp + 3 + u32::from(result_local.is_some()),
@@ -143,7 +164,9 @@ impl Program {
                 strings: &mut strings,
             };
             body.generate(f, result)?;
-            code.function(&body.code);
+            let mut function = wasm::Function::new_with_locals_types(body.locals);
+            function.raw(body.code);
+            code.function(&function);
         }
         if used.decimal {
             functions.function(types.len());

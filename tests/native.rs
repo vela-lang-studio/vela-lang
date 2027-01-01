@@ -1211,3 +1211,17 @@ fn a_freestanding_record_return_uses_no_runtime_symbols() {
     ]));
     success(&mut Command::new(dir.0.join("client")));
 }
+
+#[test]
+fn record_copies_keep_local_names_private_and_evaluate_each_field_once() {
+    for result in [
+        run_native(include_str!("../examples/verified/counter.vela")),
+        run_with_input(include_str!("../examples/record_io.vela"), &[2, 39]),
+        run_native(
+            "struct switch { errno:i64 } fn main()->i64 { return switch { errno:42 }.errno; }",
+        ),
+    ] {
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"42\n");
+    }
+}
