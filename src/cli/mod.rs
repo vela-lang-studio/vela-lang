@@ -1,6 +1,7 @@
 mod build;
 mod evidence;
 mod input;
+mod output;
 use input::Input;
 use std::{fs, io, io::Write};
 use vela::project::LockMode;

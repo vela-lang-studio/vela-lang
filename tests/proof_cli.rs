@@ -99,3 +99,40 @@ fn object_verification_checks_the_source_and_the_entire_supplied_object() {
         "{out:?}"
     );
 }
+
+#[test]
+fn certificate_outputs_cannot_replace_a_hand_proof_or_each_other() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    successor(dir);
+    for (output, lean) in [
+        ("inc.lean", "evidence.lean"),
+        ("evidence.lean", "./evidence.lean"),
+        ("inc.o", "inc.lean"),
+        ("inc.o", "Vela.lock"),
+    ] {
+        let out = vela(
+            dir,
+            &[
+                "build",
+                "inc.vela",
+                "--emit",
+                "certified-obj",
+                "--proof",
+                "inc.lean",
+                "-o",
+                output,
+                "--emit-lean",
+                lean,
+            ],
+        );
+        assert!(!out.status.success(), "{output}: {lean} {out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join("inc.lean")).unwrap(),
+            include_str!("../proof/examples/successor.lean")
+        );
+        assert!(!dir.join("inc.o").exists());
+        assert!(!dir.join("evidence.lean").exists());
+        assert!(!dir.join("Vela.lock").exists());
+    }
+}

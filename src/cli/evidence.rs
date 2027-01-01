@@ -1,4 +1,4 @@
-use super::{input::Input, value};
+use super::{input::Input, output, value};
 use std::{
     fs,
     io::Write,
@@ -65,6 +65,24 @@ impl Evidence {
         .map_err(|err| err.to_string())
     }
 
+    pub fn check_outputs(&self, input: &Input<'_>, object: &Path) -> Result<(), String> {
+        if let Some(proof) = &self.proof
+            && output::same_file(proof, object)?
+        {
+            return Err("cannot overwrite a proof input".into());
+        }
+        if let Some(file) = &self.lean {
+            output::destination(input, file)?;
+            if output::same_file(file, object)? || file.exists() {
+                return Err(format!(
+                    "expected a fresh Lean output path: {}",
+                    file.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn build(&self, input: &Input<'_>, out: &Path) -> Result<(), String> {
         let Input::File { source, .. } = input else {
             return Err("certified objects require one Vela source file".into());
@@ -73,9 +91,7 @@ impl Evidence {
         let cert = vela::certify(source, proof.as_deref()).map_err(|e| input.render(e))?;
         fs::write(out, cert.object).map_err(|e| e.to_string())?;
         if let Some(file) = &self.lean {
-            fs::File::create_new(file)
-                .and_then(|mut handle| handle.write_all(cert.lean.as_bytes()))
-                .map_err(|e| format!("{}: {e}", file.display()))?;
+            output::new_evidence(file, cert.lean.as_bytes())?;
         }
         Ok(())
     }
