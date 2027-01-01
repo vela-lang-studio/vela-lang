@@ -190,3 +190,17 @@ fn contracts_and_invariants_follow_actual_control_flow() {
         assert!(err.message.contains(message), "{err:?}");
     }
 }
+
+#[test]
+fn excessive_nesting_is_diagnosed_before_host_stack_exhaustion() {
+    let deeply_nested = format!(
+        "fn main()->i64 {{ return {}0{}; }}",
+        "(".repeat(180),
+        ")".repeat(180)
+    );
+    let deeply_chained = format!("fn main()->i64 {{ return {}0; }}", "1+".repeat(350));
+    for source in [deeply_nested, deeply_chained] {
+        let err = compile(&source).expect_err("expected a nesting limit");
+        assert!(err.message.contains("limit"), "{err:?}");
+    }
+}

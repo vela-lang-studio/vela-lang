@@ -53,6 +53,7 @@ enum Mode {
 
 struct Parser<'s> {
     mode: Mode,
+    remaining: usize,
     tokens: Vec<Token<'s>>,
     at: usize,
     functions: Vec<Function>,
@@ -175,6 +176,12 @@ impl<'s> Parser<'s> {
         let mut level = 1;
         while level > 0 {
             match self.peek().text {
+                "{" if level >= 64 => {
+                    return Err(Diagnostic::new(
+                        self.peek().pos,
+                        "block nesting limit exceeded",
+                    ));
+                }
                 "{" => level += 1,
                 "}" => level -= 1,
                 "" => return Err(Diagnostic::new(self.peek().pos, "expected '}'")),
@@ -244,7 +251,19 @@ impl<'s> Parser<'s> {
         }
     }
 
+    fn expression(&mut self) -> Result<Expr, Diagnostic> {
+        self.remaining = 128;
+        self.expr(0)
+    }
+
     fn expr(&mut self, min: u8) -> Result<Expr, Diagnostic> {
+        if self.remaining == 0 {
+            return Err(Diagnostic::new(
+                self.peek().pos,
+                "expression complexity limit exceeded",
+            ));
+        }
+        self.remaining -= 1;
         let first = self.peek();
         let pos = first.pos;
         let mut lhs = if self.eat("(") {
@@ -313,7 +332,7 @@ impl<'s> Parser<'s> {
 
     fn predicate(&mut self, mode: Mode) -> Result<Expr, Diagnostic> {
         self.mode = mode;
-        let expr = self.expr(0)?;
+        let expr = self.expression()?;
         expr.require(Ty::Bool)?;
         self.expect(";")?;
         self.mode = Mode::Code;
@@ -329,7 +348,7 @@ impl<'s> Parser<'s> {
                 return Err(Diagnostic::new(self.peek().pos, "unreachable statement"));
             }
             let statement = if self.eat("if") {
-                let condition = self.expr(0)?;
+                let condition = self.expression()?;
                 condition.require(Ty::Bool)?;
                 let yes = self.block()?;
                 let no = if self.eat("else") {
@@ -340,7 +359,7 @@ impl<'s> Parser<'s> {
                 block.returns = yes.returns && no.returns;
                 Stmt::If(condition, yes, no)
             } else if self.eat("while") {
-                let test = self.expr(0)?;
+                let test = self.expression()?;
                 test.require(Ty::Bool)?;
                 let mut invariants = Vec::new();
                 while self.eat("invariant") {
@@ -361,7 +380,7 @@ impl<'s> Parser<'s> {
                     None
                 };
                 self.expect("=")?;
-                let value = self.expr(0)?;
+                let value = self.expression()?;
                 if value.ty == Ty::Unit {
                     return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
                 }
@@ -387,7 +406,7 @@ impl<'s> Parser<'s> {
                         pos: self.peek().pos,
                     }
                 } else {
-                    let value = self.expr(0)?;
+                    let value = self.expression()?;
                     value.require(ret)?;
                     value
                 };
@@ -395,7 +414,7 @@ impl<'s> Parser<'s> {
                 block.returns = true;
                 Stmt::Return(value)
             } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "(") {
-                let value = self.named()?;
+                let value = self.expression()?;
                 value.require(Ty::Unit)?;
                 self.expect(";")?;
                 Stmt::Eval(value)
@@ -403,7 +422,7 @@ impl<'s> Parser<'s> {
                 let name = self.ident()?;
                 let id = self.local(name)?;
                 self.expect("=")?;
-                let value = self.expr(0)?;
+                let value = self.expression()?;
                 let binding = &self.functions[self.current].locals[id];
                 if !binding.mutable {
                     return Err(Diagnostic::new(
@@ -437,6 +456,7 @@ impl<'s> Parser<'s> {
 pub fn program(source: &str) -> Result<Program, Diagnostic> {
     let mut parser = Parser {
         mode: Mode::Code,
+        remaining: 0,
         tokens: lex(source),
         at: 0,
         functions: Vec::new(),

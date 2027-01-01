@@ -11,6 +11,23 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    pub fn render(&self, file: &str, source: &str) -> String {
+        let at = source.floor_char_boundary(self.offset.min(source.len()));
+        let prefix = &source[..at];
+        let number = prefix.bytes().filter(|&c| c == b'\n').count() + 1;
+        let start = prefix.rfind('\n').map_or(0, |i| i + 1);
+        let line = source[start..].lines().next().unwrap_or("");
+        let indent: String = source[start..at]
+            .chars()
+            .map(|c| if c == '\t' { c } else { ' ' })
+            .collect();
+        let column = indent.len() + 1;
+        format!(
+            "{file}:{number}:{column}: error: {}\n{line}\n{indent}^",
+            self.message
+        )
+    }
+
     fn new(offset: usize, message: impl Into<String>) -> Self {
         Self {
             offset,
