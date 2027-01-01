@@ -1,4 +1,3 @@
-use super::otherwise;
 use crate::{Diagnostic, ir::*};
 
 pub(super) fn encode(f: &Function) -> Result<Vec<u8>, Diagnostic> {
@@ -8,7 +7,7 @@ pub(super) fn encode(f: &Function) -> Result<Vec<u8>, Diagnostic> {
         params: f.params,
     };
     emitter.predicates(&f.requires)?;
-    emitter.block(&f.body.stmts)?;
+    emitter.block(&f.body.stmts, false)?;
     if !f.ensures.is_empty() {
         emitter.bytes.extend([0x49, 0x89, 0xc2]); // mov r10, rax
         emitter.predicates(&f.ensures)?;
@@ -25,34 +24,92 @@ struct Emitter {
     params: usize,
 }
 
+fn patch(bytes: &mut [u8], next: usize) -> Result<(), Diagnostic> {
+    let displacement = i32::try_from(bytes.len() - next)
+        .map_err(|_| Diagnostic::tool("certified branch too large"))?;
+    bytes[next - 4..next].copy_from_slice(&displacement.to_le_bytes());
+    Ok(())
+}
+
 impl Emitter {
-    fn block(&mut self, body: &[Stmt]) -> Result<(), Diagnostic> {
+    fn slot_offset(&self, id: usize, pos: usize) -> Result<[u8; 4], Diagnostic> {
+        let index = self
+            .stack
+            .iter()
+            .rev()
+            .position(|slot| *slot == Some(id))
+            .ok_or_else(|| Diagnostic::new(pos, "missing certified binding"))?;
+        i32::try_from(8 * index)
+            .map(i32::to_le_bytes)
+            .map_err(|_| Diagnostic::new(pos, "certified stack offset too large"))
+    }
+
+    // A block with a shared successor sets R11 to 1 on return or 0 on fallthrough.
+    fn block(&mut self, body: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
         match body {
-            [Stmt::Return(v)] => self.expr(v),
-            [Stmt::Let(id, value) | Stmt::Assign(id, value), rest @ ..] => {
+            [] => {
+                if !tagged {
+                    return Err(Diagnostic::tool("missing certified return"));
+                }
+                self.bytes.extend([0x41, 0xbb, 0, 0, 0, 0]); // mov r11d, 0
+            }
+            [Stmt::Return(v)] => {
+                self.expr(v)?;
+                if tagged {
+                    self.bytes.extend([0x41, 0xbb, 1, 0, 0, 0]); // mov r11d, 1
+                }
+            }
+            [Stmt::Let(id, value), rest @ ..] => {
                 self.expr(value)?;
                 self.bytes.push(0x50);
                 self.stack.push(Some(*id));
-                self.block(rest)?;
+                self.block(rest, tagged)?;
                 self.stack.pop();
-                self.bytes.extend([0x41, 0x5b]); // pop r11
-                Ok(())
+                if tagged {
+                    self.bytes.extend([0x48, 0x8d, 0x64, 0x24, 8]); // lea rsp,[rsp+8]
+                } else {
+                    self.bytes.extend([0x41, 0x5b]); // pop r11
+                }
+            }
+            [Stmt::Assign(id, value), rest @ ..] => {
+                self.expr(value)?;
+                let offset = self.slot_offset(*id, value.pos)?;
+                self.bytes.extend([0x48, 0x89, 0x84, 0x24]); // mov [rsp+disp32], rax
+                self.bytes.extend(offset);
+                self.block(rest, tagged)?;
             }
             [Stmt::Assert(c), rest @ ..] => self.select(
                 c,
-                |out| out.block(rest),
+                |out| out.block(rest, tagged),
                 |out| {
                     out.bytes.extend([0x0f, 0x0b]);
                     Ok(())
                 },
-            ),
-            [Stmt::If(c, yes, no), rest @ ..] => self.select(
-                c,
-                |out| out.block(&yes.stmts),
-                |out| out.block(otherwise(no, rest)?),
-            ),
-            _ => Err(Diagnostic::tool("unsupported certified function body")),
+            )?,
+            [Stmt::If(c, yes, no), rest @ ..] if yes.returns && no.stmts.is_empty() => self
+                .select(
+                    c,
+                    |out| out.block(&yes.stmts, tagged),
+                    |out| out.block(rest, tagged),
+                )?,
+            [Stmt::If(c, yes, no), rest @ ..] => {
+                let signal = tagged || !rest.is_empty();
+                self.select(
+                    c,
+                    |out| out.block(&yes.stmts, signal),
+                    |out| out.block(&no.stmts, signal),
+                )?;
+                if !rest.is_empty() {
+                    self.bytes
+                        .extend([0x4d, 0x85, 0xdb, 0x0f, 0x85, 0, 0, 0, 0]); // test r11,r11; jnz end
+                    let next = self.bytes.len();
+                    self.block(rest, tagged)?;
+                    patch(&mut self.bytes, next)?;
+                }
+            }
+            _ => return Err(Diagnostic::tool("unsupported certified function body")),
         }
+        Ok(())
     }
 
     fn predicates(&mut self, list: &[Expr]) -> Result<(), Diagnostic> {
@@ -67,16 +124,9 @@ impl Emitter {
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Local(id) if *id >= self.params => {
-                let index = self
-                    .stack
-                    .iter()
-                    .rev()
-                    .position(|slot| *slot == Some(*id))
-                    .ok_or_else(|| Diagnostic::new(expr.pos, "missing certified binding"))?;
-                let offset = i32::try_from(8 * index)
-                    .map_err(|_| Diagnostic::new(expr.pos, "certified stack offset too large"))?;
+                let offset = self.slot_offset(*id, expr.pos)?;
                 self.bytes.extend([0x48, 0x8b, 0x84, 0x24]); // mov rax,[rsp+disp32]
-                self.bytes.extend(offset.to_le_bytes());
+                self.bytes.extend(offset);
             }
             Kind::Local(id) => {
                 let reg = [7, 6, 2, 1, 8, 9][*id];
@@ -129,12 +179,6 @@ impl Emitter {
         yes: impl FnOnce(&mut Self) -> Result<(), Diagnostic>,
         no: impl FnOnce(&mut Self) -> Result<(), Diagnostic>,
     ) -> Result<(), Diagnostic> {
-        fn patch(bytes: &mut [u8], next: usize) -> Result<(), Diagnostic> {
-            let displacement = i32::try_from(bytes.len() - next)
-                .map_err(|_| Diagnostic::tool("certified branch too large"))?;
-            bytes[next - 4..next].copy_from_slice(&displacement.to_le_bytes());
-            Ok(())
-        }
         self.expr(condition)?;
         self.bytes
             .extend([0x48, 0x85, 0xc0, 0x0f, 0x84, 0, 0, 0, 0]); // test rax, rax; jz else

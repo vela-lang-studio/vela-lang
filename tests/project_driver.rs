@@ -323,3 +323,50 @@ fn wasm_links_same_named_package_functions_without_flattening_their_exports() {
     p.run_jit(&mut &b""[..], &mut out).unwrap();
     assert_eq!(out, b"28\n");
 }
+
+#[test]
+fn several_packages_share_checked_standard_functions_without_manifest_edges() {
+    let project = packages(
+        "pub fn n() -> i64 ensures result == 41; { return math::abs(-41); }",
+        "pub fn value() -> i64 ensures result == 42; { return mem::align_up(math::max(0, units::n()), 2); }",
+        "fn main() -> i64 ensures result == 42; { return math::min(calc::value(), 50); }",
+    );
+    assert_eq!(output(&project), b"42\n");
+    assert_eq!(project.packages().len(), 3);
+    let proof = project.compile().unwrap().verify_total().unwrap();
+    for name in ["min", "max", "abs", "align_up"] {
+        assert_eq!(proof.smt2.matches(&format!("; {name}\n")).count(), 1);
+    }
+    let bad = packages(
+        UNITS,
+        "pub fn value() -> i64 { return mem::align_up(42, 3); }",
+        MAIN,
+    );
+    let error = bad
+        .compile()
+        .unwrap()
+        .run(&mut &b""[..], &mut Vec::new())
+        .unwrap_err();
+    assert!(
+        bad.render(&error).starts_with("std/mem.vela:"),
+        "{}",
+        bad.render(&error)
+    );
+}
+
+#[test]
+fn names_in_comments_and_strings_do_not_import_standard_code() {
+    let plain = "fn main() -> i64 { return 42; }";
+    let comment = "fn main() -> i64 { return 42; } // math::min(x, y) mem::align_up(x, 2)";
+    let a = vela::compile(plain).unwrap();
+    let b = vela::compile(comment).unwrap();
+    assert_eq!(a.emit_wasm().unwrap(), b.emit_wasm().unwrap());
+    assert_eq!(a.verify().unwrap().smt2, b.verify().unwrap().smt2);
+    let output = |literal: &str| {
+        vela::compile(&format!("fn main(){{ io::print(\"{literal}\"); return; }}"))
+            .unwrap()
+            .emit_wasm()
+            .unwrap()
+    };
+    assert_eq!(output("foo::align_up").len(), output("mem::align_up").len());
+}

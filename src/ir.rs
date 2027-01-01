@@ -326,3 +326,69 @@ impl Builtin {
         })
     }
 }
+
+impl Function {
+    pub(crate) fn call_targets(&mut self, visit: &mut impl FnMut(&mut usize)) {
+        for clause in self.requires.iter_mut().chain(&mut self.ensures) {
+            clause.call_targets(visit);
+        }
+        self.body.call_targets(visit);
+    }
+}
+
+impl Block {
+    fn call_targets(&mut self, visit: &mut impl FnMut(&mut usize)) {
+        if let Some(measure) = &mut self.decreases {
+            measure.call_targets(visit);
+        }
+        for statement in &mut self.stmts {
+            let expr = match statement {
+                Stmt::Eval(e)
+                | Stmt::Assert(e)
+                | Stmt::Return(e)
+                | Stmt::Let(_, e)
+                | Stmt::Assign(_, e) => e,
+                Stmt::If(test, yes, no) => {
+                    yes.call_targets(visit);
+                    no.call_targets(visit);
+                    test
+                }
+                Stmt::While(test, clauses, body) => {
+                    for clause in clauses {
+                        clause.call_targets(visit);
+                    }
+                    body.call_targets(visit);
+                    test
+                }
+            };
+            expr.call_targets(visit);
+        }
+    }
+}
+
+impl Expr {
+    fn call_targets(&mut self, visit: &mut impl FnMut(&mut usize)) {
+        match &mut self.kind {
+            Kind::Call(_, args) | Kind::Builtin(_, args) => {
+                for arg in args {
+                    arg.call_targets(visit);
+                }
+                if let Kind::Call(id, _) = &mut self.kind {
+                    visit(id);
+                }
+            }
+            Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => arg.call_targets(visit),
+            Kind::Binary(_, lhs, rhs) => {
+                lhs.call_targets(visit);
+                rhs.call_targets(visit);
+            }
+            Kind::Int(_)
+            | Kind::Bool(_)
+            | Kind::Local(_)
+            | Kind::Unit
+            | Kind::Str(_)
+            | Kind::Result
+            | Kind::Borrow(_) => {}
+        }
+    }
+}

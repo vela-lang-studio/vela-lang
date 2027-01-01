@@ -23,8 +23,10 @@ fn main() -> i64 {
 cargo build --release --locked
 target/release/vela check examples/count.vela
 target/release/vela run examples/count.vela
+target/release/vela run examples/verified/alignment.vela
 target/release/vela verify examples/verified/clamp.vela
 target/release/vela verify examples/verified/termination.vela --total
+target/release/vela verify examples/verified/returned.vela --total
 target/release/vela run examples/offline --jit --locked
 target/release/vela build examples/offline --locked --verified
 examples/offline/.vela/answer
@@ -35,7 +37,7 @@ printf abc | node scripts/wasm.cjs .vela/bytes.wasm
 cargo test --locked
 ```
 
-`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 对标量程序检查所有允许的输入，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
+`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
 
 ## 复核原生目标文件
 
@@ -43,7 +45,7 @@ cargo test --locked
 python3 scripts/check-certificates.py target/release/vela
 ```
 
-脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)和[局部变量交换](proof/examples/swap.lean)三份手写证明，独立重放 Lean 定理，将 C 调用者与三个目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的独立单函数后端。普通构建与一般 C 代码不在这项证明内。
+脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)和[分支汇合取绝对值](proof/examples/magnitude.lean)四份手写证明，独立重放 Lean 定理，将 C 调用者与四个目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的独立单函数后端。普通构建与一般 C 代码不在这项证明内。
 
 ## 复现自举
 
@@ -55,6 +57,6 @@ VELA="$PWD/target/release/vela" scripts/bootstrap.sh
 
 ## 文档
 
-[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [项目与依赖](docs/packages.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [机器码证书](docs/certificates.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
+[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [定宽整数](docs/integers.md) · [项目与依赖](docs/packages.md) · [增量构建](docs/incremental.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [序列契约](docs/heap-proof.md) · [机器码证书](docs/certificates.md) · [分支证明及栈上界](docs/certificate-joins.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 
 [无标注安全模型调研](https://github.com/vela-lang-studio/vela-lang/blob/91bff32172eb042f1ba86b4585a3310fcfc9edbb/docs/research/safety.md) · [性能与后端调研](https://github.com/vela-lang-studio/vela-lang/blob/94887591d51cbda42ba20b3f816603102b48990f/docs/research/backends.md) · [形式化验证调研](https://github.com/vela-lang-studio/vela-lang/blob/85cca650b35ed51575eca5a2615babb003c99326/docs/research/proofs.md)

@@ -112,7 +112,7 @@ impl Program {
             types
                 .ty()
                 .function(params.iter().map(|p| value_type(p.ty)), result);
-            if (!self.is_project || self.main == Some(id))
+            if self.exported.contains(&id)
                 && (f.ret.is_integer() || matches!(f.ret, Ty::Unit | Ty::Bool))
                 && params.iter().all(|p| p.ty.is_integer() || p.ty == Ty::Bool)
             {

@@ -655,3 +655,22 @@ fn unsigned_wasm_operations_match_unbounded_arithmetic() {
          }",
     );
 }
+
+#[test]
+fn implicit_math_dependencies_are_private_even_beside_a_same_named_export() {
+    in_engine(
+        "fn min(a:i64, b:i64) -> i64 { return math::min(a, b); }",
+        "assert.equal(api.min(42n, 50n), 42n);
+         assert.deepEqual(Object.keys(api).filter(k => typeof api[k] === 'function'), ['min']);",
+    );
+}
+
+#[test]
+fn wasm_result_contracts_can_observe_a_vector_before_the_caller_reads_it() {
+    let src = include_str!("../examples/verified/returned.vela");
+    in_engine(src, "assert.equal(api.main(), 42n);");
+    in_engine(
+        &src.replace("values, value", "values, 0"),
+        "assert.throws(() => api.main(), WebAssembly.RuntimeError);",
+    );
+}

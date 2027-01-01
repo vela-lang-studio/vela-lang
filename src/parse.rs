@@ -54,16 +54,18 @@ pub(super) fn is_identifier(name: &str) -> bool {
         "decreases",
         "assert",
     ];
+    identifier_spelling(name) && !KEYWORDS.contains(&name) && Ty::integer(name).is_none()
+}
+
+pub(super) fn identifier_spelling(name: &str) -> bool {
     matches!(
         name.as_bytes().first(),
         Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
     ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        && !KEYWORDS.contains(&name)
-        && Ty::integer(name).is_none()
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {
-    matches!(name, "io" | "vec" | "text" | "math" | "std")
+    matches!(name, "io" | "vec" | "text" | "std") || crate::stdlib::reserved(name)
 }
 
 #[derive(Clone, Copy)]
@@ -199,7 +201,7 @@ enum Mode {
 }
 
 pub(super) struct Module<'s> {
-    pub name: Option<&'s str>,
+    pub package: Option<(&'s str, &'s str)>,
     pub dependencies: &'s [String],
     pub source: &'s str,
     pub base: usize,
@@ -413,7 +415,12 @@ impl<'s> Parser<'s, '_> {
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            if self.mode != Mode::Code {
+            let observation = module
+                && matches!(
+                    (text, name),
+                    ("vec", "len" | "get") | ("text", "len" | "byte")
+                );
+            if self.mode != Mode::Code && !observation {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
             let mut args = Vec::new();
@@ -441,7 +448,7 @@ impl<'s> Parser<'s, '_> {
                     ),
                 ))
             };
-            if module && builtin_module(text) {
+            if module && builtin_module(text) && !self.imports.contains_key(text) {
                 let (builtin, params, ty) =
                     Builtin::lookup(text, name, &args).ok_or_else(|| {
                         Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
@@ -520,6 +527,19 @@ impl<'s> Parser<'s, '_> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
+        } else if self.mode == Mode::Post
+            && first.text == "&"
+            && self.tokens[self.at + 1].text == "result"
+        {
+            if self.functions[self.current].ret != Ty::Vector {
+                return Err(Diagnostic::new(pos, "expected a returned vector to borrow"));
+            }
+            self.at += 2;
+            Expr {
+                kind: Kind::Result,
+                ty: Ty::Shared,
+                pos,
+            }
         } else if self.eat("&") {
             let exclusive = self.eat("mut");
             let name = self.ident()?;
@@ -527,6 +547,12 @@ impl<'s> Parser<'s, '_> {
             let local = &self.functions[self.current].locals[id];
             if local.ty != Ty::Vector && !local.ty.is_borrow() {
                 return Err(Diagnostic::new(pos, "expected vector to borrow"));
+            }
+            if self.mode == Mode::Post && local.ty == Ty::Vector {
+                return Err(Diagnostic::new(
+                    pos,
+                    "postconditions cannot borrow owned vector parameters",
+                ));
             }
             if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
                 return Err(Diagnostic::new(
@@ -783,12 +809,125 @@ impl<'s> Parser<'s, '_> {
     }
 }
 
+fn definitions<'s>(
+    tokens: Vec<Token<'s>>,
+    functions: &mut Vec<Function>,
+    imports: HashMap<&'s str, &Namespace<'s>>,
+    signatures_only: bool,
+) -> Result<Namespace<'s>, Diagnostic> {
+    let first = functions.len();
+    let mut parser = Parser {
+        mode: Mode::Code,
+        remaining: 0,
+        tokens,
+        at: 0,
+        functions,
+        ids: HashMap::new(),
+        imports,
+        current: first,
+        scope: HashMap::new(),
+    };
+    let mut starts = Vec::new();
+    while !parser.peek().text.is_empty() {
+        starts.push(parser.header()?);
+    }
+    if signatures_only {
+        return Ok(parser.ids);
+    }
+    for (offset, start) in starts.into_iter().enumerate() {
+        let id = first + offset;
+        if parser.functions[id].abi == Abi::ImportC {
+            continue;
+        }
+        parser.current = id;
+        parser.at = start;
+        parser.scope.clear();
+        for (id, local) in parser.functions[id].locals.iter().enumerate() {
+            parser.scope.insert(local.name.clone(), id);
+        }
+        while parser.eat("requires") {
+            let pre = parser.clause(Mode::Spec, Ty::Bool)?;
+            parser.functions[id].requires.push(pre);
+        }
+        while parser.eat("ensures") {
+            let post = parser.clause(Mode::Post, Ty::Bool)?;
+            parser.functions[id].ensures.push(post);
+        }
+        let body = parser.ranked_block()?;
+        let function = &mut parser.functions[id];
+        if !body.returns {
+            return Err(Diagnostic::new(
+                function.pos,
+                "missing explicit return on some paths",
+            ));
+        }
+        function.body = body;
+    }
+    Ok(parser.ids)
+}
+
 pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
+    bind::<()>(modules, None).map(|plan| plan.program)
+}
+
+pub(super) struct Group {
+    pub range: std::ops::Range<usize>,
+    pub imports: Vec<usize>,
+}
+
+type Reuse<'a, T> = dyn FnMut(&Module<'_>, &[Function], &[usize]) -> (bool, T) + 'a;
+
+pub(super) struct LinkPlan<T> {
+    program: Program,
+    groups: Vec<(Group, T)>,
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+impl LinkPlan<crate::fast::Fragment> {
+    pub(super) fn emit(
+        self,
+        allow_ffi: bool,
+    ) -> Result<crate::project::DevelopmentElf, Diagnostic> {
+        crate::check(&self.program)?;
+        if self.program.has_c_imports() && !allow_ffi {
+            return Err(Diagnostic::tool(
+                "C imports and link inputs require --allow-ffi",
+            ));
+        }
+        let mut checked_functions = 0;
+        let mut reused_packages = 0;
+        for (group, fragment) in &self.groups {
+            if fragment.reused() {
+                reused_packages += 1;
+            } else {
+                checked_functions += group.range.len();
+            }
+        }
+        let bytes = self.program.link(self.groups)?;
+        Ok(crate::project::DevelopmentElf {
+            bytes,
+            reused_packages,
+            checked_functions,
+        })
+    }
+}
+
+// Skipped bodies have a checked machine-code replacement. This partial program
+// is for development linking only, never for interpretation or verification.
+pub(super) fn bind<'s, T>(
+    modules: impl IntoIterator<Item = Module<'s>>,
+    mut reuse: Option<&mut Reuse<'_, T>>,
+) -> Result<LinkPlan<T>, Diagnostic> {
+    let mut groups = Vec::new();
     let mut functions = Vec::new();
     let mut namespaces = HashMap::new();
     let mut main = None;
+    let mut exported = 0..0;
+    let mut loaded = HashMap::new();
+    let modules: Vec<_> = modules.into_iter().collect();
+    let std_base = modules.last().map_or(0, |m| m.base + m.source.len() + 1);
     let mut modules = modules.into_iter().peekable();
     while let Some(module) = modules.next() {
         let mut imports = HashMap::new();
@@ -798,73 +937,83 @@ pub(super) fn program<'s>(
             })?;
             imports.insert(name.as_str(), namespace);
         }
-        let first = functions.len();
-        let mut parser = Parser {
-            mode: Mode::Code,
-            remaining: 0,
-            tokens: lex(module.source, module.base)?,
-            at: 0,
-            functions: &mut functions,
-            ids: HashMap::new(),
-            imports,
-            current: first,
-            scope: HashMap::new(),
-        };
-        let mut starts = Vec::new();
-        while !parser.peek().text.is_empty() {
-            starts.push(parser.header()?);
+        let tokens = lex(module.source, module.base)?;
+        for (base, lib) in crate::stdlib::sources(std_base) {
+            if !loaded.contains_key(lib.name)
+                && tokens
+                    .windows(2)
+                    .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
+            {
+                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new(), false)?;
+                loaded.insert(lib.name, ids);
+            }
         }
-        main = parser.ids.get("main").map(|binding| binding.id);
+        imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
+        let first = functions.len();
+        let (skip, targets) = if let Some(reuse) = reuse.as_mut() {
+            // References are remapped by first occurrence. Repeated calls share one
+            // import slot and contribute the full parameter list to the key once.
+            let mut seen = HashSet::new();
+            let targets: Vec<_> = tokens
+                .windows(3)
+                .filter(|w| w[1].text == "::")
+                .filter_map(|w| imports.get(w[0].text)?.get(w[2].text))
+                .filter(|binding| binding.public)
+                .map(|binding| binding.id)
+                .filter(|&id| seen.insert(id))
+                .collect();
+            let (skip, artifact) = reuse(&module, &functions, &targets);
+            (skip, Some((targets, artifact)))
+        } else {
+            (false, None)
+        };
+        let ids = definitions(tokens, &mut functions, imports, skip)?;
+        if let Some((imports, artifact)) = targets {
+            groups.push((
+                Group {
+                    range: first..functions.len(),
+                    imports,
+                },
+                artifact,
+            ));
+        }
+        main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
             && let Some(id) = main
         {
             return Err(Diagnostic::new(
-                parser.functions[id].pos,
+                functions[id].pos,
                 "a library cannot define main",
             ));
         }
-        if modules.peek().is_none() && module.name.is_some() && main.is_none() {
+        if modules.peek().is_none() && module.package.is_some() && main.is_none() {
             return Err(Diagnostic::new(module.base, "missing main function"));
         }
-        if starts.is_empty() {
+        if ids.is_empty() {
             return Err(Diagnostic::new(module.base, "expected a function"));
         }
-        for (offset, start) in starts.into_iter().enumerate() {
-            let id = first + offset;
-            if parser.functions[id].abi == Abi::ImportC {
-                continue;
+        if let Some((name, _)) = module.package {
+            namespaces.insert(name, ids);
+            if let Some(id) = main {
+                exported = id..id + 1;
             }
-            parser.current = id;
-            parser.at = start;
-            parser.scope.clear();
-            for (id, local) in parser.functions[id].locals.iter().enumerate() {
-                parser.scope.insert(local.name.clone(), id);
-            }
-            while parser.eat("requires") {
-                let pre = parser.clause(Mode::Spec, Ty::Bool)?;
-                parser.functions[id].requires.push(pre);
-            }
-            while parser.eat("ensures") {
-                let post = parser.clause(Mode::Post, Ty::Bool)?;
-                parser.functions[id].ensures.push(post);
-            }
-            let body = parser.ranked_block()?;
-            let function = &mut parser.functions[id];
-            if !body.returns {
-                return Err(Diagnostic::new(
-                    function.pos,
-                    "missing explicit return on some paths",
-                ));
-            }
-            function.body = body;
-        }
-        if let Some(name) = module.name {
-            namespaces.insert(name, parser.ids);
+        } else {
+            exported = first..functions.len();
         }
     }
-    Ok(Program {
+    let mut program = Program {
         main,
         functions,
-        is_project: !namespaces.is_empty(),
-    })
+        exported,
+    };
+    if !loaded.is_empty() {
+        crate::stdlib::link(
+            &mut program,
+            &mut groups,
+            loaded
+                .values()
+                .flat_map(|ns| ns.values().map(|item| item.id)),
+        );
+    }
+    Ok(LinkPlan { program, groups })
 }
