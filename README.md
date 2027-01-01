@@ -23,6 +23,7 @@ fn main() -> i64 {
 cargo build --release --locked
 target/release/vela check examples/count.vela
 target/release/vela run examples/count.vela
+target/release/vela run examples/verified/alignment.vela
 target/release/vela verify examples/verified/clamp.vela
 target/release/vela verify examples/verified/termination.vela --total
 target/release/vela run examples/offline --jit --locked
