@@ -537,6 +537,8 @@ fn missing_failed_or_inconclusive_lean_never_issues_a_certificate() {
     for (body, expected) in [
         ("", "cannot check Lean certificate"),
         ("echo unknown", "Lean certificate rejected"),
+        ("/usr/bin/head -c 65537 /dev/zero", "Lean output limit"),
+        ("/usr/bin/head -c 65537 /dev/zero >&2", "Lean output limit"),
         (
             r#"echo "'Vela.object_correct' depends on axioms: [sorryAx]""#,
             "Lean certificate rejected",
@@ -568,5 +570,62 @@ fn missing_failed_or_inconclusive_lean_never_issues_a_certificate() {
             "{}",
             String::from_utf8_lossy(&child.stdout)
         );
+    }
+}
+
+#[test]
+fn stalled_lean_and_inherited_pipes_have_a_deadline() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let lean = tmp.path().join("lean");
+    fs::write(
+        &lean,
+        r#"#!/bin/sh
+/bin/sleep 32 &
+echo "'Vela.object_correct' depends on axioms: [propext]"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&lean, fs::Permissions::from_mode(0o755)).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "missing_failed_or_inconclusive_lean_never_issues_a_certificate",
+        ])
+        .env("VELA_EXPECT_CERT_ERROR", "Lean timeout")
+        .env("PATH", tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
+#[test]
+fn the_certificate_abi_requires_six_or_fewer_i64_parameters() {
+    for (source, expected) in [
+        (r#"pub extern "C" fn f(x:bool) -> i64 { return 1; }"#, "i64"),
+        (r#"pub extern "C" fn f(x:str) -> i64 { return 1; }"#, "i64"),
+        (
+            r#"pub extern "C" fn f(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64) -> i64 { return g; }"#,
+            "unsupported certified",
+        ),
+        (
+            r#"pub extern "C" fn f(x:i64) { return; }"#,
+            "unsupported certified",
+        ),
+        (
+            r#"fn f(x:i64) -> i64 { return x; }"#,
+            "unsupported certified",
+        ),
+        (
+            r#"pub extern "C" fn f(x:i64) -> i64 { while x > 0 { return x; } return x; }"#,
+            "unsupported certified",
+        ),
+    ] {
+        let err = certify(source, Some("by sorry")).unwrap_err();
+        assert!(err.message.contains(expected), "{err:?}");
     }
 }

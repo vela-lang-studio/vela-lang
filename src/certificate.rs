@@ -1,4 +1,5 @@
 mod elf;
+mod lean;
 use crate::{Diagnostic, compile, ir::*};
 
 #[derive(Debug)]
@@ -32,6 +33,15 @@ fn build(
     let unsupported = || Diagnostic::new(function.pos, "unsupported certified function");
     if function.abi != Abi::ExportC || function.ret != Ty::I64 || function.params > 6 {
         return Err(unsupported());
+    }
+    if function.locals[..function.params]
+        .iter()
+        .any(|p| p.ty != Ty::I64)
+    {
+        return Err(Diagnostic::new(
+            function.pos,
+            "certified parameters must be i64",
+        ));
     }
     let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires)?;
@@ -80,41 +90,12 @@ theorem object_correct : Preserves subject text := translation subject text (by 
         "{model}\ndef subject : Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n#print axioms Vela.object_correct\n",
         model = include_str!("../proof/Compiler.lean")
     );
-    check_lean(&lean)?;
+    lean::check(&lean)?;
     Ok(Certificate {
         object,
         lean,
         symbol: function.name.clone(),
     })
-}
-
-fn check_lean(source: &str) -> Result<(), Diagnostic> {
-    let fail = |e: std::io::Error| Diagnostic::tool(format!("cannot check Lean certificate: {e}"));
-    let dir = tempfile::tempdir().map_err(fail)?;
-    std::fs::write(dir.path().join("Vela.lean"), source).map_err(fail)?;
-    let output = std::process::Command::new("lean")
-        .current_dir(dir.path())
-        .args(["-DwarningAsError=true", "Vela.lean"])
-        .output()
-        .map_err(fail)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let report = stdout.trim();
-    let clean = report == "'Vela.object_correct' does not depend on any axioms"
-        || report
-            .strip_prefix("'Vela.object_correct' depends on axioms: [")
-            .and_then(|names| names.strip_suffix(']'))
-            .is_some_and(|names| {
-                names
-                    .split(',')
-                    .all(|n| matches!(n.trim(), "propext" | "Quot.sound" | "Classical.choice"))
-            });
-    if !output.status.success() || !output.stderr.is_empty() || !clean {
-        return Err(Diagnostic::tool(format!(
-            "Lean certificate rejected: {stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(())
 }
 
 fn otherwise<'a>(block: &'a Block, rest: &'a [Stmt]) -> Result<&'a [Stmt], Diagnostic> {
