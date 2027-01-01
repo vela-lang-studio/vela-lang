@@ -122,8 +122,6 @@ def raised (slots : Bindings Nat) : Bindings Nat :=
 
 inductive Expr where
   | var (id : Nat)
-  | bind (id : Nat) (value body : Expr)
-  | trap
   | arg (reg : Arg)
   | result
   | lit (value : Word)
@@ -134,10 +132,6 @@ def eval (a : Inputs) (result : Word) (expr : Expr) (env : Bindings Word := fun 
     Option Word :=
   match expr with
   | .var id => env id
-  | .bind id value body => do
-    let x ← eval a result value env
-    eval a result body (update env id x)
-  | .trap => none
   | .arg r => some (a r)
   | .result => some result
   | .lit n => some n
@@ -198,9 +192,6 @@ def lower (expr : Expr) (slots : Bindings Nat := fun _ => none) : List Inst :=
     match slots id with
     | none => [.ud2]
     | some pos => [.readStack (8 * pos)]
-  | .bind id value body =>
-    lower value slots ++ [.push] ++ lower body (update (raised slots) id 0) ++ [.popRight]
-  | .trap => [.ud2]
   | .arg r => [.loadArg r]
   | .result => [.readResult]
   | .lit n => [.movabs n]
@@ -613,7 +604,7 @@ theorem expressionWith (body : Expr) (s : CPU) (ready : s.skip = 0)
     (env : Bindings Word) (slots : Bindings Nat) (frame : Nat)
     (layout : Located env slots s.stack frame) :
     Computed s (eval s.args s.r10 body env) (run (lower body slots) s) := by
-  induction body generalizing s env slots with
+  induction body generalizing s slots with
   | var id =>
     have loc := layout.live id
     rw [eval, lower]
@@ -626,34 +617,6 @@ theorem expressionWith (body : Expr) (s : CPU) (ready : s.skip = 0)
       obtain ⟨_, v, e, address⟩ := loc
       rw [e]
       exact ⟨s.r11, s.flags, by simp [run, step, ready, perform, address]⟩
-  | bind id value body ihv ihb =>
-    have init := ihv s ready env slots layout
-    rw [eval, lower]
-    simp only [List.append_assoc, sequence]
-    cases ev : eval s.args s.r10 value env with
-    | none =>
-      simp [Computed, ev] at init
-      simp [init, Computed]
-    | some x =>
-      simp only [Computed, ev] at init
-      obtain ⟨tmp, fl, done⟩ := init
-      let pushed : CPU := {s with rax := x, r11 := tmp, flags := fl, skip := 0,
-                                    stack := x :: s.stack}
-      have bodyOk := ihb pushed rfl _ _ (layout.bind id x)
-      change Computed pushed (eval s.args s.r10 body (update env id x)) _ at bodyOk
-      cases out : eval s.args s.r10 body (update env id x) with
-      | none =>
-        simp [Computed, out] at bodyOk
-        simp [done, run, step, perform, Computed, pushed] at bodyOk ⊢
-        rw [bodyOk, out]
-      | some result =>
-        simp only [Computed, out] at bodyOk
-        obtain ⟨tmp', fl', finished⟩ := bodyOk
-        simp only [done, run, step, if_true, perform, Option.bind_eq_bind,
-          Option.bind, out, List.singleton_append, sequence]
-        rw [finished]
-        exact ⟨x, fl', rfl⟩
-  | trap => simp [Computed, eval, lower, run, step, ready, perform]
   | result =>
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
   | arg r =>
@@ -661,7 +624,7 @@ theorem expressionWith (body : Expr) (s : CPU) (ready : s.skip = 0)
   | lit n =>
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
   | choose c yes no ihc ihy ihn =>
-    have cond := ihc s ready env slots layout
+    have cond := ihc s ready slots layout
     rw [eval, lower, sequence]
     cases ev : eval s.args s.r10 c env with
     | none =>
@@ -678,11 +641,11 @@ theorem expressionWith (body : Expr) (s : CPU) (ready : s.skip = 0)
         have skip := skipping (lower yes slots ++ [.jump (span (lower no slots))]) next
         simp only [next] at skip
         rw [sequence, skip]
-        exact ihn next rfl env slots layout
+        exact ihn next rfl slots layout
       · simp only [if_neg hz, decide_eq_false hz, Bool.false_eq_true, if_false]
-        exact pastElse _ _ next _ (ihy next rfl env slots layout)
+        exact pastElse _ _ next _ (ihy next rfl slots layout)
   | bin op l r ihl ihr =>
-    have left := ihl s ready env slots layout
+    have left := ihl s ready slots layout
     rw [eval, lower]
     simp only [List.append_assoc, sequence]
     cases el : eval s.args s.r10 l env with
@@ -694,7 +657,7 @@ theorem expressionWith (body : Expr) (s : CPU) (ready : s.skip = 0)
       obtain ⟨tmp, fl, hLeft⟩ := left
       let pushed : CPU := {s with rax := x, r11 := tmp, flags := fl, skip := 0,
                                     stack := x :: s.stack}
-      have right := ihr pushed rfl _ _ (layout.push x)
+      have right := ihr pushed rfl _ (layout.push x)
       change Computed pushed (eval s.args s.r10 r env) _ at right
       cases er : eval s.args s.r10 r env with
       | none =>
@@ -1185,7 +1148,7 @@ theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
 
 -- Count syntax nodes once, including a shared suffix exactly once at each sequence.
 def Expr.nodes : Expr → Nat
-  | .bind _ v next | .bin _ v next => 1 + v.nodes + next.nodes
+  | .bin _ v next => 1 + v.nodes + next.nodes
   | .choose c yes no => 1 + c.nodes + yes.nodes + no.nodes
   | _ => 1
 
@@ -1221,12 +1184,7 @@ theorem spanExpression (e : Expr) (slots : Bindings Nat) :
   induction e generalizing slots with
   | var id =>
     cases loc : slots id <;> simp [lower, loc, span, Inst.width, Expr.nodes]
-  | bind id e next ihe ihn =>
-    specialize ihe slots
-    specialize ihn (update (raised slots) id 0)
-    simp only [lower, spanAppend, span, Inst.width, Expr.nodes]
-    omega
-  | trap | arg | result | lit => simp [lower, span, Inst.width, Expr.nodes]
+  | arg | result | lit => simp [lower, span, Inst.width, Expr.nodes]
   | bin op l r ihl ihr =>
     specialize ihl slots
     specialize ihr (raised slots)
