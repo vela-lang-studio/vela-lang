@@ -237,6 +237,10 @@ impl Frame<'_, '_, '_> {
                         return Ok(Value::Number(i64::from(*byte)));
                     }
                     Builtin::Read => {
+                        self.io
+                            .output
+                            .flush()
+                            .map_err(|err| Diagnostic::new(expr.pos, err.to_string()))?;
                         let mut byte = [0u8];
                         return match self.io.input.read_exact(&mut byte) {
                             Ok(()) => Ok(Value::Number(i64::from(byte[0]))),

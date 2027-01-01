@@ -62,6 +62,7 @@ fn drive(
         match code {
             0..=255 => output.write_all(&[code as u8]).map_err(io_error)?,
             256 => {
+                output.flush().map_err(io_error)?;
                 let mut byte = [0];
                 let n = match input.read_exact(&mut byte) {
                     Ok(()) => i16::from(byte[0]),

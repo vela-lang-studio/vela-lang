@@ -485,3 +485,26 @@ fn wasm_rejects_native_c_linkage_before_running_any_code() {
         assert!(out.is_empty());
     }
 }
+
+#[test]
+fn interpreter_and_jit_flush_prompts_before_requesting_input() {
+    use std::io::{self, Write};
+    struct Full;
+    impl Write for Full {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("prompt flush failed"))
+        }
+    }
+    let src = r#"fn main()->i64 { io::print("ready"); return io::read(); }"#;
+    let p = compile(src).unwrap();
+    for run in [vela::Program::run, vela::Program::run_jit] {
+        let mut input = &b"*"[..];
+        let err = run(&p, &mut input, &mut Full).unwrap_err();
+        assert_eq!(input, b"*");
+        assert_eq!(err.offset, src.find("io::read"));
+        assert!(err.message.contains("prompt flush failed"));
+    }
+}
