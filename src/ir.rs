@@ -2,6 +2,7 @@ use crate::Diagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
+    Unit,
     I64,
     Bool,
 }
@@ -9,6 +10,7 @@ pub enum Ty {
 impl Ty {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Unit => "()",
             Self::I64 => "i64",
             Self::Bool => "bool",
         }
@@ -23,6 +25,7 @@ pub struct Block {
 
 #[derive(Debug)]
 pub enum Stmt {
+    Eval(Expr),
     Let(usize, Expr),
     Assign(usize, Expr),
     While(Expr, Block),
@@ -51,6 +54,7 @@ impl Expr {
 
 #[derive(Debug)]
 pub enum Kind {
+    Unit,
     Local(usize),
     Call(usize, Vec<Expr>),
     Int(i64),
@@ -102,7 +106,8 @@ impl Op {
         use Op::*;
         use Ty::*;
         let (operand, result) = match self {
-            Eq | Ne => (left.ty, Bool),
+            Eq | Ne if left.ty == Bool => (Bool, Bool),
+            Eq | Ne => (I64, Bool),
             Lt | Le | Gt | Ge => (I64, Bool),
             And | Or => (Bool, Bool),
             Add | Sub | Mul | Div | Rem => (I64, I64),

@@ -133,10 +133,12 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        self.expect("->")?;
-        let ret = self.ty()?;
-        if name.text == "main" && (!locals.is_empty() || ret != Ty::I64) {
-            return Err(Diagnostic::new(name.pos, "expected fn main() -> i64"));
+        let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+        if name.text == "main" && (!locals.is_empty() || !matches!(ret, Ty::I64 | Ty::Unit)) {
+            return Err(Diagnostic::new(
+                name.pos,
+                "expected fn main() or fn main() -> i64",
+            ));
         }
         self.functions.push(Function {
             name: name.text.into(),
@@ -310,6 +312,9 @@ impl<'s> Parser<'s> {
                 };
                 self.expect("=")?;
                 let value = self.expr(0)?;
+                if value.ty == Ty::Unit {
+                    return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
+                }
                 if let Some(ty) = annotation {
                     value.require(ty)?;
                 }
@@ -324,11 +329,26 @@ impl<'s> Parser<'s> {
                 self.scope.push(id);
                 Stmt::Let(id, value)
             } else if self.eat("return") {
-                let value = self.expr(0)?;
-                value.require(self.functions[self.current].ret)?;
+                let ret = self.functions[self.current].ret;
+                let value = if ret == Ty::Unit {
+                    Expr {
+                        kind: Kind::Unit,
+                        ty: ret,
+                        pos: self.peek().pos,
+                    }
+                } else {
+                    let value = self.expr(0)?;
+                    value.require(ret)?;
+                    value
+                };
                 self.expect(";")?;
                 block.returns = true;
                 Stmt::Return(value)
+            } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "(") {
+                let value = self.named()?;
+                value.require(Ty::Unit)?;
+                self.expect(";")?;
+                Stmt::Eval(value)
             } else {
                 let name = self.ident()?;
                 let id = self.local(name)?;

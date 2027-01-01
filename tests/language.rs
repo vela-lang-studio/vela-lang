@@ -143,3 +143,21 @@ fn mutable_locals_are_scoped_and_loops_propagate_returns() {
         );
     }
 }
+
+#[test]
+fn unit_functions_require_return_and_calls_end_in_semicolons() {
+    assert_eq!(
+        output("fn noop() { return; } fn main() { noop(); return; }"),
+        ""
+    );
+    for source in [
+        "fn main() {}",
+        "fn main() { return 0; }",
+        "fn main()->i64 { return; }",
+        "fn f(){ return; } fn main(){ f() return; }",
+        "fn main(){ let x = main(); return; }",
+        "fn f(){ return; } fn main(){ return f(); }",
+    ] {
+        assert!(compile(source).is_err(), "accepted {source}");
+    }
+}

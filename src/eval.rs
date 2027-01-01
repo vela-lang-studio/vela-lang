@@ -3,8 +3,12 @@ use std::io::{Read, Write};
 
 impl Program {
     pub fn run(&self, _input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
-        let result = self.call(self.entry()?, Vec::new(), 0)?;
-        writeln!(output, "{result}").map_err(|err| Diagnostic::new(0, err.to_string()))
+        let id = self.entry()?;
+        let result = self.call(id, Vec::new(), 0)?;
+        if self.functions[id].ret == Ty::I64 {
+            writeln!(output, "{result}").map_err(|err| Diagnostic::new(0, err.to_string()))?;
+        }
+        Ok(())
     }
 
     fn call(&self, id: usize, args: Vec<i64>, depth: usize) -> Result<i64, Diagnostic> {
@@ -46,6 +50,9 @@ impl Frame<'_> {
                         }
                     }
                 }
+                Stmt::Eval(expr) => {
+                    self.eval(expr)?;
+                }
                 Stmt::Return(value) => return self.eval(value).map(Some),
                 Stmt::If(cond, yes, no) => {
                     let branch = if self.eval(cond)? != 0 { yes } else { no };
@@ -61,6 +68,7 @@ impl Frame<'_> {
     fn eval(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
         use Op::*;
         match &expr.kind {
+            Kind::Unit => Some(0),
             Kind::Local(id) => Some(self.locals[*id]),
             Kind::Call(id, args) => {
                 let values = args
