@@ -362,7 +362,132 @@ fn array_ownership(session: &Session) {
     }
 }
 
+fn array_fields(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/inline_frame.vela"),
+        b"",
+        b"42\n",
+    );
+    let mut source = String::new();
+    let mut main = String::from("fn main()->i64 {");
+    for (ty, width, edge) in [
+        ("i8", 1, "-128"),
+        ("u8", 1, "255"),
+        ("i16", 2, "-32768"),
+        ("u16", 2, "65535"),
+        ("i32", 4, "-2147483648"),
+        ("u32", 4, "4294967295"),
+        ("i64", 8, "-9223372036854775808"),
+        ("u64", 8, "18446744073709551615"),
+    ] {
+        source += &format!(
+            "struct Block_{ty}{{tag:u8,items:[{ty};5],tail:u8}}
+            struct Outer_{ty}{{len:Block_{ty},right:u8}}
+            fn set_{ty}(a:[{ty};5],i:i64,x:{ty})->[{ty};5]
+                requires 0<=i && i<a.len();
+                ensures result[i]==x && result.len()==5;
+                ensures i==4 || result[4]==old(a)[4];
+            {{
+                let mut b=a;
+                b[i]=x;
+                return b;
+            }}
+            fn run_{ty}()->i64{{
+                assert mem::size_of([{ty};5])==5*{width};
+                assert mem::align_of([{ty};5])=={width};
+                assert mem::offset_of(Outer_{ty},len.items)=={width};
+                assert mem::offset_of(Block_{ty},tail)==6*{width};
+                assert mem::size_of(Block_{ty})==7*{width};
+                let edge={ty}({edge});
+                let a=[{ty}(0),{ty}(1),{ty}(2),{ty}(40),edge];
+                let mut p=Outer_{ty}{{len:Block_{ty}{{tag:u8(17),items:[edge;5],tail:u8(18)}},right:u8(19)}};
+                let before=p;
+                let saved=p.len.items;
+                p.len.items=set_{ty}(a,1,{ty}(2));
+                p.len.items[i64(p.len.items[1])]=p.len.items[3];
+                p.len.items[0]=p.len.items[4];
+                assert before.len.items[3]==edge && saved[0]==edge && a[1]=={ty}(1);
+                assert p.len.items[0]==edge && p.len.items[4]==edge;
+                assert p.len.tag==u8(17) && p.len.tail==u8(18) && p.right==u8(19);
+                return i64(p.len.items[2])+i64(a[2]);
+            }}"
+        );
+        main += &format!("assert run_{ty}()==42;");
+    }
+    source += &main;
+    source += "return 42;}";
+    session.expect(&source, b"", b"42\n");
+}
+
+fn array_inputs(session: &Session) {
+    let source = "fn mark(n:i64)->i8 {io::write(66);return i8(n);}
+        fn update(a:[i8;3],xs:&mut Vec<i64>,k:i64,dst:i64,n:i64,want:i64)->[i8;3]
+            requires n<128;
+            modifies xs[0..[a[99];2].len()];
+            ensures result[dst]==old(a)[dst]+i8(n);
+            ensures old([a[k];2])[1]==a[k];
+            ensures old([vec::get(xs,0);2])[0]==41;
+            ensures i64(result[dst])==want;
+        {
+            io::write(65);
+            let mut b=a;
+            b[dst]=mark(n)+a[0];
+            vec::set(xs,0,0);
+            let mut j=0;
+            while j<a.len()
+                invariant j<=a.len() && a[j%3]==i8(40);
+                decreases [1/0;2][1];
+            {
+                assert j==dst || b[j]==a[j];
+                j=j+1;
+            }
+            return b;
+        }
+        fn main()->i64{
+            let mut xs=vec::new();
+            vec::push(&mut xs,41);
+            let k=io::read();
+            let dst=io::read();
+            let out=update([i8(40);3],&mut xs,k,dst,io::read(),io::read());
+            return i64(out[dst]);
+        }";
+    session.expect_erased(source, "modifies xs[0..[a[99];2].len()];");
+    session.expect_erased(source, "decreases [1/0;2][1];");
+    let program = session.compile_program(source);
+    for k in [0, 2, 3] {
+        for dst in [0, 2, 3] {
+            for n in [2, 87, 88, 128] {
+                for want in [42, 127] {
+                    let input = [k, dst, n, want];
+                    let out = session.compare(source, &program, &input);
+                    let (reason, stdout) = if n >= 128 {
+                        ("precondition failed", String::new())
+                    } else if k >= 3 {
+                        ("array index out of bounds", String::new())
+                    } else if dst >= 3 {
+                        ("array index out of bounds", String::from("A"))
+                    } else if n > 87 {
+                        ("integer overflow", String::from("AB"))
+                    } else if n + 40 != want {
+                        ("postcondition failed", String::from("AB"))
+                    } else {
+                        ("", format!("AB{want}\n"))
+                    };
+                    assert_eq!(out.stdout, stdout.as_bytes(), "{input:?}");
+                    assert_eq!(out.status.success(), reason.is_empty(), "{input:?}");
+                    assert!(
+                        String::from_utf8_lossy(&out.stderr).contains(reason),
+                        "{out:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn check_programs(session: Session) {
+    array_inputs(&session);
+    array_fields(&session);
     array_ownership(&session);
     array_writes(&session);
     array_reads(&session);
