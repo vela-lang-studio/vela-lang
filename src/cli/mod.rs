@@ -3,7 +3,7 @@ mod evidence;
 mod input;
 mod output;
 use input::Input;
-use std::{fs, io, io::Write};
+use std::{io, io::Write, path::Path};
 use vela::project::LockMode;
 
 const USAGE: &str = "usage: vela init [dir] [--name NAME]
@@ -104,9 +104,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     if command == "verify" {
         let proof = program.verify().map_err(report)?;
         if let Some(path) = smt {
-            fs::File::create_new(path)
-                .and_then(|mut file| file.write_all(proof.smt2.as_bytes()))
-                .map_err(|e| format!("{path}: {e}"))?;
+            let path = Path::new(path);
+            output::destination(&input, path)?;
+            output::new_evidence(path, proof.smt2.as_bytes())?;
         }
         writeln!(
             io::stdout().lock(),

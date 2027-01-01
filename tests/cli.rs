@@ -97,3 +97,18 @@ fn tool_failures_do_not_implicate_the_first_line_of_valid_source() {
     assert!(err.starts_with("error: cannot run z3"), "{err}");
     assert!(!err.contains("count.vela"));
 }
+
+#[test]
+fn emitted_smt_evidence_never_creates_a_project_lock_or_source_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Vela.lock", "Vela.toml", "module.vela"] {
+        let path = dir.path().join(name);
+        let result = Command::new(env!("CARGO_BIN_EXE_vela"))
+            .args(["verify", "examples/count.vela", "--emit-smt"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{name} {result:?}");
+        assert!(!path.exists());
+    }
+}
