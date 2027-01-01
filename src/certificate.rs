@@ -33,6 +33,15 @@ fn build(
     if function.abi != Abi::ExportC || function.ret != Ty::I64 || function.params > 6 {
         return Err(unsupported());
     }
+    if function.locals[..function.params]
+        .iter()
+        .any(|p| p.ty != Ty::I64)
+    {
+        return Err(Diagnostic::new(
+            function.pos,
+            "certified parameters must be i64",
+        ));
+    }
     let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires)?;
     let term = reflect_block(body, 256)?;

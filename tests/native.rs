@@ -564,6 +564,8 @@ fn freestanding_shifts_use_the_full_runtime_count_and_no_host_symbols() {
         r#"
         pub extern "C" fn v_left(x:i64, n:i64)->i64 { return x << n; }
         pub extern "C" fn v_right(x:i64, n:i64)->i64 { return x >> n; }
+        pub extern "C" fn v_byte(x:u32, n:i64)->u8 { return u8(x >> n); }
+        pub extern "C" fn v_product(x:i16, y:i16)->i32 { return i32(x) * i32(y); }
     "#,
     )
     .unwrap();
@@ -581,13 +583,20 @@ fn freestanding_shifts_use_the_full_runtime_count_and_no_host_symbols() {
         #include "api.h"
         #include <signal.h>
         #include <stdlib.h>
+        _Static_assert(sizeof(int8_t) == 1 && _Alignof(uint8_t) == 1, "byte layout");
+        _Static_assert(sizeof(int16_t) == 2 && _Alignof(uint16_t) == 2, "word layout");
+        _Static_assert(sizeof(int32_t) == 4 && _Alignof(uint32_t) == 4, "dword layout");
         static void trapped(int sig) { _Exit(sig == SIGILL ? 0 : 1); }
         int main(int argc, char **argv) {
             if (v_left(-1, 63) != INT64_MIN || v_left(INT64_MIN, 1) != 0) return 1;
             if (v_right(INT64_MIN, 0) != INT64_MIN || v_right(-3, 1) != -2) return 2;
+            if (v_byte(UINT32_MAX, 24) != UINT8_MAX) return 5;
+            if (v_product(INT16_MIN, 2) != -65536) return 6;
             if (argc == 1) return 0;
             if (signal(SIGILL, trapped) == SIG_ERR) return 3;
             if (argv[1][0] == 'l') v_left(1, INT64_C(4294967296));
+            else if (argv[1][0] == 'c') v_byte(256, 0);
+            else if (argv[1][0] == 'n') v_byte(1, 32);
             else v_right(-1, -1);
             return 4;
         }
@@ -600,7 +609,7 @@ fn freestanding_shifts_use_the_full_runtime_count_and_no_host_symbols() {
     let caller = dir.0.join("caller");
     success(&mut Command::new(&caller));
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    for op in ["left", "right"] {
+    for op in ["left", "right", "cast", "narrow_shift"] {
         success(Command::new(&caller).arg(op));
     }
 }
@@ -1004,4 +1013,47 @@ fn converting_to_an_integer_checks_the_original_value_before_narrowing() {
         )
         .as_bytes()
     );
+}
+
+#[test]
+fn mixed_width_c_calls_round_trip_through_registers_and_the_stack() {
+    let dir = ArtifactDir::new();
+    let api = dir.0.join("api.c");
+    fs::write(
+        &api,
+        r#"
+        #include <stdint.h>
+        int8_t host(int8_t a, uint8_t b, int16_t c, uint16_t d,
+                    int32_t e, uint32_t f, int8_t g, uint16_t h) {
+            if (a != INT8_MIN || b != UINT8_MAX || c != INT16_MIN || d != UINT16_MAX ||
+                e != INT32_MIN || f != UINT32_MAX || g != -42 || h != 65535) return 0;
+            uint32_t (*callback)(int8_t, uint8_t, int16_t, uint16_t,
+                                 int32_t, uint32_t, int8_t, uint16_t) = v_check;
+            return callback(a,b,c,d,e,f,g,h) == UINT32_MAX ? g : 0;
+        }
+    "#,
+    )
+    .unwrap();
+    let program = compile(
+        r#"
+        extern "C" fn host(a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i8,h:u16)->i8;
+        pub extern "C" fn v_check(a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i8,h:u16)->u32 {
+            assert a == i8(-128) && b == u8(255);
+            assert c == i16(-32768) && d == u16(65535);
+            assert e == i32(-2147483648) && f == u32(4294967295);
+            assert g == i8(-42) && h == u16(65535);
+            return f;
+        }
+        fn main()->i64 {
+            return -i64(host(i8(-128),u8(255),i16(-32768),u16(65535),
+                             i32(-2147483648),u32(4294967295),i8(-42),u16(65535)));
+        }
+    "#,
+    )
+    .unwrap();
+    let exe = dir.0.join("run");
+    program
+        .build_native(NativeTarget::Executable, &exe, &[api])
+        .unwrap();
+    assert_eq!(success(&mut Command::new(exe)).stdout, b"42\n");
 }

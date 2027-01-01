@@ -322,11 +322,11 @@ impl<'s> Parser<'s, '_> {
         }
         let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
         if abi != Abi::Vela
-            && (!matches!(ret, Ty::Unit | Ty::I64) || locals.iter().any(|p| p.ty != Ty::I64))
+            && ((ret != Ty::Unit && !ret.is_integer()) || locals.iter().any(|p| !p.ty.is_integer()))
         {
             return Err(Diagnostic::new(
                 name.pos,
-                "C ABI requires i64 parameters and an i64 or unit return",
+                "C ABI requires integer parameters and an integer or unit return",
             ));
         }
         if ret.is_borrow() {
