@@ -205,6 +205,7 @@ fn run_native(source: &str) -> Output {
 fn optimized_programs_run_independently_and_observe_both_entry_signatures() {
     for (source, expected) in [
         ("fn main()->i64 { return 42; }", "42\n"),
+        (include_str!("../examples/verified/bitfield.vela"), "42\n"),
         ("fn main() { return; }", ""),
     ] {
         let result = run_native(source);
@@ -337,6 +338,11 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         ("-29 % 6", -5),
         ("-9223372036854775808 / 1", i64::MIN),
         ("9223372036854775807 + 0", i64::MAX),
+        ("-0x8000_0000_0000_0000 >> 0", i64::MIN),
+        ("1 << 63", i64::MIN),
+        ("-0x8000_0000_0000_0000 << 63", 0),
+        ("-3 >> 1", -2),
+        ("~0 >> 63", -1),
     ] {
         let result = run_native(&format!("fn main()->i64 {{ return {expr}; }}"));
         assert!(result.status.success(), "{expr}: {result:?}");
@@ -351,6 +357,10 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         ("9223372036854775807 + 1", "integer overflow"),
         ("-9223372036854775808 - 1", "integer overflow"),
         ("3037000500 * 3037000500", "integer overflow"),
+        ("-3 << -1", "shift count out of range"),
+        ("7 >> 64", "shift count out of range"),
+        ("8 << 0x1_0000_0000", "shift count out of range"),
+        ("1 >> -0x8000_0000_0000_0000", "shift count out of range"),
         ("7 / 0 + (9223372036854775807 + 1)", "division by zero"),
     ] {
         let source = format!("// 字节\nfn main()->i64 {{ return {expr}; }}");
@@ -529,6 +539,53 @@ fn freestanding_object_has_no_undefined_symbols() {
             "bare",
         ]));
         success(&mut Command::new(dir.0.join("bare")));
+    }
+}
+
+#[test]
+fn freestanding_shifts_use_the_full_runtime_count_and_no_host_symbols() {
+    let program = compile(
+        r#"
+        pub extern "C" fn v_left(x:i64, n:i64)->i64 { return x << n; }
+        pub extern "C" fn v_right(x:i64, n:i64)->i64 { return x >> n; }
+    "#,
+    )
+    .unwrap();
+    let dir = ArtifactDir::new();
+    let object = dir.0.join("shifts.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(object));
+    assert!(undefined.stdout.is_empty(), "{undefined:?}");
+    fs::write(dir.0.join("api.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("caller.c"),
+        r#"
+        #include "api.h"
+        #include <signal.h>
+        #include <stdlib.h>
+        static void trapped(int sig) { _Exit(sig == SIGILL ? 0 : 1); }
+        int main(int argc, char **argv) {
+            if (v_left(-1, 63) != INT64_MIN || v_left(INT64_MIN, 1) != 0) return 1;
+            if (v_right(INT64_MIN, 0) != INT64_MIN || v_right(-3, 1) != -2) return 2;
+            if (argc == 1) return 0;
+            if (signal(SIGILL, trapped) == SIG_ERR) return 3;
+            if (argv[1][0] == 'l') v_left(1, INT64_C(4294967296));
+            else v_right(-1, -1);
+            return 4;
+        }
+    "#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-Werror", "caller.c", "shifts.o", "-o", "caller",
+    ]));
+    let caller = dir.0.join("caller");
+    success(&mut Command::new(&caller));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    for op in ["left", "right"] {
+        success(Command::new(&caller).arg(op));
     }
 }
 
@@ -868,4 +925,46 @@ fn native_prompts_are_visible_before_waiting_for_input() {
     assert!(child.wait().unwrap().success());
     assert_eq!(reader.join().unwrap(), b"42\n");
     assert_eq!(prompt.unwrap(), *b"ready");
+}
+
+#[test]
+fn division_and_remainder_keep_sign_and_width_around_u32_limits() {
+    use std::fmt::Write;
+    let mut source = String::from(
+        "fn divrem(x:i64, y:i64, q:i64, r:i64) { assert x / y == q; assert x % y == r; return; }
+         fn main()->i64 {",
+    );
+    for x in [
+        i64::MIN,
+        -4294967296,
+        -31,
+        -1,
+        0,
+        1,
+        31,
+        2147483648,
+        4294967295,
+        4294967296,
+        i64::MAX,
+    ] {
+        for y in [
+            -4294967296,
+            -7,
+            -1,
+            1,
+            5,
+            2147483648,
+            4294967295,
+            4294967296,
+            i64::MAX,
+        ] {
+            if let Some(q) = x.checked_div(y) {
+                writeln!(source, "divrem({x}, {y}, {q}, {});", x % y).unwrap();
+            }
+        }
+    }
+    source.push_str("return 42; }");
+    let out = run_native(&source);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
 }

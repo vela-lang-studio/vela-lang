@@ -412,3 +412,75 @@ fn verified_builds_discharge_ir_obligations_even_on_cache_hits() {
     );
     assert_eq!(fs::read(&artifact).unwrap(), previous);
 }
+
+#[test]
+fn a_missing_smt_output_path_cannot_consume_a_lock_option() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    let lock = dir.join("demo/Vela.lock");
+    fs::remove_file(&lock).unwrap();
+    let out = vela(dir, &["verify", "demo", "--emit-smt", "--locked"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--emit-smt"));
+    assert!(!lock.exists());
+    assert!(!dir.join("--locked").exists());
+}
+
+#[test]
+fn invalid_link_modes_fail_before_creating_project_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    let lock = dir.join("demo/Vela.lock");
+    fs::remove_file(&lock).unwrap();
+    for args in [
+        &["build", "demo", "--link", "host.c"][..],
+        &["build", "demo", "--release", "--link", "host.c"],
+        &[
+            "build",
+            "demo",
+            "--release",
+            "--allow-ffi",
+            "--link",
+            "host.c",
+            "--verified",
+        ],
+    ] {
+        let out = vela(dir, args);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!lock.exists(), "{args:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reporting_errors_do_not_panic_or_invalidate_published_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    for (args, stdout, code) in [
+        (&["tree", "demo"][..], true, 1),
+        (&["verify", "demo"], true, 1),
+        (&["--help"], true, 1),
+        (&["check", "absent.vela"], false, 1),
+        (&["build", "demo", "--verified", "--emit", "wasm"], false, 0),
+    ] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vela"));
+        cmd.current_dir(dir)
+            .env("VELA_CACHE_DIR", dir.join(".test-cache"))
+            .args(args);
+        if stdout {
+            cmd.stdout(full);
+        } else {
+            cmd.stderr(full);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    }
+    assert!(dir.join("demo/.vela/demo.wasm").is_file());
+}

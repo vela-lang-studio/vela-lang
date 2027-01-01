@@ -13,10 +13,16 @@ const USAGE: &str = "usage: vela init [dir] [--name NAME]
 input: file.vela, project directory, or Vela.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
 
+fn value<'a>(flag: &str, flags: &mut impl Iterator<Item = &'a str>) -> Result<&'a str, String> {
+    flags
+        .next()
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        .ok_or_else(|| format!("missing value for {flag}"))
+}
+
 pub fn execute(args: &[String]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
-        println!("{USAGE}");
-        return Ok(());
+        return writeln!(io::stdout().lock(), "{USAGE}").map_err(|err| err.to_string());
     }
     let command = args[0].as_str();
     match command {
@@ -42,12 +48,13 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             }
             "--jit" if command == "run" && !jit => jit = true,
             "--emit-smt" if command == "verify" && smt.is_none() => {
-                smt = Some(flags.next().ok_or(USAGE)?)
+                smt = Some(value(flag, &mut flags)?)
             }
             file if !file.starts_with('-') && path.is_none() => path = Some(file),
             _ => return Err(format!("unexpected argument '{flag}'\n{USAGE}")),
         }
     }
+    build.validate()?;
     let input = Input::open(path.unwrap_or("."), mode)?;
     if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {
@@ -60,7 +67,13 @@ pub fn execute(args: &[String]) -> Result<(), String> {
                 } else {
                     format!(" -> {}", package.dependencies.join(", "))
                 };
-                println!("{} {}{deps}", package.name, package.version);
+                writeln!(
+                    io::stdout().lock(),
+                    "{} {}{deps}",
+                    package.name,
+                    package.version
+                )
+                .map_err(|err| err.to_string())?;
             }
         }
         return Ok(());
@@ -77,10 +90,12 @@ pub fn execute(args: &[String]) -> Result<(), String> {
                 .and_then(|mut file| file.write_all(proof.smt2.as_bytes()))
                 .map_err(|e| format!("{path}: {e}"))?;
         }
-        println!(
+        writeln!(
+            io::stdout().lock(),
             "verified scalar IR, {} queries (partial correctness)",
             proof.obligations
-        );
+        )
+        .map_err(|err| err.to_string())?;
     } else if command == "run" {
         let run = if jit {
             vela::Program::run_jit

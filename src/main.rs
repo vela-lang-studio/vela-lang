@@ -1,11 +1,11 @@
 mod cli;
-use std::{env, process::ExitCode};
+use std::{env, io::Write, process::ExitCode};
 
 fn main() -> ExitCode {
     match execute() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            let _ = writeln!(std::io::stderr().lock(), "{error}");
             ExitCode::FAILURE
         }
     }

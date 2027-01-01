@@ -1,5 +1,6 @@
 use super::input::Input;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use vela::NativeTarget;
 
@@ -84,22 +85,18 @@ impl Options {
         flag: &str,
         flags: &mut impl Iterator<Item = &'a str>,
     ) -> Result<(), String> {
-        let mut value = || {
-            flags
-                .next()
-                .filter(|s| !s.starts_with('-'))
-                .ok_or_else(|| format!("missing value for {flag}"))
-        };
         match flag {
-            "-o" if self.output.is_none() => self.output = Some(PathBuf::from(value()?)),
-            "--link" => self.links.push(PathBuf::from(value()?)),
+            "-o" if self.output.is_none() => {
+                self.output = Some(PathBuf::from(super::value(flag, flags)?))
+            }
+            "--link" => self.links.push(PathBuf::from(super::value(flag, flags)?)),
             "--verified" if !self.verified => self.verified = true,
             "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
             "--release" if self.target.is_none() => {
                 self.target = Some(Target::Native(NativeTarget::Executable))
             }
             "--emit" | "--target" if self.target.is_none() => {
-                self.target = Some(match value()? {
+                self.target = Some(match super::value(flag, flags)? {
                     "wasm" => Target::Wasm,
                     "obj" if flag == "--emit" => Target::Native(NativeTarget::Object),
                     "freestanding" if flag == "--emit" => {
@@ -115,6 +112,21 @@ impl Options {
         Ok(())
     }
 
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.links.is_empty() {
+            if self.target != Some(Target::Native(NativeTarget::Executable)) {
+                return Err("--link requires --release".into());
+            }
+            if self.verified {
+                return Err("verified builds cannot link external code".into());
+            }
+            if !self.allow_ffi {
+                return Err("link inputs require --allow-ffi".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn run(&self, input: &Input<'_>) -> Result<(), String> {
         let target = self.target.unwrap_or(Target::Development);
         let (extension, key) = match target {
@@ -126,17 +138,12 @@ impl Options {
             Target::C => (".c", None),
             Target::Header => (".h", None),
         };
-        if !self.links.is_empty() && target != Target::Native(NativeTarget::Executable) {
-            return Err("--link requires --release".into());
-        }
         let report = |err| input.render(err);
         let verified = if self.verified {
-            if !self.links.is_empty() {
-                return Err("verified builds cannot link external code".into());
-            }
             let program = input.compile()?;
             let proof = program.verify().map_err(report)?;
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "verified scalar IR, {} queries (partial correctness)",
                 proof.obligations
             );
@@ -146,10 +153,7 @@ impl Options {
         };
         let emit = |out: &Path| {
             let program = verified.map_or_else(|| input.compile(), Ok)?;
-            if (program.has_c_imports() || !self.links.is_empty())
-                && !self.allow_ffi
-                && target != Target::Header
-            {
+            if program.has_c_imports() && !self.allow_ffi && target != Target::Header {
                 return Err("C imports and link inputs require --allow-ffi".into());
             }
             let bytes = match target {
@@ -193,7 +197,8 @@ impl Options {
             publish(&path, emit)?;
             false
         };
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr().lock(),
             "{} {}",
             if cached { "cached" } else { "built" },
             path.display()

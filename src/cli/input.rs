@@ -44,7 +44,7 @@ pub fn init(args: &[String]) -> Result<(), String> {
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
-            "--name" if name.is_none() => name = Some(args.next().ok_or(USAGE)?),
+            "--name" if name.is_none() => name = Some(super::value(arg, &mut args)?),
             path if !path.starts_with('-') && dir.is_none() => dir = Some(Path::new(path)),
             _ => return Err(USAGE.into()),
         }

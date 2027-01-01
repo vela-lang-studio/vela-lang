@@ -289,6 +289,11 @@ impl<'a> Proof<'a> {
                     Mul => "bvmul",
                     Div => "bvsdiv",
                     Rem => "bvsrem",
+                    BitAnd => "bvand",
+                    BitOr => "bvor",
+                    BitXor => "bvxor",
+                    Shl => "bvshl",
+                    Shr => "bvashr",
                     Lt => "bvslt",
                     Gt => "bvsgt",
                     Le => "bvsle",
@@ -311,6 +316,12 @@ impl<'a> Proof<'a> {
                         );
                         self.arithmetic(state, expr.pos, "integer overflow", &fits);
                     }
+                    Shl | Shr => self.arithmetic(
+                        state,
+                        expr.pos,
+                        "shift count out of range",
+                        &format!("(bvult {b} #x0000000000000040)"),
+                    ),
                     Div | Rem => {
                         self.arithmetic(
                             state,

@@ -1,0 +1,20 @@
+// Byte zero is the least significant byte.
+fn replace_byte(word: i64, index: i64, byte: i64) -> i64
+    requires 0 <= index && index < 8;
+    requires 0 <= byte && byte <= 0xFF;
+    ensures result >> (index * 8) & 0xFF == byte;
+    ensures (result ^ word) & ~(0xFF << (index * 8)) == 0;
+{
+    let shift = index * 8;
+    let mask = 0xFF << shift;
+    return (word & ~mask) | (byte << shift);
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let word = replace_byte(-1, 7, 0b1010_1010);
+    assert word >> 56 == -86;
+    assert word << 8 == -256;
+    return word >> 56 & 0x7F;
+}

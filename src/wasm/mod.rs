@@ -124,6 +124,15 @@ impl Body<'_> {
                     if op == Op::Div { I64DivS } else { I64RemS },
                 ]);
             }
+            Op::Shl | Op::Shr => {
+                self.seq(&[LocalGet(b), I64Const(64), I64GeU]);
+                self.trap_if(pos, "shift count out of range");
+                self.seq(&[
+                    LocalGet(a),
+                    LocalGet(b),
+                    if op == Op::Shl { I64Shl } else { I64ShrS },
+                ]);
+            }
             _ => unreachable!("expected an arithmetic operation"),
         }
     }
@@ -233,11 +242,14 @@ impl Body<'_> {
                 self.expr(a)?;
                 self.expr(b)?;
                 self.emit(match op {
-                    Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem => {
+                    Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem | Op::Shl | Op::Shr => {
                         self.arithmetic(*op, expr.pos);
                         return Ok(());
                     }
                     Op::Eq if a.ty == Ty::Bool => I::I32Eq,
+                    Op::BitAnd => I::I64And,
+                    Op::BitOr => I::I64Or,
+                    Op::BitXor => I::I64Xor,
                     Op::Ne if a.ty == Ty::Bool => I::I32Ne,
                     Op::Eq => I::I64Eq,
                     Op::Ne => I::I64Ne,

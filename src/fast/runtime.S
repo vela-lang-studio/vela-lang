@@ -79,6 +79,7 @@ print_i64:
 
 failure overflow, "integer overflow"
 failure zero, "division by zero"
+failure shift_range, "shift count out of range"
 
 .Lprefix:
     .ascii "error at byte "
