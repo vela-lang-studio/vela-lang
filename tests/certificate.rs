@@ -153,3 +153,31 @@ fn checked_arithmetic_preserves_a_live_argument_across_nested_pushes() {
         .unwrap();
     assert!(result.success());
 }
+
+#[test]
+fn a_c_call_outside_the_proved_domain_traps_at_the_precondition() {
+    use std::os::unix::process::ExitStatusExt;
+    let source = r#"pub extern "C" fn succ(x:i64) -> i64
+        requires x < 9223372036854775807;
+        ensures result == x + 1;
+        ensures result > x;
+    { return x + 1; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new("succ");
+    let mut command = dir.link(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t succ(int64_t);
+        int main(int argc, char **argv) {
+            if (argc > 1) return succ(INT64_MAX) == 0;
+            if (succ(INT64_MIN) != INT64_MIN + 1) return 1;
+            if (succ(41) != 42) return 2;
+            if (succ(INT64_MAX - 1) != INT64_MAX) return 3;
+            return 0;
+        }
+    "#,
+    );
+    assert!(command.status().unwrap().success());
+    assert_eq!(command.arg("violate").status().unwrap().signal(), Some(4));
+}
