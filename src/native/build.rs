@@ -49,7 +49,7 @@ impl Program {
         }
         let source = self.emit_c(target)?;
         self.compile_c(&source, target, output, link)
-            .map_err(|e| Diagnostic::new(0, format!("native build failed: {e}")))
+            .map_err(|e| Diagnostic::tool(format!("native build failed: {e}")))
     }
 
     fn compile_c(

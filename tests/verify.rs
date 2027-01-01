@@ -4,7 +4,7 @@ use vela::compile;
 fn unchecked_parameters_expose_overflow_even_in_an_uncalled_function() {
     let source = "fn main() { return; } fn next(x: i64) -> i64 { return x + 1; }";
     let error = compile(source).unwrap().verify().unwrap_err();
-    assert_eq!(error.offset, source.find('+').unwrap());
+    assert_eq!(error.offset.unwrap(), source.find('+').unwrap());
     assert!(error.message.contains("overflow"), "{error:?}");
     assert!(error.message.contains("x=9223372036854775807"), "{error:?}");
 }
@@ -77,7 +77,7 @@ fn assertions_use_signed_truncating_division_and_remainder() {
 fn failed_assertions_report_signed_and_boolean_arguments() {
     let source = "fn f(x:i64, ready:bool) requires x == -1; { assert !ready; return; }";
     let err = compile(source).unwrap().verify().unwrap_err();
-    assert_eq!(err.offset, source.find('!').unwrap());
+    assert_eq!(err.offset.unwrap(), source.find('!').unwrap());
     for word in ["assertion", "x=-1", "ready=true"] {
         assert!(err.message.contains(word), "{err:?}");
     }
@@ -110,7 +110,7 @@ fn only_nonempty_preconditions_can_be_assumed_and_main_starts_unconditionally() 
     );
     let source = "fn main() requires false; { return; }";
     let error = compile(source).unwrap().verify().unwrap_err();
-    assert_eq!(error.offset, source.find("false").unwrap());
+    assert_eq!(error.offset.unwrap(), source.find("false").unwrap());
     assert!(error.message.contains("main precondition"), "{error:?}");
 }
 
@@ -121,7 +121,7 @@ fn contract_expressions_must_be_safe_independently_of_the_function_body() {
         "fn f() -> i64 ensures result + 1 > result; { return 0; }",
     ] {
         let error = compile(source).unwrap().verify().unwrap_err();
-        assert_eq!(error.offset, source.find('+').unwrap());
+        assert_eq!(error.offset.unwrap(), source.find('+').unwrap());
         assert!(error.message.contains("integer overflow"), "{error:?}");
     }
     compile("fn f() -> i64 ensures result < 100; ensures result + 1 > result; { return 0; }")
@@ -164,7 +164,7 @@ fn callers_prove_requirements_and_use_callee_guarantees() {
     compile(source).unwrap().verify().unwrap();
     let bad = source.replace("check(0)", "check(1)");
     let err = compile(&bad).unwrap().verify().unwrap_err();
-    assert_eq!(err.offset, bad.find("check").unwrap());
+    assert_eq!(err.offset.unwrap(), bad.find("check").unwrap());
     assert!(err.message.contains("precondition"), "{err:?}");
 }
 
@@ -232,7 +232,7 @@ fn an_invariant_is_well_defined_on_entry_and_every_back_edge() {
     compile(source).unwrap().verify().unwrap();
     let bad = source.replace("i = i + 1;", "i = 9223372036854775807;");
     let err = compile(&bad).unwrap().verify().unwrap_err();
-    assert_eq!(err.offset, bad.find('+').unwrap());
+    assert_eq!(err.offset.unwrap(), bad.find('+').unwrap());
     assert!(err.message.contains("overflow"), "{err:?}");
 }
 

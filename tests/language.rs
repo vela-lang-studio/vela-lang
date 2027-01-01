@@ -38,7 +38,7 @@ fn signed_arithmetic_traps_at_the_operator_in_every_profile() {
             .unwrap_err();
         assert_eq!(err.message, reason);
         assert_eq!(
-            err.offset,
+            err.offset.unwrap(),
             source.find(expression).unwrap() + expression.find(op).unwrap()
         );
     }

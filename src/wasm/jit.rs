@@ -3,7 +3,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 
 fn host_error(error: io::Error) -> Diagnostic {
-    Diagnostic::new(0, format!("Node.js Wasm JIT: {error}"))
+    Diagnostic::tool(format!("Node.js Wasm JIT: {error}"))
 }
 
 impl Program {
@@ -34,7 +34,7 @@ impl Program {
         let status = child.wait().map_err(host_error)?;
         result?;
         if !status.success() {
-            return Err(Diagnostic::new(0, format!("Node.js Wasm JIT: {status}")));
+            return Err(Diagnostic::tool(format!("Node.js Wasm JIT: {status}")));
         }
         Ok(())
     }
@@ -50,7 +50,7 @@ fn drive(
 ) -> Result<(), Diagnostic> {
     let mut to = child.stdin.take().unwrap();
     let mut from = BufReader::new(child.stdout.take().unwrap());
-    let len = u32::try_from(wasm.len()).map_err(|_| Diagnostic::new(0, "JIT module too large"))?;
+    let len = u32::try_from(wasm.len()).map_err(|_| Diagnostic::tool("JIT module too large"))?;
     to.write_all(&len.to_le_bytes()).map_err(host_error)?;
     to.write_all(wasm).map_err(host_error)?;
     loop {
@@ -76,7 +76,7 @@ fn drive(
                 return Err(Diagnostic::new(pos, reason));
             }
             258 => return Ok(()),
-            _ => return Err(Diagnostic::new(0, "invalid response from Wasm JIT")),
+            _ => return Err(Diagnostic::tool("invalid response from Wasm JIT")),
         }
     }
 }

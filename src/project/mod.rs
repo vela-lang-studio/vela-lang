@@ -102,18 +102,14 @@ impl Project {
 
     /// Interpret a diagnostic offset against the same snapshot used for compilation.
     pub fn render(&self, err: &crate::Diagnostic) -> String {
-        let Some((base, package)) = self
-            .sources()
-            .take_while(|(base, _)| *base <= err.offset)
-            .last()
+        let Some(at) = err.offset else {
+            return format!("error: {}", err.message);
+        };
+        let Some((base, package)) = self.sources().take_while(|(base, _)| *base <= at).last()
         else {
             return format!("error: {}", err.message);
         };
-        err.render_at(
-            &package.path.to_string_lossy(),
-            &package.source,
-            err.offset - base,
-        )
+        err.render_at(&package.path.to_string_lossy(), &package.source, at - base)
     }
 
     pub fn app(&self) -> &Package {

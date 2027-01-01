@@ -15,13 +15,16 @@ pub use verify::Verification;
 
 #[derive(Debug)]
 pub struct Diagnostic {
-    pub offset: usize,
+    pub offset: Option<usize>,
     pub message: String,
 }
 
 impl Diagnostic {
     pub fn render(&self, file: &str, source: &str) -> String {
-        self.render_at(file, source, self.offset)
+        match self.offset {
+            Some(at) => self.render_at(file, source, at),
+            None => format!("error: {}", self.message),
+        }
     }
 
     fn render_at(&self, file: &str, source: &str, offset: usize) -> String {
@@ -41,9 +44,16 @@ impl Diagnostic {
         )
     }
 
+    fn tool(message: impl Into<String>) -> Self {
+        Self {
+            offset: None,
+            message: message.into(),
+        }
+    }
+
     fn new(offset: usize, message: impl Into<String>) -> Self {
         Self {
-            offset,
+            offset: Some(offset),
             message: message.into(),
         }
     }
