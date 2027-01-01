@@ -338,7 +338,32 @@ fn array_writes(session: &Session) {
     }
 }
 
+fn array_ownership(session: &Session) {
+    let header = "fn take(v:Vec<i64>)->i64{return vec::len(&v);}
+        struct Row{data:[u8;2]}
+        fn main(){
+            let mut r=Row{data:[u8(0);2]};
+            let mut a=[1,2];
+            let v=vec::new();";
+    for (body, reason) in [
+        ("r.data[take(v)] = vec::len(&v);", "expected u8, found i64"),
+        ("a[take(v)+take(v)] = true;", "expected i64, found bool"),
+        ("let other=v; a=take(v);", "expected [i64; 2], found i64"),
+        (
+            "let other=v; a[0]=[take(v);2];",
+            "expected i64, found [i64; 2]",
+        ),
+        ("a[take(v)] = vec::len(&v);", "use of moved vector"),
+        ("let other=v; a[vec::len(&v)]=0;", "use of moved vector"),
+        ("let x=[take(v),take(v)];", "use of moved vector"),
+        ("let x=a[take(v)]; let y=take(v);", "use of moved vector"),
+    ] {
+        session.reject_at_seed_offset(&format!("{header}{body}return;}}"), reason);
+    }
+}
+
 fn check_programs(session: Session) {
+    array_ownership(&session);
     array_writes(&session);
     array_reads(&session);
     array_lists(&session);

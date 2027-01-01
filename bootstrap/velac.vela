@@ -1637,7 +1637,9 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
             save_operand(out);
         }
         expect(s, state, "=");
-        let id = value(out, s, functions, state);
+        // Type the whole assignment before reporting a loan or move in either operand.
+        vec::set(state, 2, 128);
+        let id = expression(out, s, functions, state, 1);
         check(vec::get(state, i + 2) == 1, name, "immutable local");
         expect(s, state, ";");
         if index != 0 {
@@ -1645,6 +1647,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         } else {
             require_type(s, functions, type_of(id), target, vec::get(state, 4), "assignment type mismatch");
         }
+        check_uses(state);
         if index != 0 || vec::len(&fields) > 0 {
             emit_update(out, functions, state, i, &fields, index, id);
             return false;
