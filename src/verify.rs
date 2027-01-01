@@ -84,6 +84,9 @@ impl Program {
             script: "(set-logic QF_BV)\n(set-option :produce-models true)\n".into(),
             goals: vec![],
         };
+        if total {
+            proof.script.push_str("; total correctness of scalar IR\n");
+        }
         for (i, f) in self.functions.iter().enumerate() {
             proof.current = i;
             proof.function(f)?;

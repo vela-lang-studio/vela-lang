@@ -161,3 +161,64 @@ fn mutually_recursive_calls_use_the_callees_measure_and_actual_argument_order() 
         );
     }
 }
+
+#[test]
+fn the_termination_example_proves_both_subcalls_and_an_early_loop_return() {
+    let source = include_str!("../examples/verified/termination.vela");
+    let program = compile(source).unwrap();
+    program.verify_total().unwrap();
+    let mut output = Vec::new();
+    program.run(&mut &b""[..], &mut output).unwrap();
+    assert_eq!(output, b"42\n");
+
+    for call in ["leaves(left)", "leaves(n - left)"] {
+        let bad = source.replace(call, "leaves(n)");
+        let error = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(
+            error.message.contains("recursive call decrease"),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_total_proof_replays_the_decrease_only_on_the_taken_short_circuit_path() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    let source = "fn reaches_zero(n: i64) -> bool
+        requires n >= 0;
+        ensures result;
+        decreases n;
+    {
+        return n == 0 || reaches_zero(n - 1);
+    }";
+    let proof = compile(source).unwrap().verify_total().unwrap();
+    assert!(proof.smt2.contains("; total correctness of scalar IR"));
+    let mut solver = Command::new("z3")
+        .args(["-in", "-smt2"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    solver
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(proof.smt2.as_bytes())
+        .unwrap();
+    let replay = solver.wait_with_output().unwrap();
+    assert!(replay.status.success());
+    assert_eq!(proof.obligations, 7);
+    assert_eq!(
+        replay.stdout,
+        b"sat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\n"
+    );
+
+    let bad = source.replace("n == 0 ||", "n != 0 ||");
+    let error = compile(&bad).unwrap().verify_total().unwrap_err();
+    assert!(error.message.contains("call precondition"), "{error:?}");
+    assert!(error.message.contains("n=0"), "{error:?}");
+}
