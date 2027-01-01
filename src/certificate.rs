@@ -22,6 +22,12 @@ pub fn check_certificate(
     build(source, Some(object), proof)
 }
 
+struct Call<'a> {
+    helper: &'a Function,
+    args: &'a [Expr],
+    binding: Option<(usize, &'a [Stmt])>,
+}
+
 fn build(
     source: &str,
     supplied: Option<&[u8]>,
@@ -43,25 +49,26 @@ fn build(
         Stmt::While(test, ..) => Some(test.pos),
         _ => None,
     });
+    let mut suffix = String::new();
     let (term, scope, extra, call) = if let Some((id, h)) = helper {
         check_signature(h)?;
-        let [
-            Stmt::Return(Expr {
-                kind: Kind::Call(target, args),
-                ..
-            }),
-        ] = body.as_slice()
-        else {
-            return Err(Diagnostic::new(
-                function.pos,
-                "expected return of a certified call",
-            ));
+        let (value, binding) = match body.as_slice() {
+            [Stmt::Return(value)] => (value, None),
+            [Stmt::Let(slot, value), rest @ ..] => (value, Some((*slot, rest))),
+            _ => return Err(Diagnostic::new(function.pos, "expected a certified call")),
+        };
+        let Kind::Call(target, args) = &value.kind else {
+            return Err(Diagnostic::new(value.pos, "expected a certified call"));
         };
         if *target != id {
             return Err(Diagnostic::new(
                 function.pos,
                 "expected a call to the local helper",
             ));
+        }
+        if let Some((slot, rest)) = binding {
+            let next = reflect_block(rest, 255, function.params)?;
+            suffix = format!("def continuation : Calls.Suffix := some ⟨{slot}, {next}⟩\n");
         }
         let term = format!(
             "[{}], ⟨[{}], {}, [{}]⟩",
@@ -74,7 +81,11 @@ fn build(
             term,
             "Calls.",
             include_str!("../proof/Calls.lean"),
-            Some((h, args.as_slice())),
+            Some(Call {
+                helper: h,
+                args,
+                binding,
+            }),
         )
     } else if let Some(pos) = loop_pos {
         (
@@ -100,6 +111,11 @@ fn build(
         ));
     }
     let text = &bytes[elf::TEXT..elf::TEXT + code.len()];
+    let next = if suffix.is_empty() {
+        ""
+    } else {
+        " continuation"
+    };
     let theorem = if let Some(term) = proof {
         let longest = term
             .split('"')
@@ -110,21 +126,21 @@ fn build(
         let delimiter = "#".repeat(longest + 1);
         format!(
             r#"
-theorem user_contract : {scope}Meets subject := inputProof r{delimiter}"{term}"{delimiter}
+theorem user_contract : {scope}Meets subject{next} := inputProof r{delimiter}"{term}"{delimiter}
 
 set_option maxRecDepth 16384 in
-theorem object_correct : {scope}Certified subject text :=
+theorem object_correct : {scope}Certified subject text{next} :=
   {scope}link ({scope}translation subject text (by rfl)) user_contract"#
         )
     } else {
         program.verify_total()?;
         format!(
             "set_option maxRecDepth 16384 in
-theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
+theorem object_correct : {scope}Preserves subject text{next} := {scope}translation subject text (by rfl)"
         )
     };
     let mut lean = format!(
-        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
+        "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
         model = include_str!("../proof/Compiler.lean")
     );
     lean::check(&mut lean, loop_pos.is_some())?;
