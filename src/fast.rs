@@ -2,6 +2,7 @@
 mod division;
 mod elf;
 mod fragment;
+mod ranges;
 mod records;
 mod vector;
 
@@ -35,6 +36,7 @@ impl Program {
             relocations: None,
             literals: Vec::new(),
             returns: Vec::new(),
+            ranges: ranges::Ranges::default(),
         };
         code.bytes.extend_from_slice(rt::CODE);
         let entry = code.bytes.len();
@@ -73,6 +75,7 @@ struct Emitter<'a> {
     calls: Vec<(usize, usize)>,
     literals: Vec<(usize, std::sync::Arc<str>)>,
     returns: Vec<usize>,
+    ranges: ranges::Ranges,
     bytes: Vec<u8>,
     relocations: Option<fragment::Relocations>,
 }
@@ -367,12 +370,17 @@ impl<'a> Emitter<'a> {
                     self.expr(value)?;
                     self.store(*id, value.ty);
                 }
-                Stmt::Assign(id, value) => self.assign(*id, value)?,
+                Stmt::Assign(id, value) => {
+                    self.assign(*id, value)?;
+                    self.ranges.forget(*id);
+                }
                 Stmt::While(cond, invariants, body) => {
                     // Enter at the test, then take only one branch per iteration.
                     let enter = self.branch(&[0xe9]);
                     let start = self.bytes.len();
+                    self.ranges.enter(cond);
                     self.block(body)?;
+                    self.ranges = ranges::Ranges::default();
                     self.patch(enter, self.bytes.len());
                     for inv in invariants {
                         self.check(inv, rt::INVARIANT)?;
@@ -415,7 +423,9 @@ impl<'a> Emitter<'a> {
                 self.bytes
                     .extend([0x48 | reg >> 3, 0x01 | mode, 0xc0 | (reg & 7)]);
             }
-            self.check_arithmetic(value.ty, value.pos);
+            if !self.ranges.safe(value) {
+                self.check_arithmetic(value.ty, value.pos);
+            }
             return Ok(());
         }
         self.expr(value)?;
