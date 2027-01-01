@@ -802,9 +802,20 @@ fn range_diagnostics(session: &Session) {
         {return;} fn main(){return;}",
         "duplicate modifies range for parameter",
     );
+    session.reject_at_seed_offset(
+        "fn f(xs:&mut Vec<i64>) modifies xs[0..1] {return;} fn main(){return;}",
+        "expected ;",
+    );
     for (clause, reason) in [
         ("other[0..1]", "unknown local"),
+        ("xs[0. .1]", "expected identifier"),
+        ("xs[0..3.14]", "expected identifier"),
+        ("xs[0.limit]", "expected a struct before field access"),
         ("xs[false..1]", "expected integer"),
+        ("xs[false..1]; requires true", "expected integer"),
+        ("xs[0..1]; requires true", "expected {"),
+        ("xs[0..1]; ensures true; modifies xs[0..1]", "expected {"),
+        ("xs[0..1]; decreases 1; modifies xs[0..1]", "expected {"),
         ("xs[0..u8(1)]", "expected integer"),
         ("xs[0..(1<2)]", "expected integer"),
         ("xs[0..vec::pop(xs)]", "calls are not allowed"),
@@ -816,6 +827,12 @@ fn range_diagnostics(session: &Session) {
         ("xs[0..body_local]", "unknown local"),
         ("xs[0..vec::get(xs,vec::len(&xs))]", "conflicting borrow"),
         ("xs[vec::get(&xs,vec::len(xs))..0]", "conflicting borrow"),
+        // Type errors take precedence over ownership errors in a declaration.
+        ("xs[vec::get(xs,vec::len(xs))..false]", "expected integer"),
+        (
+            "xs[0..vec::get(xs,vec::len(xs))]; decreases false",
+            "expected integer",
+        ),
     ] {
         session.reject_at_seed_offset(
             &format!(
