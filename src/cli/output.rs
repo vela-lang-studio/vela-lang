@@ -25,20 +25,25 @@ pub fn same_file(a: &Path, b: &Path) -> Result<bool, String> {
     Ok(identity(a)? == identity(b)?)
 }
 
-pub fn new_evidence(file: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn new_evidence(file: &Path, bytes: &[u8]) -> Result<fs::File, String> {
     let err = |e| format!("{}: {e}", file.display());
     let mut tmp = tempfile::NamedTempFile::new_in(parent(file)).map_err(err)?;
     tmp.write_all(bytes).map_err(err)?;
-    tmp.persist_noclobber(file).map_err(|e| err(e.error))?;
-    Ok(())
+    tmp.persist_noclobber(file).map_err(|e| err(e.error))
 }
 
 pub fn destination(input: &Input<'_>, output: &Path) -> Result<(), String> {
-    if matches!(
-        output.file_name().and_then(|n| n.to_str()),
-        Some("Vela.toml" | "Vela.lock")
-    ) || output.extension().is_some_and(|ext| ext == "vela")
-        || output.symlink_metadata().is_ok_and(|m| !m.is_file())
+    if output
+        .to_str()
+        .is_some_and(|s| s.ends_with(std::path::is_separator))
+        || matches!(
+            output.file_name().and_then(|n| n.to_str()),
+            Some("Vela.toml" | "Vela.lock")
+        )
+        || output.extension().is_some_and(|ext| ext == "vela")
+        || output
+            .symlink_metadata()
+            .is_ok_and(|m| !m.is_file() || output.extension().is_some_and(|ext| ext == "lean"))
         || matches!(input, Input::File {path,..} if same_file(Path::new(path),output)?)
     {
         return Err(format!("refusing to overwrite {}", output.display()));
@@ -53,4 +58,36 @@ pub fn publish(out: &Path, emit: impl FnOnce(&Path) -> Result<(), String>) -> Re
     let temp = staged.path().join("artifact");
     emit(&temp)?;
     fs::rename(temp, out).map_err(report)
+}
+
+pub fn publish_certificate(
+    out: &Path,
+    object: &[u8],
+    witness: Option<(&Path, &[u8])>,
+) -> Result<(), String> {
+    let mut created = None;
+    let result = publish(out, |temp| {
+        fs::write(temp, object).map_err(|err| err.to_string())?;
+        if let Some((path, text)) = witness {
+            created = Some((path, new_evidence(path, text)?));
+        }
+        Ok(())
+    });
+    if let (Err(err), Some((path, file))) = (&result, created) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let id = |m: fs::Metadata| (m.dev(), m.ino());
+            let same = file
+                .metadata()
+                .and_then(|f| path.symlink_metadata().map(|m| id(f) == id(m)));
+            if !matches!(same, Ok(true)) {
+                return Err(format!("{err}, witness path changed: {}", path.display()));
+            }
+        }
+        drop(file);
+        fs::remove_file(path)
+            .map_err(|e| format!("{err}, cannot remove {}: {e}", path.display()))?;
+    }
+    result
 }

@@ -95,6 +95,9 @@ impl Options {
     pub fn validate(&self, path: &str) -> Result<(), String> {
         self.evidence
             .validate(self.target == Some(Target::Certified), path)?;
+        if self.target == Some(Target::Certified) && (self.verified || self.allow_ffi) {
+            return Err("certified-obj already checks its contract and cannot use --verified or --allow-ffi".into());
+        }
         if !self.links.is_empty() {
             if self.target != Some(Target::Native(NativeTarget::Executable)) {
                 return Err("--link requires --release".into());
@@ -135,9 +138,6 @@ impl Options {
             None
         };
         let emit = |out: &Path| {
-            if target == Target::Certified {
-                return self.evidence.build(input, out);
-            }
             let program = verified.map_or_else(|| input.compile(), Ok)?;
             if program.has_c_imports() && !self.allow_ffi && target != Target::Header {
                 return Err("C imports and link inputs require --allow-ffi".into());
@@ -170,7 +170,10 @@ impl Options {
                 return Err("cannot overwrite a link input".into());
             }
         }
-        let cached = if let (Input::Project(project), Some(key)) = (input, key) {
+        let cached = if target == Target::Certified {
+            self.evidence.build(input, &path)?;
+            false
+        } else if let (Input::Project(project), Some(key)) = (input, key) {
             let artifact = project.build(key, b"", emit)?;
             publish(&path, |out| {
                 fs::copy(&artifact.path, out)

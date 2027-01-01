@@ -89,10 +89,10 @@ impl Evidence {
         };
         let proof = self.proof()?;
         let cert = vela::certify(source, proof.as_deref()).map_err(|e| input.render(e))?;
-        fs::write(out, cert.object).map_err(|e| e.to_string())?;
-        if let Some(file) = &self.lean {
-            output::new_evidence(file, cert.lean.as_bytes())?;
-        }
-        Ok(())
+        let witness = self
+            .lean
+            .as_deref()
+            .map(|path| (path, cert.lean.as_bytes()));
+        output::publish_certificate(out, &cert.object, witness)
     }
 }
