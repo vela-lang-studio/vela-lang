@@ -49,7 +49,6 @@ fn build(
         Stmt::While(test, ..) => Some(test.pos),
         _ => None,
     });
-    let mut suffix = String::new();
     let (term, scope, extra, call) = if let Some((id, h)) = helper {
         check_signature(h)?;
         let (value, binding) = match body.as_slice() {
@@ -65,10 +64,6 @@ fn build(
                 function.pos,
                 "expected a call to the local helper",
             ));
-        }
-        if let Some((slot, rest)) = binding {
-            let next = reflect_block(rest, 255, function.params)?;
-            suffix = format!("def continuation : Calls.Suffix := some ⟨{slot}, {next}⟩\n");
         }
         let term = format!(
             "[{}], ⟨[{}], {}, [{}]⟩",
@@ -101,6 +96,18 @@ fn build(
     } else {
         (reflect_block(body, 256, function.params)?, "", "", None)
     };
+    let (suffix, next, translation) =
+        if let Some((slot, rest)) = call.as_ref().and_then(|c| c.binding) {
+            // The call binding consumes one of the 256 statement slots.
+            let block = reflect_block(rest, 255, function.params)?;
+            (
+                format!("def continuation : Calls.Suffix := some ⟨{slot}, {block}⟩\n"),
+                " continuation",
+                "translationWith continuation",
+            )
+        } else {
+            (String::new(), "", "translation")
+        };
     let post = reflect_list(&function.ensures, function.params)?;
     let code = amd64::encode(function, call)?;
     let object = elf::object(source, &function.name, &code);
@@ -111,11 +118,7 @@ fn build(
         ));
     }
     let text = &bytes[elf::TEXT..elf::TEXT + code.len()];
-    let next = if suffix.is_empty() {
-        ""
-    } else {
-        " continuation"
-    };
+    let translated = format!("{scope}{translation} subject text (by rfl)");
     let theorem = if let Some(term) = proof {
         let longest = term
             .split('"')
@@ -130,13 +133,13 @@ theorem user_contract : {scope}Meets subject{next} := inputProof r{delimiter}"{t
 
 set_option maxRecDepth 16384 in
 theorem object_correct : {scope}Certified subject text{next} :=
-  {scope}link ({scope}translation subject text (by rfl)) user_contract"#
+  {scope}link ({translated}) user_contract"#
         )
     } else {
         program.verify_total()?;
         format!(
             "set_option maxRecDepth 16384 in
-theorem object_correct : {scope}Preserves subject text{next} := {scope}translation subject text (by rfl)"
+theorem object_correct : {scope}Preserves subject text{next} := {translated}"
         )
     };
     let mut lean = format!(

@@ -517,7 +517,7 @@ def Preserves (f : Function) (text : List Nat) (k : Suffix := none) : Prop :=
     execute (f.layout k) text base {initial with args := a, stack := ra :: stack, skip := 0}
       clobber = observation (meaning f a initial.r10 k) ra stack
 
-theorem translation {k : Suffix} (f : Function) (text : List Nat) (valid : Valid f text k) :
+theorem translationWith (k : Suffix) (f : Function) (text : List Nat) (valid : Valid f text k) :
     Preserves f text k := by
   obtain ⟨count, bytes⟩ := Prod.mk.inj valid
   have fits := of_decide_eq_true count
@@ -531,6 +531,10 @@ theorem translation {k : Suffix} (f : Function) (text : List Nat) (valid : Valid
   exact ⟨valid, byteBound _ _ _ size bound, stackBound _ _ _ size fits leaf,
     execution _ _ _ bytes fits leaf⟩
 
+
+theorem translation (f : Function) (text : List Nat) (valid : Valid f text) :
+    Preserves f text :=
+  translationWith none f text valid
 
 -- Require the whole leaf contract, including off-path precondition safety.
 -- At the call site clients reason solely from the leaf's promised postcondition.
