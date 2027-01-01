@@ -321,6 +321,14 @@ impl crate::Program {
 }
 
 #[derive(Debug)]
+pub struct WriteRange {
+    pub pos: usize,
+    pub param: usize,
+    pub start: Expr,
+    pub end: Expr,
+}
+
+#[derive(Debug)]
 pub struct Function {
     pub uses_records: bool,
     pub abi: Abi,
@@ -330,6 +338,7 @@ pub struct Function {
     pub ret: Ty,
     pub locals: Vec<Local>,
     pub requires: Vec<Expr>,
+    pub modifies: Vec<WriteRange>,
     // Old values occupy private local slots immediately after the parameters.
     pub captures: Vec<Expr>,
     pub ensures: Vec<Expr>,
@@ -387,6 +396,10 @@ impl Function {
     }
 
     pub(crate) fn call_targets(&mut self, visit: &mut impl FnMut(&mut usize)) {
+        for range in &mut self.modifies {
+            range.start.call_targets(visit);
+            range.end.call_targets(visit);
+        }
         for clause in self
             .requires
             .iter_mut()
