@@ -1,26 +1,37 @@
 use super::{Builtin, Diagnostic, Expr, Proof, State, Ty, calls};
 use std::fmt::Write;
 
-// Valid indices are nonnegative, so -1 can store the length of each sequence.
+// Text is immutable and carries its length at -1. Keep vector lengths separate
+// so proving one bound never expands the preceding sequence of element stores.
 pub(super) const LENGTH: &str = "#xffffffffffffffff";
 const WORD: &str = "(_ BitVec 64)";
+
+pub(super) fn length(data: &str, ty: Ty) -> String {
+    if ty == Ty::Str {
+        format!("(select {data} {LENGTH})")
+    } else {
+        format!("{data}_len")
+    }
+}
 
 impl Proof<'_> {
     pub(super) fn declare_vector(&mut self, name: &str) {
         self.uses_sequences = true;
         writeln!(self.script, "(declare-fun {name} ({WORD}) {WORD})").unwrap();
+        writeln!(self.script, "(declare-const {name}_len {WORD})").unwrap();
         writeln!(
             self.script,
-            "(assert (bvsge ({name} {LENGTH}) #x0000000000000000))"
+            "(assert (bvsge {name}_len #x0000000000000000))"
         )
         .unwrap();
     }
 
     // A definition describes any read of this version, including an index
     // chosen by a caller after a function returns. No quantifier is required.
-    pub(super) fn vector(&mut self, element: String) -> String {
+    pub(super) fn vector(&mut self, len: &str, element: String) -> String {
         self.uses_sequences = true;
         let name = self.name();
+        writeln!(self.script, "(define-fun {name}_len () {WORD} {len})").unwrap();
         writeln!(
             self.script,
             "(define-fun {name} ((i {WORD})) {WORD} {element})"
@@ -62,19 +73,10 @@ impl Proof<'_> {
         data
     }
 
-    pub(super) fn length(&mut self, data: &str, ty: Ty) -> String {
-        let read = if ty == Ty::Str { "select " } else { "" };
-        self.bind(Ty::I64, format!("({read}{data} {LENGTH})"))
-    }
-
-    fn receiver(
-        &mut self,
-        state: &State,
-        arg: &Expr,
-    ) -> Result<(usize, String, String), Diagnostic> {
+    fn receiver(state: &State, arg: &Expr) -> Result<(usize, String, String), Diagnostic> {
         let id = calls::borrow_slot(arg)?;
         let data = &state.locals[id];
-        Ok((id, data.clone(), self.length(data, arg.ty)))
+        Ok((id, data.clone(), length(data, arg.ty)))
     }
 
     pub(super) fn builtin(
@@ -86,15 +88,15 @@ impl Proof<'_> {
     ) -> Result<String, Diagnostic> {
         use Builtin::*;
         match op {
-            VecNew => Ok(self.vector("#x0000000000000000".into())),
+            VecNew => Ok(self.vector("#x0000000000000000", "#x0000000000000000".into())),
             VecLen | TextLen => {
                 let data = self.expr(state, &args[0])?;
-                Ok(self.length(&data, args[0].ty))
+                Ok(length(&data, args[0].ty))
             }
             VecGet | TextByte => {
                 let data = self.expr(state, &args[0])?;
                 let index = self.expr(state, &args[1])?;
-                let len = self.length(&data, args[0].ty);
+                let len = length(&data, args[0].ty);
                 let (label, read) = if op == VecGet {
                     ("vector index out of bounds", "")
                 } else {
@@ -104,16 +106,17 @@ impl Proof<'_> {
                 Ok(self.bind(Ty::I64, format!("({read}{data} {index})")))
             }
             VecSet => {
-                let (id, data, len) = self.receiver(state, &args[0])?;
+                let (id, data, len) = Self::receiver(state, &args[0])?;
                 let index = self.expr(state, &args[1])?;
                 let value = self.expr(state, &args[2])?;
                 self.index(state, pos, "vector index out of bounds", &index, &len);
                 self.check_write(state, id, pos, Some(&index));
-                state.locals[id] = self.vector(format!("(ite (= i {index}) {value} ({data} i))"));
+                state.locals[id] =
+                    self.vector(&len, format!("(ite (= i {index}) {value} ({data} i))"));
                 Ok(String::new())
             }
             VecPush => {
-                let (id, data, len) = self.receiver(state, &args[0])?;
+                let (id, data, len) = Self::receiver(state, &args[0])?;
                 let value = self.expr(state, &args[1])?;
                 self.check_write(state, id, pos, None);
                 self.arithmetic(
@@ -122,14 +125,13 @@ impl Proof<'_> {
                     "vector length overflow",
                     &format!("(bvult {len} #x7fffffffffffffff)"),
                 );
-                let next = self.bind(Ty::I64, format!("(bvadd {len} #x0000000000000001)"));
-                state.locals[id] = self.vector(format!(
-                    "(ite (= i {LENGTH}) {next} (ite (= i {len}) {value} ({data} i)))"
-                ));
+                let next = format!("(bvadd {len} #x0000000000000001)");
+                state.locals[id] =
+                    self.vector(&next, format!("(ite (= i {len}) {value} ({data} i))"));
                 Ok(String::new())
             }
             VecPop => {
-                let (id, data, len) = self.receiver(state, &args[0])?;
+                let (id, data, len) = Self::receiver(state, &args[0])?;
                 self.check_write(state, id, pos, None);
                 self.arithmetic(
                     state,
@@ -138,7 +140,7 @@ impl Proof<'_> {
                     &format!("(bvsgt {len} #x0000000000000000)"),
                 );
                 let last = self.bind(Ty::I64, format!("(bvsub {len} #x0000000000000001)"));
-                state.locals[id] = self.vector(format!("(ite (= i {LENGTH}) {last} ({data} i))"));
+                state.locals[id] = self.vector(&last, format!("({data} i)"));
                 Ok(self.bind(Ty::I64, format!("({data} {last})")))
             }
             _ => Err(Diagnostic::new(

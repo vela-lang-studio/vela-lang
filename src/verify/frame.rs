@@ -1,5 +1,5 @@
 //! A write range limits the effects of one exclusive parameter for the whole call.
-use super::{Diagnostic, Function, Proof, State, Ty};
+use super::{Diagnostic, Function, Proof, State, Ty, sequence::length};
 
 #[derive(Clone)]
 pub(super) struct Range {
@@ -36,7 +36,7 @@ impl Proof<'_> {
         for r in &f.modifies {
             let start = self.expr(state, &r.start)?;
             let end = self.expr(state, &r.end)?;
-            let length = self.length(&state.locals[r.param], Ty::Exclusive);
+            let length = length(&state.locals[r.param], Ty::Exclusive);
             // The length is a nonnegative i64. Unsigned upper bounds exclude negatives.
             self.prove(
                 state,
@@ -88,13 +88,16 @@ impl Proof<'_> {
     pub(super) fn freshen(&mut self, state: &mut State, id: usize, ty: Ty) {
         let unknown = self.fresh(ty);
         // A loop or a returning callee may change any element inside the
-        // interval. The length slot and every other index keep the old version.
+        // interval. The length and every other index keep the old version.
         state.locals[id] = if let Some(range) = state.range(id) {
-            self.vector(format!(
-                "(ite {} ({unknown} i) ({} i))",
-                range.contains("i"),
-                state.locals[id]
-            ))
+            self.vector(
+                &length(&state.locals[id], ty),
+                format!(
+                    "(ite {} ({unknown} i) ({} i))",
+                    range.contains("i"),
+                    state.locals[id]
+                ),
+            )
         } else {
             unknown
         };

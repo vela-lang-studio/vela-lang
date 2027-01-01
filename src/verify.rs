@@ -325,7 +325,10 @@ impl<'a> Proof<'a> {
             if !x.is_empty() && !b.is_empty() && x != b {
                 let ty = f.locals[id].ty;
                 *b = if ty == Ty::Vector || ty.is_borrow() {
-                    self.vector(format!("(ite {cond} ({x} i) ({b} i))"))
+                    self.vector(
+                        &format!("(ite {cond} {x}_len {b}_len)"),
+                        format!("(ite {cond} ({x} i) ({b} i))"),
+                    )
                 } else {
                     self.bind(ty, format!("(ite {cond} {x} {b})"))
                 };

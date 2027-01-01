@@ -232,3 +232,27 @@ fn a_loop_havocs_each_modified_vector_once_but_checks_every_store() {
     assert!(err.message.contains("outside modifies"));
     assert_eq!(err.offset, bad.rfind("vec::set"));
 }
+
+#[test]
+fn vector_bounds_are_independent_of_element_updates_in_the_solver() {
+    let program = format!(
+        "{REPLACE}
+        fn run(xs:&mut Vec<i64>, b:bool) requires vec::len(xs) == 40; {{
+            {}
+            if b {{ vec::push(xs, 3); }} else {{ let x=vec::pop(xs); }}
+            replace(xs, 1, 5);
+            assert (b && vec::len(xs) == 41) || (!b && vec::len(xs) == 39);
+            assert vec::get(xs, 0) == 3;
+            return;
+        }}",
+        (0..40)
+            .map(|i| format!("vec::set(xs, {i}, 3);"))
+            .collect::<String>()
+    );
+    let checked = compile(&program).unwrap().verify_total().unwrap();
+    // Reading lengths through the element map expands every preceding store.
+    assert!(!checked.smt2.contains("#xffffffffffffffff"));
+    let bad = program.replace("replace(xs, 1, 5)", "replace(xs, 39, 5)");
+    let err = compile(&bad).unwrap().verify_total().unwrap_err();
+    assert!(err.message.contains("precondition"), "{err:?}");
+}
