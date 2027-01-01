@@ -3,6 +3,7 @@ mod eval;
 mod ir;
 mod ownership;
 mod parse;
+mod wasm;
 use ir::*;
 
 #[derive(Debug)]
