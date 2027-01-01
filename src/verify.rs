@@ -1,4 +1,5 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
+mod arrays;
 mod calls;
 mod frame;
 mod records;
@@ -15,19 +16,24 @@ pub struct Verification {
     /// Whether the queries model vectors or UTF-8 text.
     pub uses_sequences: bool,
     pub uses_records: bool,
+    pub uses_arrays: bool,
 }
 
 impl Verification {
     pub fn scope(&self) -> &'static str {
-        Self::model(self.uses_sequences, self.uses_records).1
+        Self::model(self.uses_sequences, self.uses_records, self.uses_arrays).1
     }
 
-    fn model(sequences: bool, records: bool) -> (&'static str, &'static str) {
-        match (sequences, records) {
-            (true, true) => ("QF_AUFBV", "scalar, struct and sequence IR"),
-            (true, false) => ("QF_AUFBV", "scalar and sequence IR"),
-            (false, true) => ("QF_BV", "scalar and struct IR"),
-            (false, false) => ("QF_BV", "scalar IR"),
+    fn model(sequences: bool, records: bool, arrays: bool) -> (&'static str, &'static str) {
+        match (sequences, records, arrays) {
+            (true, true, true) => ("QF_AUFBV", "scalar, struct, array and sequence IR"),
+            (true, false, true) => ("QF_AUFBV", "scalar, array and sequence IR"),
+            (false, true, true) => ("QF_BV", "scalar, struct and array IR"),
+            (false, false, true) => ("QF_BV", "scalar and array IR"),
+            (true, true, false) => ("QF_AUFBV", "scalar, struct and sequence IR"),
+            (true, false, false) => ("QF_AUFBV", "scalar and sequence IR"),
+            (false, true, false) => ("QF_BV", "scalar and struct IR"),
+            (false, false, false) => ("QF_BV", "scalar IR"),
         }
     }
 }
@@ -398,6 +404,12 @@ impl<'a> Proof<'a> {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
+            Kind::Array(elements) => self.array(state, expr.ty, elements),
+            Kind::Length(base) => {
+                self.expr(state, base)?;
+                Ok(scalar::literal(Ty::I64, i64::from(base.ty.array().count)))
+            }
+            Kind::Index(base, i) => self.array_get(state, base, i, expr.pos),
             Kind::Record(fields) => self.construct(state, expr.ty, fields),
             Kind::Update(base, path, value) => {
                 let original = self.expr(state, base)?;
@@ -539,7 +551,8 @@ impl<'a> Proof<'a> {
 
     fn check(mut self) -> Result<Verification, Diagnostic> {
         let uses_records = !self.program.records.is_empty();
-        let (logic, scope) = Verification::model(self.uses_sequences, uses_records);
+        let uses_arrays = !self.program.arrays.is_empty();
+        let (logic, scope) = Verification::model(self.uses_sequences, uses_records, uses_arrays);
         let mut prelude = format!("(set-logic {logic})\n(set-option :produce-models true)\n");
         if self.total {
             writeln!(prelude, "; total correctness of {scope}").unwrap();
@@ -557,6 +570,7 @@ impl<'a> Proof<'a> {
             smt2: self.script,
             uses_sequences: self.uses_sequences,
             uses_records,
+            uses_arrays,
         })
     }
 }

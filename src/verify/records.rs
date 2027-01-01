@@ -64,21 +64,38 @@ pub(super) fn replace(
 
 pub(super) fn inputs(
     records: &[super::Record],
-    id: usize,
+    ty: Ty,
     base: u32,
     prefix: &str,
     term: &str,
     out: &mut Vec<(String, Ty, String)>,
     remaining: &mut usize,
 ) -> bool {
+    if let Ty::Array(a) = ty {
+        for i in 0..a.count {
+            if *remaining == 0 {
+                return true;
+            }
+            *remaining -= 1;
+            out.push((
+                format!("{prefix}[{i}]"),
+                a.element(),
+                extract(term, base + i * a.align(), a.align()),
+            ));
+        }
+        return false;
+    }
+    let Ty::Record(id) = ty else {
+        unreachable!("expected aggregate")
+    };
     for field in &records[id].fields {
         if *remaining == 0 {
             return true;
         }
         let name = format!("{prefix}.{}", field.name);
         let offset = base + field.offset;
-        if let Ty::Record(child) = field.ty {
-            if inputs(records, child, offset, &name, term, out, remaining) {
+        if matches!(field.ty, Ty::Array(_) | Ty::Record(_)) {
+            if inputs(records, field.ty, offset, &name, term, out, remaining) {
                 return true;
             }
         } else {

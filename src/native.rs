@@ -114,7 +114,9 @@ impl Program {
             out.push_str("#define vela_rt_freestanding 1\n");
         }
         out.push_str(include_str!("native/runtime.h"));
-        if target == NativeTarget::Freestanding && !self.records.is_empty() {
+        if target == NativeTarget::Freestanding
+            && (!self.records.is_empty() || !self.arrays.is_empty())
+        {
             out.push_str(include_str!("native/record_copy.h"));
         }
         self.declare_records(&mut out, false);
@@ -345,22 +347,31 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
+            Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
+            Kind::Length(base) => {
+                self.expr(base)?;
+                format!("INT64_C({})", base.ty.array().count)
+            }
+            Kind::Index(base, index) => {
+                let value = self.expr(base)?;
+                let i = self.array_index(index, expr.pos, base.ty.array())?;
+                format!("{value}.items[{i}]")
+            }
             Kind::Record(fields) => {
                 let record = self.program.record(expr.ty);
                 let result = self.temp();
                 self.line(format_args!("{} {result};", c_type(self.program, expr.ty)));
                 for (index, field) in fields {
                     let value = self.expr(field)?;
-                    self.line(format_args!(
-                        "{result}.{} = {value};",
-                        record.c_field(*index)
-                    ));
+                    let member = format!("{result}.{}", record.c_field(*index));
+                    self.assign_field(&member, field.ty, &value);
                 }
                 result
             }
             Kind::Field(base, index) => {
                 let value = self.expr(base)?;
-                format!("{value}.{}", self.program.record(base.ty).c_field(*index))
+                let member = format!("{value}.{}", self.program.record(base.ty).c_field(*index));
+                self.read_field(member, expr.ty)
             }
             Kind::Update(base, path, expr) => {
                 let original = self.expr(base)?;
@@ -377,7 +388,7 @@ impl Emitter<'_> {
                     "{} {result} = {original};",
                     c_type(self.program, base.ty)
                 ));
-                self.line(format_args!("{target} = {value};"));
+                self.assign_field(&target, ty, &value);
                 result
             }
             Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),

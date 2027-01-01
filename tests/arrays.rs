@@ -88,3 +88,182 @@ fn fixed_array_shape_is_part_of_the_type() {
         assert!(compile(src).unwrap_err().message.contains("C ABI"));
     }
 }
+
+const SAMPLE: &str = "fn make(seed: u16)->[u16; 3]
+    ensures result.len() == 3;
+    ensures result[0] == seed && result[2] == seed;
+    ensures mem::size_of([u16; 3]) == 6;
+{
+    return [seed; 3];
+}
+fn main()->i64 ensures result == 42; {
+    let pair = [i16(-1), i16(2)];
+    let a:[u16; 3] = make(u16(40));
+    assert pair[0] == i16(-1);
+    return i64(a[2]) + i64(pair[1]);
+}";
+
+#[test]
+fn literal_elements_and_repeat_initializers_produce_indexable_values() {
+    let program = compile(SAMPLE).unwrap();
+    let mut out = Vec::new();
+    program.run(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+}
+
+#[test]
+fn array_proofs_pack_in_address_order_and_bounds_use_the_full_signed_index() {
+    let proof = compile(SAMPLE).unwrap().verify_total().unwrap();
+    assert!(proof.scope().contains("array"));
+    assert!(proof.smt2.contains("(set-logic QF_BV)"));
+    let source = "struct Frame { tag:u8, data:[i16; 3] }
+        fn at(frame:Frame, i:i64) -> i16
+            requires 0 <= i && i < frame.data.len();
+            ensures result == old(frame.data[i]);
+        { return frame.data[i]; }";
+    compile(source).unwrap().verify_total().unwrap();
+    for n in [-1, 3, 1i64 << 32, i64::MAX] {
+        let bad = source.replace("0 <= i && i < frame.data.len()", &format!("i == {n}"));
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert_eq!(err.offset, bad.find("[i]"));
+        assert!(err.message.contains("array index out of bounds"), "{err:?}");
+        assert!(err.message.contains("frame.data[2]="), "{err:?}");
+        assert!(
+            err.message.contains(&format!("index={n}, length=3")),
+            "{err:?}"
+        );
+    }
+}
+
+const INPUT: &str = "fn pair(x:i64)->[i64;2] { return [x, x]; }
+fn main()->i64 {
+    let a = [io::read(); 3];
+    assert pair(io::read()).len() == 2;
+    let b = [io::read(), io::read()];
+    return a[2] + b[0] * 2 + b[1];
+}";
+
+#[test]
+fn jit_and_interpreter_agree_on_array_effect_order_and_full_width_bounds() {
+    for run in [vela::Program::run, vela::Program::run_jit] {
+        for src in [SAMPLE, INPUT] {
+            let mut out = vec![];
+            run(&compile(src).unwrap(), &mut &[10u8, 5, 12, 8][..], &mut out).unwrap();
+            assert_eq!(out, b"42\n");
+        }
+        for i in [-1, 2, 1i64 << 32, i64::MAX] {
+            let src = INPUT.replace("b[1]", &format!("b[{i}]"));
+            let err = run(
+                &compile(&src).unwrap(),
+                &mut &[10u8, 5, 12, 8][..],
+                &mut vec![],
+            )
+            .unwrap_err();
+            assert_eq!(err.offset, src.rfind('['));
+            assert_eq!(err.message, "array index out of bounds");
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod native {
+    use super::*;
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Output, Stdio},
+    };
+    use vela::NativeTarget;
+
+    fn execute(source: &str, direct: bool) -> Output {
+        let p = compile(source).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run");
+        if direct {
+            fs::write(&path, p.emit_elf().unwrap()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        } else {
+            p.build_native(NativeTarget::Executable, &path, &[])
+                .unwrap();
+        }
+        let mut child = Command::new(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if source.contains("io::read") {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&[10, 5, 12, 8])
+                .unwrap();
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    fn values_and_errors(direct: bool) {
+        for source in [SAMPLE, INPUT] {
+            let out = execute(source, direct);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"42\n");
+        }
+        for i in [-1, 3, 1i64 << 32, i64::MAX] {
+            let src = SAMPLE.replace("a[2]", &format!("a[{i}]"));
+            let out = execute(&src, direct);
+            let pos = src.find(&format!("[{i}]")).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains(&format!("byte {pos}: array index out of bounds")),
+                "{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn optimized_arrays_keep_integer_widths_and_caller_owned_storage() {
+        values_and_errors(false);
+    }
+
+    #[test]
+    fn direct_arrays_keep_integer_widths_and_caller_owned_storage() {
+        values_and_errors(true);
+    }
+
+    fn all_paths(src: &str) {
+        let program = compile(src).unwrap();
+        program.verify_total().unwrap();
+        for run in [vela::Program::run, vela::Program::run_jit] {
+            let mut out = Vec::new();
+            run(&program, &mut &b""[..], &mut out).unwrap();
+            assert_eq!(out, b"42\n");
+        }
+        for direct in [true, false] {
+            let out = execute(src, direct);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"42\n");
+        }
+    }
+
+    #[test]
+    fn whole_field_array_assignment_cannot_change_an_earlier_copy() {
+        all_paths(
+            "struct Block { tag:u16, bytes:[u8;3] }
+            struct Outer { block:Block, tail:i64 }
+            fn main()->i64 ensures result==42; {
+                let mut packet=Outer {block:Block {tag:u16(40), bytes:[u8(1);3]}, tail:-2};
+                let prev=packet;
+                let saved=packet.block.bytes;
+                packet.block.bytes=[u8(10),u8(20),u8(2)];
+                assert saved[1]==u8(1);
+                assert prev.block.bytes[1]==u8(1);
+                assert packet.block.bytes[1]==u8(20);
+                assert packet.tail == -2;
+                return i64(packet.block.tag)+i64(packet.block.bytes[2]);
+            }",
+        );
+    }
+}

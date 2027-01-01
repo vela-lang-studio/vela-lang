@@ -60,7 +60,7 @@ impl Usage {
     fn expr(&mut self, expr: &Expr) {
         self.ty(expr.ty);
         match &expr.kind {
-            Kind::Builtin(_, args) | Kind::Call(_, args) => {
+            Kind::Builtin(_, args) | Kind::Call(_, args) | Kind::Array(args) => {
                 match expr.kind {
                     Kind::Builtin(Builtin::Read, _) => self.read = true,
                     Kind::Builtin(Builtin::Write, _) => self.write = true,
@@ -79,13 +79,17 @@ impl Usage {
                     self.expr(value);
                 }
             }
-            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
+            Kind::Index(left, right)
+            | Kind::Update(left, _, right)
+            | Kind::Binary(_, left, right) => {
                 self.expr(left);
                 self.expr(right);
             }
-            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
-                self.expr(arg)
-            }
+            Kind::Length(arg)
+            | Kind::Field(arg, _)
+            | Kind::Cast(arg)
+            | Kind::Neg(arg)
+            | Kind::Not(arg) => self.expr(arg),
             _ => {}
         }
     }

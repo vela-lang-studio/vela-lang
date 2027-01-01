@@ -136,16 +136,21 @@ pub(super) fn expression(
             }
             args
         }
+        Kind::Array(args) => args,
         Kind::Record(fields) => {
             for (_, field) in fields {
                 expression(functions, field, visit)?;
             }
             return Ok(());
         }
-        Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+        Kind::Length(arg)
+        | Kind::Field(arg, _)
+        | Kind::Cast(arg)
+        | Kind::Neg(arg)
+        | Kind::Not(arg) => {
             return expression(functions, arg, visit);
         }
-        Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
+        Kind::Index(left, right) | Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
             expression(functions, left, visit)?;
             return expression(functions, right, visit);
         }

@@ -165,6 +165,28 @@ impl Frame<'_, '_, '_> {
     fn value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         use Op::*;
         match &expr.kind {
+            Kind::Array(values) => {
+                let mut result = values
+                    .iter()
+                    .map(|v| self.eval(v))
+                    .collect::<Result<Vec<_>, _>>()?;
+                result.resize(expr.ty.array().count as usize, result[0].clone());
+                return Ok(Value::Record(result.into()));
+            }
+            Kind::Length(base) => {
+                self.eval(base)?;
+                return Ok(Value::Number(i64::from(base.ty.array().count)));
+            }
+            Kind::Index(base, index) => {
+                let Value::Record(items) = self.eval(base)? else {
+                    unreachable!("type-checked array")
+                };
+                let i = self.eval(index)?.number();
+                return items
+                    .get(i as usize)
+                    .cloned()
+                    .ok_or_else(|| Diagnostic::new(expr.pos, "array index out of bounds"));
+            }
             Kind::Record(fields) => {
                 let mut values = vec![Value::Number(0); fields.len()];
                 for (index, field) in fields {

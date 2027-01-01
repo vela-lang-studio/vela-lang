@@ -1,6 +1,7 @@
-//! Each struct local owns space in the frame. RAX points to a read-only value.
+//! Each aggregate local owns space in the frame. RAX points to a read-only value.
 //! Parameters borrow that address for one call, and the caller owns result storage.
-use super::{Diagnostic, Emitter, Expr, FieldPath, Ty};
+use super::{Diagnostic, Emitter, Expr, FieldPath, Ty, rt};
+use crate::ir::Array;
 
 impl Emitter<'_> {
     pub(super) fn storage(&mut self, bytes: u32) -> Result<i32, Diagnostic> {
@@ -21,13 +22,13 @@ impl Emitter<'_> {
     pub(super) fn record_slots(&mut self) -> Result<(), Diagnostic> {
         let f = self.function;
         for (index, local) in f.locals.iter().enumerate().skip(f.params) {
-            if let Ty::Record(id) = local.ty {
-                let offset = self.storage(self.program.records[id].size)?;
+            if let Some(size) = self.program.aggregate_size(local.ty) {
+                let offset = self.storage(size)?;
                 self.address(offset);
                 self.slot(0x89, index);
             }
         }
-        if matches!(f.ret, Ty::Record(_)) {
+        if f.ret.is_aggregate() {
             // After the saved frame pointer, return address and ordinary arguments.
             self.bytes.extend([0x48, 0x8b, 0x85]);
             self.bytes.extend(((f.params as u32 + 2) * 8).to_le_bytes());
@@ -37,10 +38,10 @@ impl Emitter<'_> {
     }
 
     pub(super) fn store(&mut self, id: usize, ty: Ty) {
-        if let Ty::Record(record) = ty {
+        if let Some(size) = self.program.aggregate_size(ty) {
             self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
             self.slot(0x8b, id);
-            self.copy(self.program.records[record].size);
+            self.copy(size);
         } else {
             self.slot(0x89, id);
         }
@@ -54,7 +55,11 @@ impl Emitter<'_> {
 
     pub(super) fn get_field(&mut self, ty: Ty, index: usize) {
         let field = &self.program.record(ty).fields[index];
-        let load: &[u8] = match field.ty {
+        self.load_at(field.ty, field.offset);
+    }
+
+    pub(super) fn load_at(&mut self, ty: Ty, offset: u32) {
+        let load: &[u8] = match ty {
             Ty::I8 => &[0x48, 0x0f, 0xbe, 0x80],
             Ty::U8 => &[0x0f, 0xb6, 0x80],
             Ty::I16 => &[0x48, 0x0f, 0xbf, 0x80],
@@ -62,18 +67,18 @@ impl Emitter<'_> {
             Ty::I32 => &[0x48, 0x63, 0x80],
             Ty::U32 => &[0x8b, 0x80],
             Ty::I64 | Ty::U64 => &[0x48, 0x8b, 0x80],
-            Ty::Record(_) => &[0x48, 0x8d, 0x80],
+            Ty::Record(_) | Ty::Array(_) => &[0x48, 0x8d, 0x80],
             _ => unreachable!("expected integer or struct field"),
         };
         self.bytes.extend(load);
-        self.bytes.extend(field.offset.to_le_bytes());
+        self.bytes.extend(offset.to_le_bytes());
     }
 
     fn set_field(&mut self, target: i32, ty: Ty) {
-        if let Ty::Record(id) = ty {
+        if let Some(size) = self.program.aggregate_size(ty) {
             self.bytes.extend([0x48, 0x89, 0xc6]);
             self.address(target);
-            self.copy(self.program.records[id].size);
+            self.copy(size);
             return;
         }
         // Store the exact field width at [rbp + base + field offset].
@@ -86,6 +91,49 @@ impl Emitter<'_> {
         };
         self.bytes.extend(store);
         self.bytes.extend(target.to_le_bytes());
+    }
+
+    pub(super) fn array(&mut self, a: Array, elements: &[Expr]) -> Result<(), Diagnostic> {
+        let base = self.storage(a.size())?;
+        if elements.len() == 1 && a.count > 1 {
+            self.expr(&elements[0])?;
+            self.bytes.extend([0x48, 0x8d, 0xbd]); // lea rdi, [rbp + base]
+            self.bytes.extend(base.to_le_bytes());
+            self.bytes.push(0xb9);
+            self.bytes.extend(a.count.to_le_bytes());
+            let repeat: &[u8] = match a.align() {
+                1 => &[0xf3, 0xaa], // rep stosb
+                2 => &[0xf3, 0x66, 0xab],
+                4 => &[0xf3, 0xab],
+                8 => &[0xf3, 0x48, 0xab],
+                _ => unreachable!("integer element width"),
+            };
+            self.bytes.extend(repeat);
+        } else {
+            for (i, e) in elements.iter().enumerate() {
+                self.expr(e)?;
+                self.set_field(base + (i as i32) * a.align() as i32, e.ty);
+            }
+        }
+        self.address(base);
+        Ok(())
+    }
+
+    pub(super) fn index_address(
+        &mut self,
+        index: &Expr,
+        pos: usize,
+        a: Array,
+    ) -> Result<(), Diagnostic> {
+        self.bytes.push(0x50); // preserve base across calls in the index
+        self.expr(index)?;
+        self.bytes.extend([0x48, 0x3d]); // cmp rax, count
+        self.bytes.extend(a.count.to_le_bytes());
+        self.trap(0x83, pos, rt::ARRAY_BOUNDS);
+        let scale = a.align().trailing_zeros() as u8;
+        self.bytes
+            .extend([0x59, 0x48, 0x8d, 0x04, (scale << 6) | 1]); // pop rcx / lea rax, [rcx + rax*scale]
+        Ok(())
     }
 
     pub(super) fn construct(&mut self, ty: Ty, fields: &[(usize, Expr)]) -> Result<(), Diagnostic> {

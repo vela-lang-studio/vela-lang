@@ -1,4 +1,4 @@
-use super::{Program, Record, Ty, c_type};
+use super::{Array, Diagnostic, Emitter, Expr, Program, Record, Ty, c_type};
 use std::fmt::Write;
 
 impl Record {
@@ -95,5 +95,69 @@ impl Program {
                 .unwrap();
             }
         }
+    }
+}
+
+impl Emitter<'_> {
+    // Array fields have the C member layout, while Vela temporaries use a
+    // by-value wrapper. Both ends have the exact checked element type and extent.
+    pub(super) fn assign_field(&mut self, target: &str, ty: Ty, value: &str) {
+        if let Ty::Array(a) = ty {
+            self.line(format_args!(
+                "__builtin_memcpy({target}, {value}.items, {});",
+                a.size()
+            ));
+        } else {
+            self.line(format_args!("{target} = {value};"));
+        }
+    }
+
+    pub(super) fn read_field(&mut self, member: String, ty: Ty) -> String {
+        if let Ty::Array(a) = ty {
+            let result = self.temp();
+            let name = c_type(self.program, ty);
+            self.line(format_args!("{name} {result};"));
+            self.line(format_args!(
+                "__builtin_memcpy({result}.items, {member}, {});",
+                a.size()
+            ));
+            result
+        } else {
+            member
+        }
+    }
+
+    pub(super) fn array(&mut self, a: Array, elements: &[Expr]) -> Result<String, Diagnostic> {
+        let result = self.temp();
+        let ty = c_type(self.program, Ty::Array(a));
+        self.line(format_args!("{ty} {result};"));
+        if elements.len() == 1 && a.count > 1 {
+            let init = self.expr(&elements[0])?;
+            let i = self.temp();
+            self.line(format_args!(
+                "for (size_t {i}=0; {i}<{}; ++{i}) {result}.items[{i}] = {init};",
+                a.count
+            ));
+        } else {
+            for (i, expr) in elements.iter().enumerate() {
+                let value = self.expr(expr)?;
+                self.line(format_args!("{result}.items[{i}] = {value};"));
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn array_index(
+        &mut self,
+        index: &Expr,
+        pos: usize,
+        a: Array,
+    ) -> Result<String, Diagnostic> {
+        let i = self.expr(index)?;
+        self.line(format_args!(
+            "if ((uint64_t)({i}) >= {}) vela_rt_fail({pos}, \"array index out of bounds\");",
+            a.count
+        ));
+        Ok(i)
     }
 }

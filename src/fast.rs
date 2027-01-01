@@ -147,9 +147,9 @@ impl<'a> Emitter<'a> {
 
     fn call(&mut self, id: usize, args: &[Expr]) -> Result<(), Diagnostic> {
         let mut slots = args.len();
-        if let Ty::Record(record) = self.program.functions[id].ret {
+        if let Some(size) = self.program.aggregate_size(self.program.functions[id].ret) {
             // The first push is the address of caller-owned return storage.
-            let target = self.storage(self.program.records[record].size)?;
+            let target = self.storage(size)?;
             self.address(target);
             self.bytes.push(0x50);
             slots += 1;
@@ -197,7 +197,7 @@ impl<'a> Emitter<'a> {
         let slots = result - f.params + 1;
         self.frame_size = slots as u32 * 8;
         let mut frame_count = None;
-        if slots <= 4 && !f.uses_records {
+        if slots <= 4 && !f.uses_aggregates {
             for _ in 0..slots {
                 self.bytes.extend([0x6a, 0]);
             }
@@ -208,7 +208,7 @@ impl<'a> Emitter<'a> {
             self.bytes
                 .extend([0x31, 0xc0, 0x50, 0xff, 0xc9, 0x75, 0xfb]); // zero and touch every slot
         }
-        if f.uses_records {
+        if f.uses_aggregates {
             self.record_slots()?;
         }
         for condition in &f.requires {
@@ -294,6 +294,17 @@ impl<'a> Emitter<'a> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
+            Kind::Length(base) => {
+                self.expr(base)?;
+                self.bytes.push(0xb8);
+                self.bytes.extend(base.ty.array().count.to_le_bytes());
+            }
+            Kind::Index(base, index) => {
+                self.expr(base)?;
+                self.index_address(index, expr.pos, base.ty.array())?;
+                self.load_at(expr.ty, 0);
+            }
             Kind::Record(fields) => self.construct(expr.ty, fields)?,
             Kind::Field(base, index) => {
                 self.expr(base)?;

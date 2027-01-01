@@ -1,6 +1,6 @@
 use super::{Body, I, I32, I64, ValType, wasm};
 
-const BUFFER: u32 = 0;
+pub(super) const BUFFER: u32 = 0;
 const VECTOR: u32 = 1;
 
 pub(super) const VECTOR_TYPE: ValType = ValType::Ref(wasm::RefType {

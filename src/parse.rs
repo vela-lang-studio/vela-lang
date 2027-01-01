@@ -1,3 +1,4 @@
+mod arrays;
 mod link;
 mod records;
 
@@ -254,30 +255,6 @@ impl<'s> Parser<'s, '_> {
         Ok(token)
     }
 
-    fn array_type(&mut self, element: Ty) -> Result<Ty, Diagnostic> {
-        let n = self.peek();
-        if !n.is_number() {
-            return Err(Diagnostic::new(n.pos, "expected an array length literal"));
-        }
-        self.at += 1;
-        let count = n.integer(false, Ty::I64)?;
-        if count == 0 || count > 65536 / i64::from(element.bits() / 8) {
-            return Err(Diagnostic::new(
-                n.pos,
-                "array size must be between 1 and 65536 bytes",
-            ));
-        }
-        let Ty::Int(item) = element else {
-            unreachable!("expected an integer")
-        };
-        let array = Array {
-            item,
-            count: count as u32,
-        };
-        self.arrays.insert(array);
-        Ok(Ty::Array(array))
-    }
-
     fn ty(&mut self) -> Result<Ty, Diagnostic> {
         if self.eat("[") {
             let element = Ty::integer(self.peek().text).ok_or_else(|| {
@@ -427,13 +404,13 @@ impl<'s> Parser<'s, '_> {
                 "expected fn main() or fn main() -> i64",
             ));
         }
-        let uses_records = locals
+        let uses_aggregates = locals
             .iter()
             .map(|l| l.ty)
             .chain([ret])
-            .any(|ty| matches!(ty, Ty::Record(_)));
+            .any(Ty::is_aggregate);
         self.functions.push(Function {
-            uses_records,
+            uses_aggregates,
             abi,
             name: name.text.into(),
             pos: name.pos,
@@ -456,8 +433,12 @@ impl<'s> Parser<'s, '_> {
             "requires" | "modifies" | "ensures" | "decreases"
         ) {
             let mut braces = 0;
-            while braces != 0 || !self.eat(";") {
+            let mut brackets = 0;
+            while braces != 0 || brackets != 0 || !self.eat(";") {
                 match self.peek().text {
+                    "[" => brackets += 1,
+                    "]" if brackets > 0 => brackets -= 1,
+                    ";" if brackets > 0 => {}
                     "{" => braces += 1,
                     "}" if braces > 0 => braces -= 1,
                     "" | ";" | "}" => {
@@ -665,7 +646,9 @@ impl<'s> Parser<'s, '_> {
         {
             return Err(Diagnostic::new(pos, "result is unavailable at entry"));
         }
-        let mut lhs = if self.eat("(") {
+        let mut lhs = if self.eat("[") {
+            self.array_literal(pos)?
+        } else if self.eat("(") {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
@@ -786,11 +769,34 @@ impl<'s> Parser<'s, '_> {
         } else {
             self.named()?
         };
-        if matches!(lhs.ty, Ty::Record(_)) {
-            self.functions[self.current].uses_records = true;
+        if lhs.ty.is_aggregate() {
+            self.functions[self.current].uses_aggregates = true;
         }
-        while self.eat(".") {
+        loop {
+            let pos = self.peek().pos;
+            if self.eat("[") {
+                let (index, a) = self.index(lhs.ty, pos)?;
+                lhs = Expr {
+                    kind: Kind::Index(Box::new(lhs), Box::new(index)),
+                    ty: a.element(),
+                    pos,
+                };
+                continue;
+            }
+            if !self.eat(".") {
+                break;
+            }
             let field = self.ident()?;
+            if matches!(lhs.ty, Ty::Array(_)) && field.text == "len" {
+                self.expect("(")?;
+                self.expect(")")?;
+                lhs = Expr {
+                    kind: Kind::Length(Box::new(lhs)),
+                    ty: Ty::I64,
+                    pos: field.pos,
+                };
+                continue;
+            }
             let (index, ty) = self.member(lhs.ty, field)?;
             lhs = Expr {
                 kind: Kind::Field(Box::new(lhs), index),

@@ -250,8 +250,43 @@ impl Body<'_> {
         Ok(())
     }
 
+    fn array_index(&mut self, index: &Expr, pos: usize, a: Array) -> Result<(), Diagnostic> {
+        self.expr(index)?;
+        self.seq(&[
+            I::LocalTee(self.temp),
+            I::I64Const(i64::from(a.count)),
+            I::I64GeU,
+        ]);
+        self.trap_if(pos, "array index out of bounds");
+        self.seq(&[I::LocalGet(self.temp), I::I32WrapI64]);
+        Ok(())
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Array(elements) => {
+                for e in elements {
+                    self.expr(e)?;
+                }
+                let count = expr.ty.array().count;
+                if elements.len() == 1 {
+                    self.seq(&[I::I32Const(count as i32), I::ArrayNew(vector::BUFFER)]);
+                } else {
+                    self.emit(I::ArrayNewFixed {
+                        array_type_index: vector::BUFFER,
+                        array_size: count,
+                    });
+                }
+            }
+            Kind::Length(base) => {
+                self.expr(base)?;
+                self.seq(&[I::Drop, I::I64Const(i64::from(base.ty.array().count))]);
+            }
+            Kind::Index(base, index) => {
+                self.expr(base)?;
+                self.array_index(index, expr.pos, base.ty.array())?;
+                self.emit(I::ArrayGet(vector::BUFFER));
+            }
             Kind::Record(fields) => self.construct(expr.ty, fields)?,
             Kind::Field(base, index) => {
                 self.expr(base)?;

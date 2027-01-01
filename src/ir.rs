@@ -73,6 +73,17 @@ impl Ty {
         matches!(self, Self::Int(_))
     }
 
+    pub fn is_aggregate(self) -> bool {
+        matches!(self, Self::Record(_) | Self::Array(_))
+    }
+
+    pub fn array(self) -> Array {
+        let Self::Array(a) = self else {
+            unreachable!("expected fixed array")
+        };
+        a
+    }
+
     pub fn bits(self) -> u32 {
         match self {
             Self::I8 | Self::U8 => 8,
@@ -228,6 +239,10 @@ impl Expr {
 pub enum Kind {
     // Indices address declaration order. Expressions stay in source order.
     Record(Vec<(usize, Expr)>),
+    // A single initializer with count > 1 is evaluated once.
+    Array(Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Length(Box<Expr>),
     Field(Box<Expr>, usize),
     Update(Box<Expr>, FieldPath, Box<Expr>),
     Str(std::sync::Arc<str>),
@@ -333,6 +348,14 @@ pub enum Abi {
 }
 
 impl crate::Program {
+    pub(crate) fn aggregate_size(&self, ty: Ty) -> Option<u32> {
+        match ty {
+            Ty::Record(id) => Some(self.records[id].size),
+            Ty::Array(a) => Some(a.size()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn record(&self, ty: Ty) -> &Record {
         let Ty::Record(id) = ty else {
             unreachable!("expected a type-checked struct")
@@ -369,7 +392,7 @@ pub struct WriteRange {
 
 #[derive(Debug)]
 pub struct Function {
-    pub uses_records: bool,
+    pub uses_aggregates: bool,
     pub abi: Abi,
     pub name: String,
     pub pos: usize,
@@ -484,7 +507,7 @@ impl Block {
 impl Expr {
     fn call_targets(&mut self, visit: &mut impl FnMut(&mut usize)) {
         match &mut self.kind {
-            Kind::Call(_, args) | Kind::Builtin(_, args) => {
+            Kind::Call(_, args) | Kind::Builtin(_, args) | Kind::Array(args) => {
                 for arg in args {
                     arg.call_targets(visit);
                 }
@@ -497,10 +520,12 @@ impl Expr {
                     field.call_targets(visit);
                 }
             }
-            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
-                arg.call_targets(visit)
-            }
-            Kind::Update(lhs, _, rhs) | Kind::Binary(_, lhs, rhs) => {
+            Kind::Length(arg)
+            | Kind::Field(arg, _)
+            | Kind::Cast(arg)
+            | Kind::Neg(arg)
+            | Kind::Not(arg) => arg.call_targets(visit),
+            Kind::Index(lhs, rhs) | Kind::Update(lhs, _, rhs) | Kind::Binary(_, lhs, rhs) => {
                 lhs.call_targets(visit);
                 rhs.call_targets(visit);
             }
