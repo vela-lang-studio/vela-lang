@@ -18,7 +18,7 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 "$out/caller"
 ```
 
-也可运行 `python3 scripts/check-certificates.py target/debug/vela`。脚本逐个构建、复核并在独立的 Lean 进程里重放四个例子，再用[同一个 C 调用者](../proof/examples/linked.c)把它们链接到一个可执行文件。用 GNU `objdump` 按符号取出链接前后的指令，逐一核对 Lean 中的 `text`。实测 `successor` 的 121 字节、`maximum` 的 242 字节、`swap` 的 166 字节和 `magnitude` 的 365 字节在三处均完全相同。脚本还分别改写源码、用 `by sorry` 替换证明，并篡改指令、栈写入偏移和汇合跳转，核对每种失败的退出状态和诊断。
+也可运行 `python3 scripts/check-certificates.py target/debug/vela`。脚本逐个构建、复核并在独立的 Lean 进程里重放七个例子，再用[同一个 C 调用者](../proof/examples/linked.c)把它们链接到一个可执行文件。用 GNU `objdump` 按符号取出链接前后的指令，逐一核对 Lean 中的 `text`。实测 `successor` 的 121 字节、`maximum` 的 242 字节、`swap` 的 166 字节、`magnitude` 的 365 字节、[`batch_remainder`](certificate-loops.md) 的 484 字节、[`advance_by`](certificate-state.md) 的 547 字节和 [`quota_grant`](certificate-branches.md) 的 855 字节在三处均完全相同。脚本还分别改写源码、用 `by sorry` 替换证明，并篡改指令、栈写入偏移、汇合跳转和循环回跳位移，核对每种失败的退出状态和诊断。
 
 导出证书时，`--emit-lean` 必须使用新文件。对象和证书不能指向同一路径或替换输入。对象通过同目录临时文件发布，若最后的重命名失败，将撤回本次创建的证书。进程被强制终止或文件系统故障仍可能打断两个文件的发布，使用前可用 `verify --object` 重新核对。`--verified` 用于普通构建。`certified-obj` 自带契约检查，拒绝叠加 `--verified` 或 `--allow-ffi`。
 
@@ -29,7 +29,7 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 | 不提供 `--proof` | [IR 验证器](verification.md)和 Z3 检查全部义务 | `Preserves subject text` 证明函数指令长度、执行途中栈增长的上界和语义保持，含陷阱 |
 | 提供 `--proof` | Lean 检查手写的 `Meets subject`，无需调用 Z3 | `Certified subject text` 还证明满足前置条件时真实字节在模型中返回，且结果满足后置条件 |
 
-两种模式都需要 Lean。自动模式可以另外用 `vela verify "$src" --emit-smt "$out/check.smt2"` 导出 SMT 查询。库接口为 `certify(source, proof)` 和 `check_certificate(source, object, proof)`，成功返回 `Certificate { object, lean, symbol }`。
+两种模式都需要 Lean。自动模式统一使用 `verify_total()`，可以用 `vela verify "$src" --total --emit-smt "$out/check.smt2"` 导出 SMT 查询。只有手写循环证明把度量下降及有限步返回也纳入 Lean 定理，自动模式由 Z3 检查终止义务。库接口为 `certify(source, proof)` 和 `check_certificate(source, object, proof)`，成功返回 `Certificate { object, lean, symbol }`。
 
 [示例源码](../proof/examples/successor.vela)要求 `x < 9223372036854775807`，承诺 `result > x`，函数体为 `return x + 1;`。[手写证明](../proof/examples/successor.lean)是一个以 `by` 开头的 Lean 证明项。按以下顺序构造 `Meets`。
 
@@ -44,7 +44,7 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 
 [取绝对值的程序](../proof/examples/magnitude.vela)让两个分支写回同一个局部变量，再共同执行一次 `return`。[手写证明](../proof/examples/magnitude.lean)先排除无法安全取负的最小整数，对任意候选结果检查后置条件的求值安全，再分别证明两个分支留下的值。把负数分支中的 `value = -x;` 改成 `value = x;` 时，原证明无法通过。[分支测试](../tests/certificate_joins.rs)还用真实 C 调用检查边界和连续输入。
 
-`--proof` 接受单个证明项，不能在文件中声明函数、替换待证命题或自行提供机器码。[证明模型末尾](../proof/Compiler.lean)列出了允许的策略。编译器把原文封入独立的字符串，由 Lean 解析并按固定的 `Meets subject` 检查，拒绝额外命令、空洞和不支持的策略。生成文件末尾是固定的 `Vela.object_correct`。编译器要求 Lean 成功退出、错误流为空，并按 [Lean 的复核方法](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)核对 `#print axioms`，只允许 `propext`、`Classical.choice`、`Quot.sound`，不允许 `sorryAx` 或新增公理。为便于内核归约较长的机器码，最终定理局部使用 `maxRecDepth 8192`。证书路径最多嵌套 256 个语句节点，连续断言和提前返回也占用该预算。[Lean 调用器](../src/certificate/lean.rs)在独立进程组内运行检查，等待上限为 30 秒，标准输出和标准错误各限 64 KiB。超时、输出过量、工具不可用、超出语句预算或 Lean 的计算与递归预算都会拒绝证书。单独调用 `lean` 重放文件时使用该工具自身的资源限制。
+`--proof` 接受单个证明项，不能在文件中声明函数、替换待证命题或自行提供机器码。[证明模型末尾](../proof/Compiler.lean)列出了允许的策略。编译器把原文封入独立的字符串，由 Lean 解析并按固定的 `Meets subject` 检查，拒绝额外命令、空洞和不支持的策略。生成文件末尾是固定的 `Vela.object_correct`。编译器要求 Lean 成功退出、错误流为空，并按 [Lean 的复核方法](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)核对 `#print axioms`，只允许 `propext`、`Classical.choice`、`Quot.sound`，不允许 `sorryAx` 或新增公理。循环程序同时复核[计数、上界和停止稳定性](certificate-steps.md)的四项定理，逐项匹配报告。为便于内核归约较长的机器码，最终定理局部使用 `maxRecDepth 16384`。证书路径最多嵌套 256 个语句节点，连续断言和提前返回也占用该预算。[Lean 调用器](../src/certificate/lean.rs)在独立进程组内运行检查，等待上限为 30 秒，标准输出和标准错误各限 64 KiB。超时、输出过量、工具不可用、超出语句预算或 Lean 的计算与递归预算都会拒绝证书。单独调用 `lean` 重放文件时使用该工具自身的资源限制。
 
 ## 证明怎样绑定实际产物
 
@@ -61,7 +61,8 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 
 ## 支持范围与可信基
 
-- 源文件仅含一个 `pub extern "C" fn`，零至六个 `i64` 参数并返回 `i64`。前端和证书后端分别检查这些类型，扩展普通 C ABI 不会自动扩展证明范围。支持多条 `requires`、`ensures`，后置条件可引用 `result`。函数体支持 `i64` 和 `bool` 的 `let`、`let mut`、赋值、显式 `return`、`assert` 和嵌套 `if`。[分支](certificate-joins.md)可以提前返回，也可以修改外层变量并继续执行后续语句。允许省略 `else`。函数的每条完整路径都必须显式返回。支持整数和布尔常量、取负、逻辑取反、短路 `&&` 和 `||`、比较、四则、余数、按位操作及移位。分支会跳过未选中的代码，断言失败进入 `UD2`。超出模型的语法返回诊断。
+- 源文件仅含一个 `pub extern "C" fn`，零至六个 `i64` 参数并返回 `i64`。前端和证书后端分别检查这些类型，扩展普通 C ABI 不会自动扩展证明范围。函数级 `decreases` 度量、其他整数类型、结构体值、[入口值](entry-values.md)和显式转换会被拒绝。支持多条 `requires`、`ensures`，后置条件可引用 `result`。函数体支持 `i64` 和 `bool` 的 `let`、`let mut`、赋值、显式 `return`、`assert` 和嵌套 `if`。[分支](certificate-joins.md)可以提前返回，也可以修改外层变量并继续执行后续语句。允许省略 `else`。函数的每条完整路径都必须显式返回。支持整数和布尔常量、取负、逻辑取反、短路 `&&` 和 `||`、比较、四则、余数、按位操作及移位。分支会跳过未选中的代码，断言失败进入 `UD2`。超出模型的语法返回诊断。
+- 另一种允许的函数体为[单个顶层循环](certificate-loops.md)，先声明一个或多个 `i64` 局部，再写带至少一个不变式和显式 `decreases` 的 `while`，随后显式 `return`。循环体支持[按顺序更新可变局部](certificate-state.md)，后续读取看到刚写入的值。允许[嵌套分支和两臂共享的后续语句](certificate-branches.md)。循环定理使用 `Loop` 命名空间。嵌套循环、循环中的提前返回和函数调用尚未建模。
 - [AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex)约定前六个参数依次来自 `RDI, RSI, RDX, RCX, R8, R9`。模型依据 [AMD64 指令手册](https://docs.amd.com/api/khub/documents/j44LvPXzuuXgM0WyHKQfeQ/content#page=23)跟踪指令读取的寄存器、栈和标志。加减乘检查溢出标志，比较检查符号、零和溢出。移位先按无符号比较检查原始计数小于 64，再临时使用并恢复 `RCX`。除余先保存 `RDX`、符号扩展被除数，再用 `IDIV`，正常返回前恢复 `RDX`。除数零与最小整数除以负一均陷阱，求余同样适用。
 - 信任前端、IR 到 `subject` 的对应、ELF 构造与提取、Lean 工具链和标准逻辑公理，以及机器模型和真实 ISA 的对应。自动契约路径还信任 IR 验证器和 Z3。证明项来自受信任的本地项目。语法过滤和依赖检查不能隔离恶意 Lean 代码，重放应使用可信工具链和输入。
-- 假设 C 调用方遵循 ABI，返回地址有效，栈有足够可读写空间，代码未被替换，运行中没有异步干扰。模型仅观察正常返回与陷阱，不区分操作系统信号，未证明实际机器提供足够栈空间，也没有给出运行时间上界。链接后字节一致性是独立实验，整个链接器、装载器、调用者和硬件均在定理范围之外。普通原生、Wasm、JIT、外部调用、堆和循环不在该证书覆盖范围内。证书拒绝尚未建模的 `decreases` 条款。
+- 假设 C 调用方遵循 ABI，返回地址有效，栈有足够可读写空间，代码未被替换，运行中没有异步干扰。模型仅观察正常返回与陷阱，不区分操作系统信号，未证明实际机器提供足够栈空间，也没有给出运行时间上界。链接后字节一致性是独立实验，整个链接器、装载器、调用者和硬件均在定理范围之外。普通原生、Wasm、JIT、外部调用、堆与其他循环形态不在该证书覆盖范围内。证书拒绝尚未建模的 `decreases` 条款。

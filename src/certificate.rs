@@ -111,22 +111,22 @@ fn build(
             r#"
 theorem user_contract : {scope}Meets subject := inputProof r{delimiter}"{term}"{delimiter}
 
-set_option maxRecDepth 8192 in
+set_option maxRecDepth 16384 in
 theorem object_correct : {scope}Certified subject text :=
   {scope}link ({scope}translation subject text (by rfl)) user_contract"#
         )
     } else {
         program.verify_total()?;
         format!(
-            "set_option maxRecDepth 8192 in
+            "set_option maxRecDepth 16384 in
 theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
         )
     };
-    let lean = format!(
-        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n#print axioms Vela.object_correct\n",
+    let mut lean = format!(
+        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
         model = include_str!("../proof/Compiler.lean")
     );
-    lean::check(&lean)?;
+    lean::check(&mut lean, loop_pos.is_some())?;
     Ok(Certificate {
         object,
         lean,
@@ -146,6 +146,12 @@ fn check_signature(function: &Function) -> Result<(), Diagnostic> {
         return Err(Diagnostic::new(
             function.pos,
             "certified parameters must be i64",
+        ));
+    }
+    if let Some(value) = function.captures.first() {
+        return Err(Diagnostic::new(
+            value.pos,
+            "unsupported old expression in a certified object",
         ));
     }
     if let Some(measure) = &function.body.decreases {

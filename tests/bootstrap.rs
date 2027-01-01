@@ -2,52 +2,94 @@ use std::fs;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
-struct Session(TempDir);
+enum Format {
+    C,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Elf,
+}
+
+struct Session {
+    work: TempDir,
+    format: Format,
+}
 
 impl Session {
-    fn bootstrap() -> Self {
-        let session = Self(tempfile::tempdir().unwrap());
-        let seed = Command::new(env!("CARGO_BIN_EXE_vela"))
-            .args(["build", "bootstrap/velac.vela", "--release", "-o"])
-            .arg(session.0.path().join("stage1"))
+    fn bootstrap(format: Format) -> Self {
+        let session = Self {
+            work: tempfile::tempdir().unwrap(),
+            format,
+        };
+        let mut seed = Command::new(env!("CARGO_BIN_EXE_vela"));
+        seed.arg("build");
+        let source = match session.format {
+            Format::C => {
+                seed.args(["bootstrap/velac.vela", "--release"]);
+                include_bytes!("../bootstrap/velac.vela").to_vec()
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Format::Elf => {
+                let source = Command::new("scripts/bootstrap-native-source.py")
+                    .output()
+                    .unwrap();
+                assert!(source.status.success(), "{source:?}");
+                let path = session.work.path().join("compiler.vela");
+                fs::write(&path, &source.stdout).unwrap();
+                seed.arg(path);
+                source.stdout
+            }
+        };
+        let output = seed
+            .arg("-o")
+            .arg(session.work.path().join("stage1"))
             .output()
             .unwrap();
-        assert!(seed.status.success(), "{seed:?}");
-        let stage2 = session.run("stage1", include_bytes!("../bootstrap/velac.vela"));
+        assert!(output.status.success(), "{output:?}");
+        let stage2 = session.run("stage1", &source);
         assert!(stage2.status.success(), "{stage2:?}");
-        session.compile_c(&stage2.stdout, "stage2");
+        session.install(&stage2.stdout, "stage2");
         session
     }
 
-    fn compile_c(&self, source: &[u8], binary: &str) {
-        let path = self.0.path().join("unit.c");
+    fn install(&self, source: &[u8], binary: &str) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Format::Elf = self.format {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(source.starts_with(b"\x7fELF\x02\x01"));
+            let path = self.work.path().join(binary);
+            fs::write(&path, source).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let path = self.work.path().join("unit.c");
         fs::write(&path, source).unwrap();
         let output = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
             .args(["-std=c11", "-I", "src/native", "-O3"])
             .arg(&path)
             .arg("-o")
-            .arg(self.0.path().join(binary))
+            .arg(self.work.path().join(binary))
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     }
 
     fn run(&self, binary: &str, input: &[u8]) -> Output {
-        let path = self.0.path().join("input");
+        let path = self.work.path().join("input");
         fs::write(&path, input).unwrap();
-        Command::new(self.0.path().join(binary))
+        Command::new(self.work.path().join(binary))
             .stdin(Stdio::from(fs::File::open(path).unwrap()))
             .output()
             .unwrap()
     }
 
-    fn program(&self, source: &str, input: &[u8]) -> Output {
-        let c = self.run("stage2", source.as_bytes());
-        assert!(c.status.success(), "{c:?}");
-        self.compile_c(&c.stdout, "program");
+    fn compile_program(&self, source: &str) -> vela::Program {
+        let artifact = self.run("stage2", source.as_bytes());
+        assert!(artifact.status.success(), "{artifact:?}");
+        self.install(&artifact.stdout, "program");
+        vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)))
+    }
+
+    fn compare(&self, source: &str, program: &vela::Program, input: &[u8]) -> Output {
         let output = self.run("program", input);
-        let program =
-            vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)));
         let mut expected = Vec::new();
         let seed = program.run(&mut &input[..], &mut expected);
         assert_eq!(
@@ -57,13 +99,22 @@ impl Session {
         );
         assert_eq!(output.stdout, expected, "{source}");
         if let Err(error) = seed {
-            let reason = format!("vela: byte {}: {}\n", error.offset.unwrap(), error.message);
+            let prefix = match self.format {
+                Format::C => "vela: byte",
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                Format::Elf => "error at byte",
+            };
+            let reason = format!("{prefix} {}: {}\n", error.offset.unwrap(), error.message);
             assert_eq!(output.status.code(), Some(1), "{source}\n{output:?}");
             assert_eq!(String::from_utf8_lossy(&output.stderr), reason, "{source}");
         } else {
             assert!(output.stderr.is_empty(), "{output:?}");
         }
         output
+    }
+
+    fn program(&self, source: &str, input: &[u8]) -> Output {
+        self.compare(source, &self.compile_program(source), input)
     }
 
     fn expect(&self, source: &str, input: &[u8], bytes: &[u8]) {
@@ -86,9 +137,25 @@ impl Session {
         self.reject_bytes(source.as_bytes(), reason);
     }
 
+    fn reject_at_seed_offset(&self, source: &str, reason: &str) {
+        let pos = vela::compile(source).unwrap_err().offset.unwrap();
+        self.reject_bytes(source.as_bytes(), &format!("#error byte {pos} {reason}"));
+    }
+
     fn reject_bytes(&self, source: &[u8], reason: &str) {
         let out = self.run("stage2", source);
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected a compiler rejection for {}: {}",
+            String::from_utf8_lossy(source),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Format::Elf = self.format {
+            // Even late errors must not publish part of an executable.
+            assert!(out.stdout.starts_with(b"\n#error byte "), "{out:?}");
+        }
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
             text.lines()
@@ -109,16 +176,74 @@ fn compiler_reaches_a_fixed_point_without_the_seed() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn compiler_reproduces_its_own_elf_without_a_host_toolchain() {
+    let output = Command::new("scripts/bootstrap-native.sh")
+        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
 fn bootstrapped_programs_match_the_seed_interpreter() {
-    let session = Session::bootstrap();
+    check_programs(Session::bootstrap(Format::C));
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn bootstrapped_elf_programs_match_the_seed_interpreter() {
+    check_programs(Session::bootstrap(Format::Elf));
+}
+
+fn check_programs(session: Session) {
     functions_and_control_flow(&session);
+    operand_diagnostics(&session);
+    fixed_width_integers(&session);
+    fixed_width_bits(&session);
+    fixed_width_arithmetic(&session);
     scalar_expressions(&session);
     contracts(&session);
+    sequence_contracts(&session);
+    entry_values(&session);
+    entry_order(&session);
+    entry_scope(&session);
+    entry_rejections(&session);
+    sequence_inputs(&session);
+    returned_vector_contracts(&session);
+    sequence_diagnostics(&session);
+    loop_ownership(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
 }
 
+fn operand_diagnostics(session: &Session) {
+    for expr in [
+        "i8(1) + (u8(2) * u8(2))",
+        "1 + i32(8)",
+        "u32(false)",
+        "u8((true && false))",
+        "u32(1) >> i8(1)",
+        "i8(1) < u8(1)",
+        "false == i64(1)",
+        "true + 1",
+        "(true || false) > 4",
+        "true && i32(1)",
+        "u8(2) || true",
+        "!(2 - 1)",
+        "~false",
+        "-(true == false)",
+    ] {
+        let source = format!("fn main() {{ let n = {expr}; return; }}");
+        session.reject_at_seed_offset(&source, "");
+    }
+}
+
 fn functions_and_control_flow(session: &Session) {
+    session.reject(
+        "fn struct() { return; } fn main() { return; }",
+        "expected identifier",
+    );
     for name in ["i8", "u8", "i16", "u16", "i32", "u32", "u64"] {
         session.reject(
             &format!("fn {name}(x:i64)->i64 {{return x;}} fn main()->i64 {{return {name}(256);}}"),
@@ -376,7 +501,10 @@ fn contracts(session: &Session) {
         fn main()->i64 {return test(true);}",
         "postcondition failed",
     );
-    session.reject("fn main() ensures result; {return;}", "expected identifier");
+    session.reject_at_seed_offset(
+        "fn main() ensures result; {return;}",
+        "unit function has no result",
+    );
     session.reject(
         "fn main() ensures ok; {let ok=true; return;}",
         "unknown local",
@@ -392,6 +520,524 @@ fn contracts(session: &Session) {
         "calls are not allowed",
     );
     session.reject("fn main() requires 1; {return;}", "expected boolean");
+}
+
+fn entry_values(session: &Session) {
+    session.expect(include_str!("../examples/verified/take.vela"), b"", b"42\n");
+    session.expect(
+        r#"fn old(old:i64)->i64
+            ensures result == old(old) + 1;
+            ensures text::len(old("old(0);")) == 7;
+        {return old + 1;}
+        fn main()->i64 {
+            let old=41;
+            assert old(old)==42;
+            return old(old);
+        }"#,
+        b"",
+        b"42\n",
+    );
+}
+
+fn entry_order(session: &Session) {
+    let source = "fn inspect(xs:&mut Vec<i64>, min:i64, k:i64, d:i64, want:i64)->i64
+        requires vec::len(xs)>=min;
+        requires want!=0;
+        ensures true || old(vec::get(xs,k))==result;
+        ensures true || old(42/d)==result;
+        ensures result==old(vec::len(xs));
+        ensures vec::get(xs,old(vec::len(xs)))==old(want);
+    {
+        io::write(65);
+        let n=vec::len(xs);
+        vec::push(xs,1);
+        return n;
+    }
+    fn main()->i64 {
+        let mut xs=vec::new();
+        vec::push(&mut xs,20);
+        vec::push(&mut xs,22);
+        return inspect(&mut xs,io::read(),io::read()-1,io::read(),io::read());
+    }";
+    let program = session.compile_program(source);
+    for (input, reason, body_output) in [
+        ([3, 0, 0, 1], "precondition failed", ""),
+        ([2, 0, 0, 0], "precondition failed", ""),
+        ([2, 0, 0, 1], "vector index out of bounds", ""),
+        ([2, 3, 0, 1], "vector index out of bounds", ""),
+        ([2, 1, 0, 1], "division by zero", ""),
+        ([2, 2, 1, 2], "postcondition failed", "A"),
+        ([2, 2, 1, 1], "", "A2\n"),
+    ] {
+        let out = session.compare(source, &program, &input);
+        assert_eq!(out.stdout, body_output.as_bytes(), "{input:?}");
+        assert_eq!(out.status.success(), reason.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
+}
+
+fn entry_scope(session: &Session) {
+    let scoped = "fn keep(xs:Vec<i64>, n:i64)->i64
+        requires vec::len(&xs)==1;
+        ensures result==old(vec::get(&xs,0));
+        ensures old(n)==2;
+    {
+        let mut i=0;
+        while i<n {
+            let before=i;
+            let mut scratch=vec::new();
+            vec::push(&mut scratch,before);
+            if i==0 {
+                let moved=scratch;
+                let copy=vec::get(&moved,0);
+                assert copy==i;
+            }
+            i=i+1;
+        }
+        return vec::get(&xs,0);
+    }
+    fn main()->i64 {
+        let mut data=vec::new();
+        vec::push(&mut data,42);
+        return keep(data,2);
+    }";
+    session.expect(scoped, b"", b"42\n");
+    let moved = scoped.replace("let moved=scratch;", "let moved=xs;");
+    session.reject_at_seed_offset(&moved, "vector may have moved on a previous iteration");
+    session.expect(
+        "fn check(n:u64)->u64
+            ensures true || u64(1)/u64(0)==old(n);
+            ensures old(n)==result && ~result==u64(0);
+        {return n;}
+        fn main()->i64 {
+            assert check(u64(0xffff_ffff_ffff_ffff)) > u64(0);
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn preserve(xs:Vec<i64>, early:bool)->Vec<i64>
+            ensures vec::len(&result)==old(vec::len(&xs));
+            ensures old(vec::len(&xs)==0 || vec::get(&xs,0)==42);
+            ensures old(vec::len(&xs)!=0 && vec::get(&xs,0)==42)==(vec::len(&result)>0);
+        {
+            if early {return xs;}
+            let moved=xs;
+            return moved;
+        }
+        fn main()->i64 {
+            let mut xs=preserve(vec::new(),true);
+            vec::push(&mut xs,42);
+            let ys=preserve(xs,false);
+            return vec::get(&ys,0);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn total(xs:&mut Vec<i64>)->i64
+            ensures result==old(vec::len(xs))*7;
+            ensures vec::len(xs)==0;
+            decreases vec::len(xs);
+        {
+            if vec::len(xs)==0 {return 0;}
+            let x=vec::pop(xs);
+            return x+total(xs);
+        }
+        fn build(xs:&mut Vec<i64>, n:i64)
+            ensures vec::len(xs)==old(vec::len(xs))+old(n);
+        {
+            let mut i=0;
+            while i<n invariant i<=n; {
+                let step=i+1;
+                vec::push(xs,7);
+                i=step;
+            }
+            return;
+        }
+        fn main()->i64 {
+            let mut xs=vec::new();
+            build(&mut xs,2);
+            build(&mut xs,4);
+            return total(&mut xs);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        r#"fn label(s:str, tag:u64)->str
+            ensures text::len(old(s))==text::len(result);
+            ensures text::byte(old(s),2)==0;
+            ensures old(tag)==u64(0xffff_ffff_ffff_ffff);
+            ensures old(i8(-7))==i8(-7);
+        {return s;}
+        fn main()->i64 {
+            let s=label("é\0*",u64(0xffff_ffff_ffff_ffff));
+            return text::byte(s,3);
+        }"#,
+        b"",
+        b"42\n",
+    );
+    session.trap(
+        "fn main() ensures true || old(u8(255)+u8(1))==u8(0); {io::write(65);return;}",
+        "integer overflow",
+    );
+}
+
+fn entry_rejections(session: &Session) {
+    session.reject_at_seed_offset(
+        "fn main() ensures old(true) && old; {return;}",
+        "unknown local",
+    );
+    session.reject_at_seed_offset(
+        "fn f(xs:&mut Vec<i64>)
+            ensures old(vec::get(xs, vec::len(xs)-1));
+        {return;} fn main(){return;}",
+        "expected boolean",
+    );
+    for (value, reason) in [
+        ("&owned", "old needs a copyable value"),
+        ("owned", "old needs a copyable value"),
+        ("xs", "old needs a copyable value"),
+        ("&xs", "old needs a copyable value"),
+        ("&mut xs", "old needs a copyable value"),
+        ("result", "result is unavailable at entry"),
+        ("&result", "result is unavailable at entry"),
+        ("vec::pop(xs)", "calls are not allowed"),
+        ("io::read()", "calls are not allowed"),
+        ("old(1)", "old is only allowed in a postcondition"),
+        ("vec::get(xs, vec::len(xs) - 1)", "conflicting borrow"),
+        ("body_local", "unknown local"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn f(xs:&mut Vec<i64>, owned:Vec<i64>)->i64
+                ensures old({value}) == 1;
+            {{let body_local=1; return body_local;}} fn main(){{return;}}"
+            ),
+            reason,
+        );
+    }
+    for body in [
+        "requires old(0)==0; {return;}",
+        "decreases old(0); {return;}",
+        "{while false invariant old(0)==0; {} return;}",
+        "{while false decreases old(0); {} return;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn old(n:i64)->i64{{return n;}} fn main() {body}"),
+            "old is only allowed in a postcondition",
+        );
+    }
+    let sum = std::iter::repeat_n("1", 127)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    session.reject_at_seed_offset(
+        &format!("fn main() ensures 127 == old({sum}); {{return;}}"),
+        "expression complexity limit exceeded",
+    );
+}
+
+fn sequence_contracts(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/drain.vela"),
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        include_str!("../examples/verified/text_bytes.vela"),
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        r#"fn label()->str
+            ensures text::len(result) == 4;
+            ensures text::byte(result, 1) == 169;
+            ensures text::byte(result, 2) == 0;
+        {return "é\0*";}
+        fn main()->i64 {return text::byte(label(), 3);}"#,
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn put(xs:&mut Vec<i64>, n:i64)
+            requires vec::len(xs) == 0;
+            ensures vec::len(xs) == 1;
+            ensures vec::get(&xs, vec::len(&xs) - 1) == n;
+            decreases vec::get(xs, -1);
+        {vec::push(xs, n); return;}
+        fn take(xs:Vec<i64>)->i64
+            requires vec::len(&xs) > 0 && vec::get(&xs, 0) == 42;
+        {let moved=xs; return vec::get(&moved, 0);}
+        fn main()->i64 {
+            let mut xs=vec::new(); put(&mut xs, 42); return take(xs);
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn sequence_inputs(session: &Session) {
+    let source = r#"fn build(s:str, n:i64, k:i64, edit:i64)->Vec<i64>
+        requires n >= 0 && n <= text::len(s);
+        ensures vec::len(&result) == n;
+        ensures k < 0 || text::byte(s,k) == vec::get(&result,k);
+        decreases text::byte(s,-1);
+    {
+        let mut xs=vec::new();
+        while vec::len(&xs) < n
+            invariant vec::len(&xs) == 0 || vec::get(&xs,0) == text::byte(s,0);
+            decreases n-vec::len(&xs);
+        {
+            let i=vec::len(&xs);
+            vec::push(&mut xs, text::byte(s,i));
+            if edit == 2 {vec::set(&mut xs,0,999);}
+        }
+        if edit == 1 && n > 0 {vec::set(&mut xs,n-1,999);}
+        return xs;
+    }
+    fn main()->i64 {
+        let mut xs=build("*é\0字", io::read()-1, io::read()-1, io::read());
+        if vec::len(&xs) == 0 {return 0;}
+        return vec::pop(&mut xs);
+    }"#;
+    let program = session.compile_program(source);
+    let bytes = "*é\0字".as_bytes();
+    for n in -1..=9 {
+        for k in -1..=9 {
+            for edit in 0..=2 {
+                let input = [(n + 1) as u8, (k + 1) as u8, edit];
+                let output = session.compare(source, &program, &input);
+                let reason = if !(0..=bytes.len() as i32).contains(&n) {
+                    "precondition failed"
+                } else if edit == 2 && n > 0 {
+                    "loop invariant failed"
+                } else if k >= bytes.len() as i32 {
+                    "text index out of bounds"
+                } else if k >= n {
+                    "vector index out of bounds"
+                } else if edit == 1 && k >= 0 && k == n - 1 {
+                    "postcondition failed"
+                } else {
+                    let value = if n == 0 {
+                        0
+                    } else if edit == 1 {
+                        999
+                    } else {
+                        i32::from(bytes[n as usize - 1])
+                    };
+                    assert!(output.status.success(), "{input:?} {output:?}");
+                    assert_eq!(output.stdout, format!("{value}\n").as_bytes(), "{input:?}");
+                    continue;
+                };
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(reason),
+                    "{input:?} {output:?}"
+                );
+            }
+        }
+    }
+}
+
+fn returned_vector_contracts(session: &Session) {
+    let example = include_str!("../examples/verified/returned.vela");
+    session.expect(example, b"", b"42\n");
+    session.trap(
+        &example.replace("value);", "value + 1);"),
+        "postcondition failed",
+    );
+    session.trap(
+        &example.replace("&result, 0", "&result, 1"),
+        "vector index out of bounds",
+    );
+    session.expect(
+        "fn choose(xs:Vec<i64>, keep:bool)->Vec<i64>
+            ensures !keep || vec::get(&result, vec::len(&result)-1) == 42;
+            ensures keep || vec::len(&result) == 0;
+        {if keep {return xs;} return vec::new();}
+        fn main()->i64 {
+            let mut xs=choose(vec::new(), false);
+            vec::push(&mut xs, 42);
+            let mut ys=choose(xs, true);
+            return vec::pop(&mut ys);
+        }",
+        b"",
+        b"42\n",
+    );
+    for (clause, reason) in [
+        ("requires vec::len(&result)==0;", "expected identifier"),
+        ("ensures vec::len(&mut result)==0;", "expected identifier"),
+        ("ensures vec::len(result)==0;", "expected vector borrow"),
+        ("ensures vec::pop(&result)==0;", "calls are not allowed"),
+        (
+            "ensures vec::len(&xs)==0;",
+            "postconditions cannot borrow owned",
+        ),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:Vec<i64>)->Vec<i64> {clause} {{return xs;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    session.reject_at_seed_offset(
+        "fn main()->i64 ensures vec::len(&result) == 1; {return 1;}",
+        "expected a returned vector to borrow",
+    );
+}
+
+fn sequence_diagnostics(session: &Session) {
+    for keyword in ["if", "while"] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let xs=vec::new(); {keyword} vec::len(&xs) {{}} return;}}"),
+            "expected boolean",
+        );
+    }
+    for (source, reason) in [
+        ("fn main()->i64 { return u8(7); }", "return type mismatch"),
+        (
+            "fn main(){ let a:i64 = (true || false); return; }",
+            "binding type mismatch",
+        ),
+        (
+            "fn main(){ let mut n=0; n=u8(1); return; }",
+            "assignment type mismatch",
+        ),
+        (
+            "fn main(){ let a=main(); return; }",
+            "cannot bind empty value",
+        ),
+        (
+            "fn main(){ let xs=vec::new(); let a=&xs; return; }",
+            "cannot store a borrow",
+        ),
+    ] {
+        session.reject_at_seed_offset(source, reason);
+    }
+    for owner in ["xs", "result"] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn f(xs:Vec<i64>)->Vec<i64>
+                ensures vec::get({owner}, io::read()) == 0;
+            {{return xs;}} fn main(){{return;}}"
+            ),
+            "calls are not allowed in contracts",
+        );
+    }
+    for (clause, reason) in [
+        ("requires (vec::len(xs) + 1);", "expected boolean"),
+        ("decreases vec::len(xs) == 0;", "expected integer"),
+        (
+            "requires vec::get(xs, (u8(1) + u8(2))) == 1;",
+            "invalid arguments",
+        ),
+        ("requires vec::get(xs) == 1;", "invalid arguments"),
+        (
+            "requires text::byte(\"a\", false) == 1;",
+            "invalid arguments",
+        ),
+        ("ensures text::len((xs)) == 0;", "expected text"),
+        (
+            "ensures text::byte(&xs, vec::len(xs)) == 0;",
+            "expected text",
+        ),
+        ("requires vec::len(42) == 0;", "expected vector borrow"),
+        (
+            "requires vec::get(&mut xs, vec::len(&xs)) == 42;",
+            "conflicting borrow",
+        ),
+        (
+            "ensures vec::get(xs, vec::len(xs)) == 42;",
+            "conflicting borrow",
+        ),
+        (
+            "decreases vec::get(&mut xs, vec::len(&xs));",
+            "conflicting borrow",
+        ),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:&mut Vec<i64>) {clause} {{return;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    for clause in [
+        "requires vec::pop(xs) == 1;",
+        "ensures vec::get(xs, io::read()) == 1;",
+        "decreases vec::len(vec::new());",
+        "requires true || user();",
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn user()->bool {{return true;}}
+            fn f(xs:&mut Vec<i64>) {clause} {{return;}} fn main(){{return;}}"
+            ),
+            "calls are not allowed in contracts",
+        );
+    }
+    session.reject_at_seed_offset(
+        "fn consume(xs:Vec<i64>) ensures vec::len(&xs) == 0; {return;}
+        fn main(){return;}",
+        "postconditions cannot borrow owned vector parameters",
+    );
+}
+
+fn loop_ownership(session: &Session) {
+    session.expect(
+        "fn main()->i64 {
+            let mut xs=vec::new();
+            let mut n=0;
+            while n<2 invariant n<=2; {
+                if n==0 {xs=vec::new();} else {xs=vec::new();}
+                vec::push(&mut xs, 21);
+                let moved=xs;
+                n=n+vec::len(&moved);
+            }
+            return n*21;
+        }",
+        b"",
+        b"42\n",
+    );
+    for body in [
+        "while vec::len(&xs)==0 invariant vec::len(&xs)==0; {let moved=xs;}",
+        "while true decreases vec::len(&xs); {let moved=xs;}",
+        "while true {if true {xs=vec::new();} let moved=xs;}",
+        "while true {while false invariant vec::len(&xs)==0; {} let moved=xs;}",
+        "while true {while false {xs=vec::new();} let moved=xs;}",
+        "while true {if true {let n=vec::len(&xs); return;} let moved=xs;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let mut xs=vec::new(); {body} return;}}"),
+            "vector may have moved on a previous iteration",
+        );
+    }
+    for body in [
+        "let moved=xs; while false invariant vec::len(&xs)==0; {}",
+        "let moved=xs; while false decreases vec::len(&xs); {}",
+        "while false {xs=vec::new();let moved=xs;} let n=vec::len(&xs);",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let mut xs=vec::new(); {body} return;}}"),
+            "use of moved vector",
+        );
+    }
+    session.expect(
+        "fn main()->i64 {
+            let mut xs=vec::new();
+            let mut n=0;
+            while n<2 {
+                if n<0 {return 0;} else {xs=vec::new();}
+                while false invariant vec::len(&xs)==0; {}
+                let moved=xs;
+                n=n+1;
+            }
+            return n*21;
+        }",
+        b"",
+        b"42\n",
+    );
 }
 
 fn vectors_and_borrows(session: &Session) {
@@ -597,11 +1243,265 @@ fn text_and_byte_streams(session: &Session) {
             .write(true)
             .open("/dev/full")
             .unwrap();
-        let flush = Command::new(session.0.path().join("program"))
+        let flush = Command::new(session.work.path().join("program"))
             .stdout(full)
             .output()
             .unwrap();
         assert_eq!(flush.status.code(), Some(1), "{flush:?}");
         assert!(String::from_utf8_lossy(&flush.stderr).contains("output error"));
     }
+}
+
+fn fixed_width_integers(session: &Session) {
+    session.expect(
+        "fn copy(a:i8, b:u8, c:i16, d:u16, e:i32, f:u32, g:u64) -> u32 {
+            assert i64(a) == -128 && i64(b) == 255;
+            assert i64(c) == -32768 && i64(d) == 65535;
+            assert i64(e) == -2147483648 && i64(g) == 42;
+            return f;
+        }
+        fn main() -> i64 {
+            let mut n:u32 = u32(0);
+            n = copy(i8(-128), u8(255), i16(-32768), u16(65535), i32(-2147483648),
+                     u32(0xffff_ffff), u64(42));
+            return i64(n);
+        }",
+        b"",
+        b"4294967295\n",
+    );
+    for expr in [
+        "u8(-1)",
+        "u8(256)",
+        "i8(-129)",
+        "i8(u8(128))",
+        "u16(i8(-1))",
+        "u16(65536)",
+        "i16(-32769)",
+        "i16(32768)",
+        "u32(-1)",
+        "u32(4294967296)",
+        "i32(-2147483649)",
+        "i32(u32(2147483648))",
+        "u64(-1)",
+        "u64(i8(-1))",
+    ] {
+        session.trap(
+            &format!("fn main() {{let value = {expr}; return;}}"),
+            "integer overflow",
+        );
+    }
+    session.expect(
+        "fn main() {
+            let max:u64 = u64(18_446_744_073_709_551_615);
+            assert max == u64(0xffff_ffff_ffff_ffff);
+            assert max != u64(0);
+            return;
+        }",
+        b"",
+        b"",
+    );
+    session.expect(
+        "fn high(n:u64) -> u64
+            requires n > u64(0);
+            ensures result >= u64(0x8000_0000_0000_0000);
+        { return n; }
+        fn main() -> i64 {
+            let max = high(u64(0xffff_ffff_ffff_ffff));
+            assert u64(1) < max && u64(0) <= max;
+            assert i8(-1) < i8(127) && u8(255) > u8(127);
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+    for literal in [
+        "18446744073709551615",
+        "u64(18446744073709551616)",
+        "u64(0x1_0000_0000_0000_0000)",
+        "u64(9223372036854775808 + 0)",
+        "u64((9223372036854775808))",
+    ] {
+        session.reject(
+            &format!("fn main() {{ let n = {literal}; return; }}"),
+            "integer out of range",
+        );
+    }
+    for expr in [
+        "i8(u64(0xffff_ffff_ffff_ffff))",
+        "i64(u64(9223372036854775808))",
+        "u32(u64(4294967296))",
+    ] {
+        session.trap(
+            &format!("fn main() {{ let n = {expr}; return; }}"),
+            "integer overflow",
+        );
+    }
+    session.reject(
+        "fn main() {let n=u64(0x_1); return;}",
+        "invalid integer literal",
+    );
+    session.reject("fn main() {let n=u32(false); return;}", "expected integer");
+    session.reject(
+        "fn main() {let n:u16=u8(1); return;}",
+        "binding type mismatch",
+    );
+    session.reject(
+        "fn main() {let mut n:u8=u8(1); n=1; return;}",
+        "assignment type mismatch",
+    );
+    session.reject(
+        "fn main() {if i8(1)==u8(1) {} return;}",
+        "invalid comparison",
+    );
+    session.reject(
+        "fn main() {let x=u16(1); let y=&x; return;}",
+        "expected vector to borrow",
+    );
+    session.reject(
+        "fn main() {let n=vec::len(u8(1)); return;}",
+        "expected vector borrow",
+    );
+    session.reject("fn main() {io::print(u8(1)); return;}", "invalid arguments");
+    session.reject("fn main() -> i8 { return i8(42); }", "main must");
+    session.reject(
+        "fn f(n:u8){return;} fn main(){f(1);return;}",
+        "argument type mismatch",
+    );
+    session.reject(
+        "fn f()->i32{return 42;} fn main(){return;}",
+        "return type mismatch",
+    );
+}
+
+fn fixed_width_arithmetic(session: &Session) {
+    session.expect(
+        "fn add(a:i8, b:i8)->i8
+            requires a >= i8(-100);
+            ensures result == a + b;
+        {return a+b;}
+        fn main() -> i64 {
+            assert add(i8(-3), i8(1)) == -i8(2);
+            assert i32(-2147483647)-i32(1) == i32(-2147483648);
+            assert -u8(0) == u8(0);
+            let n = u32(65535);
+            return i64(n * n);
+        }",
+        b"",
+        b"4294836225\n",
+    );
+    for expr in [
+        "i8(127)+i8(1)",
+        "u8(0)-u8(1)",
+        "-i16(-32768)",
+        "-u16(1)",
+        "u32(65536)*u32(65536)",
+        "u32(4294967295)*u32(4294967295)",
+        "u64(0)-u64(1)",
+        "u64(0xffff_ffff_ffff_ffff)+u64(1)",
+        "u64(0x8000_0000_0000_0000)*u64(2)",
+        "-u64(0xffff_ffff_ffff_ffff)",
+    ] {
+        session.trap(
+            &format!("fn main()->i64 {{return i64({expr});}}"),
+            "integer overflow",
+        );
+    }
+    session.expect(
+        "fn main() -> i64 {
+            let high = u64(0x8000_0000_0000_0000);
+            let max = u64(0xffff_ffff_ffff_ffff);
+            assert u64(9223372036854775807) + u64(1) == high;
+            assert high * u64(1) == high;
+            assert high - u64(1) == u64(9223372036854775807);
+            assert i16(-29) / i16(6) == i16(-4) && i16(-29) % i16(6) == i16(-5);
+            assert u16(65535) / u16(255) == u16(257);
+            assert high / max == u64(0);
+            assert max / high == u64(1);
+            return i64(max % high);
+        }",
+        b"",
+        b"9223372036854775807\n",
+    );
+    for op in ["/", "%"] {
+        for (ty, min) in [("i8", -128), ("i16", -32768), ("i32", i32::MIN)] {
+            let source = format!("fn main() {{let x={ty}({min}) {op} {ty}(-1);return;}}");
+            session.trap(&source, "integer overflow");
+        }
+        session.trap(
+            &format!("fn main() {{let x=u64(1) {op} u64(0);return;}}"),
+            "division by zero",
+        );
+    }
+}
+
+fn fixed_width_bits(session: &Session) {
+    session.expect(
+        "fn main() -> i64 {
+            assert ~u8(0) == u8(255) && ~i8(0) == i8(-1);
+            assert ~u64(0) == u64(0xffff_ffff_ffff_ffff);
+            assert i8(-128) & i8(-1) == i8(-128);
+            assert (u8(240) | u8(3)) ^ u8(15) == u8(252);
+            return i64(~u16(0));
+        }",
+        b"",
+        b"65535\n",
+    );
+    session.expect(include_str!("../examples/integers.vela"), b"", b"42\n");
+    let dynamic = "fn main() -> i64 {
+        let high = u64(io::read()) << 63;
+        let low = u8(io::read());
+        return i64(high >> 63) + i64(low);
+    }";
+    session.expect(dynamic, &[1, 41], b"42\n");
+    session.trap(dynamic, "integer overflow");
+    session.expect(
+        "fn main()->i64 {
+            assert i8(1) << 7 == i8(-128);
+            assert i8(-3) >> 1 == i8(-2);
+            assert u16(0x8001) << 1 == u16(2);
+            assert i16(1) << 15 == i16(-32768);
+            assert i32(0x40000000) << 1 == i32(-2147483648);
+            assert u32(0xffff_ffff) >> 31 == u32(1);
+            assert u64(1) << 63 == u64(0x8000_0000_0000_0000);
+            return i64(u64(0xffff_ffff_ffff_ffff) >> 63);
+        }",
+        b"",
+        b"1\n",
+    );
+    for (ty, count) in [
+        ("u8", 8),
+        ("i8", -1),
+        ("i16", 16),
+        ("u16", 1_i64 << 32),
+        ("i32", 32),
+        ("u32", 63),
+        ("u64", 64),
+    ] {
+        for op in ["<<", ">>"] {
+            let source = format!("fn main() {{let x={ty}(1) {op} {count};return;}}");
+            session.trap(&source, "shift count out of range");
+        }
+    }
+    for expr in [
+        "i8(1) + 1",
+        "i8(1) & u8(1)",
+        "u8(1) << u8(1)",
+        "u8(1) >> i32(1)",
+    ] {
+        let source = format!("fn main() {{let x={expr};return;}}");
+        session.reject(&source, "expected integer operands");
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn the_c_backend_built_by_stage_two_reconstructs_the_native_fixed_point() {
+    let output = Command::new("scripts/bootstrap-native.sh")
+        .arg("--cross")
+        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("C and direct ELF paths agree"), "{stdout}");
 }

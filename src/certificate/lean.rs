@@ -1,22 +1,44 @@
 use super::Diagnostic;
 use std::{io, path::Path, process::Output};
 
-pub(super) fn check(source: &str) -> Result<(), Diagnostic> {
-    let fail = |e: std::io::Error| Diagnostic::tool(format!("cannot check Lean certificate: {e}"));
-    let dir = tempfile::tempdir().map_err(fail)?;
-    std::fs::write(dir.path().join("Vela.lean"), source).map_err(fail)?;
-    let output = run(dir.path()).map_err(fail)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let report = stdout.trim();
-    let clean = report == "'Vela.object_correct' does not depend on any axioms"
+// Counting refines execution independently of the base translation theorem.
+const LOOP_RESULTS: &[&str] = &[
+    "Vela.Loop.countCorrect",
+    "Vela.Loop.countBound",
+    "Vela.Loop.returnWithCount",
+    "Vela.Loop.countStable",
+];
+
+fn approved(line: &str, name: &str) -> bool {
+    let Some(report) = line.strip_prefix(&format!("'{name}' ")) else {
+        return false;
+    };
+    report == "does not depend on any axioms"
         || report
-            .strip_prefix("'Vela.object_correct' depends on axioms: [")
+            .strip_prefix("depends on axioms: [")
             .and_then(|names| names.strip_suffix(']'))
             .is_some_and(|names| {
                 names
                     .split(',')
                     .all(|n| matches!(n.trim(), "propext" | "Quot.sound" | "Classical.choice"))
-            });
+            })
+}
+
+pub(super) fn check(source: &mut String, counted: bool) -> Result<(), Diagnostic> {
+    use std::fmt::Write;
+    let mut names = std::iter::once("Vela.object_correct")
+        .chain(if counted { LOOP_RESULTS } else { &[] }.iter().copied());
+    for name in names.clone() {
+        writeln!(source, "#print axioms {name}").unwrap();
+    }
+    let fail = |e: std::io::Error| Diagnostic::tool(format!("cannot check Lean certificate: {e}"));
+    let dir = tempfile::tempdir().map_err(fail)?;
+    std::fs::write(dir.path().join("Vela.lean"), source).map_err(fail)?;
+    let output = run(dir.path()).map_err(fail)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let clean = names.all(|name| lines.next().is_some_and(|line| approved(line, name)))
+        && lines.next().is_none();
     if !output.status.success() || !output.stderr.is_empty() || !clean {
         return Err(Diagnostic::tool(format!(
             "Lean certificate rejected: {stdout}{}",

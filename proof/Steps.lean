@@ -77,6 +77,30 @@ theorem countCorrect (f : Function) (text : List Nat) (s : CPU) (n : Nat) :
   cases decodeAt text (span (compile f).entry) (span (compile f).cycle) <;>
     simp only [countRunCorrect, countVisitsCorrect]
 
+-- Once execution has stopped, extra visits change neither the result nor the cost.
+private theorem visitsStable (code : Code) (n k : Nat) (s : Except Stop CPU)
+    (stop : (countVisits code n s).1 ≠ none) :
+    countVisits code (n + k) s = countVisits code n s := by
+  induction n generalizing s with
+  | zero => cases s <;> simp [countVisits] at *
+  | succ n ih =>
+    cases s with
+    | error => simp [countVisits]
+    | ok t =>
+      simp only [countVisits] at stop
+      rw [Nat.succ_add]
+      simp only [countVisits, ih _ stop]
+
+theorem countStable (f : Function) (text : List Nat) (n k : Nat) (s : CPU)
+    (stop : (countObject f text s n).1 ≠ none) :
+    countObject f text s (n + k) = countObject f text s n := by
+  simp only [countObject] at *
+  cases h : decodeAt text (span (compile f).entry) (span (compile f).cycle) with
+  | none => rfl
+  | some code =>
+    simp only [h] at stop
+    simp only [visitsStable code n k _ stop]
+
 theorem countRunBound (code : List Inst) (s : CPU) :
     (countRun code s).2 ≤ code.length := by
   induction code generalizing s with

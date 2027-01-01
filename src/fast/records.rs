@@ -1,0 +1,119 @@
+//! Each struct local owns space in the frame. RAX points to a read-only value.
+//! Parameters borrow that address for one call, and the caller owns result storage.
+use super::{Diagnostic, Emitter, Expr, FieldPath, Ty};
+
+impl Emitter<'_> {
+    pub(super) fn storage(&mut self, bytes: u32) -> Result<i32, Diagnostic> {
+        self.frame_size = self
+            .frame_size
+            .checked_add(bytes)
+            .and_then(|n| n.checked_next_multiple_of(8))
+            .filter(|&n| n <= i32::MAX as u32)
+            .ok_or_else(|| Diagnostic::new(self.function.pos, "native frame too large"))?;
+        Ok(-(self.frame_size as i32))
+    }
+
+    pub(super) fn address(&mut self, offset: i32) {
+        self.bytes.extend([0x48, 0x8d, 0x85]); // lea rax, [rbp + disp32]
+        self.bytes.extend(offset.to_le_bytes());
+    }
+
+    pub(super) fn record_slots(&mut self) -> Result<(), Diagnostic> {
+        let f = self.function;
+        for (index, local) in f.locals.iter().enumerate().skip(f.params) {
+            if let Ty::Record(id) = local.ty {
+                let offset = self.storage(self.program.records[id].size)?;
+                self.address(offset);
+                self.slot(0x89, index);
+            }
+        }
+        if matches!(f.ret, Ty::Record(_)) {
+            // After the saved frame pointer, return address and ordinary arguments.
+            self.bytes.extend([0x48, 0x8b, 0x85]);
+            self.bytes.extend(((f.params as u32 + 2) * 8).to_le_bytes());
+            self.slot(0x89, f.locals.len());
+        }
+        Ok(())
+    }
+
+    pub(super) fn store(&mut self, id: usize, ty: Ty) {
+        if let Ty::Record(record) = ty {
+            self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
+            self.slot(0x8b, id);
+            self.copy(self.program.records[record].size);
+        } else {
+            self.slot(0x89, id);
+        }
+    }
+
+    fn copy(&mut self, size: u32) {
+        self.bytes.extend([0x48, 0x89, 0xc7, 0xb9]); // mov rdi, rax / mov ecx, size
+        self.bytes.extend(size.to_le_bytes());
+        self.bytes.extend([0xf3, 0xa4]); // rep movsb
+    }
+
+    pub(super) fn get_field(&mut self, ty: Ty, index: usize) {
+        let field = &self.program.record(ty).fields[index];
+        let load: &[u8] = match field.ty {
+            Ty::I8 => &[0x48, 0x0f, 0xbe, 0x80],
+            Ty::U8 => &[0x0f, 0xb6, 0x80],
+            Ty::I16 => &[0x48, 0x0f, 0xbf, 0x80],
+            Ty::U16 => &[0x0f, 0xb7, 0x80],
+            Ty::I32 => &[0x48, 0x63, 0x80],
+            Ty::U32 => &[0x8b, 0x80],
+            Ty::I64 | Ty::U64 => &[0x48, 0x8b, 0x80],
+            Ty::Record(_) => &[0x48, 0x8d, 0x80],
+            _ => unreachable!("expected integer or struct field"),
+        };
+        self.bytes.extend(load);
+        self.bytes.extend(field.offset.to_le_bytes());
+    }
+
+    fn set_field(&mut self, target: i32, ty: Ty) {
+        if let Ty::Record(id) = ty {
+            self.bytes.extend([0x48, 0x89, 0xc6]);
+            self.address(target);
+            self.copy(self.program.records[id].size);
+            return;
+        }
+        // Store the exact field width at [rbp + base + field offset].
+        let store: &[u8] = match ty.bits() {
+            8 => &[0x88, 0x85],
+            16 => &[0x66, 0x89, 0x85],
+            32 => &[0x89, 0x85],
+            64 => &[0x48, 0x89, 0x85],
+            _ => unreachable!("expected integer field"),
+        };
+        self.bytes.extend(store);
+        self.bytes.extend(target.to_le_bytes());
+    }
+
+    pub(super) fn construct(&mut self, ty: Ty, fields: &[(usize, Expr)]) -> Result<(), Diagnostic> {
+        let record = self.program.record(ty);
+        let offset = self.storage(record.size)?;
+        for (index, value) in fields {
+            self.expr(value)?;
+            self.set_field(offset + record.fields[*index].offset as i32, value.ty);
+        }
+        self.address(offset);
+        Ok(())
+    }
+
+    pub(super) fn update(
+        &mut self,
+        base: &Expr,
+        path: &FieldPath,
+        value: &Expr,
+    ) -> Result<(), Diagnostic> {
+        let record = self.program.record(base.ty);
+        let offset = self.storage(record.size)?;
+        self.expr(base)?;
+        self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
+        self.address(offset);
+        self.copy(record.size);
+        self.expr(value)?;
+        self.set_field(offset + path.offset as i32, value.ty);
+        self.address(offset);
+        Ok(())
+    }
+}

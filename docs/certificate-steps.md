@@ -18,6 +18,7 @@
 | 定理 | 结论 |
 | --- | --- |
 | `Loop.countCorrect` | 对任意函数模型、字节列表、初始机器状态和观察次数，去掉计数后的结果与原 `Loop.runObject` 相同 |
+| `Loop.countStable` | 一旦得出停止结果，额外观察任意多次，结果与执行条数都不变 |
 | `Loop.countRunBound` | 只有前向跳转的指令段至多执行该段的静态指令条数 |
 | `Loop.countTurnBound`、`Loop.countVisitsBound` | 一次循环头访问至多执行一个循环段。只有回跳时计入 `E9`，退出段整次调用中至多执行一次 |
 | `Loop.countBound` | 解码成功后，对任意初始状态和观察次数给出指令数上界 |
@@ -44,7 +45,7 @@ cat "$out/Replay.lean" proof/examples/quota_steps.lean > "$out/QuotaBound.lean"
 lean -DwarningAsError=true "$out/QuotaBound.lean"
 ```
 
-实测 `Vela.object_correct` 和 `quotaBound` 只依赖 `propext`、`Classical.choice`、`Quot.sound`。另外可运行 `cargo test --locked --test certificate_steps` 复核自动与手写两种证书。自动模式的安全和终止性依赖 Z3，其 Lean 重放提供任意观察次数上的计数正确性和上界。完整调用的 Lean 计数定理使用 `Loop.Certified`，需要手证。
+发证时依序核对 `Vela.object_correct` 及 `Vela.Loop` 下的 `countCorrect`、`countBound`、`returnWithCount`、`countStable` 五份公理清单。漏报、重复报告、额外公理及意外输出都会使检查失败。独立复核测试还检查特定例子的 `quotaBound`。实测这些定理只依赖 `propext`、`Classical.choice`、`Quot.sound`。另外可运行 `cargo test --locked --test certificate_steps` 复核自动与手写两种证书。自动模式的安全和终止性依赖 Z3，其 Lean 重放提供任意观察次数上的计数正确性和上界。完整调用的 Lean 计数定理使用 `Loop.Certified`，需要手证。
 
 ## 与链接后的程序对照
 
