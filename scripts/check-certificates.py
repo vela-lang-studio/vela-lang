@@ -58,7 +58,7 @@ def main(vela, tmp):
     cases = {
         name: certify(vela, examples, tmp, name)
         for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
-                     "advance_by", "quota_grant")
+                     "advance_by", "quota_grant", "tail_room")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -105,13 +105,17 @@ def main(vela, tmp):
         # Both altered targets are valid instruction boundaries.
         ("quota_grant", "0f 84 4a 00 00 00", 2, 0x16),  # jump past the else arm
         ("quota_grant", "e9 12 00 00 00 48 b8", 1, 0x12),  # enter else after then
+        ("tail_room", "5e 5f e8", 0, 1),  # pop rdi twice
+        ("tail_room", "e8 5f 00 00 00", 1, 1),  # call the caller's RET
+        ("tail_room", "41 59 41 58 59 5a", 1, 1),  # restore r8 twice
+        ("tail_room", "4c 29 d8 71 02 0f 0b 49 89 c2", 1, 0x28),  # ADD in helper
     ]:
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
         edited = bytearray(text)
         site = text.index(bytes.fromhex(sequence))
         edited[site + offset] ^= mask
-        if name == "quota_grant":
+        if name == "quota_grant" or sequence.startswith("e8 "):
             starts = instructions(obj, name)
             base = min(starts)
             boundaries = {address - base for address in starts}
@@ -129,7 +133,7 @@ def main(vela, tmp):
         if checked.returncode <= 0 or "rfl" not in checked.stdout:
             raise SystemExit(f"expected Lean to reject a changed instruction: {checked}")
     print("changed code, stale source, proof hole, wrong stack reads and writes, "
-          "branch targets and loop back edge rejected")
+          "branches, CALL target, argument registers, restore and helper code rejected")
 
 
 if __name__ == "__main__":
