@@ -36,8 +36,16 @@ cargo test --locked
 
 `check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 对标量程序检查所有允许的输入，支持循环归纳和反例。证明范围是带类型 IR 上的部分正确性。
 
+## 复现自举
+
+```sh
+VELA="$PWD/target/release/vela" scripts/bootstrap.sh
+```
+
+用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。脚本比较第二代和第三代的 C 文件及 ELF，并运行新程序和反例。自举子集使用宿主 C 工具链，项目管理、多后端和静态验证仍由 Rust 种子提供。
+
 ## 文档
 
-[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [项目与依赖](docs/packages.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
+[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [项目与依赖](docs/packages.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 
 [无标注安全模型调研](https://github.com/vela-lang-studio/vela-lang/blob/91bff32172eb042f1ba86b4585a3310fcfc9edbb/docs/research/safety.md) · [性能与后端调研](https://github.com/vela-lang-studio/vela-lang/blob/94887591d51cbda42ba20b3f816603102b48990f/docs/research/backends.md) · [形式化验证调研](https://github.com/vela-lang-studio/vela-lang/blob/85cca650b35ed51575eca5a2615babb003c99326/docs/research/proofs.md)
