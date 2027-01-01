@@ -84,16 +84,13 @@ impl Emitter {
                 self.block(rest, tagged)?;
             }
             [Stmt::While(test, invariants, body), rest @ ..] => {
-                let [Stmt::Assign(id, value)] = &body.stmts[..] else {
-                    return Err(Diagnostic::new(test.pos, "unsupported certified loop body"));
-                };
                 let header = self.bytes.len();
                 self.predicates(invariants)?;
                 self.expr(test)?;
                 self.bytes
                     .extend([0x48, 0x85, 0xc0, 0x0f, 0x84, 0, 0, 0, 0]);
                 let next = self.bytes.len();
-                self.assign(*id, value)?;
+                self.updates(&body.stmts, test.pos)?;
                 let distance = i32::try_from(self.bytes.len() + 5 - header)
                     .map_err(|_| Diagnostic::new(test.pos, "certified loop too large"))?;
                 self.bytes.push(0xe9);
@@ -131,6 +128,21 @@ impl Emitter {
                 }
             }
             _ => return Err(Diagnostic::tool("unsupported certified function body")),
+        }
+        Ok(())
+    }
+
+    fn updates(&mut self, body: &[Stmt], pos: usize) -> Result<(), Diagnostic> {
+        for stmt in body {
+            match stmt {
+                Stmt::Assign(id, value) => self.assign(*id, value)?,
+                Stmt::If(test, yes, no) => self.select(
+                    test,
+                    |out| out.updates(&yes.stmts, test.pos),
+                    |out| out.updates(&no.stmts, test.pos),
+                )?,
+                _ => return Err(Diagnostic::new(pos, "unsupported certified loop body")),
+            }
         }
         Ok(())
     }
