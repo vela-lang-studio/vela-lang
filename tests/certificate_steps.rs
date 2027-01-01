@@ -64,3 +64,11 @@ example : [quotaSteps (-1) 0 0, quotaSteps 3 1 0, quotaSteps 0 0 1,
 "#,
     );
 }
+
+#[test]
+fn a_hand_contract_bounds_return_steps_as_a_function_of_the_request() {
+    replay(
+        Some(include_str!("../proof/examples/quota_grant.lean")),
+        include_str!("../proof/examples/quota_steps.lean"),
+    );
+}

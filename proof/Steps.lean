@@ -142,4 +142,20 @@ theorem countBound (f : Function) (text : List Nat) (code : Code)
   simp only [countObject, decoded, Code.stepBound, Nat.add_assoc]
   exact Nat.add_le_add (countRunBound code.entry s) (countVisitsBound code n _)
 
+-- The natural-number variant supplies a sufficient observation length.
+-- Keep the initial state and rank so callers can express the bound in inputs.
+theorem returnWithCount {f : Function} {text : List Nat} (proof : Certified f text)
+    (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word)
+    (entry : conditions a initial.r10 f.pre = some true) :
+    ∃ x rank v steps, f.locals.initial a initial.r10 = some x ∧ Visit f a initial.r10 x rank ∧
+      countObject f text {initial with args := a, stack := ra :: stack, skip := 0} (rank + 1) =
+        (some (.returned v ra stack), steps) ∧
+      steps ≤ (compile f).stepBound (rank + 1) ∧ conditions a v f.post = some true := by
+  obtain ⟨x, rank, v, init, valid, done, post⟩ :=
+    returnWithin proof.1 proof.2.1 a initial ra stack entry
+  let s := {initial with args := a, stack := ra :: stack, skip := 0}
+  refine ⟨x, rank, v, (countObject f text s (rank + 1)).2, init, valid, ?_,
+          countBound f text _ proof.1.1 s (rank + 1), post⟩
+  exact Prod.ext ((countCorrect f text s _).trans done) rfl
+
 end Loop
