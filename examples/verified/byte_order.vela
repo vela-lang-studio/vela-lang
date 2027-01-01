@@ -1,0 +1,22 @@
+fn main() -> i64
+    ensures result == 42;
+{
+    // A one-byte version followed by a little-endian counter on disk.
+    let mut record = vec::new();
+    vec::push(&mut record, 1);
+    vec::push(&mut record, 0x2a);
+    vec::push(&mut record, 0x00);
+    vec::push(&mut record, 0x13);
+    vec::push(&mut record, 0x70);
+    vec::push(&mut record, 0xff);
+    vec::push(&mut record, 0x00);
+    vec::push(&mut record, 0x56);
+    vec::push(&mut record, 0x80);
+    let counter = bytes::read_u64_le(&record, 1);
+    assert counter == u64(0x8056_00ff_7013_002a);
+
+    bytes::write_u64_be(&mut record, 1, counter);
+    assert bytes::read_u64_be(&record, 1) == counter;
+    assert bytes::read_u32_be(&record, 1) == u32(0x8056_00ff);
+    return i64(bytes::read_u16_be(&record, 7));
+}

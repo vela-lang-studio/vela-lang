@@ -392,3 +392,71 @@ fn result_contracts_borrow_the_return_slot_without_consuming_it() {
         "{bad:?}"
     );
 }
+
+#[test]
+fn a_direct_elf_returns_records_into_the_caller_and_copies_mutable_slots() {
+    result(
+        include_str!("../examples/verified/counter.vela"),
+        b"",
+        b"42\n",
+    );
+    result(
+        include_str!("../examples/record_io.vela"),
+        &[2, 39],
+        b"42\n",
+    );
+}
+
+#[test]
+fn packed_field_loads_extend_at_the_declared_width_and_return_to_the_right_frame() {
+    result(
+        "struct All { a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i64,h:u64 }
+        fn build() -> All {
+            return All { a:i8(-128), b:u8(255), c:i16(-32768), d:u16(65535),
+                e:i32(-2147483648), f:u32(4294967295), g:-9223372036854775808,
+                h:~u64(0) };
+        }
+        fn step(x:All,n:i64,y:All)->All
+            ensures result.a == x.a;
+            ensures result.h == x.h;
+        {
+            if n == 0 { return x; }
+            let mut z=x;
+            z.g=z.g+1;
+            return step(z,n-1,y);
+        }
+        fn main() -> i64 {
+            let mut base=build();
+            let mut before = base;
+            let mut n=0;
+            while n<20000 {
+                before = base;
+                base = step(base,2,build());
+                n=n+1;
+            }
+            assert before.g + 2 == base.g;
+            assert base.g == -9223372036854775808 + 40000;
+            assert base.a==i8(-128) && base.b==u8(255);
+            assert base.c==i16(-32768) && base.d==u16(65535);
+            assert base.e==i32(-2147483648) && base.f==u32(4294967295);
+            assert base.h==~u64(0);
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+#[test]
+fn a_nested_record_copy_keeps_padding_and_sibling_offsets() {
+    result(
+        include_str!("../examples/verified/packet.vela"),
+        b"",
+        b"42\n",
+    );
+}
+
+#[test]
+fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
+    result(include_str!("../examples/verified/take.vela"), b"", b"42\n");
+}

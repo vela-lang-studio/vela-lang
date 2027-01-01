@@ -16,6 +16,7 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
         for spec in function
             .requires
             .iter()
+            .chain(&function.captures)
             .chain(&function.ensures)
             .chain(function.body.decreases.as_deref())
         {
@@ -158,8 +159,13 @@ impl State<'_> {
                 }
                 self.loans.truncate(base);
             }
-            Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
-            Kind::Binary(_, left, right) => {
+            Kind::Record(fields) => {
+                for (_, field) in fields {
+                    self.expr(field)?;
+                }
+            }
+            Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
+            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;
             }

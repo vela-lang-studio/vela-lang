@@ -484,3 +484,45 @@ fn reporting_errors_do_not_panic_or_invalidate_published_output() {
     }
     assert!(dir.join("demo/.vela/demo.wasm").is_file());
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn freestanding_publication_rejects_host_references_introduced_by_the_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("math.vela"),
+        include_str!("../examples/ffi/math.vela"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("host.h"),
+        "extern void host_trace(void); void trace(void) { host_trace(); }",
+    )
+    .unwrap();
+    let cc = root.join("trace-cc");
+    fs::write(&cc, "#!/bin/sh\nexec cc -include host.h \"$@\"\n").unwrap();
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = root.join("bare.o");
+    fs::write(&out, b"existing output").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_vela"))
+        .current_dir(root)
+        .env("CC", cc)
+        .args([
+            "build",
+            "math.vela",
+            "--emit",
+            "freestanding",
+            "-o",
+            "bare.o",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        !result.status.success() && err.contains("host_trace"),
+        "{err}"
+    );
+    assert_eq!(fs::read(out).unwrap(), b"existing output");
+}
