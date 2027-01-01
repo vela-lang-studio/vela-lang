@@ -315,7 +315,7 @@ fn copy_stack(out: &mut Vec<i64>, src: i64, dst: i64, size: i64) {
 }
 
 fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
-    let size = vec::get(types, type_of(item));
+    let size = layout_size(types, type_of(item));
     if type_of(item) >= 16 {
         let count = words(types, type_of(item));
         copy_stack(out, 0, count * 8 + vec::get(types, field + 2), size);
@@ -331,7 +331,7 @@ fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i
 }
 
 fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
-    let size = vec::get(types, type_of(id));
+    let size = layout_size(types, type_of(id));
     if type_of(id) >= 16 {
         let excess = words(types, type_of(base)) - words(types, type_of(id));
         copy_stack(out, vec::get(fields, 0), excess * 8, size);
@@ -369,7 +369,7 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
 
 fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, id: i64) {
     let offset = slot_offset(out, state, i) + vec::get(fields, 0);
-    let size = vec::get(types, type_of(id));
+    let size = layout_size(types, type_of(id));
     if type_of(id) >= 16 {
         // Copy only the declared bytes. Word padding may overlap a sibling.
         machine(out, "488dbd"); // lea rdi, [rbp+offset]

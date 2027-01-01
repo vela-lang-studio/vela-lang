@@ -210,7 +210,32 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
     check_programs(Session::bootstrap(Format::Elf));
 }
 
+fn array_layout(session: &Session) {
+    session.expect(
+        "fn keep(x:[u8;65536])->[u8;0x1_0000] {return x;}
+        fn main()->i64 {return mem::align_of([u16;0x8000])+40;}",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "pub struct Chunk { tag:u8, data:[u16;0b101], trailer:u8 }
+        pub fn echo(x:[u16;5])->[u16;5] {return x;}
+        fn main()->i64 {
+            assert mem::size_of([u16;5])==10;
+            assert mem::align_of([i64;8_192])==8;
+            assert mem::size_of([u8;0x1_0000])==65536;
+            assert mem::size_of(Chunk)==14;
+            assert mem::offset_of(Chunk, data)==2;
+            assert mem::offset_of(Chunk, trailer)==12;
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
 fn check_programs(session: Session) {
+    array_layout(&session);
     functions_and_control_flow(&session);
     operand_diagnostics(&session);
     fixed_width_integers(&session);
