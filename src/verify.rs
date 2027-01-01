@@ -102,6 +102,15 @@ impl Program {
             goals: vec![],
         };
         for (i, f) in self.functions.iter().enumerate() {
+            if f.locals
+                .iter()
+                .any(|l| matches!(l.ty, Ty::Slice(_)) && l.ty.is_exclusive())
+            {
+                return Err(Diagnostic::new(
+                    f.pos,
+                    "unsupported exclusive slice in verification",
+                ));
+            }
             proof.current = i;
             proof.function(f)?;
         }

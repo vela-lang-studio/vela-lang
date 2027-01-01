@@ -1000,20 +1000,35 @@ impl<'s> Parser<'s, '_> {
                 let pos = self.peek().pos;
                 if self.eat("[") {
                     self.remaining = 128;
-                    let Ty::Array(array) = expected else {
-                        return Err(Diagnostic::new(
-                            pos,
-                            "expected a fixed array before indexing",
-                        ));
+                    let container = expected;
+                    expected = match container {
+                        Ty::Array(a) => {
+                            path.size = a.size();
+                            a.element()
+                        }
+                        Ty::Slice(s) if s.exclusive => Ty::Int(s.item),
+                        Ty::Slice(_) => {
+                            return Err(Diagnostic::new(pos, "cannot write to a shared slice"));
+                        }
+                        _ => {
+                            return Err(Diagnostic::new(
+                                pos,
+                                "expected a fixed array or writable slice before indexing",
+                            ));
+                        }
                     };
                     let index = self.index()?;
-                    path.element = Some(Box::new(Element { index, array, pos }));
-                    path.size = array.size();
-                    expected = array.element();
+                    path.element = Some(Box::new(Element {
+                        index,
+                        container,
+                        pos,
+                    }));
                 }
                 self.expect("=")?;
                 let value = self.expression()?;
-                if !self.functions[self.current].locals[id].mutable {
+                if !(self.functions[self.current].locals[id].mutable
+                    || matches!(ty, Ty::Slice(_)) && ty.is_exclusive() && path.element.is_some())
+                {
                     return Err(Diagnostic::new(
                         name.pos,
                         "cannot assign to immutable binding",

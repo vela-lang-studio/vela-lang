@@ -212,8 +212,11 @@ impl<'a> Emitter<'a> {
             self.bytes.push(0x50);
             slots += 1;
         }
-        for arg in args {
+        for (i, arg) in args.iter().enumerate() {
             self.expr(arg)?;
+            if arg.snapshot_argument(self.function, i + 1 < args.len()) {
+                self.snapshot(arg.ty)?;
+            }
             self.bytes.push(0x50);
         }
         let site = self.branch(&[0xe8]);

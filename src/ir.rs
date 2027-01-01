@@ -217,7 +217,7 @@ pub struct FieldPath {
 
 #[derive(Debug)]
 pub struct Element {
-    pub array: Array,
+    pub container: Ty,
     pub index: Expr,
     pub pos: usize,
 }
@@ -278,6 +278,11 @@ impl Expr {
         }
     }
 
+    // A later argument can lend this storage to a writer before the callee reads it.
+    pub fn snapshot_argument(&self, f: &Function, more: bool) -> bool {
+        more && self.ty.is_aggregate() && self.owner().is_some_and(|id| f.locals[id].mutable)
+    }
+
     pub fn require(&self, ty: Ty) -> Result<(), Diagnostic> {
         if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
             return Err(Diagnostic::new(
@@ -297,6 +302,17 @@ pub struct View {
 }
 
 impl View {
+    pub fn place(&self) -> (usize, Ty, Vec<usize>) {
+        let mut fields = Vec::new();
+        let mut e = &self.base;
+        while let Kind::Field(base, field) = &e.kind {
+            fields.push(*field);
+            e = base;
+        }
+        fields.reverse();
+        (e.owner().expect("slice owner"), e.ty, fields)
+    }
+
     pub fn operands(&self) -> impl Iterator<Item = &Expr> {
         std::iter::once(&self.base)
             .chain(&self.start)

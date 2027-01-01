@@ -1,3 +1,6 @@
+#[path = "support/slices.rs"]
+mod support;
+use support::{check, trapped};
 use vela::compile;
 
 #[test]
@@ -71,4 +74,80 @@ fn writable_views_require_a_mutable_owner_and_hold_exclusive_access_during_the_c
         let err = compile(&format!("{prelude} {bad}")).unwrap_err();
         assert!(err.message.contains(why), "{bad}: {err:?}");
     }
+}
+
+const EDIT: &str = r#"
+    struct Pair { pad:i64, lane:[u16;5] }
+    struct Frame { inner:Pair, code:u8 }
+    fn set(xs:&mut [u16], i:i64, v:u16)
+        requires 0<=i && i<xs.len();
+        ensures xs[i]==v;
+        ensures xs.len()==old(xs.len());
+    { xs[i]=v; return; }
+    fn add(xs:&mut [u16])
+        requires xs.len()>=2;
+        ensures xs[1]==u16(42);
+    { set(&mut xs[1..],0,u16(42));return; }
+    fn update(xs:&mut [u16]) { add(xs);return; }
+    fn main()->i64 {
+        let mut h=Frame{inner:Pair{pad:7,lane:[u16(11);5]}, code:u8(12)};
+        let original=h;
+        let mut copy=h.inner.lane;
+        update(&mut h.inner.lane[1..4]);
+        assert h.inner.lane[0]==u16(11) && h.inner.lane[4]==u16(11);
+        assert h.inner.lane[1]==u16(11) && h.inner.lane[3]==u16(11);
+        assert h.code==u8(12) && h.inner.pad==7;
+        assert copy[2]==u16(11);
+        assert original.inner.lane[2]==u16(11);
+        set(&mut copy, 2, u16(65535));
+        assert original.inner.lane[2]==u16(11);
+        assert copy[2]==u16(65535);
+        return i64(h.inner.lane[2]);
+    }"#;
+
+#[test]
+fn nested_writes_reach_the_owner_and_leave_prior_copies_unchanged() {
+    check(EDIT, b"42\n");
+}
+
+#[test]
+fn writes_check_the_relative_index_before_the_right_hand_side() {
+    for index in [-1, 1, 1i64 << 32, i64::MAX] {
+        let src = format!(
+            "fn mark(x:i64,c:i64)->i64 {{io::write(c);return x;}}
+           fn bad(s:&mut [i64]) {{ s[mark({index},65)]=mark(0,66);return; }}
+           fn main(){{let mut x=[0;4];bad(&mut x[1..2]);return;}}"
+        );
+        trapped(
+            &src,
+            src.find("[mark").unwrap(),
+            "array index out of bounds",
+            b"A",
+        );
+    }
+}
+
+#[test]
+fn by_value_arguments_and_element_reads_are_captured_before_sibling_writes() {
+    let src = "struct R { a:[i64;2] }
+    fn mark(x:&mut [i64])->i64 { x[0]=99;return 10; }
+    fn pair(old:R,y:i64)->i64 { return old.a[0]+y; }
+    fn read(old:[i64;2], y:i64)->i64 { return old[0]+y; }
+    fn main()->i64 {
+        let mut item=R{a:[32,0]};
+        assert pair(item,mark(&mut item.a))==42;
+        assert item.a[0]==99;
+        item.a[0]=32;
+        assert read(item.a,mark(&mut item.a))==42;
+        let mut a=[32,0];
+        assert read(a,mark(&mut a))==42;
+        a[0]=32;
+        assert a[0]+mark(&mut a)==42;
+        a[0]=0;
+        let mut b=[0;2];
+        b[a[0]]=mark(&mut a);
+        assert b[0]==10;
+        return 42;
+    }";
+    check(src, b"42\n");
 }

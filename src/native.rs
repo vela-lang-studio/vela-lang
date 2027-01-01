@@ -27,6 +27,7 @@ fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
         Ty::Bool => "_Bool",
         Ty::Vector => "vela_rt_vec",
         Ty::Str => "vela_rt_str",
+        Ty::Slice(s) if s.exclusive => "struct vela_rt_mut_slice",
         Ty::Slice(_) => "struct vela_rt_slice",
         Ty::Shared => "const vela_rt_vec *",
         Ty::Exclusive => "vela_rt_vec *",
@@ -127,6 +128,7 @@ impl Program {
             || !self.arrays.is_empty()
         {
             out.push_str("struct vela_rt_slice { const void *data; int64_t len; };\n");
+            out.push_str("struct vela_rt_mut_slice { void *data; int64_t len; };\n");
         }
         self.declare_records(&mut out, false);
         for (id, function) in self.functions.iter().enumerate() {
@@ -255,11 +257,15 @@ impl Emitter<'_> {
                         ty = record.fields[index].ty;
                     }
                     if let Some(e) = &path.element {
-                        let index = self.array_index(&e.index, e.pos, e.array)?;
-                        if path.indices.is_empty() {
-                            target.push_str(".items");
+                        if let Ty::Array(array) = e.container {
+                            let index = self.array_index(&e.index, e.pos, array)?;
+                            if path.indices.is_empty() {
+                                target.push_str(".items");
+                            }
+                            write!(target, "[{index}]").unwrap();
+                        } else {
+                            target = self.slice_slot(&target, &e.index, e.pos, value.ty, true)?;
                         }
-                        write!(target, "[{index}]").unwrap();
                     }
                     let new = self.expr(value)?;
                     self.assign_field(&target, value.ty, &new);
@@ -320,7 +326,22 @@ impl Emitter<'_> {
 
     // A C call does not sequence its arguments. Emit each effect as a statement.
     fn arguments(&mut self, args: &[Expr]) -> Result<Vec<String>, Diagnostic> {
-        args.iter().map(|arg| self.expr(arg)).collect()
+        args.iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let value = self.expr(arg)?;
+                if arg.snapshot_argument(self.function, i + 1 < args.len()) {
+                    let snapshot = self.temp();
+                    self.line(format_args!(
+                        "{} {snapshot} = {value};",
+                        c_type(self.program, arg.ty)
+                    ));
+                    Ok(snapshot)
+                } else {
+                    Ok(value)
+                }
+            })
+            .collect()
     }
 
     fn call(&mut self, name: &str, args: &[String], ty: Ty) -> String {
@@ -375,7 +396,7 @@ impl Emitter<'_> {
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
             Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
-            Kind::View(view) => self.view(view, expr.pos)?,
+            Kind::View(view) => self.view(view, expr.ty, expr.pos)?,
             Kind::Length(base) => {
                 let v = self.expr(base)?;
                 if matches!(base.ty, Ty::Slice(_)) {
@@ -386,19 +407,21 @@ impl Emitter<'_> {
             }
             Kind::Index(base, index) if matches!(base.ty, Ty::Slice(_)) => {
                 let value = self.expr(base)?;
-                let i = self.expr(index)?;
+                let place = self.slice_slot(&value, index, expr.pos, expr.ty, false)?;
                 let ty = c_type(self.program, expr.ty);
                 let result = self.temp();
-                self.line(format_args!("if ((uint64_t)({i}) >= (uint64_t)({value}).len) vela_rt_fail({}, \"array index out of bounds\");",expr.pos));
-                self.line(format_args!(
-                    "{ty} {result} = ((const {ty} *)({value}).data)[{i}];"
-                ));
+                self.line(format_args!("{ty} {result} = {place};"));
                 result
             }
             Kind::Index(base, index) => {
                 let value = self.expr(base)?;
                 let i = self.array_index(index, expr.pos, base.ty.array())?;
-                format!("{value}.items[{i}]")
+                let result = self.temp();
+                self.line(format_args!(
+                    "{} {result} = {value}.items[{i}];",
+                    c_type(self.program, expr.ty)
+                ));
+                result
             }
             Kind::Record(fields) => {
                 let record = self.program.record(expr.ty);

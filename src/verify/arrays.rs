@@ -108,22 +108,22 @@ impl Proof<'_> {
         e: &super::Element,
         value: &Expr,
     ) -> Result<String, Diagnostic> {
-        let location = self.location(state, e.array, e.pos, &e.index)?;
+        let location = self.location(state, e.container.array(), e.pos, &e.index)?;
         let value = self.expr(state, value)?;
         let shift = match location {
             Location::Offset(offset) => {
                 return Ok(super::records::replace(
-                    e.array.size(),
+                    e.container.array().size(),
                     offset,
-                    e.array.align(),
+                    e.container.array().align(),
                     data,
                     value,
                 ));
             }
             Location::Shift(shift) => shift,
         };
-        let bits = e.array.element().bits();
-        let pad = e.array.size() * 8 - bits;
+        let bits = e.container.array().element().bits();
+        let pad = e.container.array().size() * 8 - bits;
         let mask = format!("((_ zero_extend {pad}) (bvnot (_ bv0 {bits})))");
         let part = format!("((_ zero_extend {pad}) {value})");
         Ok(format!(

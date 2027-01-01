@@ -1,23 +1,38 @@
 use super::{Diagnostic, Program, ir::*};
 use std::io::{Read, Write};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Clone)]
 enum Value {
     Number(i64),
     Record(Rc<[Value]>),
-    Slice(Rc<[Value]>, usize, usize),
+    Array(Rc<[Cell<i64>]>),
+    Slice(Rc<[Cell<i64>]>, usize, usize),
     Vector(Rc<RefCell<Vec<i64>>>),
     Text(std::sync::Arc<str>),
 }
 
 impl Value {
-    fn elements(&self) -> &[Value] {
+    fn elements(&self) -> &[Cell<i64>] {
         match self {
-            Self::Record(data) => data,
+            Self::Array(data) => data,
             Self::Slice(data, lo, hi) => &data[*lo..*hi],
             _ => unreachable!("type-checked array or slice"),
         }
+    }
+
+    fn project(&mut self, path: &[usize]) -> &mut Self {
+        let mut place = self;
+        for &index in path {
+            let Self::Record(fields) = place else {
+                unreachable!("expected a record")
+            };
+            place = &mut Rc::make_mut(fields)[index];
+        }
+        place
     }
 
     fn number(&self) -> i64 {
@@ -136,20 +151,26 @@ impl Frame<'_, '_, '_> {
                     self.locals[*id] = self.eval(value)?
                 }
                 Stmt::Update(id, _, path, value) => {
-                    let element = path
-                        .element
-                        .as_ref()
-                        .map(|e| self.array_index(&e.index, e.pos, e.array.count as usize))
-                        .transpose()?;
-                    let new = self.eval(value)?;
-                    let mut place = &mut self.locals[*id];
-                    for index in path.indices.iter().copied().chain(element) {
-                        let Value::Record(fields) = place else {
-                            unreachable!("type-checked aggregate")
+                    let element = if let Some(e) = &path.element {
+                        let len = match e.container {
+                            Ty::Slice(_) => self.locals[*id].elements().len(),
+                            ty => ty.array().count as usize,
                         };
-                        place = &mut Rc::make_mut(fields)[index];
+                        Some(self.array_index(&e.index, e.pos, len)?)
+                    } else {
+                        None
+                    };
+                    let new = self.eval(value)?;
+                    let place = self.locals[*id].project(&path.indices);
+                    if let Some(i) = element {
+                        if let Value::Array(data) = place {
+                            Rc::make_mut(data)[i].set(new.number());
+                        } else {
+                            place.elements()[i].set(new.number());
+                        }
+                    } else {
+                        *place = new;
                     }
-                    *place = new;
                 }
                 Stmt::Assert(cond) => self.check(cond, "assertion")?,
                 Stmt::While(cond, invariants, body) => loop {
@@ -201,14 +222,19 @@ impl Frame<'_, '_, '_> {
             Kind::Array(values) => {
                 let mut result = values
                     .iter()
-                    .map(|v| self.eval(v))
+                    .map(|v| self.eval(v).map(|n| Cell::new(n.number())))
                     .collect::<Result<Vec<_>, _>>()?;
                 result.resize(expr.ty.array().count as usize, result[0].clone());
-                return Ok(Value::Record(result.into()));
+                return Ok(Value::Array(result.into()));
             }
             Kind::View(view) => {
-                let base = self.eval(&view.base)?;
-                let len = base.elements().len();
+                let len = if let Ty::Array(a) = view.base.ty {
+                    a.count as usize
+                } else {
+                    self.locals[view.base.owner().expect("slice parameter")]
+                        .elements()
+                        .len()
+                };
                 let begin = if let Some(lo) = &view.start {
                     self.eval(lo)?.number() as u64
                 } else {
@@ -222,8 +248,20 @@ impl Frame<'_, '_, '_> {
                 if begin > end || end > len as u64 {
                     return Err(Diagnostic::new(expr.pos, "slice out of bounds"));
                 }
+                // Detach the owner's value once. Reborrows of a slice share the detached cells.
+                let base = if expr.ty.is_exclusive() && matches!(view.base.ty, Ty::Array(_)) {
+                    let (id, _, path) = view.place();
+                    let place = self.locals[id].project(&path);
+                    let Value::Array(data) = place else {
+                        unreachable!("expected an array")
+                    };
+                    Rc::make_mut(data);
+                    place.clone()
+                } else {
+                    self.eval(&view.base)?
+                };
                 let (data, offset) = match base {
-                    Value::Record(data) => (data, 0),
+                    Value::Array(data) => (data, 0),
                     Value::Slice(data, lo, _) => (data, lo),
                     _ => unreachable!("type-checked array or slice"),
                 };
@@ -240,7 +278,7 @@ impl Frame<'_, '_, '_> {
                 let value = self.eval(base)?;
                 let items = value.elements();
                 let i = self.array_index(index, expr.pos, items.len())?;
-                return Ok(items[i].clone());
+                return Ok(Value::Number(items[i].get()));
             }
             Kind::Record(fields) => {
                 let mut values = vec![Value::Number(0); fields.len()];

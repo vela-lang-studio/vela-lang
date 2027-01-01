@@ -147,8 +147,18 @@ impl Emitter<'_> {
         Ok(result)
     }
 
-    pub(super) fn view(&mut self, view: &super::View, pos: usize) -> Result<String, Diagnostic> {
+    pub(super) fn view(
+        &mut self,
+        view: &super::View,
+        result_ty: Ty,
+        pos: usize,
+    ) -> Result<String, Diagnostic> {
         let ty = c_type(self.program, view.item());
+        let qual = if result_ty.is_exclusive() {
+            ""
+        } else {
+            "const "
+        };
         let (data, len) = if let Ty::Array(a) = view.base.ty {
             let data = if let super::Kind::Field(record, index) = &view.base.kind {
                 let field = self.program.record(record.ty).c_field(*index);
@@ -160,7 +170,7 @@ impl Emitter<'_> {
         } else {
             let base = self.expr(&view.base)?;
             (
-                format!("((const {ty} *){base}.data)"),
+                format!("(({qual}{ty} *){base}.data)"),
                 format!("{base}.len"),
             )
         };
@@ -179,9 +189,25 @@ impl Emitter<'_> {
         }
         let result = self.temp();
         self.line(format_args!(
-            "struct vela_rt_slice {result} = {{ {data} + ({lo}), ({hi}) - ({lo}) }};"
+            "{} {result} = {{ {data} + ({lo}), ({hi}) - ({lo}) }};",
+            c_type(self.program, result_ty)
         ));
         Ok(result)
+    }
+
+    pub(super) fn slice_slot(
+        &mut self,
+        base: &str,
+        index: &Expr,
+        pos: usize,
+        ty: Ty,
+        write: bool,
+    ) -> Result<String, Diagnostic> {
+        let i = self.expr(index)?;
+        self.line(format_args!("if ((uint64_t)({i}) >= (uint64_t)({base}).len) vela_rt_fail({pos}, \"array index out of bounds\");"));
+        let qual = if write { "" } else { "const " };
+        let ty = c_type(self.program, ty);
+        Ok(format!("(({qual}{ty} *)({base}).data)[{i}]"))
     }
 
     pub(super) fn array_index(
