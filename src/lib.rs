@@ -21,7 +21,15 @@ impl Diagnostic {
 
 #[derive(Debug)]
 pub struct Program {
-    body: Block,
+    functions: Vec<Function>,
+    main: Option<usize>,
+}
+
+impl Program {
+    fn entry(&self) -> Result<usize, Diagnostic> {
+        self.main
+            .ok_or_else(|| Diagnostic::new(0, "missing main function"))
+    }
 }
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {

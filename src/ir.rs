@@ -48,6 +48,8 @@ impl Expr {
 
 #[derive(Debug)]
 pub enum Kind {
+    Local(usize),
+    Call(usize, Vec<Expr>),
     Int(i64),
     Bool(bool),
     Neg(Box<Expr>),
@@ -106,4 +108,20 @@ impl Op {
         right.require(operand)?;
         Ok(result)
     }
+}
+
+#[derive(Debug)]
+pub struct Local {
+    pub name: String,
+    pub ty: Ty,
+}
+
+#[derive(Debug)]
+pub struct Function {
+    pub name: String,
+    pub pos: usize,
+    pub params: usize,
+    pub ret: Ty,
+    pub locals: Vec<Local>,
+    pub body: Block,
 }

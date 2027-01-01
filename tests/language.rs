@@ -80,3 +80,30 @@ fn conditions_are_typed_and_short_circuit() {
         );
     }
 }
+
+#[test]
+fn calls_resolve_forward_references_and_use_distinct_stack_frames() {
+    assert_eq!(
+        output(
+            "
+        fn main() -> i64 { return choose(fib(10) == 55, 42); }
+        fn choose(ok: bool, n: i64) -> i64 { if ok { return n; } return 0; }
+        fn fib(n: i64) -> i64 {
+            if n <= 1 { return n; }
+            return fib(n - 1) + fib(n - 2);
+        }
+    "
+        ),
+        "42\n"
+    );
+    for source in [
+        "fn main()->i64 { return missing(1); }",
+        "fn main()->i64 { return f(false); } fn f(x:i64)->i64 { return x; }",
+        "fn main()->i64 { return f(); } fn f(x:i64)->i64 { return x; }",
+        "fn main()->i64 { return 0; } fn main()->i64 { return 1; }",
+        "fn read(x:i64,x:i64)->i64 { return x; }",
+        "fn main()->i64 { return 0; } fn wrong()->bool { return 42; }",
+    ] {
+        assert!(compile(source).is_err(), "accepted {source}");
+    }
+}

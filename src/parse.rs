@@ -1,4 +1,5 @@
 use super::{Diagnostic, Program, ir::*};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 struct Token<'s> {
@@ -42,6 +43,9 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
 struct Parser<'s> {
     tokens: Vec<Token<'s>>,
     at: usize,
+    functions: Vec<Function>,
+    ids: HashMap<&'s str, usize>,
+    current: usize,
 }
 
 impl<'s> Parser<'s> {
@@ -55,6 +59,149 @@ impl<'s> Parser<'s> {
         }
         self.at += 1;
         true
+    }
+
+    fn ident(&mut self) -> Result<Token<'s>, Diagnostic> {
+        let token = self.peek();
+        if !matches!(
+            token.text.as_bytes().first(),
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
+        ) || matches!(
+            token.text,
+            "fn" | "return"
+                | "if"
+                | "else"
+                | "true"
+                | "false"
+                | "let"
+                | "mut"
+                | "while"
+                | "i64"
+                | "bool"
+                | "pub"
+                | "extern"
+                | "requires"
+                | "ensures"
+                | "invariant"
+                | "assert"
+        ) {
+            return Err(Diagnostic::new(token.pos, "expected identifier"));
+        }
+        self.at += 1;
+        Ok(token)
+    }
+
+    fn ty(&mut self) -> Result<Ty, Diagnostic> {
+        if self.eat("i64") {
+            Ok(Ty::I64)
+        } else if self.eat("bool") {
+            Ok(Ty::Bool)
+        } else {
+            Err(Diagnostic::new(self.peek().pos, "expected type"))
+        }
+    }
+
+    fn header(&mut self) -> Result<usize, Diagnostic> {
+        self.expect("fn")?;
+        let name = self.ident()?;
+        if self.ids.insert(name.text, self.functions.len()).is_some() {
+            return Err(Diagnostic::new(
+                name.pos,
+                format!("duplicate function '{}'", name.text),
+            ));
+        }
+        self.expect("(")?;
+        let mut locals = Vec::<Local>::new();
+        while !self.eat(")") {
+            let param = self.ident()?;
+            if locals.iter().any(|p| p.name == param.text) {
+                return Err(Diagnostic::new(param.pos, "duplicate parameter"));
+            }
+            self.expect(":")?;
+            locals.push(Local {
+                name: param.text.into(),
+                ty: self.ty()?,
+            });
+            if !self.eat(",") {
+                self.expect(")")?;
+                break;
+            }
+        }
+        self.expect("->")?;
+        let ret = self.ty()?;
+        if name.text == "main" && (!locals.is_empty() || ret != Ty::I64) {
+            return Err(Diagnostic::new(name.pos, "expected fn main() -> i64"));
+        }
+        self.functions.push(Function {
+            name: name.text.into(),
+            pos: name.pos,
+            params: locals.len(),
+            ret,
+            locals,
+            body: Block::default(),
+        });
+        let body = self.at;
+        self.expect("{")?;
+        let mut level = 1;
+        while level > 0 {
+            match self.peek().text {
+                "{" => level += 1,
+                "}" => level -= 1,
+                "" => return Err(Diagnostic::new(self.peek().pos, "expected '}'")),
+                _ => {}
+            }
+            self.at += 1;
+        }
+        Ok(body)
+    }
+
+    fn named(&mut self) -> Result<Expr, Diagnostic> {
+        let Token { text, pos } = self.ident()?;
+        if self.eat("(") {
+            let id = *self
+                .ids
+                .get(text)
+                .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?;
+            let mut args = Vec::new();
+            while !self.eat(")") {
+                args.push(self.expr(0)?);
+                if !self.eat(",") {
+                    self.expect(")")?;
+                    break;
+                }
+            }
+            let function = &self.functions[id];
+            if args.len() != function.params {
+                return Err(Diagnostic::new(
+                    pos,
+                    format!(
+                        "'{}' expects {} arguments, found {}",
+                        function.name,
+                        function.params,
+                        args.len()
+                    ),
+                ));
+            }
+            for (arg, param) in args.iter().zip(&function.locals) {
+                arg.require(param.ty)?;
+            }
+            Ok(Expr {
+                kind: Kind::Call(id, args),
+                ty: function.ret,
+                pos,
+            })
+        } else {
+            let locals = &self.functions[self.current].locals;
+            let id = locals
+                .iter()
+                .position(|local| local.name == text)
+                .ok_or_else(|| Diagnostic::new(pos, format!("unknown binding '{text}'")))?;
+            Ok(Expr {
+                kind: Kind::Local(id),
+                ty: locals[id].ty,
+                pos,
+            })
+        }
     }
 
     fn expr(&mut self, min: u8) -> Result<Expr, Diagnostic> {
@@ -84,11 +231,13 @@ impl<'s> Parser<'s> {
                 ty: Ty::Bool,
                 pos,
             }
+        } else if !first.text.starts_with(|c: char| c.is_ascii_digit()) {
+            self.named()?
         } else {
             let n = first
                 .text
                 .parse()
-                .map_err(|_| Diagnostic::new(pos, "expected expression"))?;
+                .map_err(|_| Diagnostic::new(pos, "integer literal outside i64 range"))?;
             self.at += 1;
             Expr {
                 kind: Kind::Int(n),
@@ -133,7 +282,7 @@ impl<'s> Parser<'s> {
             } else {
                 self.expect("return")?;
                 let value = self.expr(0)?;
-                value.require(Ty::I64)?;
+                value.require(self.functions[self.current].ret)?;
                 self.expect(";")?;
                 block.returns = true;
                 Stmt::Return(value)
@@ -160,17 +309,32 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
     let mut parser = Parser {
         tokens: lex(source),
         at: 0,
+        functions: Vec::new(),
+        ids: HashMap::new(),
+        current: 0,
     };
-    for part in ["fn", "main", "(", ")", "->", "i64"] {
-        parser.expect(part)?;
+    let mut starts = Vec::new();
+    while !parser.peek().text.is_empty() {
+        starts.push(parser.header()?);
     }
-    let body = parser.block()?;
-    if !body.returns {
-        return Err(Diagnostic::new(
-            parser.peek().pos,
-            "missing explicit return on some paths",
-        ));
+    if starts.is_empty() {
+        return Err(Diagnostic::new(0, "expected a function"));
     }
-    parser.expect("")?;
-    Ok(Program { body })
+    for (id, start) in starts.into_iter().enumerate() {
+        parser.current = id;
+        parser.at = start;
+        let body = parser.block()?;
+        let function = &mut parser.functions[id];
+        if !body.returns {
+            return Err(Diagnostic::new(
+                function.pos,
+                "missing explicit return on some paths",
+            ));
+        }
+        function.body = body;
+    }
+    Ok(Program {
+        main: parser.ids.get("main").copied(),
+        functions: parser.functions,
+    })
 }
