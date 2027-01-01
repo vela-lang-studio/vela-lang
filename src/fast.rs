@@ -1,4 +1,5 @@
 //! Direct, position-independent Linux x86-64 code generation for development builds.
+mod division;
 mod elf;
 mod fragment;
 mod records;
@@ -563,26 +564,7 @@ impl<'a> Emitter<'a> {
             Sub => self.bytes.extend([0x48, 0x29, 0xc8]),
             Mul if ty.signed() => self.bytes.extend([0x48, 0x0f, 0xaf, 0xc1]), // imul rax, rcx
             Mul => self.bytes.extend([0x48, 0xf7, 0xe1]),                      // mul rcx
-            Div | Rem => {
-                self.bytes.extend([0x48, 0x85, 0xc9]); // test rcx, rcx
-                self.trap(0x84, pos, rt::ZERO);
-                if ty.signed() {
-                    self.bytes.extend([0x48, 0x83, 0xf9, 0xff]); // cmp rcx, -1
-                    let divide = self.branch(&[0x0f, 0x85]);
-                    self.bytes.extend([0x48, 0xba]);
-                    self.bytes.extend((ty.min() as i64).to_le_bytes());
-                    self.bytes.extend([0x48, 0x39, 0xd0]); // cmp rax, rdx
-                    self.trap(0x84, pos, rt::OVERFLOW);
-                    self.patch(divide, self.bytes.len());
-                    self.bytes.extend([0x48, 0x99, 0x48, 0xf7, 0xf9]); // cqo / idiv rcx
-                } else {
-                    self.bytes.extend([0x31, 0xd2, 0x48, 0xf7, 0xf1]); // xor edx, edx / div rcx
-                }
-                if op == Rem {
-                    self.bytes.extend([0x48, 0x89, 0xd0]);
-                }
-                return;
-            }
+            Div | Rem => return self.divide(op, ty, pos),
             Eq | Ne | Lt | Le | Gt | Ge => {
                 let set = 0x90 | comparison(op, ty).unwrap();
                 self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx

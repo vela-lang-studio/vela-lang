@@ -125,3 +125,46 @@ fn branch_comparisons_use_the_operand_flags_and_preserve_read_order() {
         );
     }
 }
+
+#[test]
+fn division_selects_a_width_from_both_operands_without_losing_traps() {
+    let mut source = String::from(
+        "fn signed(x:i64, y:i64) {io::println(x/y); io::println(x%y); return;}
+         fn unsigned(x:u64, y:u64, q:u64, r:u64) {assert x/y==q; assert x%y==r; return;}
+         fn main(){",
+    );
+    for a in [
+        i64::MIN,
+        -4294967296,
+        -3,
+        0,
+        1,
+        2147483648,
+        4294967295,
+        4294967296,
+        i64::MAX,
+    ] {
+        for b in [-4294967296i64, -2, 1, 7, 2147483648, 4294967295, 4294967296] {
+            source.push_str(&format!("signed({a},{b});"));
+            let (x, y) = (a as u64, b as u64);
+            source.push_str(&format!(
+                "unsigned(u64({x}),u64({y}),u64({}),u64({}));",
+                x / y,
+                x % y
+            ));
+        }
+    }
+    source.push_str("return;}");
+    compare(&source, b"");
+    for op in ["/", "%"] {
+        let src = format!(
+            "fn main()->i64 {{
+            let x=io::read(); let y=io::read();
+            return (-9223372036854775808 + x) {op} (y-1);
+        }}"
+        );
+        for input in [[0, 0], [1, 0], [1, 1], [0, 2]] {
+            compare(&src, &input);
+        }
+    }
+}
