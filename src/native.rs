@@ -400,7 +400,15 @@ impl Emitter<'_> {
             self.line(format_args!(
                 "if ({a} == INT64_MIN && {divisor} == -1) vela_rt_fail({pos}, \"integer overflow\");"
             ));
-            self.line(format_args!("int64_t {value} = {a} {operation} {divisor};"));
+            // For nonnegative operands fitting u32, both signed i64 operations have
+            // exactly the unsigned 32-bit result. Keep constant divisors visible to C.
+            if matches!(right.kind, Kind::Int(_)) {
+                self.line(format_args!("int64_t {value} = {a} {operation} {divisor};"));
+            } else {
+                self.line(format_args!(
+                    "int64_t {value} = ((uint64_t){a} | (uint64_t){divisor}) <= UINT32_MAX ? (uint32_t){a} {operation} (uint32_t){divisor} : {a} {operation} {divisor};"
+                ));
+            }
         } else {
             self.line(format_args!("_Bool {value} = {a} {operation} {b};"));
         }

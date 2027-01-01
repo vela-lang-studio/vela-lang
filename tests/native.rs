@@ -869,3 +869,45 @@ fn native_prompts_are_visible_before_waiting_for_input() {
     assert_eq!(reader.join().unwrap(), b"42\n");
     assert_eq!(prompt.unwrap(), *b"ready");
 }
+
+#[test]
+fn division_and_remainder_keep_sign_and_width_around_u32_limits() {
+    use std::fmt::Write;
+    let mut source = String::from(
+        "fn divrem(x:i64, y:i64, q:i64, r:i64) { assert x / y == q; assert x % y == r; return; }
+         fn main()->i64 {",
+    );
+    for x in [
+        i64::MIN,
+        -4294967296,
+        -31,
+        -1,
+        0,
+        1,
+        31,
+        2147483648,
+        4294967295,
+        4294967296,
+        i64::MAX,
+    ] {
+        for y in [
+            -4294967296,
+            -7,
+            -1,
+            1,
+            5,
+            2147483648,
+            4294967295,
+            4294967296,
+            i64::MAX,
+        ] {
+            if let Some(q) = x.checked_div(y) {
+                writeln!(source, "divrem({x}, {y}, {q}, {});", x % y).unwrap();
+            }
+        }
+    }
+    source.push_str("return 42; }");
+    let out = run_native(&source);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
+}
