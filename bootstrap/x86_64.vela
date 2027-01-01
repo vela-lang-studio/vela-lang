@@ -312,15 +312,6 @@ fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
     return;
 }
 
-fn begin_measure(out: &mut Vec<i64>) -> i64 {
-    return branch(out, 0xe9);
-}
-
-fn end_measure(out: &mut Vec<i64>, resume: i64) {
-    patch_here(out, resume);
-    return;
-}
-
 fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
     let mut handler = rt_assertion();
     if kind == 1 { handler = rt_precondition(); }
