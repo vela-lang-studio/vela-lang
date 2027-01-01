@@ -23,13 +23,27 @@ struct Usage {
     read: bool,
     write: bool,
     decimal: bool,
+    arrays: bool,
     records: Vec<bool>,
 }
 
 impl Usage {
     fn ty(&mut self, ty: Ty) {
-        if let Ty::Record(id) = ty {
-            self.records[id] = true;
+        match ty {
+            Ty::Record(id) => self.records[id] = true,
+            Ty::Array(_) => self.arrays = true,
+            _ => {}
+        }
+    }
+
+    fn fields(&mut self, records: &[Record]) {
+        // By-value fields always refer to earlier declarations.
+        for (id, record) in records.iter().enumerate().rev() {
+            if self.records[id] {
+                for field in &record.fields {
+                    self.ty(field.ty);
+                }
+            }
         }
     }
 
@@ -132,8 +146,10 @@ impl Program {
             }
             used.block(&f.body);
         }
-        if !self.arrays.is_empty() || self.functions.iter().any(uses_vectors) {
-            vector::declare(&mut types);
+        used.fields(&self.records);
+        let vectors = self.functions.iter().any(uses_vectors);
+        if used.arrays || vectors {
+            vector::declare(&mut types, vectors);
         }
         let record_ids = super::records::declare(&mut types, &self.records, used.records)?;
         let value_type = |ty| value_type(ty, &record_ids);

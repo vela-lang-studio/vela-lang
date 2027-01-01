@@ -5,18 +5,8 @@ use crate::Diagnostic;
 pub(super) fn declare(
     types: &mut wasm::TypeSection,
     records: &[Record],
-    mut live: Vec<bool>,
+    live: Vec<bool>,
 ) -> Result<Vec<Option<u32>>, Diagnostic> {
-    // By-value fields always refer to earlier declarations.
-    for (id, record) in records.iter().enumerate().rev() {
-        if live[id] {
-            for field in &record.fields {
-                if let Ty::Record(nested) = field.ty {
-                    live[nested] = true;
-                }
-            }
-        }
-    }
     let mut ids = vec![None; records.len()];
     for (id, record) in records.iter().enumerate() {
         if !live[id] {

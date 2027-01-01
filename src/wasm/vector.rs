@@ -8,9 +8,12 @@ pub(super) const VECTOR_TYPE: ValType = ValType::Ref(wasm::RefType {
     heap_type: wasm::HeapType::Concrete(VECTOR),
 });
 
-pub(super) fn declare(types: &mut wasm::TypeSection) {
+pub(super) fn declare(types: &mut wasm::TypeSection, vectors: bool) {
     use wasm::{FieldType, StorageType::Val};
     types.ty().array(&Val(I64), true);
+    if !vectors {
+        return;
+    }
     types.ty().struct_([
         FieldType {
             element_type: Val(ValType::Ref(wasm::RefType {

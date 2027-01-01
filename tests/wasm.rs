@@ -773,3 +773,23 @@ fn inline_arrays_are_private_to_the_module_even_when_returned_by_a_function() {
              assert.throws(() => api.sample(i), WebAssembly.RuntimeError);",
     );
 }
+
+#[test]
+fn layout_only_arrays_do_not_require_gc_types_in_the_module() {
+    let simple = compile("fn main()->i64 {return 42;}")
+        .unwrap()
+        .emit_wasm()
+        .unwrap();
+    for src in [
+        "fn main()->i64 {return mem::size_of([u8;42]);}",
+        "struct Unused { words:[i16;21] } fn main()->i64 {return mem::size_of(Unused);}",
+    ] {
+        assert_eq!(compile(src).unwrap().emit_wasm().unwrap(), simple);
+    }
+    in_engine(
+        "struct Data { words:[u8;4] } struct Outer { nested:Data }
+        fn hidden(x:Outer)->i64 {return 1;}
+        fn main()->i64 {return 42;}",
+        "assert.equal(api.main(),42n);assert.equal(api.hidden,undefined);",
+    );
+}
