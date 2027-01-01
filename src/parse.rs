@@ -184,7 +184,7 @@ fn lex(mut source: &str, base: usize) -> Result<Vec<Token<'_>>, Diagnostic> {
                 .count()
         } else if matches!(
             source.get(..2),
-            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>")
+            Some("::" | ".." | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>")
         ) {
             2
         } else {
@@ -405,6 +405,7 @@ impl<'s> Parser<'s, '_> {
             ret,
             locals,
             requires: Vec::new(),
+            modifies: Vec::new(),
             captures: Vec::new(),
             ensures: Vec::new(),
             body: Block::default(),
@@ -414,7 +415,10 @@ impl<'s> Parser<'s, '_> {
             self.expect(";")?;
             return Ok(body);
         }
-        while matches!(self.peek().text, "requires" | "ensures" | "decreases") {
+        while matches!(
+            self.peek().text,
+            "requires" | "modifies" | "ensures" | "decreases"
+        ) {
             let mut braces = 0;
             while braces != 0 || !self.eat(";") {
                 match self.peek().text {
@@ -762,6 +766,40 @@ impl<'s> Parser<'s, '_> {
         Ok(lhs)
     }
 
+    fn write_range(&mut self) -> Result<WriteRange, Diagnostic> {
+        let name = self.ident()?;
+        let param = self.local(name)?;
+        let f = &self.functions[self.current];
+        if f.locals[param].ty != Ty::Exclusive {
+            return Err(Diagnostic::new(
+                name.pos,
+                "modifies needs an exclusive vector parameter",
+            ));
+        }
+        if f.modifies.iter().any(|w| w.param == param) {
+            return Err(Diagnostic::new(
+                name.pos,
+                "duplicate modifies range for parameter",
+            ));
+        }
+        self.expect("[")?;
+        self.mode = Mode::Spec;
+        let start = self.expression()?;
+        start.require(Ty::I64)?;
+        self.expect("..")?;
+        let end = self.expression()?;
+        end.require(Ty::I64)?;
+        self.expect("]")?;
+        self.expect(";")?;
+        self.mode = Mode::Code;
+        Ok(WriteRange {
+            pos: name.pos,
+            param,
+            start,
+            end,
+        })
+    }
+
     fn clause(&mut self, mode: Mode, ty: Ty) -> Result<Expr, Diagnostic> {
         self.mode = mode;
         let expr = self.expression()?;
@@ -980,6 +1018,10 @@ fn definitions<'s>(
         while parser.eat("requires") {
             let pre = parser.clause(Mode::Spec, Ty::Bool)?;
             parser.functions[id].requires.push(pre);
+        }
+        while parser.eat("modifies") {
+            let range = parser.write_range()?;
+            parser.functions[id].modifies.push(range);
         }
         while parser.eat("ensures") {
             let post = parser.clause(Mode::Post, Ty::Bool)?;

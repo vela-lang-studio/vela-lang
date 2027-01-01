@@ -1,5 +1,6 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
 mod calls;
+mod frame;
 mod records;
 mod scalar;
 mod sequence;
@@ -48,6 +49,7 @@ struct State {
     path: String,
     locals: Vec<String>,
     result: String,
+    ranges: Vec<frame::Range>,
 }
 
 struct Proof<'a> {
@@ -109,9 +111,8 @@ fn sort(records: &[Record], ty: Ty) -> std::borrow::Cow<'static, str> {
         Ty::I16 | Ty::U16 => "(_ BitVec 16)".into(),
         Ty::I32 | Ty::U32 => "(_ BitVec 32)".into(),
         Ty::I64 | Ty::U64 => "(_ BitVec 64)".into(),
-        Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => {
-            "(Array (_ BitVec 64) (_ BitVec 64))".into()
-        }
+        Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))".into(),
+        Ty::Vector | Ty::Shared | Ty::Exclusive => unreachable!("vectors use indexed functions"),
         Ty::Unit => unreachable!("unit has no proof term"),
     }
 }
@@ -132,15 +133,19 @@ impl<'a> Proof<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Ty) {
+        if ty == Ty::Vector || ty.is_borrow() {
+            self.declare_vector(name);
+            return;
+        }
         writeln!(
             self.script,
             "(declare-const {name} {})",
             sort(&self.program.records, ty)
         )
         .unwrap();
-        if matches!(ty, Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str) {
+        if ty == Ty::Str {
             self.uses_sequences = true;
-            self.uses_text |= ty == Ty::Str;
+            self.uses_text = true;
             let len = sequence::LENGTH;
             writeln!(
                 self.script,
@@ -171,6 +176,7 @@ impl<'a> Proof<'a> {
             self.declare(&format!("p{i}"), param.ty);
         }
         let mut state = State {
+            ranges: Vec::new(),
             assume_defined: false,
             path: "true".into(),
             locals: (0..f.params).map(|i| format!("p{i}")).collect(),
@@ -184,6 +190,7 @@ impl<'a> Proof<'a> {
             self.assume(&mut state, &pre);
         }
         self.query(f.pos, "inconsistent preconditions", "sat", &state.path);
+        self.ranges(&mut state, f)?;
         self.capture(&mut state, f)?;
         state.locals.resize(f.locals.len(), String::new());
         self.entry_measure = if self.total
@@ -196,6 +203,7 @@ impl<'a> Proof<'a> {
         if !f.ensures.is_empty() {
             // Specifications must be safe for an arbitrary result, even if the body diverges.
             let mut spec = state.clone();
+            spec.ranges.clear();
             self.freshen_outputs(&mut spec, f);
             for cond in &f.ensures {
                 let post = self.expr(&mut spec, cond)?;
@@ -222,7 +230,7 @@ impl<'a> Proof<'a> {
         state.result = self.fresh(f.ret);
         for (id, param) in f.locals[..f.params].iter().enumerate() {
             if param.ty == Ty::Exclusive {
-                state.locals[id] = self.fresh(param.ty);
+                self.freshen(state, id, param.ty);
             }
         }
     }
@@ -315,7 +323,12 @@ impl<'a> Proof<'a> {
         for (id, b) in state.locals.iter_mut().enumerate() {
             let x = &taken.locals[id];
             if !x.is_empty() && !b.is_empty() && x != b {
-                *b = self.bind(f.locals[id].ty, format!("(ite {cond} {x} {b})"));
+                let ty = f.locals[id].ty;
+                *b = if ty == Ty::Vector || ty.is_borrow() {
+                    self.vector(format!("(ite {cond} ({x} i) ({b} i))"))
+                } else {
+                    self.bind(ty, format!("(ite {cond} {x} {b})"))
+                };
             }
         }
     }
@@ -332,7 +345,7 @@ impl<'a> Proof<'a> {
             if let calls::Effect::Write(id) = effect
                 && !state.locals[id].is_empty()
             {
-                state.locals[id] = self.fresh(f.locals[id].ty);
+                self.freshen(state, id, f.locals[id].ty);
             }
         };
         calls::expression(functions, test, &mut freshen)?;
@@ -431,6 +444,7 @@ impl<'a> Proof<'a> {
                     locals.push(self.expr(state, arg)?);
                 }
                 let mut call = State {
+                    ranges: Vec::new(),
                     assume_defined: false,
                     path: state.path.clone(),
                     locals,
@@ -442,6 +456,7 @@ impl<'a> Proof<'a> {
                     self.prove(&call, expr.pos, "call precondition", &pre);
                     self.assume(&mut call, &pre);
                 }
+                self.ranges(&mut call, f)?;
                 self.capture(&mut call, f)?;
                 if self.component[self.current] == self.component[*id] {
                     // Only after proving descent may the induction hypothesis be used.
@@ -461,6 +476,7 @@ impl<'a> Proof<'a> {
                 }
                 self.freshen_outputs(&mut call, f);
                 calls::updates(f, args, |i, slot| {
+                    self.check_forwarding(state, slot, &call, i, expr.pos);
                     state.locals[slot] = call.locals[i].clone();
                 })?;
                 for cond in &f.ensures {

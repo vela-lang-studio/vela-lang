@@ -112,14 +112,11 @@ fn model<'a>(
         if ty.is_integer() || *ty == Ty::Bool {
             terms.push(term.clone());
         } else {
-            terms.push(format!("(select {term} {LENGTH})"));
-            let access = if *ty == Ty::Str {
-                "text_byte"
-            } else {
-                "select"
-            };
+            let length = if *ty == Ty::Str { "select " } else { "" };
+            terms.push(format!("({length}{term} {LENGTH})"));
+            let access = if *ty == Ty::Str { "text_byte " } else { "" };
             for index in 0..PREFIX {
-                terms.push(format!("({access} {term} #x{index:016x})"));
+                terms.push(format!("({access}{term} #x{index:016x})"));
             }
         }
     }
