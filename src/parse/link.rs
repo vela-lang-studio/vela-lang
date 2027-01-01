@@ -110,8 +110,8 @@ pub(crate) fn bind<'s, T>(
                 .windows(4)
                 .filter(|w| w[1].text == "::" && w[3].text == "(")
                 .filter_map(|w| imports.get(w[0].text)?.functions.get(w[2].text))
-                .filter(|binding| binding.public)
-                .map(|binding| binding.id)
+                .copied()
+                .filter(|&id| functions[id].public)
                 .filter(|&id| seen.insert(id))
                 .collect();
             let (skip, artifact) = reuse(&module, &records, &functions, &targets);
@@ -137,7 +137,7 @@ pub(crate) fn bind<'s, T>(
                 artifact,
             ));
         }
-        main = ids.functions.get("main").map(|binding| binding.id);
+        main = ids.functions.get("main").copied();
         if module.library
             && let Some(id) = main
         {
@@ -152,13 +152,12 @@ pub(crate) fn bind<'s, T>(
         if ids.functions.is_empty() && ids.records.is_empty() {
             return Err(Diagnostic::new(module.base, "expected a function"));
         }
+        exported = first..functions.len();
         if let Some((name, _)) = module.package {
             namespaces.insert(name, ids);
             if let Some(id) = main {
                 exported = id..id + 1;
             }
-        } else {
-            exported = first..functions.len();
         }
     }
     let mut program = Program {
@@ -174,7 +173,7 @@ pub(crate) fn bind<'s, T>(
             &mut groups,
             loaded
                 .values()
-                .flat_map(|ns| ns.functions.values().map(|item| item.id)),
+                .flat_map(|ns| ns.functions.values().copied()),
         );
     }
     Ok(LinkPlan { program, groups })

@@ -170,3 +170,42 @@ fn a_c_caller_can_link_a_verified_library_including_its_dependency() {
         );
     }
 }
+
+#[test]
+fn wasm_exports_only_public_scalar_functions_of_the_root_library() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "--lib", "units"]);
+    ok(root, &["init", "--lib", "calc"]);
+    ok(
+        root,
+        &["add", "units", "--path", "../units", "--project", "calc"],
+    );
+    fs::write(
+        root.join("calc/src/lib.vela"),
+        "pub fn at_most(x: i64) -> i64 { return math::min(helper(), x); }
+         fn helper() -> i64 { return units::answer(); }
+         pub fn text_length(s: str) -> i64 { return text::len(s); }
+         pub fn ready() -> bool { return true; }",
+    )
+    .unwrap();
+    ok(
+        root,
+        &["build", "calc", "--locked", "--total", "--emit", "wasm"],
+    );
+    let run = Command::new("node")
+        .current_dir(root)
+        .args(["-e", r#"
+            const assert = require('node:assert/strict');
+            const bytes = require('node:fs').readFileSync('calc/.vela/calc.wasm');
+            const mod = new WebAssembly.Module(bytes);
+            const api = new WebAssembly.Instance(mod).exports;
+            const names = WebAssembly.Module.exports(mod).filter(e => e.kind === 'function').map(e => e.name);
+            assert.deepEqual(names.sort(), ['at_most', 'ready']);
+            assert.equal(api.at_most(77n), 42n);
+            assert.equal(api.at_most(-3n), -3n);
+            assert.equal(api.ready(), 1);
+        "#])
+        .output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+}
