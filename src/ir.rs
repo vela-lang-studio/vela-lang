@@ -2,6 +2,7 @@ use crate::Diagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
+    Str,
     Unit,
     I64,
     Bool,
@@ -10,6 +11,7 @@ pub enum Ty {
 impl Ty {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Str => "str",
             Self::Unit => "()",
             Self::I64 => "i64",
             Self::Bool => "bool",
@@ -55,6 +57,7 @@ impl Expr {
 
 #[derive(Debug)]
 pub enum Kind {
+    Str(std::sync::Arc<str>),
     Result,
     Unit,
     Local(usize),
@@ -142,6 +145,9 @@ pub struct Function {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
+    Print,
+    TextLen,
+    TextByte,
     Read,
     Write,
     Println,
@@ -152,6 +158,9 @@ impl Builtin {
         use Builtin::*;
         use Ty::*;
         Some(match (module, name) {
+            ("io", "print") => (Print, &[Str], Unit),
+            ("text", "len") => (TextLen, &[Str], I64),
+            ("text", "byte") => (TextByte, &[Str, I64], I64),
             ("io", "read") => (Read, &[], I64),
             ("io", "write") => (Write, &[I64], Unit),
             ("io", "println") => (Println, &[I64], Unit),

@@ -7,7 +7,44 @@ struct Token<'s> {
     pos: usize,
 }
 
-fn lex(mut source: &str) -> Vec<Token<'_>> {
+fn string_length(source: &str, pos: usize) -> Result<usize, Diagnostic> {
+    let mut chars = source.char_indices().skip(1);
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '"' => return Ok(i + 1),
+            '\\' => {
+                if chars.next().is_none() {
+                    break;
+                }
+            }
+            '\r' | '\n' => break,
+            _ => {}
+        }
+    }
+    Err(Diagnostic::new(pos, "unterminated string literal"))
+}
+
+fn unescape(token: Token) -> Result<String, Diagnostic> {
+    let mut output = String::new();
+    let mut chars = token.text[1..token.text.len() - 1].char_indices();
+    while let Some((i, ch)) = chars.next() {
+        if ch != '\\' {
+            output.push(ch);
+            continue;
+        }
+        output.push(match chars.next().map(|(_, c)| c) {
+            Some('n') => '\n',
+            Some('t') => '\t',
+            Some('r') => '\r',
+            Some('0') => '\0',
+            Some(c @ ('\\' | '"')) => c,
+            _ => return Err(Diagnostic::new(token.pos + 1 + i, "unknown string escape")),
+        });
+    }
+    Ok(output)
+}
+
+fn lex(mut source: &str) -> Result<Vec<Token<'_>>, Diagnostic> {
     let size = source.len();
     let mut tokens = Vec::new();
     loop {
@@ -19,9 +56,11 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
         let pos = size - source.len();
         let Some(first) = source.chars().next() else {
             tokens.push(Token { text: "", pos });
-            return tokens;
+            return Ok(tokens);
         };
-        let len = if first.is_ascii_alphabetic() || first == '_' {
+        let len = if first == '"' {
+            string_length(source, pos)?
+        } else if first.is_ascii_alphabetic() || first == '_' {
             source
                 .bytes()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
@@ -92,6 +131,7 @@ impl<'s> Parser<'s> {
                 | "while"
                 | "i64"
                 | "bool"
+                | "str"
                 | "pub"
                 | "extern"
                 | "requires"
@@ -109,6 +149,8 @@ impl<'s> Parser<'s> {
     fn ty(&mut self) -> Result<Ty, Diagnostic> {
         if self.eat("i64") {
             Ok(Ty::I64)
+        } else if self.eat("str") {
+            Ok(Ty::Str)
         } else if self.eat("bool") {
             Ok(Ty::Bool)
         } else {
@@ -311,6 +353,13 @@ impl<'s> Parser<'s> {
                 }
             };
             Expr { kind, ty, pos }
+        } else if first.text.starts_with('"') {
+            self.at += 1;
+            Expr {
+                kind: Kind::Str(unescape(first)?.into()),
+                ty: Ty::Str,
+                pos,
+            }
         } else if self.mode == Mode::Post && self.eat("result") {
             let ty = self.functions[self.current].ret;
             if ty == Ty::Unit {
@@ -491,7 +540,7 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
     let mut parser = Parser {
         mode: Mode::Code,
         remaining: 0,
-        tokens: lex(source),
+        tokens: lex(source)?,
         at: 0,
         functions: Vec::new(),
         ids: HashMap::new(),

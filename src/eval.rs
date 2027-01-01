@@ -1,12 +1,35 @@
 use super::{Diagnostic, Program, ir::*};
 use std::io::{Read, Write};
 
+#[derive(Clone)]
+enum Value {
+    Number(i64),
+    Text(std::sync::Arc<str>),
+}
+
+impl Value {
+    fn number(&self) -> i64 {
+        let Self::Number(n) = self else {
+            unreachable!("type-checked number")
+        };
+        *n
+    }
+
+    fn text(&self) -> &[u8] {
+        let Self::Text(text) = self else {
+            unreachable!("type-checked string")
+        };
+        text.as_bytes()
+    }
+}
+
 impl Program {
     pub fn run(&self, input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
         let id = self.entry()?;
         let result = self.call(id, Vec::new(), 0, &mut Io { input, output })?;
         if self.functions[id].ret == Ty::I64 {
-            writeln!(output, "{result}").map_err(|err| Diagnostic::new(0, err.to_string()))?;
+            writeln!(output, "{}", result.number())
+                .map_err(|err| Diagnostic::new(0, err.to_string()))?;
         }
         Ok(())
     }
@@ -14,19 +37,19 @@ impl Program {
     fn call(
         &self,
         id: usize,
-        args: Vec<i64>,
+        args: Vec<Value>,
         depth: usize,
         io: &mut Io,
-    ) -> Result<i64, Diagnostic> {
+    ) -> Result<Value, Diagnostic> {
         let function = &self.functions[id];
         let mut args = args;
-        args.resize(function.locals.len(), 0);
+        args.resize(function.locals.len(), Value::Number(0));
         let mut frame = Frame {
             program: self,
             io,
             locals: args,
             depth,
-            result: 0,
+            result: Value::Number(0),
         };
         for cond in &function.requires {
             frame.check(cond, "precondition")?;
@@ -47,27 +70,27 @@ struct Io<'a> {
 struct Frame<'p, 'a, 'io> {
     io: &'a mut Io<'io>,
     program: &'p Program,
-    locals: Vec<i64>,
+    locals: Vec<Value>,
     depth: usize,
-    result: i64,
+    result: Value,
 }
 
 impl Frame<'_, '_, '_> {
     fn check(&mut self, expr: &Expr, label: &str) -> Result<(), Diagnostic> {
-        if self.eval(expr)? == 0 {
+        if self.eval(expr)?.number() == 0 {
             return Err(Diagnostic::new(expr.pos, format!("{label} failed")));
         }
         Ok(())
     }
 
-    fn run_block(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
+    fn run_block(&mut self, block: &Block) -> Result<Option<Value>, Diagnostic> {
         self.depth += 1;
         let value = self.statements(block);
         self.depth -= 1;
         value
     }
 
-    fn statements(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
+    fn statements(&mut self, block: &Block) -> Result<Option<Value>, Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
@@ -78,7 +101,7 @@ impl Frame<'_, '_, '_> {
                     for inv in invariants {
                         self.check(inv, "loop invariant")?;
                     }
-                    if self.eval(cond)? == 0 {
+                    if self.eval(cond)?.number() == 0 {
                         break;
                     }
                     if let Some(value) = self.run_block(body)? {
@@ -90,7 +113,11 @@ impl Frame<'_, '_, '_> {
                 }
                 Stmt::Return(value) => return self.eval(value).map(Some),
                 Stmt::If(cond, yes, no) => {
-                    let branch = if self.eval(cond)? != 0 { yes } else { no };
+                    let branch = if self.eval(cond)?.number() != 0 {
+                        yes
+                    } else {
+                        no
+                    };
                     if let Some(value) = self.run_block(branch)? {
                         return Ok(Some(value));
                     }
@@ -100,7 +127,7 @@ impl Frame<'_, '_, '_> {
         Ok(None)
     }
 
-    fn eval(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
+    fn eval(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         if self.depth >= 192 {
             return Err(Diagnostic::new(
                 expr.pos,
@@ -113,12 +140,13 @@ impl Frame<'_, '_, '_> {
         value
     }
 
-    fn value(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
+    fn value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         use Op::*;
         match &expr.kind {
-            Kind::Result => Some(self.result),
+            Kind::Result => return Ok(self.result.clone()),
+            Kind::Str(s) => return Ok(Value::Text(s.clone())),
             Kind::Unit => Some(0),
-            Kind::Local(id) => Some(self.locals[*id]),
+            Kind::Local(id) => return Ok(self.locals[*id].clone()),
             Kind::Call(id, args) => {
                 let values = args
                     .iter()
@@ -129,36 +157,54 @@ impl Frame<'_, '_, '_> {
             Kind::Builtin(builtin, args) => {
                 let io_error = |e: std::io::Error| Diagnostic::new(expr.pos, e.to_string());
                 match builtin {
+                    Builtin::Print => {
+                        let value = self.eval(&args[0])?;
+                        self.io.output.write_all(value.text()).map_err(io_error)?;
+                    }
+                    Builtin::TextLen => {
+                        return Ok(Value::Number(self.eval(&args[0])?.text().len() as i64));
+                    }
+                    Builtin::TextByte => {
+                        let text = self.eval(&args[0])?;
+                        let index = self.eval(&args[1])?.number();
+                        let byte = text
+                            .text()
+                            .get(index as usize)
+                            .ok_or_else(|| Diagnostic::new(expr.pos, "text index out of bounds"))?;
+                        return Ok(Value::Number(i64::from(*byte)));
+                    }
                     Builtin::Read => {
                         let mut byte = [0u8];
                         return match self.io.input.read_exact(&mut byte) {
-                            Ok(()) => Ok(i64::from(byte[0])),
-                            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(-1),
+                            Ok(()) => Ok(Value::Number(i64::from(byte[0]))),
+                            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                                Ok(Value::Number(-1))
+                            }
                             Err(e) => Err(io_error(e)),
                         };
                     }
                     Builtin::Write => {
-                        let byte = u8::try_from(self.eval(&args[0])?)
+                        let byte = u8::try_from(self.eval(&args[0])?.number())
                             .map_err(|_| Diagnostic::new(expr.pos, "byte out of range"))?;
                         self.io.output.write_all(&[byte]).map_err(io_error)?;
                     }
                     Builtin::Println => {
                         let value = self.eval(&args[0])?;
-                        writeln!(self.io.output, "{value}").map_err(io_error)?;
+                        writeln!(self.io.output, "{}", value.number()).map_err(io_error)?;
                     }
                 }
                 Some(0)
             }
             Kind::Int(value) => Some(*value),
             Kind::Bool(value) => Some(i64::from(*value)),
-            Kind::Not(inner) => Some(i64::from(self.eval(inner)? == 0)),
-            Kind::Neg(inner) => self.eval(inner)?.checked_neg(),
+            Kind::Not(inner) => Some(i64::from(self.eval(inner)?.number() == 0)),
+            Kind::Neg(inner) => self.eval(inner)?.number().checked_neg(),
             Kind::Binary(op, left, right) => {
-                let a = self.eval(left)?;
+                let a = self.eval(left)?.number();
                 if (*op == And && a == 0) || (*op == Or && a != 0) {
-                    return Ok(a);
+                    return Ok(Value::Number(a));
                 }
-                let b = self.eval(right)?;
+                let b = self.eval(right)?.number();
                 match op {
                     And | Or => Some(b),
                     Eq => Some(i64::from(a == b)),
@@ -178,6 +224,7 @@ impl Frame<'_, '_, '_> {
                 }
             }
         }
+        .map(Value::Number)
         .ok_or_else(|| Diagnostic::new(expr.pos, "integer overflow"))
     }
 }
