@@ -274,6 +274,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_function(&mut self) -> Result<(), Diagnostic> {
+        self.ranges.clear();
         let f = self.function;
         let result = f.locals.len();
         if result > (i32::MAX / 8 - 2) as usize {
@@ -369,6 +370,7 @@ impl<'a> Emitter<'a> {
                 Stmt::Let(id, value) => {
                     self.expr(value)?;
                     self.store(*id, value.ty);
+                    self.ranges.bind(*id, value);
                 }
                 Stmt::Assign(id, value) => {
                     self.assign(*id, value)?;
@@ -378,9 +380,9 @@ impl<'a> Emitter<'a> {
                     // Enter at the test, then take only one branch per iteration.
                     let enter = self.branch(&[0xe9]);
                     let start = self.bytes.len();
-                    self.ranges.enter(cond);
+                    let guard = self.ranges.enter(cond, &body.stmts);
                     self.block(body)?;
-                    self.ranges = ranges::Ranges::default();
+                    self.ranges.exit(guard);
                     self.patch(enter, self.bytes.len());
                     for inv in invariants {
                         self.check(inv, rt::INVARIANT)?;
@@ -423,9 +425,7 @@ impl<'a> Emitter<'a> {
                 self.bytes
                     .extend([0x48 | reg >> 3, 0x01 | mode, 0xc0 | (reg & 7)]);
             }
-            if !self.ranges.safe(value) {
-                self.check_arithmetic(value.ty, value.pos);
-            }
+            self.check_arithmetic(value);
             return Ok(());
         }
         self.expr(value)?;
@@ -510,16 +510,16 @@ impl<'a> Emitter<'a> {
                 {
                     self.expr(left)?;
                     self.arithmetic_immediate(*op, n);
-                    self.check_arithmetic(left.ty, expr.pos);
+                    self.check_arithmetic(expr);
                 } else {
                     self.operands(left, right)?;
-                    self.binary(*op, left.ty, expr.pos);
+                    self.binary(*op, left.ty, expr);
                 }
             }
             Kind::Neg(value) => {
                 self.expr(value)?;
                 self.bytes.extend([0x48, 0xf7, 0xd8]); // neg rax
-                self.check_arithmetic(expr.ty, expr.pos);
+                self.check_arithmetic(expr);
             }
             Kind::Unit => self.bytes.extend([0x31, 0xc0]),
             Kind::Call(id, args) => self.call(*id, args)?,
@@ -659,13 +659,18 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn check_arithmetic(&mut self, ty: Ty, pos: usize) {
+    fn check_arithmetic(&mut self, expr: &Expr) {
+        if self.ranges.safe(expr) {
+            return;
+        }
+        let (ty, pos) = (expr.ty, expr.pos);
         // Signed operations set overflow, unsigned operations set carry.
         self.trap(if ty.signed() { 0x80 } else { 0x82 }, pos, rt::OVERFLOW);
         self.check_width(ty, pos);
     }
 
-    fn binary(&mut self, op: Op, ty: Ty, pos: usize) {
+    fn binary(&mut self, op: Op, ty: Ty, expr: &Expr) {
+        let pos = expr.pos;
         use Op::*;
         match op {
             BitAnd => return self.bytes.extend([0x48, 0x21, 0xc8]), // and rax, rcx
@@ -698,6 +703,6 @@ impl<'a> Emitter<'a> {
             }
             And | Or => unreachable!("short circuit"),
         }
-        self.check_arithmetic(ty, pos);
+        self.check_arithmetic(expr);
     }
 }
