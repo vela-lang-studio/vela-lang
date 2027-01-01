@@ -360,7 +360,7 @@ fn signatures(s: &Vec<i64>) -> Vec<i64> {
                 expect(s, &mut state, ":");
                 vec::push(&mut functions, param);
                 vec::push(&mut functions, parse_type(s, &mut state));
-                more = eat(s, &mut state, ",");
+                more = eat(s, &mut state, ",") && !matches(s, cursor(&state), ")");
             }
             expect(s, &mut state, ")");
         }
@@ -522,7 +522,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
             }
             vec::push(&mut args, arg);
             if emitting(mode) { save_operand(out); }
-            more = eat(s, state, ",");
+            more = eat(s, state, ",") && !matches(s, cursor(state), ")");
         }
         expect(s, state, ")");
     }

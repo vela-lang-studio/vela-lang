@@ -210,6 +210,7 @@ fn check_programs(session: Session) {
     entry_scope(&session);
     entry_rejections(&session);
     write_ranges(&session);
+    range_ownership(&session);
     range_diagnostics(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
@@ -789,6 +790,39 @@ fn write_ranges(session: &Session) {
     assert!(plain.stdout == ranged.stdout, "range changed emitted code");
 }
 
+fn range_ownership(session: &Session) {
+    let source = "fn copy(source:Vec<i64>, dst:&mut Vec<i64>, old:i64,)->Vec<i64>
+        requires old==0;
+        modifies dst[old..vec::len(&source,)];
+        ensures vec::len(&result)==old(vec::len(&source));
+        ensures vec::get(dst,0)==old(vec::get(&source,0));
+    {
+        let moved=source;
+        let mut i=old;
+        while i<vec::len(&moved) {
+            let mut scratch=vec::new();
+            vec::push(&mut scratch,vec::get(&moved,i));
+            let copied=scratch;
+            vec::set(dst,i,vec::get(&copied,0));
+            i=i+1;
+        }
+        return moved;
+    }
+    fn main()->i64 {
+        let mut xs=vec::new();
+        let mut ys=vec::new();
+        vec::push(&mut xs,21);
+        vec::push(&mut ys,0);
+        let saved=copy(xs,&mut ys,0,);
+        return vec::get(&saved,0)+vec::get(&ys,0);
+    }";
+    session.expect(source, b"", b"42\n");
+    session.reject_at_seed_offset(
+        &source.replace("let copied=scratch;", "let copied=moved;"),
+        "vector may have moved on a previous iteration",
+    );
+}
+
 fn range_diagnostics(session: &Session) {
     for ty in ["i64", "Vec<i64>", "&Vec<i64>"] {
         session.reject_at_seed_offset(
@@ -810,6 +844,8 @@ fn range_diagnostics(session: &Session) {
         ("other[0..1]", "unknown local"),
         ("xs[0. .1]", "expected identifier"),
         ("xs[0..3.14]", "expected identifier"),
+        ("xs[0..vec::len(xs,,)]", "expected identifier"),
+        ("xs[0..vec::len(,)]", "expected identifier"),
         ("xs[0.limit]", "expected a struct before field access"),
         ("xs[false..1]", "expected integer"),
         ("xs[false..1]; requires true", "expected integer"),
