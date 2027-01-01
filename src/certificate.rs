@@ -135,9 +135,17 @@ theorem object_correct : {scope}Preserves subject text := {scope}translation sub
 }
 
 fn check_signature(function: &Function) -> Result<(), Diagnostic> {
-    let unsupported = || Diagnostic::new(function.pos, "unsupported certified function");
     if function.ret != Ty::I64 || function.params > 6 {
-        return Err(unsupported());
+        return Err(Diagnostic::new(
+            function.pos,
+            "unsupported certified function",
+        ));
+    }
+    if let Some(range) = function.modifies.first() {
+        return Err(Diagnostic::new(
+            range.pos,
+            "unsupported modifies clause in a certified object",
+        ));
     }
     if function.locals[..function.params]
         .iter()
