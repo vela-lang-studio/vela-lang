@@ -1,0 +1,156 @@
+// The compiler consumes one source file and emits a C11 translation unit.
+fn error(pos: i64, message: str, detail: str) {
+    io::print("\n#error byte ");
+    io::print(pos);
+    io::print(" ");
+    io::print(message);
+    io::println(detail);
+    assert false;
+    return;
+}
+
+fn check(ok: bool, pos: i64, message: str) {
+    if !ok {
+        error(pos, message, "");
+    }
+    return;
+}
+
+fn read_source() -> Vec<i64> {
+    let mut source = vec::new();
+    let mut b = io::read();
+    while b >= 0 {
+        vec::push(&mut source, b);
+        b = io::read();
+    }
+    return source;
+}
+
+fn byte(s: &Vec<i64>, at: i64) -> i64 {
+    if at >= vec::len(s) {
+        return -1;
+    }
+    return vec::get(s, at);
+}
+
+fn digit(b: i64) -> bool {
+    return b >= 48 && b <= 57;
+}
+
+fn letter(b: i64) -> bool {
+    return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122;
+}
+
+fn skip(s: &Vec<i64>, at: i64) -> i64 {
+    let mut p = at;
+    let mut b = byte(s, p);
+    while b == 32 || b >= 9 && b <= 13 || b == 47 && byte(s, p + 1) == 47 {
+        if b == 47 {
+            while byte(s, p) >= 0 && byte(s, p) != 10 {
+                p = p + 1;
+            }
+        } else {
+            p = p + 1;
+        }
+        b = byte(s, p);
+    }
+    return p;
+}
+
+fn end(s: &Vec<i64>, at: i64) -> i64 {
+    let b = byte(s, at);
+    let mut i = at + 1;
+    if letter(b) {
+        while letter(byte(s, i)) || digit(byte(s, i)) {
+            i = i + 1;
+        }
+    }
+    if digit(b) {
+        while digit(byte(s, i)) {
+            i = i + 1;
+        }
+    }
+    if b == 45 && byte(s, i) == 62 {
+        return i + 1;
+    }
+    return i;
+}
+
+fn matches(s: &Vec<i64>, at: i64, token: str) -> bool {
+    let mut i = 0;
+    while i < text::len(token) {
+        if byte(s, at + i) != text::byte(token, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return end(s, at) == at + i;
+}
+
+fn cursor(state: &Vec<i64>) -> i64 {
+    return vec::get(state, 0);
+}
+
+fn step(s: &Vec<i64>, state: &mut Vec<i64>) {
+    let p = cursor(state);
+    vec::set(state, 0, skip(s, end(s, p)));
+    return;
+}
+
+fn eat(s: &Vec<i64>, state: &mut Vec<i64>, token: str) -> bool {
+    if matches(s, cursor(state), token) {
+        step(s, state);
+        return true;
+    }
+    return false;
+}
+
+fn expect(s: &Vec<i64>, state: &mut Vec<i64>, token: str) {
+    if !eat(s, state, token) {
+        error(cursor(state), "expected ", token);
+    }
+    return;
+}
+
+fn number(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let mut i = cursor(state);
+    check(digit(byte(s, i)), i, "expected integer");
+    let mut n = 0;
+    while digit(byte(s, i)) {
+        let d = byte(s, i) - 48;
+        check(n < 922337203685477580 || n == 922337203685477580 && d <= 7, i, "integer out of range");
+        n = n * 10 + d;
+        i = i + 1;
+    }
+    step(s, state);
+    return n;
+}
+
+fn main() {
+    let s = read_source();
+    let mut state = vec::new();
+    vec::push(&mut state, skip(&s, 0));
+    expect(&s, &mut state, "fn");
+    expect(&s, &mut state, "main");
+    expect(&s, &mut state, "(");
+    expect(&s, &mut state, ")");
+    let integer = eat(&s, &mut state, "->");
+    if integer {
+        expect(&s, &mut state, "i64");
+    }
+    expect(&s, &mut state, "{");
+    check(eat(&s, &mut state, "return"), cursor(&state), "expected explicit return");
+    io::println("#include \"runtime.h\"");
+    io::println("int main(void){");
+    if integer {
+        let n = number(&s, &mut state);
+        io::print("vela_rt_print_i64(INT64_C(");
+        io::print(n);
+        io::println("),1,0);");
+    }
+    expect(&s, &mut state, ";");
+    expect(&s, &mut state, "}");
+    check(cursor(&state) == vec::len(&s), cursor(&state), "unexpected token");
+    io::println("return 0;}");
+    return;
+}
