@@ -438,9 +438,28 @@ fn record_contracts(session: &Session) {
 }
 
 fn record_diagnostics(session: &Session) {
+    session.reject_at_seed_offset(
+        "struct Start{x:i64} fn f(xs:&mut Vec<i64>)
+            modifies xs[Start{x:0}.x..1; {return;} fn main(){return;}",
+        "expected ; after contract",
+    );
+    for (body, reason) in [
+        (
+            "let n=vec::get(xs,xs.field);",
+            "expected a struct before field access",
+        ),
+        ("assert xs==xs;", "invalid comparison"),
+        ("assert owner==owner;", "invalid comparison"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:&mut Vec<i64>,owner:Vec<i64>){{{body}return;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
     for (body, reason) in [
         ("let q=Pair{x:1};", "missing field 'y'"),
         ("let q=Pair{};", "missing field 'x'"),
+        ("let p=p.missing;", "duplicate local"),
         (
             "let q=Pair{x:1,x:2,y:u8(0)};",
             "duplicate field initializer",

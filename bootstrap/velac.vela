@@ -465,9 +465,12 @@ fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
     while eat(s, state, "requires") || eat(s, state, "modifies") ||
         eat(s, state, "ensures") || eat(s, state, "decreases") {
         let mut braces = 0;
-        while braces != 0 || !eat(s, state, ";") {
+        let mut brackets = 0;
+        while braces != 0 || brackets != 0 || !eat(s, state, ";") {
             let pos = cursor(state);
-            check(pos < vec::len(s) && !matches(s, pos, ";"), pos, "expected ; after contract");
+            check(pos < vec::len(s) && (brackets > 0 || !matches(s, pos, ";")), pos, "expected ; after contract");
+            if matches(s, pos, "[") { brackets = brackets + 1; }
+            if brackets > 0 && matches(s, pos, "]") { brackets = brackets - 1; }
             if matches(s, pos, "{") { braces = braces + 1; }
             if matches(s, pos, "}") {
                 check(braces > 0, pos, "expected ; after contract");
@@ -777,7 +780,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
 
 // State starts with cursor, temporary counter, expression budget, predicate mode,
 // root offset, end of the name index, newest borrowed local, next entry value
-// first conflicting borrow in an entry observation and newest vector owner.
+// first ownership error in an expression and newest vector owner.
 // Modes are -2 for a proof-only range, -1 for old, 0 in code, 1 in other
 // contracts and 2 + twice the return type for postconditions. Add 1 during collection.
 fn buckets_start() -> i64 {
@@ -847,7 +850,6 @@ fn local(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
 }
 
 fn bind(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
-    check(local(s, state, name) < 0, name, "duplicate local");
     let head = bucket(s, state, name);
     let previous = vec::get(state, head);
     let index = vec::len(state);
@@ -911,12 +913,11 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
     if mode != 0 && ty == 4 { return fresh(state, ty); }
-    check(vec::get(state, i + 3) == 0, pos, "use of moved vector");
+    // Finish typing all fields and operands before reporting ownership errors.
     let loan = vec::get(state, i + 4);
-    if loan != 0 && (loan < 0 || ty != 5) && vec::get(state, 8) < 0 {
-        // Finish typing the contract before reporting an entry borrow conflict.
-        check(at_entry(mode), pos, "conflicting borrow");
-        vec::set(state, 8, pos);
+    if vec::get(state, 8) < 0 {
+        if vec::get(state, i + 3) != 0 { vec::set(state, 8, 2 * pos + 1); }
+        if loan != 0 && (loan < 0 || ty != 5) { vec::set(state, 8, 2 * pos); }
     }
     if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
         vec::set(state, i + 7, pos);
@@ -974,9 +975,20 @@ fn precedence(s: &Vec<i64>, pos: i64) -> i64 {
     return 0;
 }
 
+fn check_uses(state: &Vec<i64>) {
+    let issue = vec::get(state, 8);
+    if issue >= 0 {
+        check((issue & 1) == 0, issue / 2, "use of moved vector");
+        error(issue / 2, "conflicting borrow", "");
+    }
+    return;
+}
+
 fn value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     vec::set(state, 2, 128);
-    return expression(out, s, functions, state, 1);
+    let id = expression(out, s, functions, state, 1);
+    if emitting(vec::get(state, 3)) { check_uses(state); }
+    return id;
 }
 
 fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> i64 {
@@ -1333,6 +1345,8 @@ fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         vec::set(state, 1, temporary);
         vec::set(state, 3, 0);
     }
+    // Ranges and entry captures precede the optional decreases clause.
+    check_uses(state);
     return;
 }
 
@@ -1411,6 +1425,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     if eat(s, state, "let") {
         let mutable = eat(s, state, "mut");
         let name = ident(s, state);
+        check(local(s, state, name) < 0, name, "duplicate local");
         let mut ty = 0;
         if eat(s, state, ":") {
             ty = parse_type(s, functions, state);
@@ -1506,7 +1521,9 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     init_bindings(s, functions, &mut state, f);
     let mut i = f + 4;
     while i < next_function(functions, f) {
-        bind(s, functions, &mut state, vec::get(functions, i), vec::get(functions, i + 1), false);
+        let name = vec::get(functions, i);
+        check(local(s, &state, name) < 0, name, "duplicate local");
+        bind(s, functions, &mut state, name, vec::get(functions, i + 1), false);
         i = i + 2;
     }
     begin_function(out, functions, f, words_before(&state, vec::len(&state)));
@@ -1522,8 +1539,6 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
         predicate(out, s, functions, &mut state, 3 + 2 * ret, 2);
     }
     measure(out, s, functions, &mut state);
-    let conflict = vec::get(&state, 8);
-    check(conflict < 0, conflict, "conflicting borrow");
     let complete = block(out, s, functions, &mut state, ret);
     check(complete, vec::get(functions, f), "expected explicit return");
     // The return slot, parameters and hidden entry values survive owner cleanup.
