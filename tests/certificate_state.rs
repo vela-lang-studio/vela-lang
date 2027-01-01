@@ -13,6 +13,13 @@ fn a_hand_proof_covers_the_actual_two_word_frame_and_a_finite_return() {
     let replay = cert.lean
         + r#"
 open Vela
+example : Distinct subject.locals.slots := subject.locals.distinct
+
+example (x y : Loop.State subject) (id : Nat) (v : Word)
+    (written : subject.locals.write id v x = some y) :
+    subject.locals.view y = update (subject.locals.view x) id v :=
+  subject.locals.writeView x y id v written
+
 example (code : Loop.Code)
     (decoded : Loop.decodeAt text (span (Loop.compile subject).entry)
       (span (Loop.compile subject).cycle) = some code)

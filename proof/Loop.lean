@@ -58,6 +58,47 @@ theorem cellCount (l : Locals) (x : l.Values) : (l.cells x).length = l.count := 
   | first => rfl
   | more previous id e ih => simp [cells, count, ih]
 
+theorem distinct (l : Locals) : Distinct l.slots := by
+  induction l with
+  | first id =>
+    intro i j p hi hj
+    by_cases left : i = id <;> by_cases right : j = id <;>
+      simp_all [slots, single, update]
+  | more previous id e ih => exact ih.extend id
+
+-- Source-level assignment updates exactly one name. Its concrete write
+-- below uses an independently computed position in the reversed frame.
+theorem writeView (l : Locals) (x y : l.Values) (id : Nat) (v : Word)
+    (written : l.write id v x = some y) :
+    l.view y = update (l.view x) id v := by
+  induction l with
+  | first key =>
+    by_cases eq : id = key
+    · subst id
+      simp only [write, if_true, Option.some.injEq] at written
+      subst y
+      funext j
+      by_cases h : j = key <;> simp [single, update, h]
+    · simp [eq] at written
+  | more previous key e ih =>
+    by_cases eq : id = key
+    · subst id
+      simp only [write, if_true, Option.some.injEq] at written
+      subst y
+      funext j
+      by_cases h : j = key <;> simp [update, h]
+    · cases wrote : previous.write id v x.1 with
+      | none => simp [eq, wrote] at written
+      | some z =>
+        simp [eq, wrote] at written
+        subst y
+        simp only [view, ih x.1 z wrote]
+        funext j
+        by_cases h : j = id
+        · subst j
+          simp [update, eq]
+        · simp [update, h]
+
 theorem layout (l : Locals) (x : l.Values) :
     Located (l.view x) l.slots (l.cells x) 0 := by
   induction l with
