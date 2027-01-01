@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Measure whole processes in fresh directories. All timings are milliseconds."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+VELA = Path(os.environ.get("VELA", ROOT / "target/release/vela")).resolve()
+SEEDS = (17, 59)
+
+
+def tool(name):
+    if shutil.which("rustup"):
+        path = subprocess.run(["rustup", "which", name], capture_output=True, text=True)
+        if path.returncode == 0:
+            return path.stdout.strip()
+    return shutil.which(name) or name
+
+
+RUSTC = tool("rustc")
+CC = os.environ.get("CC", "cc")
+
+
+def run(command, stdin=b"", cwd=ROOT, env=None):
+    start = time.perf_counter_ns()
+    result = subprocess.run(command, input=stdin, capture_output=True, cwd=cwd, env=env)
+    elapsed = (time.perf_counter_ns() - start) / 1e6
+    if result.returncode:
+        raise RuntimeError(f"{command}: {result.stderr.decode(errors='replace')}")
+    return elapsed, result.stdout, result.stderr
+
+
+def version(*args):
+    return run(args)[1].decode().splitlines()[0]
+
+
+def orders(opts, names):
+    for index in range(-opts.warmups, opts.samples):
+        yield index >= 0, names if index % 2 == 0 else names[::-1]
+
+
+def record(row, key, value, timed):
+    if timed:
+        row.setdefault(key + "_ms", []).append(value)
+
+
+def finish(rows):
+    for row in rows.values():
+        row["median_ms"] = {
+            key[:-3]: statistics.median(values)
+            for key, values in row.items() if key.endswith("_ms")
+        }
+    return rows
+
+
+def programs(helpers, body):
+    # The generated helper functions are byte-identical. Only the entry ABI differs.
+    vela = f"{helpers}\nfn main() -> i64 {{\n    let mut x = io::read();\n{body}    return x;\n}}\n"
+    rust = f"""{helpers}
+fn main() {{
+    use std::io::Read;
+    let mut input = [0; 1];
+    std::io::stdin().read_exact(&mut input).unwrap();
+    let mut x = i64::from(input[0]);
+{body}    println!("{{}}", x);
+}}
+"""
+    return {"vela": vela, "rust": rust}
+
+
+def functions(size, edit=0):
+    helpers = []
+    body = []
+    expected = list(SEEDS)
+    for i in range(size):
+        add = i % 7 + (edit if i == size - 1 else 0)
+        helpers.append(f"""fn f{i}(x: i64) -> i64 {{
+    if x % 11 == {i % 11} {{ return x / 3 + {i + add}; }}
+    return x + {add};
+}}""")
+        body.append(f"    x = f{i}(x);\n")
+        expected = [
+            (x // 3 + i if x % 11 == i % 11 else x) + add for x in expected
+        ]
+    return programs("\n".join(helpers), "".join(body)), expected
+
+
+def build_cmd(lang, src, out, stage):
+    if lang == "vela":
+        if stage == "check":
+            return [VELA, "check", src]
+        flags = ["--release"] if stage == "release" else []
+        return [VELA, "build", src, *flags, "-o", out]
+    level = 3 if stage == "release" else 0
+    emit = "metadata" if stage == "check" else "link"
+    return [RUSTC, "--edition=2024", "-C", "panic=abort", "-C", "debuginfo=0",
+            "-C", "overflow-checks=yes", "-C", f"opt-level={level}",
+            f"--emit={emit}", src, "-o", out]
+
+
+def execute(exe, seed, expected):
+    elapsed, out, err = run([exe], bytes([seed]))
+    if out != f"{expected}\n".encode() or err:
+        raise ValueError(f"{exe} seed {seed}: expected {expected}, got {out!r}, {err!r}")
+    return elapsed
+
+
+def compile_case(opts, size):
+    sources, expected = functions(size)
+    rows = {lang: {"source_bytes": len(text.encode())} for lang, text in sources.items()}
+    for stage in ("check", "build"):
+        for timed, names in orders(opts, list(rows)):
+            for lang in names:
+                with tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    src = root / ("main.rs" if lang == "rust" else "main.vela")
+                    src.write_text(sources[lang])
+                    out = root / "app"
+                    elapsed = run(build_cmd(lang, src, out, stage))[0]
+                    record(rows[lang], stage, elapsed, timed)
+                    if stage == "build":
+                        for seed, value in zip(SEEDS, expected):
+                            execute(out, seed, value)
+                        rows[lang]["outputs"] = expected
+                        rows[lang]["binary_bytes"] = out.stat().st_size
+    return finish(rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--samples", type=int, default=7)
+    parser.add_argument("--warmups", type=int, default=2)
+    cases = parser.add_subparsers(dest="mode", required=True)
+    comp = cases.add_parser("compile")
+    comp.add_argument("--sizes", type=int, nargs="+", default=[64, 512, 2048])
+    opts = parser.parse_args()
+    if opts.samples < 1 or opts.warmups < 0:
+        parser.error("samples must be positive and warmups nonnegative")
+    if not VELA.is_file():
+        parser.error("run cargo build --release --locked first or set VELA")
+    data = {
+        "options": vars(opts),
+        "system": platform.platform(),
+        "cpu": next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                     if line.startswith("model name")), "unknown"),
+        "affinity": sorted(os.sched_getaffinity(0)),
+        "rustc": version(RUSTC, "--version"),
+        "cc": version(CC, "--version"),
+        "commit": version("git", "rev-parse", "HEAD"),
+        "seeds": SEEDS,
+    }
+    data["results"] = {n: compile_case(opts, n) for n in opts.sizes}
+    print(json.dumps(data, indent=2))
+
+
+if __name__ == "__main__":
+    main()
