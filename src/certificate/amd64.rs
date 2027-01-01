@@ -44,6 +44,14 @@ impl Emitter {
             .map_err(|_| Diagnostic::new(pos, "certified stack offset too large"))
     }
 
+    fn assign(&mut self, id: usize, value: &Expr) -> Result<(), Diagnostic> {
+        self.expr(value)?;
+        let offset = self.slot_offset(id, value.pos)?;
+        self.bytes.extend([0x48, 0x89, 0x84, 0x24]); // mov [rsp+disp32], rax
+        self.bytes.extend(offset);
+        Ok(())
+    }
+
     // A block with a shared successor sets R11 to 1 on return or 0 on fallthrough.
     fn block(&mut self, body: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
         match body {
@@ -72,10 +80,25 @@ impl Emitter {
                 }
             }
             [Stmt::Assign(id, value), rest @ ..] => {
-                self.expr(value)?;
-                let offset = self.slot_offset(*id, value.pos)?;
-                self.bytes.extend([0x48, 0x89, 0x84, 0x24]); // mov [rsp+disp32], rax
-                self.bytes.extend(offset);
+                self.assign(*id, value)?;
+                self.block(rest, tagged)?;
+            }
+            [Stmt::While(test, invariants, body), rest @ ..] => {
+                let [Stmt::Assign(id, value)] = &body.stmts[..] else {
+                    return Err(Diagnostic::new(test.pos, "unsupported certified loop body"));
+                };
+                let header = self.bytes.len();
+                self.predicates(invariants)?;
+                self.expr(test)?;
+                self.bytes
+                    .extend([0x48, 0x85, 0xc0, 0x0f, 0x84, 0, 0, 0, 0]);
+                let next = self.bytes.len();
+                self.assign(*id, value)?;
+                let distance = i32::try_from(self.bytes.len() + 5 - header)
+                    .map_err(|_| Diagnostic::new(test.pos, "certified loop too large"))?;
+                self.bytes.push(0xe9);
+                self.bytes.extend((-distance).to_le_bytes());
+                patch(&mut self.bytes, next)?;
                 self.block(rest, tagged)?;
             }
             [Stmt::Assert(c), rest @ ..] => self.select(

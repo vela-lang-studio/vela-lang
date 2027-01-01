@@ -1,0 +1,17 @@
+pub extern "C" fn batch_remainder(n: i64, size: i64) -> i64
+    requires n >= 0;
+    requires size > 0;
+    ensures result >= 0;
+    ensures result < size;
+    ensures result == n % size;
+{
+    let mut left = n;
+    while left >= size
+        invariant left >= 0;
+        invariant left % size == n % size;
+        decreases left;
+    {
+        left = left - size;
+    }
+    return left;
+}
