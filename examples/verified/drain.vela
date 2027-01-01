@@ -1,0 +1,28 @@
+fn drain(xs: &mut Vec<i64>)
+    ensures vec::len(xs) == 0;
+    decreases vec::len(xs);
+{
+    if vec::len(xs) == 0 {
+        return;
+    }
+    let last = vec::pop(xs);
+    drain(xs);
+    return;
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let mut xs = vec::new();
+    while vec::len(&xs) < 6
+        invariant vec::len(&xs) <= 6;
+        invariant vec::len(&xs) == 0 || vec::get(&xs, 0) == 7;
+        decreases 6 - vec::len(&xs);
+    {
+        vec::push(&mut xs, 7);
+    }
+    let count = vec::len(&xs) * vec::get(&xs, 0);
+    drain(&mut xs);
+    assert vec::len(&xs) == 0;
+    return count;
+}

@@ -62,11 +62,8 @@ impl Program {
                 .iter()
                 .map(|local| local.ty)
                 .chain([function.ret]);
-            for (index, ty) in types.enumerate() {
-                if !matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit)
-                    && !(ty == Ty::Vector
-                        && (function.params..function.locals.len()).contains(&index))
-                {
+            for ty in types {
+                if ty == Ty::Str {
                     return Err(Diagnostic::new(
                         function.pos,
                         format!(
@@ -103,8 +100,8 @@ fn sort(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
         Ty::I64 => "(_ BitVec 64)",
-        Ty::Vector => "(Array (_ BitVec 64) (_ BitVec 64))",
-        Ty::Unit | Ty::Shared | Ty::Exclusive | Ty::Str => {
+        Ty::Vector | Ty::Shared | Ty::Exclusive => "(Array (_ BitVec 64) (_ BitVec 64))",
+        Ty::Unit | Ty::Str => {
             unreachable!("expected a scalar proof term")
         }
     }
@@ -121,8 +118,13 @@ impl<'a> Proof<'a> {
             return String::new();
         }
         let name = self.name();
+        self.declare(&name, ty);
+        name
+    }
+
+    fn declare(&mut self, name: &str, ty: Ty) {
         writeln!(self.script, "(declare-const {name} {})", sort(ty)).unwrap();
-        if ty == Ty::Vector {
+        if matches!(ty, Ty::Vector | Ty::Shared | Ty::Exclusive) {
             let len = sequence::LENGTH;
             writeln!(
                 self.script,
@@ -130,7 +132,6 @@ impl<'a> Proof<'a> {
             )
             .unwrap();
         }
-        name
     }
 
     fn bind(&mut self, ty: Ty, term: String) -> String {
@@ -146,7 +147,7 @@ impl<'a> Proof<'a> {
     fn function(&mut self, f: &'a Function) -> Result<(), Diagnostic> {
         writeln!(self.script, "(push 1)\n; {}", f.name).unwrap();
         for (i, param) in f.locals[..f.params].iter().enumerate() {
-            writeln!(self.script, "(declare-const p{i} {})", sort(param.ty)).unwrap();
+            self.declare(&format!("p{i}"), param.ty);
         }
         let mut state = State {
             assume_defined: false,
@@ -173,7 +174,7 @@ impl<'a> Proof<'a> {
         if !f.ensures.is_empty() {
             // Specifications must be safe for an arbitrary result, even if the body diverges.
             let mut spec = state.clone();
-            spec.result = self.fresh(f.ret);
+            self.freshen_outputs(&mut spec, f);
             for cond in &f.ensures {
                 let post = self.expr(&mut spec, cond)?;
                 self.assume(&mut spec, &post);
@@ -182,6 +183,15 @@ impl<'a> Proof<'a> {
         self.block(&mut state, &f.body)?;
         self.script.push_str("(pop 1)\n");
         Ok(())
+    }
+
+    fn freshen_outputs(&mut self, state: &mut State, f: &Function) {
+        state.result = self.fresh(f.ret);
+        for (id, param) in f.locals[..f.params].iter().enumerate() {
+            if param.ty == Ty::Exclusive {
+                state.locals[id] = self.fresh(param.ty);
+            }
+        }
     }
 
     fn block(&mut self, state: &mut State, block: &Block) -> Result<(), Diagnostic> {
@@ -279,15 +289,26 @@ impl<'a> Proof<'a> {
 
     fn freshen_writes(&mut self, state: &mut State, test: &Expr, body: &Block) {
         let f = &self.program.functions[self.current];
-        let mut freshen = |effect| {
-            if let calls::Effect::Write(id) = effect
-                && !state.locals[id].is_empty()
-            {
+        let program = self.program;
+        let mut freshen = |id: usize| {
+            if !state.locals[id].is_empty() {
                 state.locals[id] = self.fresh(f.locals[id].ty);
             }
         };
-        calls::expression(test, &mut freshen);
-        calls::block(body, &mut freshen);
+        let mut effects = |effect: calls::Effect<'_>| match effect {
+            calls::Effect::Write(id) => freshen(id),
+            calls::Effect::Call(callee, args) => {
+                for (param, arg) in program.functions[callee].locals.iter().zip(args) {
+                    if param.ty == Ty::Exclusive
+                        && let Kind::Borrow(id) = arg.kind
+                    {
+                        freshen(id);
+                    }
+                }
+            }
+        };
+        calls::expression(test, &mut effects);
+        calls::block(body, &mut effects);
     }
 
     fn measure(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
@@ -435,7 +456,7 @@ impl<'a> Proof<'a> {
                     assume_defined: false,
                     path: state.path.clone(),
                     locals,
-                    result: self.fresh(f.ret),
+                    result: String::new(),
                 };
                 for cond in &f.requires {
                     let pre = self.expr(&mut call, cond)?;
@@ -457,6 +478,15 @@ impl<'a> Proof<'a> {
                         "recursive call decrease",
                         &format!("(bvslt {after} {before})"),
                     );
+                }
+                self.freshen_outputs(&mut call, f);
+                for (i, arg) in args.iter().enumerate() {
+                    if f.locals[i].ty == Ty::Exclusive {
+                        let Kind::Borrow(id) = arg.kind else {
+                            return Err(Diagnostic::new(arg.pos, "unsupported vector borrow"));
+                        };
+                        state.locals[id] = call.locals[i].clone();
+                    }
                 }
                 for cond in &f.ensures {
                     let post = self.expr(&mut call, cond)?;

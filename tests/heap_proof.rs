@@ -174,3 +174,198 @@ fn loop_specs_cannot_read_a_vector_moved_before_entry_or_on_a_back_edge() {
         }
     }
 }
+
+#[test]
+fn shared_parameters_carry_the_callers_contents_through_checked_contracts() {
+    compile("fn len(x: &Vec<i64>)->i64 { return vec::len(x); }")
+        .unwrap()
+        .verify()
+        .unwrap();
+    let source = "fn head(xs: &Vec<i64>) -> i64
+        requires vec::len(xs) > 0;
+        ensures result == vec::get(xs, 0);
+    {
+        return vec::get(xs, 0);
+    }
+    fn main() -> i64 ensures result == 42; {
+        let mut xs = vec::new();
+        vec::push(&mut xs, 42);
+        let value = head(&xs);
+        assert vec::get(&xs, 0) == value;
+        return value;
+    }";
+    compile(source).unwrap().verify_total().unwrap();
+    let bad = source.replace("vec::push(&mut xs, 42);", "");
+    let error = compile(&bad).unwrap().verify().unwrap_err();
+    assert_eq!(error.offset, bad.rfind("head"));
+    assert!(error.message.contains("call precondition"), "{error:?}");
+}
+
+#[test]
+fn counterexamples_show_concrete_lengths_elements_and_scalar_arguments() {
+    let source = "fn lookup(xs: &Vec<i64>, i: i64) -> i64
+        requires vec::len(xs) == 2;
+        requires vec::get(xs, 0) == -7;
+        requires vec::get(xs, 1) == 42;
+        requires i == 2;
+    { return vec::get(xs, i); }";
+    let error = compile(source).unwrap().verify().unwrap_err();
+    assert_eq!(error.offset, source.rfind("vec::get"));
+    for field in [
+        "vector index out of bounds",
+        "len(xs)=2",
+        "xs[0]=-7",
+        "xs[1]=42",
+        "i=2",
+    ] {
+        assert!(
+            error.message.contains(field),
+            "missing {field} in {error:?}"
+        );
+    }
+    assert!(!error.message.contains("xs[2]"), "{error:?}");
+}
+
+#[test]
+fn exclusive_borrows_publish_only_their_proved_return_state() {
+    let source = "fn put(xs: &mut Vec<i64>, x: i64)
+        requires vec::len(xs) == 0;
+        ensures vec::len(xs) == 1;
+        ensures vec::get(xs, 0) == x;
+    {
+        vec::push(xs, x);
+        return;
+    }
+    fn main() -> i64 ensures result == 42; {
+        let mut xs = vec::new();
+        put(&mut xs, 42);
+        return vec::get(&xs, 0);
+    }";
+    let program = compile(source).unwrap();
+    program.verify_total().unwrap();
+    let mut output = Vec::new();
+    program.run(&mut &b""[..], &mut output).unwrap();
+    assert_eq!(output, b"42\n");
+    for (before, after, reason) in [
+        ("vec::push(xs, x);", "", "postcondition"),
+        ("ensures vec::get(xs, 0) == x;", "", "postcondition"),
+        (
+            "ensures vec::len(xs) == 1;",
+            "",
+            "vector index out of bounds",
+        ),
+    ] {
+        let bad = source.replace(before, after);
+        let error = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(error.message.contains(reason), "{bad} => {error:?}");
+    }
+}
+
+#[test]
+fn effects_of_calls_in_conditions_are_included_in_the_next_loop_head() {
+    let source = "fn take(xs: &mut Vec<i64>) -> bool
+        requires vec::len(xs) == 1;
+        ensures vec::len(xs) == 0;
+        ensures result;
+    {
+        let last = vec::pop(xs);
+        return true;
+    }
+    fn main() {
+        let mut xs = vec::new();
+        vec::push(&mut xs, 42);
+        while take(&mut xs)
+            invariant vec::len(&xs) == 1;
+            decreases vec::len(&xs);
+        { }
+        return;
+    }";
+    let bad = source.replace("invariant vec::len(&xs) == 1;", "");
+    let error = compile(&bad).unwrap().verify_total().unwrap_err();
+    assert!(error.message.contains("call precondition"), "{error:?}");
+    let error = compile(source).unwrap().verify_total().unwrap_err();
+    assert!(
+        error.message.contains("invariant preservation"),
+        "{error:?}"
+    );
+    let safe = source
+        .replace(
+            "invariant vec::len(&xs) == 1;",
+            "invariant vec::len(&xs) <= 1;",
+        )
+        .replace("while take", "while vec::len(&xs) > 0 && take");
+    compile(&safe).unwrap().verify_total().unwrap();
+}
+
+#[test]
+fn function_specs_obey_borrow_lifetimes_and_cannot_mutate_or_reuse_moved_owners() {
+    for clause in [
+        "requires vec::get(&mut xs, vec::len(&xs)) == 42;",
+        "ensures vec::get(&mut xs, vec::len(&xs)) == 42;",
+        "decreases vec::get(&mut xs, vec::len(&xs));",
+    ] {
+        let source = format!("fn bad(xs: &mut Vec<i64>) {clause} {{return;}}");
+        let error = compile(&source).unwrap_err();
+        assert!(error.message.contains("conflicting borrow"), "{error:?}");
+    }
+    for clause in [
+        "requires vec::pop(xs) == 1;",
+        "ensures vec::pop(xs) == 1;",
+        "decreases vec::pop(xs);",
+    ] {
+        let source = format!("fn bad(xs: &mut Vec<i64>) {clause} {{return;}}");
+        let error = compile(&source).unwrap_err();
+        assert!(error.message.contains("calls are not allowed"), "{error:?}");
+    }
+    let owner = "fn take(xs: Vec<i64>) -> Vec<i64>
+        ensures vec::len(&xs) == 0; { return xs; }";
+    let error = compile(owner).unwrap_err();
+    assert!(error.message.contains("cannot borrow owned"), "{error:?}");
+}
+
+#[test]
+fn owned_arguments_transfer_input_facts_and_unconstrained_results_need_a_guard() {
+    let source = "fn consume(xs: Vec<i64>) -> i64
+        requires vec::len(&xs) == 1;
+        requires vec::get(&xs, 0) == 42;
+        ensures result == 42;
+    {
+        let moved = xs;
+        return vec::get(&moved, 0);
+    }
+    fn mystery() -> Vec<i64> { return vec::new(); }
+    fn main() -> i64 ensures result == 42; {
+        let mut ys = vec::new();
+        vec::push(&mut ys, 42);
+        let n = consume(ys);
+        ys = mystery();
+        if vec::len(&ys) > 0 { let x = vec::get(&ys, 0); }
+        return n;
+    }";
+    compile(source).unwrap().verify_total().unwrap();
+    let bad = source.replace("if vec::len(&ys) > 0", "if true");
+    let error = compile(&bad).unwrap().verify().unwrap_err();
+    assert!(
+        error.message.contains("vector index out of bounds"),
+        "{error:?}"
+    );
+    let bad = source.replace("ys, 42", "ys, 41");
+    let error = compile(&bad).unwrap().verify().unwrap_err();
+    assert!(error.message.contains("call precondition"), "{error:?}");
+}
+
+#[test]
+fn recursive_borrows_compare_the_new_length_with_the_entrance_length() {
+    let source = include_str!("../examples/verified/drain.vela");
+    let program = compile(source).unwrap();
+    program.verify_total().unwrap();
+    let mut output = Vec::new();
+    program.run(&mut &b""[..], &mut output).unwrap();
+    assert_eq!(output, b"42\n");
+    let bad = source.replace("let last = vec::pop(xs);", "");
+    let error = compile(&bad).unwrap().verify_total().unwrap_err();
+    assert!(
+        error.message.contains("recursive call decrease"),
+        "{error:?}"
+    );
+}

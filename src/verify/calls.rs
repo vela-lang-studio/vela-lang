@@ -1,8 +1,8 @@
 //! Find recursion and loop-carried writes, including effects in subexpressions.
 use super::{Block, Builtin, Diagnostic, Expr, Function, Kind, Stmt};
 
-pub(super) enum Effect {
-    Call(usize),
+pub(super) enum Effect<'a> {
+    Call(usize, &'a [Expr]),
     Write(usize),
 }
 
@@ -11,7 +11,7 @@ pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usiz
     let mut callers = vec![vec![]; functions.len()];
     for (id, f) in functions.iter().enumerate() {
         block(&f.body, &mut |effect| {
-            if let Effect::Call(next) = effect {
+            if let Effect::Call(next, _) = effect {
                 calls[id].push(next);
             }
         });
@@ -68,7 +68,7 @@ pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usiz
     Ok(group)
 }
 
-pub(super) fn block(body: &Block, visit: &mut impl FnMut(Effect)) {
+pub(super) fn block(body: &Block, visit: &mut impl FnMut(Effect<'_>)) {
     for stmt in &body.stmts {
         let expr = match stmt {
             Stmt::Eval(e) | Stmt::Assert(e) | Stmt::Return(e) | Stmt::Let(_, e) => e,
@@ -90,11 +90,11 @@ pub(super) fn block(body: &Block, visit: &mut impl FnMut(Effect)) {
     }
 }
 
-pub(super) fn expression(expr: &Expr, visit: &mut impl FnMut(Effect)) {
+pub(super) fn expression(expr: &Expr, visit: &mut impl FnMut(Effect<'_>)) {
     match &expr.kind {
         Kind::Call(_, args) | Kind::Builtin(_, args) => {
             match expr.kind {
-                Kind::Call(id, _) => visit(Effect::Call(id)),
+                Kind::Call(id, _) => visit(Effect::Call(id, args)),
                 Kind::Builtin(Builtin::VecPop | Builtin::VecPush | Builtin::VecSet, _) => {
                     if let Kind::Borrow(id) = args[0].kind {
                         visit(Effect::Write(id));

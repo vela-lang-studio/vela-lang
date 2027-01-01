@@ -1,4 +1,4 @@
-use super::{Diagnostic, Goal, Ty};
+use super::{Diagnostic, Goal, Ty, sequence::LENGTH};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -84,9 +84,22 @@ fn model<'a>(
         return Ok(String::new());
     }
     let invalid = || Diagnostic::new(goal.pos, "invalid z3 counterexample");
+    // Query a bounded prefix instead of parsing a solver-specific array representation.
+    const PREFIX: usize = 4;
+    let mut terms = Vec::new();
+    for (i, param) in f.locals[..f.params].iter().enumerate() {
+        if matches!(param.ty, Ty::I64 | Ty::Bool) {
+            terms.push(format!("p{i}"));
+        } else {
+            terms.push(format!("(select p{i} {LENGTH})"));
+            for index in 0..PREFIX {
+                terms.push(format!("(select p{i} #x{index:016x})"));
+            }
+        }
+    }
     let mut replay = script.to_owned();
-    for i in 0..f.params {
-        writeln!(replay, "(get-value (p{i}))").unwrap();
+    for term in &terms {
+        writeln!(replay, "(get-value ({term}))").unwrap();
     }
     let values = run(&replay)?;
     let mut lines = values.lines();
@@ -95,15 +108,31 @@ fn model<'a>(
             return Err(invalid());
         }
     }
-    let mut args = vec![];
-    for (i, param) in f.locals[..f.params].iter().enumerate() {
-        let value = lines
+    let mut terms = terms.iter();
+    let mut read = |ty| {
+        let term = terms.next().ok_or_else(invalid)?;
+        lines
             .next()
-            .and_then(|line| line.strip_prefix(&format!("((p{i} ")))
+            .and_then(|line| line.strip_prefix(&format!("(({term} ")))
             .and_then(|line| line.strip_suffix("))"))
-            .and_then(|raw| decode(raw, param.ty))
-            .ok_or_else(invalid)?;
-        args.push(format!("{}={value}", param.name));
+            .and_then(|raw| decode(raw, ty))
+            .ok_or_else(invalid)
+    };
+    let mut args = vec![];
+    for param in &f.locals[..f.params] {
+        let name = &param.name;
+        if matches!(param.ty, Ty::I64 | Ty::Bool) {
+            args.push(format!("{name}={}", read(param.ty)?));
+        } else {
+            let len = read(Ty::I64)?.parse::<u64>().map_err(|_| invalid())?;
+            args.push(format!("len({name})={len}"));
+            for index in 0..PREFIX {
+                let value = read(Ty::I64)?;
+                if (index as u64) < len {
+                    args.push(format!("{name}[{index}]={value}"));
+                }
+            }
+        }
     }
     if lines.next().is_some() {
         return Err(invalid());

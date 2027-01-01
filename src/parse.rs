@@ -400,8 +400,7 @@ impl<'s> Parser<'s, '_> {
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            let observation =
-                self.mode == Mode::Spec && module && matches!((text, name), ("vec", "len" | "get"));
+            let observation = module && matches!((text, name), ("vec", "len" | "get"));
             if self.mode != Mode::Code && !observation {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
@@ -516,6 +515,12 @@ impl<'s> Parser<'s, '_> {
             let local = &self.functions[self.current].locals[id];
             if local.ty != Ty::Vector && !local.ty.is_borrow() {
                 return Err(Diagnostic::new(pos, "expected vector to borrow"));
+            }
+            if self.mode == Mode::Post && local.ty == Ty::Vector {
+                return Err(Diagnostic::new(
+                    pos,
+                    "postconditions cannot borrow owned vector parameters",
+                ));
             }
             if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
                 return Err(Diagnostic::new(

@@ -7,13 +7,21 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
         .iter()
         .any(|local| local.ty == Ty::Vector || local.ty.is_borrow())
     {
-        State {
+        let mut state = State {
             function,
             path: Path::default(),
             loop_inputs: None,
             loans: Vec::new(),
+        };
+        for spec in function
+            .requires
+            .iter()
+            .chain(&function.ensures)
+            .chain(function.body.decreases.as_deref())
+        {
+            state.expr(spec)?;
         }
-        .block(&function.body)?;
+        state.block(&function.body)?;
     }
     Ok(())
 }
