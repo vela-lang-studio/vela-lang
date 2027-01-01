@@ -108,3 +108,48 @@ fn rechecking_rejects_stale_sources_changed_code_and_changed_elf_tables() {
     }
     assert!(vela::check_certificate(source, &cert.object[..40], None).is_err());
 }
+
+#[test]
+fn little_endian_immediates_reach_the_c_caller_without_sign_loss() {
+    let source = r#"pub extern "C" fn marker() -> i64 { return 81985529216486895; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new("immediate");
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t marker(void);
+        int main(void) { return marker() != INT64_C(0x123456789abcdef); }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+
+#[test]
+fn checked_arithmetic_preserves_a_live_argument_across_nested_pushes() {
+    let source = r#"pub extern "C" fn mix(x:i64, y:i64) -> i64 {
+        return (y - y) + (1 * (x - 0));
+    }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new("arithmetic");
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t mix(int64_t,int64_t);
+        int main(void) {
+            if (mix(INT64_MIN, INT64_MAX) != INT64_MIN) return 1;
+            if (mix(42, -30) != 42) return 2;
+            if (mix(-9, 11) != -9) return 3;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
