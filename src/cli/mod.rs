@@ -5,7 +5,8 @@ use vela::project::LockMode;
 
 const USAGE: &str = "usage: vela init [dir] [--name NAME]
        vela <lock|update|tree> [project]
-       vela <check|run> [input]
+       vela check [input]
+       vela run [input] [--jit]
        vela verify [input] [--emit-smt FILE]
 input: file.vela, project directory, or Vela.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
@@ -22,6 +23,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         _ => return Err(USAGE.into()),
     }
     let (mut path, mut smt) = (None, None);
+    let mut jit = false;
     let mut mode = if command == "update" {
         LockMode::Update
     } else {
@@ -32,6 +34,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         match flag {
             "--locked" if mode == LockMode::Default => mode = LockMode::Locked,
             "--offline" => (),
+            "--jit" if command == "run" && !jit => jit = true,
             "--emit-smt" if command == "verify" && smt.is_none() => {
                 smt = Some(flags.next().ok_or(USAGE)?)
             }
@@ -70,9 +73,14 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             proof.obligations
         );
     } else if command == "run" {
-        program
-            .run(&mut io::stdin().lock(), &mut io::stdout().lock())
-            .map_err(report)?;
+        let run = if jit {
+            vela::Program::run_jit
+        } else {
+            vela::Program::run
+        };
+        let mut output = io::stdout().lock();
+        run(&program, &mut io::stdin().lock(), &mut output).map_err(report)?;
+        output.flush().map_err(|err| err.to_string())?;
     }
     Ok(())
 }

@@ -111,3 +111,21 @@ fn lock_tree_and_update_manage_a_real_offline_graph() {
     assert!(!vela(&app, &["update", "--locked"]).status.success());
     assert!(!vela(&app, &["lock", "src/main.vela"]).status.success());
 }
+
+#[test]
+fn jit_runs_project_code_and_never_silently_falls_back() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let args = ["run", "--jit", "--locked", "examples/offline"];
+    assert_eq!(ok(repo, &args).stdout, b"42\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+        .current_dir(repo)
+        .env("PATH", "")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("error: Node.js Wasm JIT"), "{err}");
+    assert!(!err.contains("units/1.2.0"));
+}
