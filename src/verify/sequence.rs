@@ -15,9 +15,14 @@ pub(super) fn length(data: &str, ty: Ty) -> String {
 }
 
 impl Proof<'_> {
-    pub(super) fn declare_vector(&mut self, name: &str) {
+    pub(super) fn declare_sequence(&mut self, name: &str, element: Ty) {
         self.uses_sequences = true;
-        writeln!(self.script, "(declare-fun {name} ({WORD}) {WORD})").unwrap();
+        writeln!(
+            self.script,
+            "(declare-fun {name} ({WORD}) (_ BitVec {}))",
+            element.bits()
+        )
+        .unwrap();
         writeln!(self.script, "(declare-const {name}_len {WORD})").unwrap();
         writeln!(
             self.script,
@@ -29,12 +34,17 @@ impl Proof<'_> {
     // A definition describes any read of this version, including an index
     // chosen by a caller after a function returns. No quantifier is required.
     pub(super) fn vector(&mut self, len: &str, element: String) -> String {
+        self.sequence(len, Ty::I64, element)
+    }
+
+    pub(super) fn sequence(&mut self, len: &str, ty: Ty, element: String) -> String {
         self.uses_sequences = true;
         let name = self.name();
         writeln!(self.script, "(define-fun {name}_len () {WORD} {len})").unwrap();
         writeln!(
             self.script,
-            "(define-fun {name} ((i {WORD})) {WORD} {element})"
+            "(define-fun {name} ((i {WORD})) (_ BitVec {}) {element})",
+            ty.bits()
         )
         .unwrap();
         name

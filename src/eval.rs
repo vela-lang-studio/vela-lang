@@ -112,9 +112,9 @@ impl Frame<'_, '_, '_> {
         value
     }
 
-    fn array_index(&mut self, index: &Expr, pos: usize, array: Array) -> Result<usize, Diagnostic> {
+    fn array_index(&mut self, index: &Expr, pos: usize, len: usize) -> Result<usize, Diagnostic> {
         let i = self.eval(index)?.number();
-        if i as u64 >= u64::from(array.count) {
+        if i as u64 >= len as u64 {
             return Err(Diagnostic::new(pos, "array index out of bounds"));
         }
         Ok(i as usize)
@@ -130,7 +130,7 @@ impl Frame<'_, '_, '_> {
                     let element = path
                         .element
                         .as_ref()
-                        .map(|e| self.array_index(&e.index, e.pos, e.array))
+                        .map(|e| self.array_index(&e.index, e.pos, e.array.count as usize))
                         .transpose()?;
                     let new = self.eval(value)?;
                     let mut place = &mut self.locals[*id];
@@ -197,15 +197,18 @@ impl Frame<'_, '_, '_> {
                 result.resize(expr.ty.array().count as usize, result[0].clone());
                 return Ok(Value::Record(result.into()));
             }
+            Kind::View(base) => return self.eval(base),
             Kind::Length(base) => {
-                self.eval(base)?;
-                return Ok(Value::Number(i64::from(base.ty.array().count)));
+                let Value::Record(items) = self.eval(base)? else {
+                    unreachable!("type-checked array or slice")
+                };
+                return Ok(Value::Number(items.len() as i64));
             }
             Kind::Index(base, index) => {
                 let Value::Record(items) = self.eval(base)? else {
                     unreachable!("type-checked array")
                 };
-                let i = self.array_index(index, expr.pos, base.ty.array())?;
+                let i = self.array_index(index, expr.pos, items.len())?;
                 return Ok(items[i].clone());
             }
             Kind::Record(fields) => {

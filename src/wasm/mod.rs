@@ -283,13 +283,29 @@ impl Body<'_> {
                     });
                 }
             }
+            Kind::View(base) => self.expr(base)?,
             Kind::Length(base) => {
                 self.expr(base)?;
-                self.seq(&[I::Drop, I::I64Const(i64::from(base.ty.array().count))]);
+                self.seq(&[I::ArrayLen, I::I64ExtendI32U]);
             }
             Kind::Index(base, index) => {
                 self.expr(base)?;
-                self.array_index(index, expr.pos, base.ty.array())?;
+                if matches!(base.ty, Ty::Slice(_)) {
+                    let old = self.spill(base.ty);
+                    self.emit(I::LocalGet(old));
+                    self.expr(index)?;
+                    self.seq(&[
+                        I::LocalTee(self.temp),
+                        I::LocalGet(old),
+                        I::ArrayLen,
+                        I::I64ExtendI32U,
+                        I::I64GeU,
+                    ]);
+                    self.trap_if(expr.pos, "array index out of bounds");
+                    self.seq(&[I::LocalGet(self.temp), I::I32WrapI64]);
+                } else {
+                    self.array_index(index, expr.pos, base.ty.array())?;
+                }
                 self.emit(I::ArrayGet(vector::BUFFER));
             }
             Kind::Record(fields) => self.construct(expr.ty, fields)?,

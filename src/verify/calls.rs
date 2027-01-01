@@ -150,7 +150,8 @@ pub(super) fn expression(
             }
             return Ok(());
         }
-        Kind::Length(arg)
+        Kind::View(arg)
+        | Kind::Length(arg)
         | Kind::Field(arg, _)
         | Kind::Cast(arg)
         | Kind::Neg(arg)

@@ -8,7 +8,7 @@ pub(super) fn value_type(ty: Ty, record_ids: &[Option<u32>]) -> ValType {
             heap_type: wasm::HeapType::Concrete(record_ids[id].expect("live struct")),
         }),
         Ty::Bool => I32,
-        Ty::Array(_) => vector::BUFFER_TYPE,
+        Ty::Array(_) | Ty::Slice(_) => vector::BUFFER_TYPE,
         Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
             I64
         }
@@ -31,7 +31,7 @@ impl Usage {
     fn ty(&mut self, ty: Ty) {
         match ty {
             Ty::Record(id) => self.records[id] = true,
-            Ty::Array(_) => self.arrays = true,
+            Ty::Array(_) | Ty::Slice(_) => self.arrays = true,
             _ => {}
         }
     }
@@ -104,7 +104,8 @@ impl Usage {
                 self.expr(left);
                 self.expr(right);
             }
-            Kind::Length(arg)
+            Kind::View(arg)
+            | Kind::Length(arg)
             | Kind::Field(arg, _)
             | Kind::Cast(arg)
             | Kind::Neg(arg)
@@ -118,7 +119,7 @@ fn uses_vectors(f: &Function) -> bool {
     f.ret == Ty::Vector
         || f.locals
             .iter()
-            .any(|l| l.ty == Ty::Vector || l.ty.is_borrow())
+            .any(|l| l.ty == Ty::Vector || l.ty.is_vector_borrow())
 }
 
 impl Program {

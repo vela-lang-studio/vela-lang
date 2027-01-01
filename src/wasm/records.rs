@@ -37,7 +37,7 @@ impl Body<'_> {
         self.record_ids[id].expect("live struct")
     }
 
-    fn spill(&mut self, ty: Ty) -> u32 {
+    pub(super) fn spill(&mut self, ty: Ty) -> u32 {
         let slot = self.params + self.locals.len() as u32;
         self.locals.push(value_type(ty, self.record_ids));
         self.emit(I::LocalSet(slot));

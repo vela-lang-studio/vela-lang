@@ -119,7 +119,9 @@ fn sort(records: &[Record], ty: Ty) -> std::borrow::Cow<'static, str> {
         Ty::I32 | Ty::U32 => "(_ BitVec 32)".into(),
         Ty::I64 | Ty::U64 => "(_ BitVec 64)".into(),
         Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))".into(),
-        Ty::Vector | Ty::Shared | Ty::Exclusive => unreachable!("vectors use indexed functions"),
+        Ty::Slice(_) | Ty::Vector | Ty::Shared | Ty::Exclusive => {
+            unreachable!("vectors use indexed functions")
+        }
         Ty::Unit => unreachable!("unit has no proof term"),
     }
 }
@@ -141,7 +143,12 @@ impl<'a> Proof<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty) {
         if ty == Ty::Vector || ty.is_borrow() {
-            self.declare_vector(name);
+            let element = if let Ty::Slice(item) = ty {
+                Ty::Int(item)
+            } else {
+                Ty::I64
+            };
+            self.declare_sequence(name, element);
             return;
         }
         writeln!(
@@ -426,9 +433,21 @@ impl<'a> Proof<'a> {
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
             Kind::Array(elements) => self.array(state, expr.ty, elements),
+            Kind::View(base) => self.view(state, base),
             Kind::Length(base) => {
-                self.expr(state, base)?;
-                Ok(scalar::literal(Ty::I64, i64::from(base.ty.array().count)))
+                let data = self.expr(state, base)?;
+                if matches!(base.ty, Ty::Slice(_)) {
+                    Ok(sequence::length(&data, base.ty))
+                } else {
+                    Ok(scalar::literal(Ty::I64, i64::from(base.ty.array().count)))
+                }
+            }
+            Kind::Index(base, i) if matches!(base.ty, Ty::Slice(_)) => {
+                let data = self.expr(state, base)?;
+                let i = self.expr(state, i)?;
+                let len = sequence::length(&data, base.ty);
+                self.index(state, expr.pos, "array index out of bounds", &i, &len);
+                Ok(self.bind(expr.ty, format!("({data} {i})")))
             }
             Kind::Index(base, i) => self.array_get(state, base, i, expr.pos),
             Kind::Record(fields) => self.construct(state, expr.ty, fields),

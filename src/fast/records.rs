@@ -137,6 +137,22 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    pub(super) fn slice_address(
+        &mut self,
+        index: &Expr,
+        pos: usize,
+        element: Ty,
+    ) -> Result<(), Diagnostic> {
+        self.bytes.push(0x50);
+        self.expr(index)?;
+        self.bytes.extend([0x59, 0x48, 0x3b, 0x41, 8]); // pop rcx / cmp rax, [rcx + 8]
+        self.trap(0x83, pos, rt::ARRAY_BOUNDS);
+        let scale = (element.bits() / 8).trailing_zeros() as u8;
+        self.bytes
+            .extend([0x48, 0x8b, 0x09, 0x48, 0x8d, 0x04, (scale << 6) | 1]);
+        Ok(())
+    }
+
     pub(super) fn construct(&mut self, ty: Ty, fields: &[(usize, Expr)]) -> Result<(), Diagnostic> {
         let record = self.program.record(ty);
         let offset = self.storage(record.size)?;

@@ -10,6 +10,7 @@ pub enum Ty {
     Unit,
     Int(Integer),
     Array(Array),
+    Slice(Integer),
     Bool,
 }
 
@@ -116,6 +117,10 @@ impl Ty {
     }
 
     pub fn is_borrow(self) -> bool {
+        self.is_vector_borrow() || matches!(self, Self::Slice(_))
+    }
+
+    pub fn is_vector_borrow(self) -> bool {
         matches!(self, Self::Shared | Self::Exclusive)
     }
 
@@ -123,6 +128,7 @@ impl Ty {
         match self {
             Self::Record(_) => "struct",
             Self::Array(_) => "array",
+            Self::Slice(_) => "slice",
             Self::Vector => "Vec<i64>",
             Self::Shared => "&Vec<i64>",
             Self::Exclusive => "&mut Vec<i64>",
@@ -144,6 +150,7 @@ impl Ty {
 impl std::fmt::Display for Ty {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Ty::Slice(item) => write!(out, "&[{}]", Ty::Int(*item).name()),
             Ty::Array(a) => write!(out, "[{}; {}]", a.element().name(), a.count),
             ty => out.write_str(ty.name()),
         }
@@ -252,6 +259,7 @@ pub enum Kind {
     Array(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Length(Box<Expr>),
+    View(Box<Expr>),
     Field(Box<Expr>, usize),
     Str(std::sync::Arc<str>),
     Result,
@@ -534,7 +542,8 @@ impl Expr {
                     field.call_targets(visit);
                 }
             }
-            Kind::Length(arg)
+            Kind::View(arg)
+            | Kind::Length(arg)
             | Kind::Field(arg, _)
             | Kind::Cast(arg)
             | Kind::Neg(arg)

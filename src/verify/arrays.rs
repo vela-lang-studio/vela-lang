@@ -44,17 +44,30 @@ impl Proof<'_> {
         {
             return Ok(Location::Offset(n as u32 * a.align()));
         }
+        Ok(Location::Shift(Self::element_shift(a, &i)))
+    }
+
+    fn element_shift(a: Array, i: &str) -> String {
         let offset = format!(
             "(bvmul {i} {})",
             literal(Ty::I64, i64::from(a.element().bits()))
         );
         // Bounds are checked at full width before adapting the bit offset.
         let width = a.size() * 8;
-        Ok(Location::Shift(match width.cmp(&64) {
+        match width.cmp(&64) {
             std::cmp::Ordering::Less => format!("((_ extract {} 0) {offset})", width - 1),
             std::cmp::Ordering::Equal => offset,
             std::cmp::Ordering::Greater => format!("((_ zero_extend {}) {offset})", width - 64),
-        }))
+        }
+    }
+
+    pub(super) fn view(&mut self, state: &mut State, base: &Expr) -> Result<String, Diagnostic> {
+        let data = self.expr(state, base)?;
+        let a = base.ty.array();
+        let shift = Self::element_shift(a, "i");
+        let last = a.element().bits() - 1;
+        let read = format!("((_ extract {last} 0) (bvlshr {data} {shift}))");
+        Ok(self.sequence(&literal(Ty::I64, i64::from(a.count)), a.element(), read))
     }
 
     pub(super) fn array_set(

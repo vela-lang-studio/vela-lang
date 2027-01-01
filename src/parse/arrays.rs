@@ -25,17 +25,54 @@ impl Parser<'_, '_> {
         Ok(Ty::Array(array))
     }
 
-    pub(super) fn index(&mut self, ty: Ty, pos: usize) -> Result<(Expr, Array), Diagnostic> {
-        let Ty::Array(a) = ty else {
-            return Err(Diagnostic::new(
-                pos,
-                "expected a fixed array before indexing",
-            ));
-        };
+    pub(super) fn index(&mut self) -> Result<Expr, Diagnostic> {
         let i = self.expr(0)?;
         i.require(Ty::I64)?;
         self.expect("]")?;
-        Ok((i, a))
+        Ok(i)
+    }
+
+    pub(super) fn view(
+        &mut self,
+        id: usize,
+        name: usize,
+        pos: usize,
+        exclusive: bool,
+    ) -> Result<Expr, Diagnostic> {
+        if exclusive {
+            return Err(Diagnostic::new(pos, "expected a shared array borrow"));
+        }
+        let ty = self.functions[self.current].locals[id].ty;
+        if matches!(ty, Ty::Slice(_)) {
+            return Ok(Expr {
+                kind: Kind::Borrow(id),
+                ty,
+                pos,
+            });
+        }
+        let mut base = Expr {
+            kind: Kind::Local(id),
+            ty,
+            pos: name,
+        };
+        while matches!(base.ty, Ty::Record(_)) && self.eat(".") {
+            let field = self.ident()?;
+            let (n, ty) = self.member(base.ty, field)?;
+            base = Expr {
+                kind: Kind::Field(Box::new(base), n),
+                ty,
+                pos: field.pos,
+            };
+        }
+        let Ty::Array(a) = base.ty else {
+            return Err(Diagnostic::new(pos, "expected an array to borrow"));
+        };
+        self.functions[self.current].uses_aggregates = true;
+        Ok(Expr {
+            kind: Kind::View(Box::new(base)),
+            ty: Ty::Slice(a.item),
+            pos,
+        })
     }
 
     pub(super) fn array_literal(&mut self, pos: usize) -> Result<Expr, Diagnostic> {
