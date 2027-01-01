@@ -285,14 +285,6 @@ fn same_named_functions_keep_distinct_contracts_across_shared_imports() {
 }
 
 #[test]
-fn a_project_with_no_entry_package_fails_before_execution() {
-    let mut project = offline();
-    project.packages.clear();
-    let error = project.compile().unwrap_err();
-    assert!(project.render(&error).contains("missing main function"));
-}
-
-#[test]
 fn imported_arity_errors_identify_the_function_and_call_site() {
     let project = packages(
         UNITS,

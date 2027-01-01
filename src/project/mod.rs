@@ -59,13 +59,28 @@ pub enum LockMode {
     Update,
 }
 
+/// A resolved snapshot. The sources and their cache fingerprints change together.
+///
+/// ```compile_fail
+/// fn tamper(project: &mut vela::project::Project) {
+///     project.packages[0].source.clear();
+/// }
+/// ```
 #[derive(Debug)]
 pub struct Project {
-    pub root: PathBuf,
-    pub packages: Vec<Package>,
+    root: PathBuf,
+    packages: Vec<Package>,
 }
 
 impl Project {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn packages(&self) -> &[Package] {
+        &self.packages
+    }
+
     fn sources(&self) -> impl Iterator<Item = (usize, &Package)> {
         self.packages.iter().scan(0, |next, package| {
             let base = *next;
@@ -77,9 +92,6 @@ impl Project {
 
     /// Compile the resolved snapshot in dependency order. Only the root supplies main.
     pub fn compile(&self) -> Result<crate::Program, crate::Diagnostic> {
-        if self.packages.is_empty() {
-            return Err(crate::Diagnostic::new(0, "missing main function"));
-        }
         crate::compile_modules(self.sources().map(|(base, package)| crate::parse::Module {
             name: Some(&package.name),
             dependencies: &package.dependencies,

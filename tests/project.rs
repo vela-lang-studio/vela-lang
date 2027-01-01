@@ -76,13 +76,13 @@ fn resolving_an_app_loads_its_manifest_source_and_lock() {
     let root = temp.path();
     init(root, "hello").unwrap();
     let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
-    assert_eq!(project.root, root.canonicalize().unwrap());
-    assert_eq!(project.packages.len(), 1);
+    assert_eq!(project.root(), root.canonicalize().unwrap());
+    assert_eq!(project.packages().len(), 1);
     let app = project.app();
     assert_eq!(app.name, "hello");
     assert_eq!(app.version, "0.1.0");
     assert!(app.dependencies.is_empty());
-    assert_eq!(app.path, project.root.join("src/main.vela"));
+    assert_eq!(app.path, project.root().join("src/main.vela"));
     assert!(app.source.contains("return 42;"));
     let lock = fs::read_to_string(root.join("Vela.lock")).unwrap();
     assert!(lock.contains("hello"));
@@ -154,12 +154,12 @@ fn path_diamond_is_dependency_first_and_portable() {
         }
         package(&root.join("shared"), "shared", "1.2.0", "", "lib");
         let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
-        let names: Vec<_> = project.packages.iter().map(|p| p.name.as_str()).collect();
+        let names: Vec<_> = project.packages().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["shared", "left", "right", "app"]);
         assert_eq!(project.app().dependencies, ["left", "right"]);
-        assert_eq!(project.packages[1].dependencies, ["shared"]);
-        assert!(project.packages[0].path.ends_with("shared/src/lib.vela"));
-        assert!(project.packages[0].source.contains("pub fn value"));
+        assert_eq!(project.packages()[1].dependencies, ["shared"]);
+        assert!(project.packages()[0].path.ends_with("shared/src/lib.vela"));
+        assert!(project.packages()[0].source.contains("pub fn value"));
         let lock = fs::read_to_string(root.join("Vela.lock")).unwrap();
         assert!(!lock.contains(root.to_str().unwrap()));
         locks.push(lock);
@@ -261,7 +261,7 @@ fn vendor_prefers_the_highest_compatible_semantic_version_offline() {
         vendor(root, "calc", version, "");
     }
     let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
-    assert_eq!(project.packages[0].version, "1.10.0");
+    assert_eq!(project.packages()[0].version, "1.10.0");
     assert_eq!(project.app().dependencies, ["calc"]);
     let lock = fs::read_to_string(root.join("Vela.lock")).unwrap();
     assert!(lock.contains("vendor:calc/1.10.0"), "{lock}");
@@ -283,9 +283,9 @@ fn a_later_constraint_can_change_an_earlier_transitive_choice() {
     vendor(root, "shared", "1.1.0", "");
     vendor(root, "shared", "1.9.0", "");
     let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
-    assert_eq!(project.packages.len(), 4);
-    assert_eq!(project.packages[0].name, "shared");
-    assert_eq!(project.packages[0].version, "1.1.0");
+    assert_eq!(project.packages().len(), 4);
+    assert_eq!(project.packages()[0].name, "shared");
+    assert_eq!(project.packages()[0].version, "1.1.0");
 }
 
 #[test]
@@ -303,13 +303,13 @@ fn a_pinned_vendor_graph_changes_only_on_update() {
     vendor(root, "units", "2.2.0", "");
     for mode in [LockMode::Default, LockMode::Locked] {
         let p = resolve(&manifest, mode).unwrap();
-        assert_eq!(p.packages[0].version, "2.0.0");
-        assert_eq!(p.packages[1].version, "1.0.0");
+        assert_eq!(p.packages()[0].version, "2.0.0");
+        assert_eq!(p.packages()[1].version, "1.0.0");
         assert_eq!(fs::read(&lock).unwrap(), original);
     }
     let p = resolve(&manifest, LockMode::Update).unwrap();
-    assert_eq!(p.packages[0].version, "2.2.0");
-    assert_eq!(p.packages[1].version, "1.2.0");
+    assert_eq!(p.packages()[0].version, "2.2.0");
+    assert_eq!(p.packages()[1].version, "1.2.0");
     assert_ne!(fs::read(&lock).unwrap(), original);
     resolve(&manifest, LockMode::Locked).unwrap();
 }
@@ -381,7 +381,7 @@ fn incompatible_requirements_report_both_parents_and_preserve_the_last_lock() {
     assert_eq!(fs::read(root.join("Vela.lock")).unwrap(), lock);
     vendor(root, "alpha", "1.2.0", "data = '^2'");
     let project = resolve(&manifest, LockMode::Default).unwrap();
-    assert_eq!(project.packages[0].version, "2.0.0");
+    assert_eq!(project.packages()[0].version, "2.0.0");
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn editing_a_path_dependency_invalidates_only_its_reverse_dependencies() {
     .unwrap();
     let after = resolve(&manifest, LockMode::Locked).unwrap();
     let mut changed = Vec::new();
-    for (a, b) in before.packages.iter().zip(&after.packages) {
+    for (a, b) in before.packages().iter().zip(after.packages()) {
         if a.fingerprint != b.fingerprint {
             changed.push(a.name.as_str());
         }
@@ -659,7 +659,7 @@ fn build_changes_with_target_options_or_transitive_source_and_reuses_previous_in
         let project = resolve(&manifest, LockMode::Default).unwrap();
         project
             .build_in(&cache, target, flags, |out| {
-                fs::write(out, project.packages[0].source.as_bytes()).map_err(|e| e.to_string())
+                fs::write(out, project.packages()[0].source.as_bytes()).map_err(|e| e.to_string())
             })
             .unwrap()
     };
@@ -721,8 +721,8 @@ fn language_keywords_types_and_builtin_names_cannot_shadow_packages() {
 fn offline_example_is_self_contained_and_uses_its_checked_in_lock() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/offline/Vela.toml");
     let project = resolve(&manifest, LockMode::Locked).unwrap();
-    let names: Vec<_> = project.packages.iter().map(|p| p.name.as_str()).collect();
+    let names: Vec<_> = project.packages().iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["units", "scale", "answer"]);
     assert_eq!(project.app().dependencies, ["scale", "units"]);
-    assert_eq!(project.packages[1].dependencies, ["units"]);
+    assert_eq!(project.packages()[1].dependencies, ["units"]);
 }
