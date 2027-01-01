@@ -13,19 +13,18 @@ pub(super) struct Packed {
     array: Array,
 }
 
-// Keep the entire array when a bound is dynamic or invalid. No conversion
-// to a narrow host index takes place before validating both endpoints.
-fn fixed_window(view: &View, a: Array) -> Option<std::ops::Range<u32>> {
+// Recognize only literals. The full-width check still precedes every projection.
+fn fixed_window(view: &View, a: Array) -> Option<std::ops::Range<i64>> {
     let constant = |bound: &Option<Expr>, default| match bound {
         None => Some(default),
         Some(Expr {
             kind: Kind::Int(n), ..
-        }) => u32::try_from(*n).ok(),
+        }) => Some(*n),
         Some(_) => None,
     };
     let lo = constant(&view.start, 0)?;
-    let hi = constant(&view.end, a.count)?;
-    (lo <= hi && hi <= a.count).then_some(lo..hi)
+    let hi = constant(&view.end, i64::from(a.count))?;
+    Some(lo..hi)
 }
 
 enum Location {
@@ -124,19 +123,15 @@ impl Proof<'_> {
         };
         let read = if let Ty::Array(a) = view.base.ty {
             let (mut offset, array) = if let Some(window) = fixed_window(view, a) {
-                if window.is_empty() {
-                    // No legal read can observe the dummy value. No bits can be written.
+                if window.is_empty() || window.start < 0 || window.end > i64::from(a.count) {
+                    // An empty slice has no accessible bits. Invalid bounds already
+                    // fail the preceding obligation on every reachable path.
                     let item = a.element();
                     return Ok((self.sequence(&length, item, literal(item, 0)), None));
                 }
                 source.start = literal(Ty::I64, 0);
-                (
-                    window.start * a.align(),
-                    Array {
-                        count: window.end - window.start,
-                        ..a
-                    },
-                )
+                let count = (window.end - window.start) as u32;
+                (window.start as u32 * a.align(), Array { count, ..a })
             } else {
                 (0, a)
             };

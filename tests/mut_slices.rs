@@ -382,3 +382,38 @@ fn an_empty_window_has_no_packed_write_back_and_keeps_all_call_checks() {
         assert!(err.message.contains(why), "{err:?}");
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn invalid_static_endpoints_on_a_full_page_report_the_bound_before_any_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("window.vela");
+    for window in [
+        "65537..65537",
+        "4294967297..4294967298",
+        "65000..1",
+        "-1..2",
+    ] {
+        let source = format!(
+            "fn idle(s:&mut [u8]) {{return;}}
+            fn pass(raw:[u8;65536])->u8 ensures result==raw[65535]; {{
+                let mut a=raw; idle(&mut a[{window}]); return a[65535];
+            }}"
+        );
+        std::fs::write(&input, source).unwrap();
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"ulimit -c 0 && ulimit -v 600000 && exec "$0" verify "$1" --total"#,
+            ])
+            .arg(env!("CARGO_BIN_EXE_vela"))
+            .arg(&input)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("slice out of bounds"),
+            "{window}: {err}"
+        );
+    }
+}
