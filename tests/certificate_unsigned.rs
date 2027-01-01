@@ -124,3 +124,40 @@ fn hand_proof_covers_all_unsigned_values_and_rejects_signed_substitutions() {
         ],
     );
 }
+
+#[test]
+fn unsigned_shifts_zero_fill_and_check_the_entire_signed_count() {
+    let source = r#"
+        pub extern "C" fn fold_bits(x:u64, n:i64, y:u64, mask:u64) -> u64
+            requires 0 <= n;
+            requires n < 64;
+            ensures result == (((x >> n) | (y << n)) ^ mask);
+        { return ((x >> n) | (y << n)) ^ mask; }
+    "#;
+    let cert = certify(source, None).unwrap();
+    run_c(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        uint64_t fold_bits(uint64_t, int64_t, uint64_t, uint64_t);
+        int main(void) {
+            uint64_t mask = UINT64_C(0x5566778899aabbcc);
+            for (int64_t n = 0; n < 64; ++n) {
+                uint64_t x = UINT64_MAX, y = UINT64_C(0x8000000000000001);
+                if (fold_bits(x,n,y,mask) != (((x >> n) | (y << n)) ^ mask)) return 1;
+            }
+            if (fold_bits(UINT64_MAX,63,0,0) != 1) return 2;
+            if (fold_bits(0,63,UINT64_MAX,0) != (UINT64_C(1) << 63)) return 3;
+            return 0;
+        }
+        "#,
+    );
+    for weakened in ["requires n < 64;", "requires 0 <= n;"] {
+        let invalid = source.replace(weakened, "");
+        let error = certify(&invalid, None).unwrap_err();
+        assert!(
+            error.message.contains("shift count out of range"),
+            "{error:?}"
+        );
+    }
+}

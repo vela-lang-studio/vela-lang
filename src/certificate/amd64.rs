@@ -350,8 +350,12 @@ impl Emitter {
                 self.bytes
                     .extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
                 self.bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
-                self.bytes
-                    .extend([0x48, 0xd3, if op == Op::Shl { 0xe0 } else { 0xf8 }, 0x59]);
+                let opcode = match (op, lhs) {
+                    (Op::Shl, _) => 0xe0,
+                    (_, Ty::U64) => 0xe8, // shr rax, cl
+                    _ => 0xf8,            // sar rax, cl
+                };
+                self.bytes.extend([0x48, 0xd3, opcode, 0x59]);
                 return Ok(());
             }
             Op::BitAnd | Op::BitOr | Op::BitXor => {

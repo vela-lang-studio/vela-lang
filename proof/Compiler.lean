@@ -121,11 +121,12 @@ def Logic.eval (x y : Nat) : Logic → Nat
   | .bxor => x ^^^ y
 
 inductive Shift where
-  | left | right
+  | left | right | logical
 
 def Shift.eval (x : Word) (n : Nat) : Shift → Word
   | .left => BitVec.ofNat 64 (x.toNat <<< n)
   | .right => BitVec.ofInt 64 (x.toInt >>> n)
+  | .logical => BitVec.ofNat 64 (x.toNat >>> n)
 
 inductive Division where
   | quot | rem
@@ -286,6 +287,7 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 81 :: t => prepend _ t .pushCX rfl (decodeSized t)
   | 76 :: 137 :: 217 :: t => prepend _ t .setCX rfl (decodeSized t)
   | 72 :: 211 :: 224 :: t => prepend _ t (.shift .left) rfl (decodeSized t)
+  | 72 :: 211 :: 232 :: t => prepend _ t (.shift .logical) rfl (decodeSized t)
   | 72 :: 211 :: 248 :: t => prepend _ t (.shift .right) rfl (decodeSized t)
   | 89 :: t => prepend _ t .popCX rfl (decodeSized t)
   | 76 :: 33 :: 216 :: t => prepend _ t (.logic .band) rfl (decodeSized t)
@@ -346,6 +348,7 @@ def Logic.machine (x y : Word) : Logic → Word
 def Shift.machine (x : Word) (n : Nat) : Shift → Word
   | .left => x <<< (n % 64)
   | .right => x.sshiftRight (n % 64)
+  | .logical => x >>> (n % 64)
 
 def setCX (args : Inputs) (v : Word) : Inputs
   | .rcx => v
@@ -570,6 +573,12 @@ theorem shiftCorrect (op : Shift) (x : Word) (n : Nat) (valid : n < 64) :
     simp [Shift.machine, Shift.eval, Nat.mod_eq_of_lt valid]
   | right =>
     simp [Shift.machine, Shift.eval, Nat.mod_eq_of_lt valid, BitVec.sshiftRight_eq]
+  | logical =>
+    have bounded : x.toNat >>> n < 2^64 := by
+      rw [← BitVec.toNat_ushiftRight]
+      exact BitVec.isLt _
+    apply BitVec.eq_of_toNat_eq
+    simp [Shift.machine, Shift.eval, Nat.mod_eq_of_lt valid, Nat.mod_eq_of_lt bounded]
 
 theorem operation (op : Op) (s : CPU) (ready : s.skip = 0) :
     Computed s (op.eval s.rax s.r11) (run op.code s) := by

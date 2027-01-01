@@ -224,6 +224,11 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
     })
 }
 
+// Unsigned code also uses signed words for checked shift counts.
+fn supports_word(f: &Function, ty: Ty) -> bool {
+    ty == Ty::I64 || (f.ret == Ty::U64 && ty == Ty::U64)
+}
+
 fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     if !matches!(function.ret, Ty::I64 | Ty::U64) || function.params > 6 {
         return Err(Diagnostic::new(
@@ -239,11 +244,15 @@ fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     }
     if function.locals[..function.params]
         .iter()
-        .any(|p| p.ty != function.ret)
+        .any(|p| !supports_word(function, p.ty))
     {
         return Err(Diagnostic::new(
             function.pos,
-            format!("certified parameters must be {}", function.ret),
+            if function.ret == Ty::U64 {
+                "certified parameters must be i64 or u64"
+            } else {
+                "certified parameters must be i64"
+            },
         ));
     }
     if let Some(value) = function.captures.first() {
@@ -404,7 +413,7 @@ fn reflect_list(list: &[Expr], f: &Function) -> Result<String, Diagnostic> {
 }
 
 fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
-    if expr.ty != f.ret && expr.ty != Ty::Bool {
+    if !supports_word(f, expr.ty) && expr.ty != Ty::Bool {
         return Err(Diagnostic::new(
             expr.pos,
             "unsupported certified expression",
@@ -443,6 +452,8 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::BitXor => "logic .bxor",
                 Op::Eq => "cmp .eq",
                 Op::Ne => "cmp .ne",
+                Op::Shl => "shift .left",
+                Op::Shr if a.ty == Ty::U64 => "shift .logical",
                 Op::Lt if a.ty == Ty::U64 => "ucmp .lt",
                 Op::Le if a.ty == Ty::U64 => "ucmp .le",
                 Op::Gt if a.ty == Ty::U64 => "ucmp .gt",
@@ -458,7 +469,6 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::Mul => "arith .mul",
                 Op::Div => "div .quot",
                 Op::Rem => "div .rem",
-                Op::Shl => "shift .left",
                 Op::Shr => "shift .right",
                 Op::Lt => "cmp .lt",
                 Op::Le => "cmp .le",
