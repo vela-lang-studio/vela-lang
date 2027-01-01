@@ -35,7 +35,7 @@ python3 scripts/check-certificates.py "$vela"
 
 ## 绑定与恢复
 
-[调用模型](../proof/Calls.lean)保留[直接返回辅助函数结果](certificate-calls.md)时的四字段 `Calls.Function`。有绑定时，导出的证书另含 `continuation`，记录局部编号和余下的语句块。检查本例的契约和栈上界应写 `Calls.Meets subject continuation` 和 `subject.stackWords continuation`。省略最后一个参数表示直接返回。
+[调用模型](../proof/Calls.lean)保留[直接返回辅助函数结果](certificate-calls.md)时的四字段 `Calls.Function`。有绑定时，导出的证书另含 `continuation`，记录局部编号和余下的语句块。检查本例的契约和栈上界应写 `Calls.Meets subject continuation` 和 `subject.stackWords continuation`。省略最后一个参数表示直接返回，不能据此估算调用后继续执行时的栈深。重放文件中的 `objectStackWords` 已带上该目标需要的参数，直接求值即可取得完整上界，单位是 8 字节的机器字。
 
 - `Calls.nextValue` 用标量模型的 `Block.bind` 把辅助函数的返回值绑定到该局部，再执行余下的块。`Calls.finalValue` 检查入口后置条件，此时 `result` 是整个入口函数的返回值。辅助函数或剩余语句发生陷阱时，机器模型也必须观察到陷阱。
 - `Calls.nextCorrect` 复用[标量块精化](../proof/Compiler.lean)和局部栈槽证明。假定辅助函数返回时所有暂存寄存器和标志均可任意变化，只保留实际返回的值、地址和剩余栈。恢复入口参数后，`MOV R10,RAX` 设置绑定右侧的值，`PUSH RAX` 直接建立局部槽。此时两个寄存器值相同，省去一般读取路径中把 `R10` 再复制到 `RAX` 的指令。块结束时弹出局部槽，保留新的 `RAX`。

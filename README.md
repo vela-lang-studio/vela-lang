@@ -47,7 +47,7 @@ cargo test --locked
 python3 scripts/check-certificates.py target/release/vela
 ```
 
-脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)、[按请求分配额度](proof/examples/quota_grant.lean)和[调用辅助函数计算剩余容量](proof/examples/tail_room.lean)八份手写证明，独立重放 Lean 定理，将 C 调用者与全部目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的专用后端，支持独立入口及[一次本地调用](docs/certificate-calls.md)。普通构建与一般 C 代码不在这项证明内。
+脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)、[按请求分配额度](proof/examples/quota_grant.lean)、[计算剩余容量](proof/examples/tail_room.lean)和[获批后扣除额度](proof/examples/remaining.lean)九份手写证明，独立重放 Lean 定理，将 C 调用者与全部目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的专用后端，支持独立入口、[一次本地调用](docs/certificate-calls.md)及[返回后的计算](docs/certificate-resume.md)。普通构建与一般 C 代码不在这项证明内。
 
 ## 复现自举
 

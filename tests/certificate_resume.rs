@@ -97,8 +97,16 @@ fn updated_call_result_survives_conditional_writes_and_a_shared_return() {
         namespace Vela
         set_option maxRecDepth 16384 in
         example : pushes subject.before = 9 ∧ subject.helper.stackWords = 3 ∧
-            pushes (subject.after continuation) = 13 ∧ subject.stackWords continuation = 14 :=
+            pushes (subject.after continuation) = 13 ∧ subject.stackWords continuation = 14 ∧
+            objectStackWords = 14 ∧ subject.stackWords < objectStackWords :=
           by decide
+
+        set_option maxRecDepth 16384 in
+        theorem cannotOmitContinuation : ¬ Calls.Valid subject text := by
+          intro valid
+          have delta := congrArg Calls.Image.offset (Prod.mk.inj valid).2
+          have bad : (Calls.read subject.layout text).offset ≠ (Calls.expected subject).offset := by decide
+          exact bad delta
         end Vela
         "#,
     );
