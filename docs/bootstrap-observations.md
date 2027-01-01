@@ -32,7 +32,7 @@ CC=clang cargo test --locked --test bootstrap
 
 [集成测试](../tests/bootstrap.rs)用两个第二代编译器分别生成程序。每种格式仅编译一次动态输入样例，遍历长度、下标各 −1 至 9 和三种内容修改方式，共 363 组输入。手算预期核对返回值或失败原因，种子解释器逐例核对输出、状态、错误原因和偏移。每条路径上有 66 次正常返回、99 次前置条件失败、77 次不变量失败、7 次后置条件失败、63 次向量越界和 51 次文本越界。静态负例也对照种子的偏移，包括借用冲突、跨轮次失效、非法调用、参数类型和返回值作用域。
 
-另做了一次生成式抽样。组合向量形参类型、读取方式、索引和契约种类得到 1,125 份源码，再按循环条件、规范、初始所有权、分支、循环尾及退出后读取组合 6,072 份源码。两个发射器的接受与拒绝结果、拒绝位置都与种子一致。该抽样不保证所有多重错误的诊断顺序一致。
+另做了一次生成式抽样。组合向量形参类型、读取方式、索引和契约种类得到 1,125 份源码，再按循环条件、规范、初始所有权、分支、循环尾及退出后读取组合 6,072 份源码。两个发射器的接受与拒绝结果、拒绝位置都与种子一致。更新错误定位后又用 4,200 个双向量循环和 792 个序列契约与种子对照，两条路径分别接受 207 和 304 例，其余拒绝位置一致。该抽样不保证所有多重错误的诊断顺序一致。
 
 ## 从旧二代升级
 
@@ -41,7 +41,7 @@ CC=clang cargo test --locked --test bootstrap
 ```sh
 set -eu
 old=eda196d
-new=536a2e9
+new=771c698
 cc=${CC:-gcc}
 work=$(mktemp -d)
 cargo build --locked --bin vela --target-dir "$work/seed"
@@ -73,6 +73,7 @@ PATH=/nonexistent ./upgraded-c < "$new/bootstrap/velac.vela" > rebuilt.c
 cmp upgraded.c rebuilt.c
 cmp rebuilt.c "$new.c"
 cmp upgraded-c "$new-c2"
+wc -c upgraded upgraded.c upgraded-c
 sha256sum upgraded upgraded.c upgraded-c
 printf '42\n' > expected
 for name in drain returned text_bytes; do
@@ -87,13 +88,13 @@ for name in drain returned text_bytes; do
 done
 ```
 
-在 Linux x86-64、Rust 1.99.1、GNU binutils 2.46 上，以 `3b2dae6` 或 `eda196d` 为旧版升级到 `536a2e9`，两条路径各自与独立重建结果逐字节相同。固定点比较也覆盖第二代和第三代。GCC 和 Clang 生成的 C 路径编译器都能交叉重建同一直接 ELF。工具链变化时以当次比较为准。
+在 Linux x86-64、Rust 1.99.1、GNU binutils 2.46 上，以 `eda196d` 为旧版升级到 `771c698`，两条路径各自与独立重建结果逐字节相同。固定点比较也覆盖第二代和第三代。GCC 和 Clang 生成的 C 路径编译器都能交叉重建同一直接 ELF。工具链变化时以当次比较为准。
 
 | 产物 | 字节 | SHA-256 |
 | --- | ---: | --- |
-| 直接 ELF | 64,046 | `d068cf843095360c852380cca5c175f42d772ffbe0a18c06a96d4903c31ce8a0` |
-| 生成的 C 源码 | 184,029 | `1eca3a7810cd2d0f8fefc0ebf187b541574b84b5a9bd13cee58b31e6b2343b57` |
-| GCC 15.2.0 编译的 C 发射器 | 67,320 | `e95afb7b8114fb53cbe449c04c13f38c8be195b907c629111c218f644dace4d1` |
-| Clang 21.1.8 编译的 C 发射器 | 71,240 | `59ccad04fe1ff51dbc1dd5e8d7033dfc8b288c731823f365f533a20822daa5a1` |
+| 直接 ELF | 64,174 | `ad111f57d5c4380573690ef47a75abeba368688c8e1474ab142bb15c66d72f97` |
+| 生成的 C 源码 | 184,485 | `658ecad5e4d5647b521f0dca2eebcd1549d1d502c9c6f9ead375511fbf86adc1` |
+| GCC 15.2.0 编译的 C 发射器 | 67,320 | `907ca07fa82046a993ac65c1d0fdd59903e8ab32bde42baed3642d2a16483802` |
+| Clang 21.1.8 编译的 C 发射器 | 71,240 | `30cfc733004a1afc34099daefea14c35594d505a27b1108633b1c029cfd2d4a4` |
 
 原生运行时、C 运行时和宿主工具的信任边界沿用两种自举路径的约定。进程发生陷阱时直接退出，不能依赖逐帧释放。固定点及跨实现对照仍可能遗漏各代共有的缺陷。
