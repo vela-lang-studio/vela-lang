@@ -61,10 +61,7 @@ pub(super) fn relative(root: &Path, dir: &Path) -> Result<String, String> {
 }
 
 pub(super) fn directory(path: &Path) -> Result<PathBuf, String> {
-    // Canonicalizing first would silently follow an intermediate symlink.
-    for component in path.ancestors().filter(|part| !part.as_os_str().is_empty()) {
-        reject_link(component)?;
-    }
+    super::reject_linked_components(path)?;
     path.canonicalize()
         .map_err(|e| format!("{}: {e}", path.display()))
 }

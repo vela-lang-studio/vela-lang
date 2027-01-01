@@ -4,6 +4,7 @@ use std::process::{Command, Output};
 
 fn vela(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_vela"))
+        .env("PATH", "")
         .current_dir(dir)
         .args(args)
         .output()
@@ -463,4 +464,52 @@ fn removing_a_key_cannot_hide_an_invalid_original_manifest() {
     )
     .unwrap();
     rejected(root, &["remove", "old"], "Vela.toml");
+}
+
+#[cfg(unix)]
+#[test]
+fn initialization_does_not_create_unusable_projects_through_directory_links() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("real")).unwrap();
+    symlink(root.join("real"), root.join("linked")).unwrap();
+    rejected(root, &["init", "linked/app"], "symlink");
+    assert!(!root.join("real/app").exists());
+}
+
+#[test]
+fn dependency_edits_keep_graph_errors_and_invalid_locks_visible() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    library(&root.join("lib"), "lib", "1.0.0", "");
+    let pin = root.join("vendor/units/1.0.0");
+    library(&pin, "units", "1.0.0", "");
+    ok(root, &["add", "units@1"]);
+    library(&root.join("vendor/units/1.9.0"), "units", "1.9.0", "");
+    let add = ["add", "lib", "--path", "lib"];
+    fs::write(pin.join("src/lib.vela"), "# changed\n").unwrap();
+    rejected(root, &add, "checksum mismatch");
+    fs::rename(&pin, root.join("missing")).unwrap();
+    rejected(root, &add, "pinned in Vela.lock is missing");
+    library(&pin, "units", "1.0.0", "");
+
+    library(&root.join("lib"), "lib", "1.0.0", "app={path='..'}");
+    rejected(root, &add, "dependency cycle");
+    library(
+        &root.join("lib"),
+        "lib",
+        "1.0.0",
+        "units={path='../vendor/units/1.0.0'}",
+    );
+    rejected(root, &add, "conflicting sources");
+    library(&root.join("lib"), "lib", "1.0.0", "units='1'");
+    ok(root, &add);
+    ok(root, &["remove", "units"]);
+    rejected(root, &["remove", "units"], "no direct dependency");
+
+    fs::write(root.join("Vela.lock"), "format=2\npackage=[]\n").unwrap();
+    rejected(root, &["remove", "lib"], "unsupported lock file");
+    rejected(root, &["add", "units@1"], "unsupported lock file");
 }

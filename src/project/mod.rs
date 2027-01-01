@@ -37,6 +37,14 @@ fn reject_link(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn reject_linked_components(path: &Path) -> Result<(), String> {
+    // Canonicalizing first would silently follow an intermediate symlink.
+    for component in path.ancestors().filter(|part| !part.as_os_str().is_empty()) {
+        reject_link(component)?;
+    }
+    Ok(())
+}
+
 // The directory stays in place while the manifest and lock are replaced.
 #[cfg(unix)]
 fn lock_directory(root: &Path, mode: LockMode) -> Result<fs::File, String> {
@@ -52,7 +60,7 @@ fn lock_directory(root: &Path, mode: LockMode) -> Result<fs::File, String> {
 
 pub fn init(root: &Path, name: &str) -> Result<(), String> {
     validate_name(name)?;
-    reject_link(root)?;
+    reject_linked_components(root)?;
     reject_link(&root.join("src"))?;
     for file in ["Vela.toml", "Vela.lock", "src/main.vela"] {
         let path = root.join(file);
