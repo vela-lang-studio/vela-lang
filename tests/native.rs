@@ -1266,3 +1266,53 @@ fn c_and_vela_agree_on_nested_fields_and_padded_return_values() {
     ]));
     success(&mut Command::new(dir.0.join("client")));
 }
+
+#[test]
+fn copying_a_page_in_a_freestanding_object_does_not_need_libc() {
+    let mut src = String::from("pub struct Pair0 { word:u64 }\n");
+    for i in 1..=9 {
+        src.push_str(&format!(
+            "pub struct Pair{i} {{ x:Pair{}, y:Pair{} }}\n",
+            i - 1,
+            i - 1
+        ));
+    }
+    src.push_str(r#"pub extern "C" fn echo_page(value:Pair9)->Pair9 { return value; }"#);
+    let program = compile(&src).unwrap();
+    let dir = ArtifactDir::new();
+    let object = dir.0.join("page.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&object));
+    assert!(
+        undefined.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&undefined.stdout)
+    );
+    let public = success(
+        Command::new("nm")
+            .args(["-g", "--defined-only"])
+            .arg(&object),
+    );
+    assert_eq!(String::from_utf8(public.stdout).unwrap().lines().count(), 1);
+    fs::write(dir.0.join("api.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"#include "api.h"
+        #include <string.h>
+        _Static_assert(sizeof(struct Pair9)==4096,"size");
+        int main(void) {
+            struct Pair9 page;
+            unsigned char *p=(unsigned char*)&page;
+            for (size_t i=0;i<sizeof page;i++) p[i]=(unsigned char)(i*13+5);
+            struct Pair9 returned=echo_page(page);
+            return memcmp(&returned,&page,sizeof page)!=0;
+        }"#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-Wall", "-Werror", "client.c", "page.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}

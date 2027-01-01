@@ -113,6 +113,9 @@ impl Program {
             out.push_str("#define vela_rt_freestanding 1\n");
         }
         out.push_str(include_str!("native/runtime.h"));
+        if target == NativeTarget::Freestanding && !self.records.is_empty() {
+            out.push_str(include_str!("native/record_copy.h"));
+        }
         self.declare_records(&mut out, false);
         for (id, function) in self.functions.iter().enumerate() {
             writeln!(out, "{};", signature(self, id, function)).unwrap();
