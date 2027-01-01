@@ -91,8 +91,13 @@ fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<
     reject_link(&src)?;
     let file = if dir == root && super::entry_exists(&src.join("main.vela"))? {
         "main.vela"
-    } else {
+    } else if dir != root || super::entry_exists(&src.join("lib.vela"))? {
         "lib.vela"
+    } else {
+        return Err(format!(
+            "{}: expected src/main.vela or src/lib.vela",
+            dir.display()
+        ));
     };
     let path = src.join(file);
     let text = read_text(&path)?;

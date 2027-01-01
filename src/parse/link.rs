@@ -72,7 +72,9 @@ pub(crate) fn bind<'s, T>(
     let mut exported = 0..0;
     let mut loaded = HashMap::new();
     let modules: Vec<_> = modules.into_iter().collect();
-    let std_base = modules.last().map_or(0, |m| m.base + m.source.len() + 1);
+    let (root_base, std_base) = modules
+        .last()
+        .map_or((0, 0), |m| (m.base, m.base + m.source.len() + 1));
     for module in modules {
         let mut imports = HashMap::new();
         for name in module.dependencies {
@@ -163,6 +165,7 @@ pub(crate) fn bind<'s, T>(
     let mut program = Program {
         arrays,
         records,
+        root_base,
         main,
         functions,
         exported,

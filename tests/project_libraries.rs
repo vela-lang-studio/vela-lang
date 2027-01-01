@@ -209,3 +209,48 @@ fn wasm_exports_only_public_scalar_functions_of_the_root_library() {
         .output().unwrap();
     assert!(run.status.success(), "{run:?}");
 }
+
+#[test]
+fn missing_program_entries_are_diagnosed_at_the_library_root() {
+    use vela::NativeTarget;
+    use vela::project::{LockMode, resolve};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "--lib", "units"]);
+    ok(root, &["init", "--lib", "calc"]);
+    ok(
+        root,
+        &["add", "units", "--path", "../units", "--project", "calc"],
+    );
+    let project = resolve(&root.join("calc/Vela.toml"), LockMode::Locked).unwrap();
+    let program = project.compile().unwrap();
+    for (target, reason) in [
+        (NativeTarget::Executable, "missing main function"),
+        (
+            NativeTarget::Object,
+            "an object requires at least one exported C function",
+        ),
+    ] {
+        let error = project.render(&program.emit_c(target).unwrap_err());
+        assert!(
+            error.contains(&format!("calc/src/lib.vela:1:1: error: {reason}")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_root_names_both_possible_sources_without_changing_the_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "--lib", "calc"]);
+    let lock = root.join("calc/Vela.lock");
+    let original = fs::read(&lock).unwrap();
+    fs::remove_file(root.join("calc/src/lib.vela")).unwrap();
+    rejected(
+        root,
+        &["update", "calc"],
+        "expected src/main.vela or src/lib.vela",
+    );
+    assert_eq!(fs::read(&lock).unwrap(), original);
+}

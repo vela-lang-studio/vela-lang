@@ -75,6 +75,7 @@ pub struct Program {
     arrays: std::collections::BTreeSet<Array>,
     records: Vec<Record>,
     functions: Vec<Function>,
+    root_base: usize,
     main: Option<usize>,
     exported: std::ops::Range<usize>,
 }
@@ -82,7 +83,7 @@ pub struct Program {
 impl Program {
     fn entry(&self) -> Result<usize, Diagnostic> {
         self.main
-            .ok_or_else(|| Diagnostic::new(0, "missing main function"))
+            .ok_or_else(|| Diagnostic::new(self.root_base, "missing main function"))
     }
 }
 
