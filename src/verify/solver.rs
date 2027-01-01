@@ -91,11 +91,7 @@ fn model<'a>(
     for (i, param) in f.locals[..f.params].iter().enumerate() {
         let term = format!("p{i}");
         if let Ty::Record(id) = param.ty {
-            for field in &goal.records[id].fields {
-                let name = format!("{}.{}", param.name, field.name);
-                let value = super::records::select(field, &term);
-                inputs.push((name, field.ty, value));
-            }
+            super::records::inputs(goal.records, id, 0, &param.name, &term, &mut inputs);
         } else {
             inputs.push((param.name.clone(), param.ty, term));
         }

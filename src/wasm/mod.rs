@@ -253,7 +253,10 @@ impl Body<'_> {
                 self.expr(base)?;
                 self.get_field(base.ty, *index);
             }
-            Kind::Update(base, index, value) => self.update(base, *index, value)?,
+            Kind::Update(base, path, value) => {
+                self.expr(base)?;
+                self.update(base.ty, &path.indices, value)?;
+            }
             Kind::Str(text) => {
                 let bytes = self.strings.get_or_insert_default();
                 let offset = bytes.len();

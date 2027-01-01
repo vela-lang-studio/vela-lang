@@ -699,3 +699,11 @@ fn record_initializers_read_each_operand_once_in_source_order_with_vectors() {
     ",
     );
 }
+
+#[test]
+fn nested_immutable_record_values_are_rebuilt_only_along_the_updated_path() {
+    in_engine(
+        include_str!("../examples/verified/packet.vela"),
+        "assert.equal(api.main(),42n);",
+    );
+}

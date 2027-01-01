@@ -10,6 +10,7 @@ impl<'s> Parser<'s, '_> {
         let mut fields = Vec::new();
         let mut size = 0u32;
         let mut align = 1;
+        let mut depth = 1;
         while !self.eat("}") {
             let field = self.ident()?;
             if !seen.insert(field.text) {
@@ -18,18 +19,33 @@ impl<'s> Parser<'s, '_> {
             self.expect(":")?;
             let pos = self.peek().pos;
             let ty = self.ty()?;
-            if !ty.is_integer() {
-                return Err(Diagnostic::new(pos, "expected an integer field"));
+            let (width, alignment) = match ty {
+                Ty::Record(id) => {
+                    let nested = &self.records[id];
+                    if public && !nested.public {
+                        return Err(Diagnostic::new(pos, "public field uses a private struct"));
+                    }
+                    depth = depth.max(nested.depth + 1);
+                    if depth > 64 {
+                        return Err(Diagnostic::new(pos, "struct nesting limit exceeded"));
+                    }
+                    (nested.size, nested.align)
+                }
+                _ if ty.is_integer() => (ty.bits() / 8, ty.bits() / 8),
+                _ => return Err(Diagnostic::new(pos, "expected an integer or struct field")),
+            };
+            align = align.max(alignment);
+            let offset = size.next_multiple_of(alignment);
+            size = offset + width;
+            if size > 65536 {
+                return Err(Diagnostic::new(pos, "struct layout exceeds 65536 bytes"));
             }
-            let width = ty.bits() / 8;
-            align = align.max(width);
-            let offset = size.next_multiple_of(width);
             fields.push(Field {
                 name: field.text.into(),
                 ty,
                 offset,
+                size: width,
             });
-            size = offset + width;
             if !self.eat(",") {
                 self.expect("}")?;
                 break;
@@ -49,6 +65,7 @@ impl<'s> Parser<'s, '_> {
             name: name.text.into(),
             public,
             c_abi: false,
+            depth,
             fields,
             size: size.next_multiple_of(align),
             align,
@@ -66,6 +83,25 @@ impl<'s> Parser<'s, '_> {
         let record = &self.records[id];
         let index = record.field(field.text, field.pos)?;
         Ok((index, record.fields[index].ty))
+    }
+
+    pub(super) fn field_path(&mut self, mut ty: Ty) -> Result<(FieldPath, Ty), Diagnostic> {
+        let mut path = FieldPath::default();
+        loop {
+            let field = self.ident()?;
+            let (index, next) = self.member(ty, field)?;
+            let Ty::Record(id) = ty else {
+                unreachable!("checked struct field")
+            };
+            let member = &self.records[id].fields[index];
+            path.indices.push(index);
+            path.offset += member.offset;
+            path.size = member.size;
+            ty = next;
+            if !self.eat(".") {
+                return Ok((path, ty));
+            }
+        }
     }
 
     pub(super) fn construct(&mut self, id: usize, pos: usize) -> Result<Expr, Diagnostic> {
@@ -111,9 +147,7 @@ impl<'s> Parser<'s, '_> {
                 "align_of" => self.records[id].align,
                 _ => {
                     self.expect(",")?;
-                    let field = self.ident()?;
-                    let (index, _) = self.member(ty, field)?;
-                    self.records[id].fields[index].offset
+                    self.field_path(ty)?.0.offset
                 }
             }
         } else {
@@ -162,6 +196,11 @@ impl Parser<'_, '_> {
             ));
         }
         self.records[id].c_abi = true;
+        for i in 0..self.records[id].fields.len() {
+            if let Ty::Record(child) = self.records[id].fields[i].ty {
+                self.expose_record(child, pos)?;
+            }
+        }
         Ok(())
     }
 }

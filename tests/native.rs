@@ -1225,3 +1225,44 @@ fn record_copies_keep_local_names_private_and_evaluate_each_field_once() {
         assert_eq!(result.stdout, b"42\n");
     }
 }
+
+#[test]
+fn c_and_vela_agree_on_nested_fields_and_padded_return_values() {
+    let src = include_str!("../examples/verified/packet.vela");
+    let result = run_native(src);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    let library = src
+        .split_once("fn main")
+        .unwrap()
+        .0
+        .replace("fn redirect", "pub extern \"C\" fn redirect");
+    let program = compile(&library).unwrap();
+    program.verify_total().unwrap();
+    let dir = ArtifactDir::new();
+    let object = dir.0.join("packet.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&object));
+    assert!(undefined.stdout.is_empty(), "{undefined:?}");
+    fs::write(dir.0.join("packet.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"#include "packet.h"
+        _Static_assert(sizeof(struct Packet) == 32, "packet");
+        _Static_assert(offsetof(struct Packet, to.port) == 8, "port");
+        int main(void) {
+            struct Packet a={4,{1234,80},{42,1234},UINT64_MAX};
+            struct Packet b=redirect(a,65535);
+            if (a.to.port != 80 || b.to.port != 65535) return 1;
+            if (b.version != 4 || b.length != UINT64_MAX) return 2;
+            return b.from.port != 1234 || b.from.host != 42 || b.to.host != 1234;
+        }"#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-Wall", "-Werror", "client.c", "packet.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}

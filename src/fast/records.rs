@@ -1,6 +1,6 @@
 //! Each struct local owns space in the frame. RAX points to a read-only value.
 //! Parameters borrow that address for one call, and the caller owns result storage.
-use super::{Diagnostic, Emitter, Expr, Field, Ty};
+use super::{Diagnostic, Emitter, Expr, FieldPath, Ty};
 
 impl Emitter<'_> {
     pub(super) fn storage(&mut self, bytes: u32) -> Result<i32, Diagnostic> {
@@ -62,15 +62,22 @@ impl Emitter<'_> {
             Ty::I32 => &[0x48, 0x63, 0x80],
             Ty::U32 => &[0x8b, 0x80],
             Ty::I64 | Ty::U64 => &[0x48, 0x8b, 0x80],
-            _ => unreachable!("expected integer field"),
+            Ty::Record(_) => &[0x48, 0x8d, 0x80],
+            _ => unreachable!("expected integer or struct field"),
         };
         self.bytes.extend(load);
         self.bytes.extend(field.offset.to_le_bytes());
     }
 
-    fn set_field(&mut self, base: i32, field: &Field) {
+    fn set_field(&mut self, target: i32, ty: Ty) {
+        if let Ty::Record(id) = ty {
+            self.bytes.extend([0x48, 0x89, 0xc6]);
+            self.address(target);
+            self.copy(self.program.records[id].size);
+            return;
+        }
         // Store the exact field width at [rbp + base + field offset].
-        let store: &[u8] = match field.ty.bits() {
+        let store: &[u8] = match ty.bits() {
             8 => &[0x88, 0x85],
             16 => &[0x66, 0x89, 0x85],
             32 => &[0x89, 0x85],
@@ -78,8 +85,7 @@ impl Emitter<'_> {
             _ => unreachable!("expected integer field"),
         };
         self.bytes.extend(store);
-        self.bytes
-            .extend((base + field.offset as i32).to_le_bytes());
+        self.bytes.extend(target.to_le_bytes());
     }
 
     pub(super) fn construct(&mut self, ty: Ty, fields: &[(usize, Expr)]) -> Result<(), Diagnostic> {
@@ -87,7 +93,7 @@ impl Emitter<'_> {
         let offset = self.storage(record.size)?;
         for (index, value) in fields {
             self.expr(value)?;
-            self.set_field(offset, &record.fields[*index]);
+            self.set_field(offset + record.fields[*index].offset as i32, value.ty);
         }
         self.address(offset);
         Ok(())
@@ -96,7 +102,7 @@ impl Emitter<'_> {
     pub(super) fn update(
         &mut self,
         base: &Expr,
-        index: usize,
+        path: &FieldPath,
         value: &Expr,
     ) -> Result<(), Diagnostic> {
         let record = self.program.record(base.ty);
@@ -106,7 +112,7 @@ impl Emitter<'_> {
         self.address(offset);
         self.copy(record.size);
         self.expr(value)?;
-        self.set_field(offset, &record.fields[index]);
+        self.set_field(offset + path.offset as i32, value.ty);
         self.address(offset);
         Ok(())
     }

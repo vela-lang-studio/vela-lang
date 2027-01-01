@@ -821,8 +821,7 @@ impl<'s> Parser<'s, '_> {
                 let id = self.local(name)?;
                 let ty = self.functions[self.current].locals[id].ty;
                 let field = if self.eat(".") {
-                    let field = self.ident()?;
-                    Some(self.member(ty, field)?)
+                    Some(self.field_path(ty)?)
                 } else {
                     None
                 };
@@ -835,7 +834,7 @@ impl<'s> Parser<'s, '_> {
                     ));
                 }
                 self.expect(";")?;
-                let value = if let Some((index, expected)) = field {
+                let value = if let Some((path, expected)) = field {
                     value.require(expected)?;
                     let base = Expr {
                         kind: Kind::Local(id),
@@ -843,7 +842,7 @@ impl<'s> Parser<'s, '_> {
                         pos: name.pos,
                     };
                     Expr {
-                        kind: Kind::Update(Box::new(base), index, Box::new(value)),
+                        kind: Kind::Update(Box::new(base), path, Box::new(value)),
                         ty,
                         pos: name.pos,
                     }

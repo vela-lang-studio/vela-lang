@@ -1,8 +1,12 @@
 use super::{Diagnostic, Expr, Field, Proof, State, Ty};
 
 pub(super) fn select(field: &Field, record: &str) -> String {
-    let low = field.offset * 8;
-    let high = low + field.ty.bits() - 1;
+    extract(record, field.offset, field.size)
+}
+
+fn extract(record: &str, offset: u32, size: u32) -> String {
+    let low = offset * 8;
+    let high = low + size * 8 - 1;
     format!("((_ extract {high} {low}) {record})")
 }
 
@@ -23,7 +27,7 @@ impl Proof<'_> {
         let mut parts = vec![];
         for (field, value) in record.fields.iter().zip(values).rev() {
             let low = field.offset * 8;
-            let padding = high - low - field.ty.bits();
+            let padding = high - low - field.size * 8;
             if padding != 0 {
                 parts.push(format!("(_ bv0 {padding})"));
             }
@@ -40,13 +44,12 @@ impl Proof<'_> {
 
 pub(super) fn replace(
     record: &super::Record,
-    index: usize,
+    path: &super::FieldPath,
     original: String,
     mut update: String,
 ) -> String {
-    let field = &record.fields[index];
-    let low = field.offset * 8;
-    let high = low + field.ty.bits();
+    let low = path.offset * 8;
+    let high = low + path.size * 8;
     if low > 0 {
         update = format!("(concat {update} ((_ extract {} 0) {original}))", low - 1);
     }
@@ -57,4 +60,23 @@ pub(super) fn replace(
         );
     }
     update
+}
+
+pub(super) fn inputs(
+    records: &[super::Record],
+    id: usize,
+    base: u32,
+    prefix: &str,
+    term: &str,
+    out: &mut Vec<(String, Ty, String)>,
+) {
+    for field in &records[id].fields {
+        let name = format!("{prefix}.{}", field.name);
+        let offset = base + field.offset;
+        if let Ty::Record(child) = field.ty {
+            inputs(records, child, offset, &name, term, out);
+        } else {
+            out.push((name, field.ty, extract(term, offset, field.size)));
+        }
+    }
 }

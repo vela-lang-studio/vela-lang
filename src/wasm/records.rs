@@ -48,24 +48,26 @@ impl Body<'_> {
 
     pub(super) fn update(
         &mut self,
-        base: &Expr,
-        index: usize,
+        ty: Ty,
+        path: &[usize],
         value: &Expr,
     ) -> Result<(), Diagnostic> {
-        let Ty::Record(id) = base.ty else {
+        let Ty::Record(id) = ty else {
             unreachable!("expected struct")
         };
-        self.expr(base)?;
-        let old = self.spill(base.ty);
+        let old = self.spill(ty);
         for i in 0..self.records[id].fields.len() {
-            if i == index {
+            if i == path[0] && path.len() == 1 {
                 self.expr(value)?;
-            } else {
-                self.emit(I::LocalGet(old));
-                self.get_field(base.ty, i);
+                continue;
+            }
+            self.emit(I::LocalGet(old));
+            self.get_field(ty, i);
+            if i == path[0] {
+                self.update(self.records[id].fields[i].ty, &path[1..], value)?;
             }
         }
-        self.emit(I::StructNew(self.record_index(base.ty)));
+        self.emit(I::StructNew(self.record_index(ty)));
         Ok(())
     }
 }

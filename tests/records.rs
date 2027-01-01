@@ -126,3 +126,25 @@ fn field_updates_preserve_siblings_and_value_copies_across_loops() {
     program.run(&mut &b""[..], &mut out).unwrap();
     assert_eq!(out, b"42\n");
 }
+
+#[test]
+fn writing_a_nested_field_keeps_every_other_field_and_the_old_value() {
+    let program = compile(include_str!("../examples/verified/packet.vela")).unwrap();
+    program.verify_total().unwrap();
+    let mut out = Vec::new();
+    program.run(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+}
+
+#[test]
+fn nested_counterexamples_report_the_exact_path_and_signed_leaf_value() {
+    let src = "struct Info { tag:u8, amount:i16 }
+        struct Packet { before:Info, length:u32, after:Info }
+        fn accept(p:Packet)
+            requires p.after.amount == i16(-3);
+            requires p.before.tag == u8(255);
+        { assert p.after.amount <= i16(-4); return; }";
+    let err = compile(src).unwrap().verify().unwrap_err();
+    assert!(err.message.contains("p.after.amount=-3"), "{err:?}");
+    assert!(err.message.contains("p.before.tag=255"), "{err:?}");
+}

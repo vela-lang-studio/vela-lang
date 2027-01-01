@@ -169,12 +169,17 @@ impl Frame<'_, '_, '_> {
                 }
                 return Ok(Value::Record(values.into()));
             }
-            Kind::Update(base, index, value) => {
-                let Value::Record(mut fields) = self.eval(base)? else {
-                    unreachable!("type-checked record")
-                };
-                Rc::make_mut(&mut fields)[*index] = self.eval(value)?;
-                return Ok(Value::Record(fields));
+            Kind::Update(base, path, value) => {
+                let mut result = self.eval(base)?;
+                let mut place = &mut result;
+                for &index in &path.indices {
+                    let Value::Record(fields) = place else {
+                        unreachable!("type-checked record")
+                    };
+                    place = &mut Rc::make_mut(fields)[index];
+                }
+                *place = self.eval(value)?;
+                return Ok(result);
             }
             Kind::Field(base, field) => {
                 let Value::Record(fields) = self.eval(base)? else {

@@ -253,7 +253,7 @@ impl Emitter<'_> {
                 self.expr(base)?;
                 self.get_field(base.ty, *index);
             }
-            Kind::Update(base, index, value) => self.update(base, *index, value)?,
+            Kind::Update(base, path, value) => self.update(base, path, value)?,
             Kind::Str(text) => {
                 let site = self.branch(&[0x48, 0x8d, 0x05]); // lea rax, [rip + literal]
                 self.literals.push((site, text.clone()));

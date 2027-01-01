@@ -352,16 +352,22 @@ impl Emitter<'_> {
                 let value = self.expr(base)?;
                 format!("{value}.{}", self.program.record(base.ty).c_field(*index))
             }
-            Kind::Update(base, index, expr) => {
+            Kind::Update(base, path, expr) => {
                 let original = self.expr(base)?;
                 let value = self.expr(expr)?;
                 let result = self.temp();
-                let field = self.program.record(base.ty).c_field(*index);
+                let mut ty = base.ty;
+                let mut target = result.clone();
+                for &index in &path.indices {
+                    let record = self.program.record(ty);
+                    write!(target, ".{}", record.c_field(index)).unwrap();
+                    ty = record.fields[index].ty;
+                }
                 self.line(format_args!(
                     "{} {result} = {original};",
                     c_type(self.program, base.ty)
                 ));
-                self.line(format_args!("{result}.{field} = {value};"));
+                self.line(format_args!("{target} = {value};"));
                 result
             }
             Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),

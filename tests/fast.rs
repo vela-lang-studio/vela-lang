@@ -446,3 +446,12 @@ fn packed_field_loads_extend_at_the_declared_width_and_return_to_the_right_frame
         b"42\n",
     );
 }
+
+#[test]
+fn a_nested_record_copy_keeps_padding_and_sibling_offsets() {
+    result(
+        include_str!("../examples/verified/packet.vela"),
+        b"",
+        b"42\n",
+    );
+}

@@ -109,6 +109,7 @@ pub struct Record {
     pub name: String,
     pub public: bool,
     pub c_abi: bool,
+    pub depth: u32,
     pub fields: Vec<Field>,
     pub size: u32,
     pub align: u32,
@@ -119,6 +120,16 @@ pub struct Field {
     pub name: String,
     pub ty: Ty,
     pub offset: u32,
+    pub size: u32,
+}
+
+// A field path always begins at an initialized local. The physical byte range
+// and logical projections are computed together during type checking.
+#[derive(Debug, Default)]
+pub struct FieldPath {
+    pub indices: Vec<usize>,
+    pub offset: u32,
+    pub size: u32,
 }
 
 impl Record {
@@ -182,7 +193,7 @@ pub enum Kind {
     // Indices address declaration order. Expressions stay in source order.
     Record(Vec<(usize, Expr)>),
     Field(Box<Expr>, usize),
-    Update(Box<Expr>, usize, Box<Expr>),
+    Update(Box<Expr>, FieldPath, Box<Expr>),
     Str(std::sync::Arc<str>),
     Result,
     Unit,
