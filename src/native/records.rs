@@ -1,4 +1,4 @@
-use super::{Program, Record, c_type};
+use super::{Program, Record, Ty, c_type};
 use std::fmt::Write;
 
 impl Record {
@@ -21,6 +21,14 @@ impl Record {
 
 impl Program {
     pub(super) fn declare_records(&self, out: &mut String, exported_only: bool) {
+        if !exported_only {
+            // Vela calls pass arrays by value. C only sees arrays as members.
+            for a in &self.arrays {
+                let ty = c_type(self, Ty::Array(*a));
+                let item = c_type(self, a.element());
+                writeln!(out, "{ty} {{ {item} items[{}]; }};", a.count).unwrap();
+            }
+        }
         for (id, record) in self.records.iter().enumerate() {
             if exported_only && !record.c_abi {
                 continue;
@@ -37,13 +45,18 @@ impl Program {
             }
             writeln!(out, "{ty} {{").unwrap();
             for (index, field) in record.fields.iter().enumerate() {
-                writeln!(
-                    out,
-                    "    {} {};",
-                    c_type(self, field.ty),
-                    record.c_field(index)
-                )
-                .unwrap();
+                let member = record.c_field(index);
+                if let Ty::Array(a) = field.ty {
+                    writeln!(
+                        out,
+                        "    {} {member}[{}];",
+                        c_type(self, a.element()),
+                        a.count
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(out, "    {} {member};", c_type(self, field.ty)).unwrap();
+                }
             }
             writeln!(out, "}};").unwrap();
             if let Some(guard) = guard {
@@ -68,8 +81,12 @@ impl Program {
             .unwrap();
             for (index, field) in record.fields.iter().enumerate() {
                 let member = record.c_field(index);
-                let expected = c_type(self, field.ty);
-                writeln!(out, "_Static_assert(_Generic((({ty} *)0)->{member}, {expected}: 1, default: 0), \"{ty}.{member} type\");").unwrap();
+                // Take the address to retain the full extent instead of decaying to a pointer.
+                let expected = match field.ty {
+                    Ty::Array(a) => format!("{} (*)[{}]", c_type(self, a.element()), a.count),
+                    other => format!("{} *", c_type(self, other)),
+                };
+                writeln!(out, "_Static_assert(_Generic(&(({ty} *)0)->{member}, {expected}: 1, default: 0), \"{ty}.{member} type\");").unwrap();
                 writeln!(
                     out,
                     "_Static_assert(offsetof({ty}, {member}) == {}, \"{ty}.{member} offset\");",

@@ -3,7 +3,7 @@ mod records;
 
 use super::{Diagnostic, Program, ir::*};
 pub(super) use link::{Group, Module, bind, program};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 // C11 keywords, generated symbols, and names used by the C headers and runtime.
 fn reserved_c_symbol(name: &str) -> bool {
@@ -226,6 +226,7 @@ struct Parser<'s, 'm> {
     functions: &'m mut Vec<Function>,
     ids: Namespace<'s>,
     records: &'m mut Vec<Record>,
+    arrays: &'m mut BTreeSet<Array>,
     imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
     scope: HashMap<String, usize>,
@@ -253,7 +254,41 @@ impl<'s> Parser<'s, '_> {
         Ok(token)
     }
 
+    fn array_type(&mut self, element: Ty) -> Result<Ty, Diagnostic> {
+        let n = self.peek();
+        if !n.is_number() {
+            return Err(Diagnostic::new(n.pos, "expected an array length literal"));
+        }
+        self.at += 1;
+        let count = n.integer(false, Ty::I64)?;
+        if count == 0 || count > 65536 / i64::from(element.bits() / 8) {
+            return Err(Diagnostic::new(
+                n.pos,
+                "array size must be between 1 and 65536 bytes",
+            ));
+        }
+        let Ty::Int(item) = element else {
+            unreachable!("expected an integer")
+        };
+        let array = Array {
+            item,
+            count: count as u32,
+        };
+        self.arrays.insert(array);
+        Ok(Ty::Array(array))
+    }
+
     fn ty(&mut self) -> Result<Ty, Diagnostic> {
+        if self.eat("[") {
+            let element = Ty::integer(self.peek().text).ok_or_else(|| {
+                Diagnostic::new(self.peek().pos, "expected an integer array element type")
+            })?;
+            self.at += 1;
+            self.expect(";")?;
+            let ty = self.array_type(element)?;
+            self.expect("]")?;
+            return Ok(ty);
+        }
         if matches!(self.peek().text, "Vec" | "&") {
             let ty = if self.eat("&") {
                 if self.eat("mut") {
@@ -987,6 +1022,7 @@ fn definitions<'s>(
     tokens: Vec<Token<'s>>,
     functions: &mut Vec<Function>,
     records: &mut Vec<Record>,
+    arrays: &mut BTreeSet<Array>,
     imports: HashMap<&'s str, &Namespace<'s>>,
     signatures_only: bool,
 ) -> Result<Namespace<'s>, Diagnostic> {
@@ -1000,6 +1036,7 @@ fn definitions<'s>(
         functions,
         ids: Namespace::default(),
         records,
+        arrays,
         imports,
         current: first,
         scope: HashMap::new(),

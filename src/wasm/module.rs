@@ -8,6 +8,7 @@ pub(super) fn value_type(ty: Ty, record_ids: &[Option<u32>]) -> ValType {
             heap_type: wasm::HeapType::Concrete(record_ids[id].expect("live struct")),
         }),
         Ty::Bool => I32,
+        Ty::Array(_) => vector::BUFFER_TYPE,
         Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
             I64
         }
@@ -122,7 +123,7 @@ impl Program {
             }
             used.block(&f.body);
         }
-        if self.functions.iter().any(uses_vectors) {
+        if !self.arrays.is_empty() || self.functions.iter().any(uses_vectors) {
             vector::declare(&mut types);
         }
         let record_ids = super::records::declare(&mut types, &self.records, used.records)?;

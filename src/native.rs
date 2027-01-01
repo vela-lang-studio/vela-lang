@@ -14,6 +14,7 @@ pub enum NativeTarget {
 fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
     match ty {
         Ty::Record(id) => return program.records[id].c_type(id).into(),
+        Ty::Array(a) => return format!("struct vela_rt_{}_{}", a.element().name(), a.count).into(),
         Ty::Unit => "void",
         Ty::I8 => "int8_t",
         Ty::U8 => "uint8_t",

@@ -107,6 +107,7 @@ fn sort(records: &[Record], ty: Ty) -> std::borrow::Cow<'static, str> {
     match ty {
         Ty::Bool => "Bool".into(),
         Ty::Record(id) => format!("(_ BitVec {})", records[id].size * 8).into(),
+        Ty::Array(a) => format!("(_ BitVec {})", a.size() * 8).into(),
         Ty::I8 | Ty::U8 => "(_ BitVec 8)".into(),
         Ty::I16 | Ty::U16 => "(_ BitVec 16)".into(),
         Ty::I32 | Ty::U32 => "(_ BitVec 32)".into(),
