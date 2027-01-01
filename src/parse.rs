@@ -165,7 +165,7 @@ fn lex(mut source: &str, base: usize) -> Result<Vec<Token<'_>>, Diagnostic> {
                 .count()
         } else if matches!(
             source.get(..2),
-            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
+            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>")
         ) {
             2
         } else {
@@ -535,14 +535,24 @@ impl<'s> Parser<'s, '_> {
                 ty: Ty::I64,
                 pos,
             }
-        } else if self.eat("-") || self.eat("!") {
-            let inner = Box::new(self.expr(7)?);
-            let (kind, ty) = if first.text == "-" {
-                inner.require(Ty::I64)?;
-                (Kind::Neg(inner), Ty::I64)
-            } else {
+        } else if self.eat("-") || self.eat("!") || self.eat("~") {
+            let inner = Box::new(self.expr(u8::MAX)?);
+            let (kind, ty) = if first.text == "!" {
                 inner.require(Ty::Bool)?;
                 (Kind::Not(inner), Ty::Bool)
+            } else {
+                inner.require(Ty::I64)?;
+                let kind = if first.text == "~" {
+                    let ones = Expr {
+                        kind: Kind::Int(-1),
+                        ty: Ty::I64,
+                        pos,
+                    };
+                    Kind::Binary(Op::BitXor, inner, Box::new(ones))
+                } else {
+                    Kind::Neg(inner)
+                };
+                (kind, Ty::I64)
             };
             Expr { kind, ty, pos }
         } else if first.text.starts_with('"') {

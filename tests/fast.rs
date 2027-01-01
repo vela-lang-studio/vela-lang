@@ -87,6 +87,26 @@ fn checked_arithmetic_and_boolean_branches_are_lowered_to_instructions() {
 }
 
 #[test]
+fn bitfield_edits_and_shift_counts_use_all_sixty_four_bits() {
+    result(
+        include_str!("../examples/verified/bitfield.vela"),
+        b"",
+        b"42\n",
+    );
+    for (op, count) in [("<<", -1), (">>", 64), ("<<", 1 << 32), (">>", i64::MIN)] {
+        let source = format!("fn main()->i64 {{ return -3 {op} {count}; }}");
+        let pos = source.find(op).unwrap();
+        let out = execute(&source, b"");
+        assert_eq!(out.status.code(), Some(1), "{source}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            format!("error at byte {pos}: shift count out of range\n").as_bytes()
+        );
+    }
+}
+
+#[test]
 fn native_frames_keep_arguments_locals_and_contracts_separate() {
     result(include_str!("../examples/count.vela"), b"", b"42\n");
     result(

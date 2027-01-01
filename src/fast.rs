@@ -337,6 +337,16 @@ impl Emitter<'_> {
     fn binary(&mut self, op: Op, pos: usize) {
         use Op::*;
         match op {
+            BitAnd => return self.bytes.extend([0x48, 0x21, 0xc8]), // and rax, rcx
+            BitOr => return self.bytes.extend([0x48, 0x09, 0xc8]),  // or rax, rcx
+            BitXor => return self.bytes.extend([0x48, 0x31, 0xc8]), // xor rax, rcx
+            Shl | Shr => {
+                self.bytes.extend([0x48, 0x83, 0xf9, 64]); // cmp rcx, 64
+                self.trap(0x83, pos, rt::SHIFT_RANGE); // jae rejects negative counts too
+                let shift = if op == Shl { 0xe0 } else { 0xf8 }; // shl/sar rax, cl
+                self.bytes.extend([0x48, 0xd3, shift]);
+                return;
+            }
             Add => self.bytes.extend([0x48, 0x01, 0xc8]),
             Sub => self.bytes.extend([0x48, 0x29, 0xc8]),
             Mul => self.bytes.extend([0x48, 0x0f, 0xaf, 0xc1]),

@@ -103,6 +103,11 @@ pub enum Op {
     Le,
     Gt,
     Ge,
+    BitAnd,
+    BitXor,
+    BitOr,
+    Shl,
+    Shr,
     And,
     Or,
 }
@@ -119,11 +124,16 @@ impl Op {
             "<=" => (Le, 4),
             ">" => (Gt, 4),
             ">=" => (Ge, 4),
-            "+" => (Add, 5),
-            "-" => (Sub, 5),
-            "*" => (Mul, 6),
-            "/" => (Div, 6),
-            "%" => (Rem, 6),
+            "|" => (BitOr, 5),
+            "^" => (BitXor, 6),
+            "&" => (BitAnd, 7),
+            "<<" => (Shl, 8),
+            ">>" => (Shr, 8),
+            "+" => (Add, 9),
+            "-" => (Sub, 9),
+            "*" => (Mul, 10),
+            "/" => (Div, 10),
+            "%" => (Rem, 10),
             _ => return None,
         })
     }
@@ -136,7 +146,7 @@ impl Op {
             Eq | Ne => (I64, Bool),
             Lt | Le | Gt | Ge => (I64, Bool),
             And | Or => (Bool, Bool),
-            Add | Sub | Mul | Div | Rem => (I64, I64),
+            Add | Sub | Mul | Div | Rem | BitAnd | BitXor | BitOr | Shl | Shr => (I64, I64),
         };
         left.require(operand)?;
         right.require(operand)?;
