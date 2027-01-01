@@ -182,6 +182,8 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 fn check_programs(session: Session) {
     functions_and_control_flow(&session);
     fixed_width_integers(&session);
+    fixed_width_bits(&session);
+    fixed_width_arithmetic(&session);
     scalar_expressions(&session);
     contracts(&session);
     vectors_and_borrows(&session);
@@ -795,4 +797,117 @@ fn fixed_width_integers(session: &Session) {
         "fn f()->i32{return 42;} fn main(){return;}",
         "return type mismatch",
     );
+}
+
+fn fixed_width_arithmetic(session: &Session) {
+    session.expect(
+        "fn add(a:i8, b:i8)->i8
+            requires a >= i8(-100);
+            ensures result == a + b;
+        {return a+b;}
+        fn main() -> i64 {
+            assert add(i8(-3), i8(1)) == -i8(2);
+            assert i32(-2147483647)-i32(1) == i32(-2147483648);
+            assert -u8(0) == u8(0);
+            let n = u32(65535);
+            return i64(n * n);
+        }",
+        b"",
+        b"4294836225\n",
+    );
+    for expr in [
+        "i8(127)+i8(1)",
+        "u8(0)-u8(1)",
+        "-i16(-32768)",
+        "-u16(1)",
+        "u32(65536)*u32(65536)",
+        "u32(4294967295)*u32(4294967295)",
+        "u64(0)-u64(1)",
+        "u64(0xffff_ffff_ffff_ffff)+u64(1)",
+        "u64(0x8000_0000_0000_0000)*u64(2)",
+        "-u64(0xffff_ffff_ffff_ffff)",
+    ] {
+        session.trap(
+            &format!("fn main()->i64 {{return i64({expr});}}"),
+            "integer overflow",
+        );
+    }
+    session.expect(
+        "fn main() -> i64 {
+            let high = u64(0x8000_0000_0000_0000);
+            let max = u64(0xffff_ffff_ffff_ffff);
+            assert u64(9223372036854775807) + u64(1) == high;
+            assert high * u64(1) == high;
+            assert high - u64(1) == u64(9223372036854775807);
+            assert i16(-29) / i16(6) == i16(-4) && i16(-29) % i16(6) == i16(-5);
+            assert u16(65535) / u16(255) == u16(257);
+            assert high / max == u64(0);
+            assert max / high == u64(1);
+            return i64(max % high);
+        }",
+        b"",
+        b"9223372036854775807\n",
+    );
+    for op in ["/", "%"] {
+        for (ty, min) in [("i8", -128), ("i16", -32768), ("i32", i32::MIN)] {
+            let source = format!("fn main() {{let x={ty}({min}) {op} {ty}(-1);return;}}");
+            session.trap(&source, "integer overflow");
+        }
+        session.trap(
+            &format!("fn main() {{let x=u64(1) {op} u64(0);return;}}"),
+            "division by zero",
+        );
+    }
+}
+
+fn fixed_width_bits(session: &Session) {
+    session.expect(
+        "fn main() -> i64 {
+            assert ~u8(0) == u8(255) && ~i8(0) == i8(-1);
+            assert ~u64(0) == u64(0xffff_ffff_ffff_ffff);
+            assert i8(-128) & i8(-1) == i8(-128);
+            assert (u8(240) | u8(3)) ^ u8(15) == u8(252);
+            return i64(~u16(0));
+        }",
+        b"",
+        b"65535\n",
+    );
+    session.expect(include_str!("../examples/integers.vela"), b"", b"42\n");
+    session.expect(
+        "fn main()->i64 {
+            assert i8(1) << 7 == i8(-128);
+            assert i8(-3) >> 1 == i8(-2);
+            assert u16(0x8001) << 1 == u16(2);
+            assert i16(1) << 15 == i16(-32768);
+            assert i32(0x40000000) << 1 == i32(-2147483648);
+            assert u32(0xffff_ffff) >> 31 == u32(1);
+            assert u64(1) << 63 == u64(0x8000_0000_0000_0000);
+            return i64(u64(0xffff_ffff_ffff_ffff) >> 63);
+        }",
+        b"",
+        b"1\n",
+    );
+    for (ty, count) in [
+        ("u8", 8),
+        ("i8", -1),
+        ("i16", 16),
+        ("u16", 1_i64 << 32),
+        ("i32", 32),
+        ("u32", 63),
+        ("u64", 64),
+    ] {
+        for op in ["<<", ">>"] {
+            let source = format!("fn main() {{let x={ty}(1) {op} {count};return;}}");
+            session.trap(&source, "shift count out of range");
+        }
+    }
+    for expr in [
+        "i8(1) + 1",
+        "i8(1) & u8(1)",
+        "u8(1) << u8(1)",
+        "u8(1) >> i32(1)",
+    ] {
+        let source = format!("fn main() {{let x={expr};return;}}");
+        session.reject(&source, "expected integer operands");
+    }
 }

@@ -214,6 +214,10 @@ fn is_integer(ty: i64) -> bool {
     return ty >= 8;
 }
 
+fn width(ty: i64) -> i64 {
+    return 8 << ((ty - 8) / 2);
+}
+
 fn is_signed(ty: i64) -> bool {
     return (ty & 1) == 0;
 }
@@ -675,13 +679,15 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
         } else {
             save_operand(out);
             let right = expression(out, s, functions, state, level + 1);
-            let mut kind = 14;
+            let mut kind = type_of(left);
             if level <= 4 {
-                let ty = type_of(left);
-                check((is_integer(ty) || level == 3 && ty == 2) && ty == type_of(right), pos, "invalid comparison");
+                check((is_integer(kind) || level == 3 && kind == 2) && kind == type_of(right),
+                    pos, "invalid comparison");
                 kind = 2;
             } else {
-                check(type_of(left) == 14 && type_of(right) == 14, pos, "expected integer operands");
+                let mut expected = kind;
+                if level == 8 { expected = 14; }
+                check(is_integer(kind) && expected == type_of(right), pos, "expected integer operands");
             }
             let id = fresh(state, kind);
             emit_operator(out, s, pos, left, right, id);
@@ -761,8 +767,8 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     }
     if eat(s, state, "~") {
         let operand = expression(out, s, functions, state, 11);
-        check(type_of(operand) == 14, pos, "expected integer");
-        let id = fresh(state, 14);
+        check(is_integer(type_of(operand)), pos, "expected integer");
+        let id = fresh(state, type_of(operand));
         emit_not(out, id, operand);
         return id;
     }
@@ -781,8 +787,8 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     let negative = eat(s, state, "-");
     if negative && !digit(byte(s, cursor(state))) {
         let operand = expression(out, s, functions, state, 11);
-        check(type_of(operand) == 14, pos, "expected integer operands");
-        let id = fresh(state, 14);
+        check(is_integer(type_of(operand)), pos, "expected integer operands");
+        let id = fresh(state, type_of(operand));
         emit_operator(out, s, pos, -1, operand, id);
         return id;
     }
@@ -1281,18 +1287,36 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         return;
     }
     if matches(s, pos, "<<") || matches(s, pos, ">>") {
-        declare(id);
-        if byte(s, pos) == 60 {
-            io::print("vela_rt_shl(");
-        } else {
-            io::print("vela_rt_shr(");
-        }
-        temp(a);
-        io::print(",");
+        let ty = type_of(id);
+        let left = matches(s, pos, "<<");
+        io::print("if((uint64_t)");
         temp(b);
-        io::print(",");
-        io::print(pos);
-        io::println(");");
+        io::print(">=");
+        io::print(width(ty));
+        trap(pos, "shift count out of range");
+        declare(id);
+        if is_signed(ty) {
+            if left {
+                io::print("vela_rt_signed_shl(");
+            } else {
+                io::print("vela_rt_signed_shr(");
+            }
+            temp(a);
+            io::print(",");
+            temp(b);
+            if left {
+                io::print(",");
+                io::print(width(ty));
+            }
+            io::print(")");
+        } else {
+            // Avoid signed C promotions when shifting narrow unsigned values.
+            io::print("(uint64_t)");
+            temp(a);
+            if left { io::print("<<"); } else { io::print(">>"); }
+            temp(b);
+        }
+        io::println(";");
         return;
     }
     if matches(s, pos, "&") || matches(s, pos, "^") || matches(s, pos, "|") {
@@ -1307,12 +1331,16 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         io::print("if(!");
         temp(b);
         trap(pos, "division by zero");
-        io::print("if(");
-        temp(a);
-        io::print("==INT64_MIN&&");
-        temp(b);
-        io::print("==-1");
-        trap(pos, "integer overflow");
+        if is_signed(type_of(id)) {
+            io::print("if(");
+            temp(a);
+            io::print("==INT");
+            io::print(width(type_of(id)));
+            io::print("_MIN&&");
+            temp(b);
+            io::print("==-1");
+            trap(pos, "integer overflow");
+        }
         declare(id);
         temp(a);
         io::write(byte(s, pos));
@@ -1414,7 +1442,7 @@ fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
 
 fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
     declare(id);
-    if type_of(id) == 14 { io::print("~"); } else { io::print("!"); }
+    if is_integer(type_of(id)) { io::print("~"); } else { io::print("!"); }
     temp(operand);
     io::println(";");
     return;
