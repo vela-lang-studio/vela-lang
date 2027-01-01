@@ -7,6 +7,7 @@ fn reserved_c_symbol(name: &str) -> bool {
         main auto break case char const continue default do double enum float for goto inline
         int long register restrict short signed sizeof static struct switch typedef union
         unsigned void volatile NULL FILE EOF errno stdin stdout stderr size_t ptrdiff_t
+        max_align_t offsetof
         div_t ldiv_t lldiv_t EXIT_FAILURE EXIT_SUCCESS RAND_MAX MB_CUR_MAX
         BUFSIZ FOPEN_MAX FILENAME_MAX L_tmpnam SEEK_CUR SEEK_END SEEK_SET TMP_MAX
         SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX

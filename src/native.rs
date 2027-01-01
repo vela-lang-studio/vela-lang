@@ -67,15 +67,16 @@ impl Program {
 
     pub fn emit_c(&self, target: NativeTarget) -> Result<String, Diagnostic> {
         for f in &self.functions {
-            if f.locals
-                .iter()
-                .map(|v| v.ty)
-                .chain([f.ret])
-                .any(|ty| !matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit))
+            if target == NativeTarget::Freestanding
+                && f.locals
+                    .iter()
+                    .map(|v| v.ty)
+                    .chain([f.ret])
+                    .any(|ty| ty == Ty::Vector || ty.is_borrow())
             {
                 return Err(Diagnostic::new(
                     f.pos,
-                    "unsupported type in scalar native program",
+                    "freestanding objects cannot use vectors or vector borrows",
                 ));
             }
         }
@@ -87,7 +88,7 @@ impl Program {
                 "an object requires at least one exported C function",
             ));
         }
-        let mut out = String::from("#include <stdint.h>\n");
+        let mut out = String::new();
         if target == NativeTarget::Freestanding {
             if let Some(import) = self.first_c_import() {
                 return Err(Diagnostic::new(
@@ -95,18 +96,9 @@ impl Program {
                     "freestanding objects cannot use C imports",
                 ));
             }
-            out.push_str("#define vela_rt_fail(offset, reason) __builtin_trap()\n");
-        } else {
-            out.push_str(
-                r#"#include <stdio.h>
-#include <stdlib.h>
-static _Noreturn void vela_rt_fail(size_t offset, const char *reason) {
-    fprintf(stderr, "vela: byte %zu: %s\n", offset, reason);
-    exit(1);
-}
-"#,
-            );
+            out.push_str("#define vela_rt_freestanding 1\n");
         }
+        out.push_str(include_str!("native/runtime.h"));
         for (id, function) in self.functions.iter().enumerate() {
             writeln!(out, "{};", signature(id, function)).unwrap();
         }
@@ -117,22 +109,24 @@ static _Noreturn void vela_rt_fail(size_t offset, const char *reason) {
             writeln!(out, "\n{} {{", signature(id, function)).unwrap();
             let mut emitter = Emitter {
                 program: self,
+                function,
+                target,
                 out: &mut out,
                 next: 0,
                 depth: 1,
             };
-            emitter.function(function)?;
+            emitter.function()?;
             out.push_str("}\n");
         }
         if target == NativeTarget::Executable {
             let id = self.entry()?;
             out.push_str("\nint main(void) {\n");
             if self.functions[id].ret == Ty::I64 {
-                writeln!(out, "    printf(\"%lld\\n\", (long long)vela_rt_f{id}());").unwrap();
+                writeln!(out, "    vela_rt_print_i64(vela_rt_f{id}(), 1, 0);").unwrap();
             } else {
                 writeln!(out, "    vela_rt_f{id}();").unwrap();
             }
-            out.push_str("    return 0;\n}\n");
+            out.push_str("    if (fflush(stdout) == EOF) vela_rt_fail(0, \"output error\");\n    return 0;\n}\n");
         }
         Ok(out)
     }
@@ -140,6 +134,8 @@ static _Noreturn void vela_rt_fail(size_t offset, const char *reason) {
 
 struct Emitter<'a> {
     program: &'a Program,
+    function: &'a Function,
+    target: NativeTarget,
     out: &'a mut String,
     next: usize,
     depth: usize,
@@ -155,7 +151,14 @@ impl Emitter<'_> {
         format!("vela_rt_t{}", self.next)
     }
 
-    fn function(&mut self, function: &Function) -> Result<(), Diagnostic> {
+    fn function(&mut self) -> Result<(), Diagnostic> {
+        let function = self.function;
+        // A return can jump past a nested declaration. Start every owner slot empty.
+        for (id, local) in function.locals.iter().enumerate().skip(function.params) {
+            if local.ty == Ty::Vector {
+                self.line(format_args!("vela_rt_vec vela_rt_v{id} = {{0}};"));
+            }
+        }
         if function.ret != Ty::Unit {
             self.line(format_args!("{} vela_rt_result;", c_type(function.ret)));
         }
@@ -165,6 +168,11 @@ impl Emitter<'_> {
         self.block(&function.body)?;
         // One epilogue checks the postconditions for every return, including early exits.
         self.line("vela_rt_return: ;");
+        for (id, local) in function.locals.iter().enumerate().rev() {
+            if local.ty == Ty::Vector {
+                self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+            }
+        }
         for cond in &function.ensures {
             self.check(cond, "postcondition")?;
         }
@@ -188,12 +196,19 @@ impl Emitter<'_> {
     fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
+                Stmt::Let(id, expr) if expr.ty == Ty::Vector => {
+                    let value = self.expr(expr)?;
+                    self.line(format_args!("vela_rt_v{id} = {value};"));
+                }
                 Stmt::Let(id, expr) => {
                     let value = self.expr(expr)?;
                     self.line(format_args!("{} vela_rt_v{id} = {value};", c_type(expr.ty)));
                 }
                 Stmt::Assign(id, expr) => {
                     let value = self.expr(expr)?;
+                    if expr.ty == Ty::Vector {
+                        self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+                    }
                     self.line(format_args!("vela_rt_v{id} = {value};"));
                 }
                 Stmt::Assert(cond) => self.check(cond, "assertion")?,
@@ -235,41 +250,93 @@ impl Emitter<'_> {
                 }
             }
         }
+        if !block.returns {
+            for id in block.owned_vectors() {
+                self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+            }
+        }
         Ok(())
     }
 
     // A C call does not sequence its arguments. Emit each effect as a statement.
+    fn arguments(&mut self, args: &[Expr]) -> Result<Vec<String>, Diagnostic> {
+        args.iter().map(|arg| self.expr(arg)).collect()
+    }
+
+    fn call(&mut self, name: &str, args: &[String], ty: Ty) -> String {
+        let args = args.join(", ");
+        if ty == Ty::Unit {
+            self.line(format_args!("{name}({args});"));
+            String::new()
+        } else {
+            let value = self.temp();
+            self.line(format_args!("{} {value} = {name}({args});", c_type(ty)));
+            value
+        }
+    }
+
+    fn builtin(&mut self, op: Builtin, args: &[Expr], expr: &Expr) -> Result<String, Diagnostic> {
+        if self.target == NativeTarget::Freestanding
+            && !matches!(op, Builtin::TextLen | Builtin::TextByte)
+        {
+            return Err(Diagnostic::new(
+                expr.pos,
+                "freestanding objects cannot use host IO",
+            ));
+        }
+        let mut values = self.arguments(args)?;
+        let name = match op {
+            Builtin::VecNew => return Ok("(vela_rt_vec){0}".into()),
+            Builtin::VecLen => return Ok(self.call("vela_rt_vec_len", &values, expr.ty)),
+            Builtin::VecGet => "vela_rt_vec_get",
+            Builtin::VecSet => "vela_rt_vec_set",
+            Builtin::VecPop => "vela_rt_vec_pop",
+            Builtin::VecPush => "vela_rt_vec_push",
+            Builtin::TextLen => return Ok(format!("({}).len", values[0])),
+            Builtin::TextByte => "vela_rt_text_byte",
+            Builtin::Read => "vela_rt_read",
+            Builtin::Write => "vela_rt_write",
+            Builtin::Print | Builtin::Println => {
+                values.push(u8::from(op == Builtin::Println).to_string());
+                if args[0].ty == Ty::Str {
+                    "vela_rt_print_str"
+                } else {
+                    "vela_rt_print_i64"
+                }
+            }
+        };
+        values.push(expr.pos.to_string());
+        Ok(self.call(name, &values, expr.ty))
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
             Kind::Result => "vela_rt_result".into(),
-            Kind::Str(_) | Kind::Borrow(_) | Kind::Builtin(_, _) => {
-                return Err(Diagnostic::new(
-                    expr.pos,
-                    "unsupported native standard library operation",
-                ));
+            Kind::Builtin(op, args) => self.builtin(*op, args, expr)?,
+            Kind::Str(text) => {
+                // Three-digit octal escapes preserve the exact bytes regardless of the C source encoding.
+                let mut value = String::from("(vela_rt_str){(const unsigned char *)\"");
+                for byte in text.bytes() {
+                    write!(value, "\\{byte:03o}").unwrap();
+                }
+                write!(value, "\", {}}}", text.len()).unwrap();
+                value
             }
+            Kind::Borrow(id) if self.function.locals[*id].ty == Ty::Vector => {
+                format!("&vela_rt_v{id}")
+            }
+            Kind::Borrow(id) => format!("vela_rt_v{id}"),
             Kind::Int(i64::MIN) => "INT64_MIN".into(),
             Kind::Int(n) => format!("INT64_C({n})"),
             Kind::Bool(b) => u8::from(*b).to_string(),
+            Kind::Local(id) if expr.ty == Ty::Vector => {
+                self.call("vela_rt_take", &[format!("&vela_rt_v{id}")], expr.ty)
+            }
             Kind::Local(id) => format!("vela_rt_v{id}"),
             Kind::Call(id, args) => {
                 let name = symbol(*id, &self.program.functions[*id]);
-                let mut values = Vec::new();
-                for arg in args {
-                    values.push(self.expr(arg)?);
-                }
-                let args = values.join(", ");
-                if expr.ty == Ty::Unit {
-                    self.line(format_args!("{name}({args});"));
-                    String::new()
-                } else {
-                    let value = self.temp();
-                    self.line(format_args!(
-                        "{} {value} = {name}({args});",
-                        c_type(expr.ty)
-                    ));
-                    value
-                }
+                let values = self.arguments(args)?;
+                self.call(&name, &values, expr.ty)
             }
             Kind::Neg(inner) => {
                 let input = self.expr(inner)?;

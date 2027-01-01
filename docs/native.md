@@ -64,6 +64,19 @@ pub extern "C" fn v_add(x: i64, y: i64) -> i64 {
 - 解释器遇到任何 C 导入都会在执行前拒绝。原生可执行文件需显式提供可信链接输入。每个 `--link` 参数接受一个普通 `.c`、`.o` 或 `.a` 文件，按指定次序传给编译器。直接传入的 `.c` 会强制包含生成的声明，签名不符时编译失败。预编译对象和静态库需要提供者按同一头文件、ABI 和工具链约定编译，链接器无法替代源级类型检查。
 - 允许外部调用意味着信任该实现的类型、内存访问、副作用和返回行为。导入声明、链接成功或运行时契约检查都不能证明外部代码安全。编译器、链接器、构建环境和提供的文件也在信任范围内。
 
+## 向量、文本和字节流
+
+原生路径覆盖[当前标准库](standard-library.md)的全部 12 项操作。以下示例反转包括零和非 UTF-8 字节的输入，输出应为 `ff 00 61`。
+
+```sh
+"$vela" build examples/bytes.vela --release -o "$d/reverse"
+printf 'a\000\377' | "$d/reverse" | od -An -tx1
+```
+
+[C 运行库](../src/native/runtime.h)编入单个翻译单元。文本借用静态字节串并记录字节数，输出使用长度，不把零字节当作结尾。读字节时区分 EOF 和读取错误，写入范围为 0 至 255。无宿主模式可以对静态文本做长度和下标运算，整份程序出现向量、借用、动态分配或 I/O 都会被拒绝。
+
+向量槽包含数据指针、元素数和容量。扩容检查字节数，失败时陷阱。按值读取向量会转移该槽，原槽立即清空。重新赋值先求出右值，再释放旧值。共享或独占的借用参数只是调用期间的指针，借用者不释放其目标。块正常退出会释放块内所有者，所有提前返回都经过函数出口释放仍持有的向量。退出进程的陷阱不承诺逐层清理。运行库中的指针和结构体属于内部表示，不能用于公开 C ABI。验证器遇到 C 导入会在调用求解器前拒绝整个程序。
+
 ## 实现与复验
 
 [生成器](../src/native.rs)按从左到右的顺序发出独立语句保存中间结果，用条件分支保留短路逻辑。前置条件在函数入口执行，所有返回共用后置检查。循环每次判断前都检查不变量。布尔值仅在内部使用。加、减、乘和取负通过[编译器内建检查](https://gcc.gnu.org/onlinedocs/gcc/Integer-Overflow-Builtins.html)，除法和余数在运算前分别排除零除数与最小负数除以负一，符合[整数语义](adr/0002-integer-semantics.md)。
@@ -75,4 +88,20 @@ pub extern "C" fn v_add(x: i64, y: i64) -> i64 {
 ```sh
 cargo test --test native
 CC=clang cargo test --test native
+```
+
+本机还用 GCC 的 AddressSanitizer、UndefinedBehaviorSanitizer 和泄漏检测重跑了 12 项生成程序的测试。脚本只对可执行文件测试启用这些运行库，避免给无宿主对象引入依赖。
+
+```sh
+cat > "$d/checked-cc" <<'EOF'
+#!/bin/sh
+exec cc -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie "$@"
+EOF
+chmod u+x "$d/checked-cc"
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+CC="$d/checked-cc" cargo test --test native -- \
+    arithmetic_matches short_circuit preconditions_postconditions c_callbacks \
+    unit_calls loops_recompute reverse_program binary_io strings_preserve \
+    vector_mutation vector_traps repeated_vectors
 ```

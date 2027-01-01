@@ -86,6 +86,8 @@ fn c_declarations_reject_reserved_symbols_but_internal_names_are_hygienic() {
         "EXIT_SUCCESS",
         "BUFSIZ",
         "SEEK_SET",
+        "max_align_t",
+        "offsetof",
     ] {
         for source in [
             format!(r#"extern "C" fn {name}();"#),
@@ -610,4 +612,227 @@ fn verification_rejects_all_c_imports_even_when_the_function_is_not_called() {
         assert_eq!(err.offset, source.find("external").unwrap());
         assert!(err.message.contains("C import"), "{err:?}");
     }
+}
+
+fn run_with_input(source: &str, input: &[u8]) -> Output {
+    let dir = ArtifactDir::new();
+    let exe = dir.0.join("app");
+    compile(source)
+        .unwrap()
+        .build_native(NativeTarget::Executable, &exe, &[])
+        .unwrap();
+    let path = dir.0.join("stdin");
+    fs::write(&path, input).unwrap();
+    Command::new(exe)
+        .stdin(fs::File::open(path).unwrap())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn binary_io_distinguishes_nul_high_bytes_and_eof() {
+    let source = r#"
+        fn main() {
+            let mut b = io::read();
+            while b >= 0 {
+                io::write(b);
+                b = io::read();
+            }
+            io::print(b);
+            io::println(-9223372036854775808);
+            return;
+        }
+    "#;
+    let result = run_with_input(source, b"x\0\x7f\x80\xff");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"x\0\x7f\x80\xff-1-9223372036854775808\n");
+    for bad in ["-1", "256", "9223372036854775807"] {
+        let source = format!("fn main() {{ io::write({bad}); return; }}");
+        let trap = run_native(&source);
+        assert_eq!(trap.status.code(), Some(1));
+        assert_eq!(trap.stderr, b"vela: byte 12: byte out of range\n");
+        assert!(trap.stdout.is_empty());
+    }
+}
+
+#[test]
+fn strings_preserve_utf8_nul_and_escaped_bytes_across_function_returns() {
+    let source = r#"
+        fn label()->str { return "船\0\0a\"\\\n\r\t??/"; }
+        fn echo(s: str)->str { return s; }
+        fn main() {
+            let message = echo(label());
+            io::print("");
+            io::println(message);
+            io::println(text::len(message));
+            io::write(text::byte(message, 0));
+            io::write(text::byte(message, 3));
+            return;
+        }
+    "#;
+    let result = run_native(source);
+    let mut expected = "船\0\0a\"\\\n\r\t??/\n14\n".as_bytes().to_vec();
+    expected.extend_from_slice(&[0xe8, 0]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, expected);
+    let mut interpreted = vec![];
+    compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut interpreted)
+        .unwrap();
+    assert_eq!(result.stdout, interpreted);
+    for index in ["-1", "3", "9223372036854775807"] {
+        let source = format!(r#"fn main()->i64 {{ return text::byte("abc", {index}); }}"#);
+        let trap = run_native(&source);
+        assert_eq!(trap.status.code(), Some(1));
+        assert!(
+            String::from_utf8(trap.stderr)
+                .unwrap()
+                .contains("text index out of bounds")
+        );
+    }
+}
+
+#[test]
+fn freestanding_libraries_reject_heap_and_host_io_even_in_unused_helpers() {
+    for body in [
+        "fn helper() { let v = vec::new(); return; }",
+        "fn helper(x: &Vec<i64>) { return; }",
+        "fn helper() { io::write(0); return; }",
+        "fn helper()->i64 { return io::read(); }",
+        r#"fn helper() { io::println("hello"); return; }"#,
+    ] {
+        let source = format!(r#"pub extern "C" fn entry() {{ return; }} {body}"#);
+        let err = compile(&source)
+            .unwrap()
+            .emit_c(NativeTarget::Freestanding)
+            .unwrap_err();
+        assert!(err.message.contains("freestanding"), "{err:?}");
+    }
+    let source = r#"pub extern "C" fn code(i:i64)->i64 { return text::byte("船", i); }"#;
+    let dir = ArtifactDir::new();
+    let path = dir.0.join("text.o");
+    compile(source)
+        .unwrap()
+        .build_native(NativeTarget::Freestanding, &path, &[])
+        .unwrap();
+    assert!(
+        success(Command::new("nm").arg("-u").arg(path))
+            .stdout
+            .is_empty()
+    );
+}
+
+#[test]
+fn reverse_program_grows_a_vector_and_reads_it_through_a_shared_borrow() {
+    let input: Vec<u8> = (0..=255).cycle().take(65539).collect();
+    let result = run_with_input(include_str!("../examples/bytes.vela"), &input);
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(result.stdout.len(), input.len());
+    assert!(result.stdout.iter().eq(input.iter().rev()));
+    let empty = run_with_input(include_str!("../examples/bytes.vela"), &[]);
+    assert!(empty.status.success(), "{empty:?}");
+    assert!(empty.stdout.is_empty());
+}
+
+#[test]
+fn vector_mutation_and_moves_preserve_values_across_reborrows_and_early_returns() {
+    let source = r#"
+        fn append(xs:&mut Vec<i64>, n:i64)->i64 {
+            vec::push(&mut xs, n);
+            return vec::len(&xs);
+        }
+        fn transfer(v:Vec<i64>)->Vec<i64> {
+            let mut scratch = vec::new();
+            vec::push(&mut scratch, 99);
+            if vec::len(&v) > 0 {
+                let mut nested = vec::new();
+                vec::push(&mut nested, 77);
+                return v;
+            }
+            return scratch;
+        }
+        fn main()->i64 {
+            let mut xs = vec::new();
+            vec::push(&mut xs, 20);
+            assert vec::len(&xs) + append(&mut xs, 1) == 3;
+            let moved = xs;
+            xs = vec::new();
+            vec::push(&mut xs, 5);
+            xs = transfer(moved);
+            xs = transfer(xs);
+            vec::set(&mut xs, 1, 22);
+            let last = vec::pop(&mut xs);
+            assert vec::len(&xs) == 1;
+            return last + vec::get(&xs, 0);
+        }
+    "#;
+    let result = run_native(source);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    let mut reference = vec![];
+    compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut reference)
+        .unwrap();
+    assert_eq!(result.stdout, reference);
+}
+
+#[test]
+fn vector_traps_match_the_interpreter_and_evaluate_set_values_before_bounds() {
+    for (operation, reason) in [
+        ("let n = vec::get(&v, 0);", "vector index out of bounds"),
+        ("let n = vec::get(&v, -1);", "vector index out of bounds"),
+        (
+            "vec::set(&mut v, 9223372036854775807, 7);",
+            "vector index out of bounds",
+        ),
+        ("vec::set(&mut v, 0, 1/0);", "division by zero"),
+        ("let n = vec::pop(&mut v);", "cannot pop an empty vector"),
+    ] {
+        let source = format!("fn main() {{ let mut v = vec::new(); {operation} return; }}");
+        let expected = compile(&source)
+            .unwrap()
+            .run(&mut &b""[..], &mut vec![])
+            .unwrap_err();
+        assert_eq!(expected.message, reason);
+        let trap = run_native(&source);
+        assert_eq!(trap.status.code(), Some(1), "{trap:?}");
+        assert_eq!(
+            trap.stderr,
+            format!("vela: byte {}: {reason}\n", expected.offset).as_bytes()
+        );
+    }
+}
+
+#[test]
+fn repeated_vectors_leave_each_iteration_before_returning_a_single_owner() {
+    let source = r#"
+        fn consume(value:Vec<i64>) { assert vec::len(&value) == 1; return; }
+        fn run(n:i64)->Vec<i64> {
+            let mut saved = vec::new();
+            let mut i = 0;
+            while i < n {
+                let mut next = vec::new();
+                let mut scratch = vec::new();
+                vec::push(&mut next, i);
+                vec::push(&mut scratch, -1);
+                if i % 2 == 0 { consume(scratch); }
+                saved = next;
+                if i + 1 == n { return saved; }
+                i = i + 1;
+            }
+            let mut fallback = vec::new();
+            vec::push(&mut fallback, 0);
+            return fallback;
+        }
+        fn main()->i64 {
+            let x = run(4096);
+            let y = run(0);
+            return vec::get(&x, 0) + vec::get(&y, 0);
+        }
+    "#;
+    let result = run_native(source);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"4095\n");
 }
