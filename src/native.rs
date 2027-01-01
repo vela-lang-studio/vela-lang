@@ -423,10 +423,12 @@ impl Emitter<'_> {
                 ));
             } else if op == Op::Shl {
                 self.line(format_args!(
-                    "{ty} {value} = vela_rt_shl({a}, {count}, {bits});"
+                    "{ty} {value} = vela_rt_signed_shl({a}, {count}, {bits});"
                 ));
             } else {
-                self.line(format_args!("{ty} {value} = vela_rt_shr({a}, {count});"));
+                self.line(format_args!(
+                    "{ty} {value} = vela_rt_signed_shr({a}, {count});"
+                ));
             }
         } else if matches!(op, Op::Div | Op::Rem) {
             let divisor = self.temp();
