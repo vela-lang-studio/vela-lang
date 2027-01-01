@@ -171,3 +171,53 @@ fn build_writes_a_runnable_program_and_preserves_inputs_on_failure() {
     );
     assert_eq!(run(), b"99\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn project_build_reuses_real_machine_code_until_a_dependency_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    let root = dir.join("demo");
+    let lib = root.join("scale");
+    fs::create_dir_all(lib.join("src")).unwrap();
+    fs::write(
+        lib.join("Vela.toml"),
+        "[package]\nname='scale'\nversion='1.0.0'",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Vela.toml"),
+        "[package]\nname='demo'\nversion='1.0.0'\n[dependencies]\nscale={path='scale'}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.vela"),
+        "fn main()->i64{return scale::answer();}",
+    )
+    .unwrap();
+    let edit = |n| {
+        fs::write(
+            lib.join("src/lib.vela"),
+            format!("pub fn answer()->i64{{return {n};}}"),
+        )
+        .unwrap()
+    };
+    let build = |status: &str, expected: &[u8]| {
+        let out = ok(dir, &["build", "demo"]);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(status),
+            "{out:?}"
+        );
+        let output = Command::new(root.join(".vela/demo")).output().unwrap();
+        assert_eq!(output.stdout, expected);
+    };
+    edit(42);
+    build("built ", b"42\n");
+    fs::remove_file(root.join(".vela/demo")).unwrap();
+    build("cached ", b"42\n");
+    edit(43);
+    build("built ", b"43\n");
+    edit(42);
+    build("cached ", b"42\n");
+}

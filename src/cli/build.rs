@@ -68,7 +68,22 @@ pub fn build(input: &Input<'_>, output: Option<&str>) -> Result<(), String> {
         None => default_path(input, "")?,
     };
     destination(input, &path)?;
-    publish(&path, |out| emit(input, out))?;
-    eprintln!("built {}", path.display());
+    let cached = if let Input::Project(project) = input {
+        let artifact = project.build("native", b"fast", |out| emit(input, out))?;
+        publish(&path, |out| {
+            fs::copy(&artifact.path, out)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })?;
+        artifact.cached
+    } else {
+        publish(&path, |out| emit(input, out))?;
+        false
+    };
+    eprintln!(
+        "{} {}",
+        if cached { "cached" } else { "built" },
+        path.display()
+    );
     Ok(())
 }
