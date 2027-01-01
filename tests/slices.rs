@@ -30,20 +30,8 @@ fn a_slice_parameter_accepts_different_lengths_and_nested_arrays() {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn executable(src: &str, direct: bool) -> std::process::Output {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("run");
-    let p = compile(src).unwrap();
-    if direct {
-        std::fs::write(&path, p.emit_elf().unwrap()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    } else {
-        p.build_native(vela::NativeTarget::Executable, &path, &[])
-            .unwrap();
-    }
-    std::process::Command::new(path).output().unwrap()
-}
+#[path = "support/native_run.rs"]
+mod native_run;
 
 fn check(src: &str, expected: &[u8]) {
     let p = compile(src).unwrap();
@@ -54,7 +42,7 @@ fn check(src: &str, expected: &[u8]) {
     }
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     for direct in [true, false] {
-        let out = executable(src, direct);
+        let out = native_run::execute(&p, direct, b"");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, expected);
     }
@@ -127,7 +115,7 @@ fn trapped(src: &str, offset: usize, why: &str, expected: &[u8]) {
     }
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     for direct in [true, false] {
-        let out = executable(src, direct);
+        let out = native_run::execute(&p, direct, b"");
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert_eq!(out.stdout, expected);
         assert_eq!(
