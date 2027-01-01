@@ -2,6 +2,7 @@
 """Measure whole processes in fresh directories. All timings are milliseconds."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -133,6 +134,85 @@ def compile_case(opts, size):
     return finish(rows)
 
 
+def workloads(scale):
+    n = 100000 * scale
+    body = f"""    let mut i = 0;
+    while i < {n} {{
+        x = (x * 48271) % 2147483647;
+        i = i + 1;
+    }}
+"""
+    expected = [(x * pow(48271, n, 2147483647)) % 2147483647 for x in SEEDS]
+    yield "recurrence", n, programs("", body), expected
+
+    n = 10000 * scale
+    body = f"""    let mut i = 0;
+    let mut total = 0;
+    while i < {n} {{
+        let mut a = i + x + 1;
+        let mut b = i % 32749 + x * 13 + 1;
+        while b != 0 {{
+            let r = a % b;
+            a = b;
+            b = r;
+        }}
+        total = total + a;
+        i = i + 1;
+    }}
+    x = total;
+"""
+    expected = [
+        sum(math.gcd(i+x+1, i%32749+x*13+1) for i in range(n))
+        for x in SEEDS
+    ]
+    yield "gcd", n, programs("", body), expected
+
+    n = 40000 * scale
+    body = f"""    let mut data = vec::new();
+    let mut i = 0;
+    while i < {n} {{
+        vec::push(&mut data, i * 7 + x);
+        i = i + 1;
+    }}
+    let mut total = 0;
+    while vec::len(&data) > 0 {{
+        total = total + vec::pop(&mut data);
+    }}
+    x = total;
+"""
+    sources = programs("", body)
+    sources["rust"] = (sources["rust"].replace("vec::new()", "Vec::new()")
+                       .replace("vec::push(&mut data, ", "data.push(")
+                       .replace("vec::len(&data) > 0", "!data.is_empty()")
+                       .replace("vec::pop(&mut data)", "data.pop().unwrap()"))
+    expected = [n * x + 7*n*(n-1)//2 for x in SEEDS]
+    yield "vector", n, sources, expected
+
+
+def runtime_case(opts, n, sources, expected):
+    rows = {lang: {"iterations": n} for lang in sources}
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        for timed, names in orders(opts, list(sources)):
+            for lang in names:
+                src = root / ("main.rs" if lang == "rust" else "main.vela")
+                src.write_text(sources[lang])
+                exe = root / lang
+                exe.unlink(missing_ok=True)
+                elapsed = run(build_cmd(lang, src, exe, "release"))[0]
+                record(rows[lang], "release", elapsed, timed)
+                for seed, value in zip(SEEDS, expected):
+                    execute(exe, seed, value)
+                rows[lang]["outputs"] = expected
+                rows[lang]["binary_bytes"] = exe.stat().st_size
+        for index, (timed, names) in enumerate(orders(opts, list(sources))):
+            slot = index % len(SEEDS)
+            for lang in names:
+                elapsed = execute(root / lang, SEEDS[slot], expected[slot])
+                record(rows[lang], "execute", elapsed, timed)
+    return finish(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=7)
@@ -140,6 +220,8 @@ def main():
     cases = parser.add_subparsers(dest="mode", required=True)
     comp = cases.add_parser("compile")
     comp.add_argument("--sizes", type=int, nargs="+", default=[64, 512, 2048])
+    runtime = cases.add_parser("run")
+    runtime.add_argument("--scale", type=int, default=100)
     opts = parser.parse_args()
     if opts.samples < 1 or opts.warmups < 0:
         parser.error("samples must be positive and warmups nonnegative")
@@ -156,7 +238,11 @@ def main():
         "commit": version("git", "rev-parse", "HEAD"),
         "seeds": SEEDS,
     }
-    data["results"] = {n: compile_case(opts, n) for n in opts.sizes}
+    if opts.mode == "compile":
+        data["results"] = {n: compile_case(opts, n) for n in opts.sizes}
+    elif opts.mode == "run":
+        data["results"] = {name: runtime_case(opts, n, src, expected)
+                           for name, n, src, expected in workloads(opts.scale)}
     print(json.dumps(data, indent=2))
 
 

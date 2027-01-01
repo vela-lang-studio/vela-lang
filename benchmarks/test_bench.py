@@ -23,6 +23,17 @@ class BenchTests(unittest.TestCase):
             self.assertGreater(samples[language]["build_ms"][0], 0)
             self.assertEqual(samples[language]["outputs"], [23, 65])
 
+    def test_optimized_executables_use_each_seed_at_runtime(self):
+        data = self.invoke("run", "--scale", "1")
+        for case in ("recurrence", "gcd", "vector"):
+            rows = data["results"][case]
+            for language in ("vela", "rust"):
+                row = rows[language]
+                self.assertEqual(len(row["execute_ms"]), 1)
+                self.assertEqual(len(row["release_ms"]), 1)
+                self.assertNotEqual(*row["outputs"])
+            self.assertEqual(rows["vela"]["outputs"], rows["rust"]["outputs"])
+
 
 if __name__ == "__main__":
     unittest.main()
