@@ -74,6 +74,100 @@ fn compiles_independent_programs() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
 
+    session.reject(
+        &format!(
+            "fn main()->i64 {{return {}1{};}}",
+            "(".repeat(130),
+            ")".repeat(130)
+        ),
+        "expression complexity",
+    );
+
+    let output = session.program(
+        "fn value(b:bool)->i64 { return 77; }
+      fn main()->i64 {return value((!false == true || 1 / 0 != 0) && (4 < 3 && 1 % 0 >= 0));}",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"77\n");
+    session.reject("fn main()->bool{return true;}", "main must");
+    session.reject(
+        "fn b()->bool{return true || 1;} fn main(){return;}",
+        "expected boolean",
+    );
+    session.reject("fn main()->i64{return false;}", "return type mismatch");
+    session.reject(
+        "fn main()->i64{return f(42);} fn f(b:bool)->i64{return 0;}",
+        "argument type mismatch",
+    );
+
+    session.reject(
+        "fn u(){return;} fn main()->i64{return u() + 1;}",
+        "expected integer operands",
+    );
+    for (expr, reason) in [
+        ("9223372036854775807 + 1", "integer overflow"),
+        ("-9223372036854775808 - 1", "integer overflow"),
+        ("9223372036854775807 * 2", "integer overflow"),
+        ("--9223372036854775808", "integer overflow"),
+        ("-9223372036854775808 / -1", "integer overflow"),
+        ("-9223372036854775808 % -1", "integer overflow"),
+        ("123 / 0", "division by zero"),
+        ("123 % 0", "division by zero"),
+    ] {
+        let output = session.program(&format!("fn main()->i64{{return {expr};}}"), b"");
+        assert_eq!(output.status.code(), Some(1), "{expr} {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{expr} {output:?}"
+        );
+    }
+
+    let output = session.program("fn main()->i64 {return -009223372036854775808;}", b"");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"-9223372036854775808\n");
+    session.reject(
+        "fn main()->i64 {return 9223372036854775808;}",
+        "integer out of range",
+    );
+    session.reject(
+        "fn main()->i64 {return -9223372036854775809;}",
+        "integer out of range",
+    );
+
+    let output = session.program(
+        "fn main()->i64 {return 1 + (7 * 9 - 6) / -4 % 5 - -(1+3);}",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n");
+
+    session.reject("fn main() -> i64 { return missing; }", "unknown local");
+    session.reject(
+        "fn main() { return; } fn main(){return;}",
+        "duplicate function",
+    );
+    session.reject(
+        "fn main() { return; } fn f(a:i64,a:i64){return;}",
+        "duplicate local",
+    );
+    session.reject(
+        "fn main() -> i64 { return main(1); }",
+        "wrong argument count",
+    );
+    session.reject(
+        "fn return() { return; } fn main() {return;}",
+        "expected identifier",
+    );
+
+    let output = session.program(
+        "fn main() -> i64 { return first(first(23,1), 0); }
+        fn first(x:i64,y:i64)->i64 { return x; }",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"23\n");
+
     let output = session.program("fn main(){ return; }", b"");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"");
