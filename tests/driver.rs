@@ -221,3 +221,49 @@ fn project_build_reuses_real_machine_code_until_a_dependency_changes() {
     edit(42);
     build("cached ", b"42\n");
 }
+
+#[test]
+fn wasm_builds_and_runs_in_an_independent_process_for_files_and_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    let run = |path: &str| {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/wasm.cjs");
+        let bytes = fs::read(dir.join(path)).unwrap();
+        assert!(bytes.starts_with(b"\0asm"));
+        let out = Command::new("node")
+            .arg(script)
+            .arg(dir.join(path))
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"42\n");
+    };
+    ok(
+        dir,
+        &[
+            "build",
+            "demo/src/main.vela",
+            "--target",
+            "wasm",
+            "-o",
+            "answer.wasm",
+        ],
+    );
+    run("answer.wasm");
+    for status in ["built", "cached"] {
+        let out = ok(dir, &["build", "--emit", "wasm", "demo", "--locked"]);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).starts_with(status),
+            "{out:?}"
+        );
+        run("demo/.vela/demo.wasm");
+    }
+    assert!(
+        !vela(
+            dir,
+            &["build", "--emit", "wasm", "demo", "--target", "wasm"]
+        )
+        .status
+        .success()
+    );
+}

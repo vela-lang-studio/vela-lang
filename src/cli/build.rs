@@ -46,7 +46,7 @@ fn publish(out: &Path, emit: impl FnOnce(&Path) -> Result<(), String>) -> Result
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn emit(input: &Input<'_>, out: &Path) -> Result<(), String> {
+fn elf(input: &Input<'_>, out: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let bytes = input
         .compile()?
@@ -58,32 +58,85 @@ fn emit(input: &Input<'_>, out: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-fn emit(_: &Input<'_>, _: &Path) -> Result<(), String> {
+fn elf(_: &Input<'_>, _: &Path) -> Result<(), String> {
     Err("the development backend requires Linux x86-64".into())
 }
 
-pub fn build(input: &Input<'_>, output: Option<&str>) -> Result<(), String> {
-    let path = match output {
-        Some(path) => PathBuf::from(path),
-        None => default_path(input, "")?,
-    };
-    destination(input, &path)?;
-    let cached = if let Input::Project(project) = input {
-        let artifact = project.build("native", b"fast", |out| emit(input, out))?;
-        publish(&path, |out| {
-            fs::copy(&artifact.path, out)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        })?;
-        artifact.cached
-    } else {
-        publish(&path, |out| emit(input, out))?;
-        false
-    };
-    eprintln!(
-        "{} {}",
-        if cached { "cached" } else { "built" },
-        path.display()
-    );
-    Ok(())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Development,
+    Wasm,
+}
+
+#[derive(Default)]
+pub struct Options {
+    output: Option<PathBuf>,
+    target: Option<Target>,
+}
+
+impl Options {
+    pub fn option<'a>(
+        &mut self,
+        flag: &str,
+        flags: &mut impl Iterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let mut value = || {
+            flags
+                .next()
+                .filter(|s| !s.starts_with('-'))
+                .ok_or_else(|| format!("missing value for {flag}"))
+        };
+        match flag {
+            "-o" if self.output.is_none() => self.output = Some(PathBuf::from(value()?)),
+            "--emit" | "--target" if self.target.is_none() => {
+                self.target = Some(match value()? {
+                    "wasm" => Target::Wasm,
+                    name => return Err(format!("unknown target '{name}'")),
+                })
+            }
+            _ => return Err(format!("unexpected build option '{flag}'")),
+        }
+        Ok(())
+    }
+
+    pub fn run(&self, input: &Input<'_>) -> Result<(), String> {
+        let target = self.target.unwrap_or(Target::Development);
+        let (extension, key) = match target {
+            Target::Development => ("", "native"),
+            Target::Wasm => (".wasm", "wasm"),
+        };
+        let emit = |out: &Path| match target {
+            Target::Development => elf(input, out),
+            Target::Wasm => {
+                let bytes = input
+                    .compile()?
+                    .emit_wasm()
+                    .map_err(|err| input.render(err))?;
+                fs::write(out, bytes).map_err(|e| e.to_string())
+            }
+        };
+        let path = match &self.output {
+            Some(path) => path.clone(),
+            None => default_path(input, extension)?,
+        };
+        destination(input, &path)?;
+        let cached = if let Input::Project(project) = input {
+            let artifact = project.build(key, b"", emit)?;
+            publish(&path, |out| {
+                fs::copy(&artifact.path, out)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })?;
+            artifact.cached
+        } else {
+            publish(&path, emit)?;
+            false
+        };
+        eprintln!(
+            "{} {}",
+            if cached { "cached" } else { "built" },
+            path.display()
+        );
+        Ok(())
+    }
 }
