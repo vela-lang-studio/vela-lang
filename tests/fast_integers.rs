@@ -56,3 +56,36 @@ fn a_checked_addition_to_a_leaf_operand_has_a_small_code_footprint() {
         assert!(added <= 19, "{expr} added {added} bytes to the ELF");
     }
 }
+
+#[test]
+fn compact_scalar_updates_survive_calls_recursion_and_early_returns() {
+    let size = |update: &str| {
+        compare(
+            &format!(
+                "fn accumulate(n:i64)->i64 ensures result >= 0; {{
+             let mut a=1; let b=2; let c=3; let mut d=4;
+             if n < 1 {{return d;}}
+             {update}
+             d=accumulate(n-1)+d;
+             if n == 1 {{return a + b + d;}}
+             return a + b + c + d;
+         }}
+         fn main()->i64{{return accumulate(io::read());}}"
+            ),
+            &[8],
+        )
+    };
+    let growth = size("a=a+b;") - size("");
+    assert!(growth <= 24, "local update added {growth} bytes");
+    compare(
+        "fn main()->i64 {
+            let mut v=vec::new(); let x=io::read(); let y=io::read();
+            let z=io::read(); let enabled=io::read()!=0;
+            vec::push(&mut v, x*y+z);
+            io::println(vec::get(&v,0));
+            if enabled {return vec::pop(&mut v) + x + y + z;}
+            return 0;
+        }",
+        &[100, 2, 3, 1],
+    );
+}

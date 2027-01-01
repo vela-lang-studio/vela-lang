@@ -73,6 +73,17 @@ struct Emitter<'a> {
     relocations: Option<fragment::Relocations>,
 }
 
+// These registers are untouched by the runtime. Preserve them across Vela calls.
+const SAVED: [u8; 4] = [13, 14, 15, 3]; // r13, r14, r15, rbx
+
+fn local_register(f: &Function, id: usize) -> Option<u8> {
+    // Later declarations tend to include the innermost loop's temporaries.
+    let index = f.locals.len().checked_sub(id + 1)?;
+    let &reg = SAVED.get(index)?;
+    let ty = f.locals[id].ty;
+    (id >= f.params && (ty.is_integer() || ty == Ty::Bool)).then_some(reg)
+}
+
 impl<'a> Emitter<'a> {
     fn functions(
         &mut self,
@@ -173,6 +184,12 @@ impl<'a> Emitter<'a> {
     }
 
     fn frame(&mut self, opcode: u8, id: usize, reg: u8) {
+        if let Some(local) = local_register(self.function, id) {
+            debug_assert!(opcode != 0x8d, "scalar locals have no exposed addresses");
+            self.bytes
+                .extend([0x48 | local >> 3, opcode, 0xc0 | reg << 3 | (local & 7)]);
+            return;
+        }
         let params = self.function.params as i32;
         let distance = params - id as i32;
         let offset = if distance > 0 {
@@ -221,6 +238,16 @@ impl<'a> Emitter<'a> {
         if f.uses_records {
             self.record_slots()?;
         }
+        let saved = (f.params..result)
+            .rev()
+            .take(SAVED.len())
+            .filter_map(|id| local_register(f, id));
+        for reg in saved.clone() {
+            if reg >= 8 {
+                self.bytes.push(0x41);
+            }
+            self.bytes.push(0x50 | (reg & 7)); // push register
+        }
         for condition in &f.requires {
             self.check(condition, rt::PRECONDITION)?;
         }
@@ -241,6 +268,12 @@ impl<'a> Emitter<'a> {
             }
         }
         self.slot(0x8b, result);
+        for reg in saved.rev() {
+            if reg >= 8 {
+                self.bytes.push(0x41);
+            }
+            self.bytes.push(0x58 | (reg & 7)); // pop register
+        }
         self.bytes.extend([0xc9, 0xc3]); // leave / ret
         if let Some(site) = frame_count {
             self.bytes[site..site + 4].copy_from_slice(&(self.frame_size / 8).to_le_bytes());
