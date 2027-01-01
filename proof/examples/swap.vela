@@ -1,0 +1,11 @@
+pub extern "C" fn swap(x: i64, y: i64) -> i64
+    ensures result == x;
+{
+    let mut left = x;
+    let mut right = y;
+    let saved = left;
+    left = right;
+    right = saved;
+    assert left == y;
+    return right;
+}
