@@ -2,6 +2,7 @@ use crate::Diagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
+    Record(usize),
     Vector,
     Shared,
     Exclusive,
@@ -84,6 +85,7 @@ impl Ty {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Record(_) => "struct",
             Self::Vector => "Vec<i64>",
             Self::Shared => "&Vec<i64>",
             Self::Exclusive => "&mut Vec<i64>",
@@ -99,6 +101,44 @@ impl Ty {
             Self::U64 => "u64",
             Self::Bool => "bool",
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct Record {
+    pub package: Option<String>,
+    pub name: String,
+    pub public: bool,
+    pub c_abi: bool,
+    pub depth: u32,
+    pub fields: Vec<Field>,
+    pub size: u32,
+    pub align: u32,
+}
+
+#[derive(Debug)]
+pub struct Field {
+    pub name: String,
+    pub ty: Ty,
+    pub offset: u32,
+    pub size: u32,
+}
+
+// A field path always begins at an initialized local. The physical byte range
+// and logical projections are computed together during type checking.
+#[derive(Debug, Default)]
+pub struct FieldPath {
+    pub indices: Vec<usize>,
+    pub offset: u32,
+    pub size: u32,
+}
+
+impl Record {
+    pub fn field(&self, name: &str, pos: usize) -> Result<usize, Diagnostic> {
+        self.fields
+            .iter()
+            .position(|field| field.name == name)
+            .ok_or_else(|| Diagnostic::new(pos, format!("unknown field '{}.{}'", self.name, name)))
     }
 }
 
@@ -151,6 +191,10 @@ impl Expr {
 
 #[derive(Debug)]
 pub enum Kind {
+    // Indices address declaration order. Expressions stay in source order.
+    Record(Vec<(usize, Expr)>),
+    Field(Box<Expr>, usize),
+    Update(Box<Expr>, FieldPath, Box<Expr>),
     Str(std::sync::Arc<str>),
     Result,
     Unit,
@@ -250,6 +294,13 @@ pub enum Abi {
 }
 
 impl crate::Program {
+    pub(crate) fn record(&self, ty: Ty) -> &Record {
+        let Ty::Record(id) = ty else {
+            unreachable!("expected a type-checked struct")
+        };
+        &self.records[id]
+    }
+
     pub(crate) fn require_vela_abi(&self) -> Result<(), Diagnostic> {
         if let Some(f) = self.functions.iter().find(|f| f.abi != Abi::Vela) {
             return Err(Diagnostic::new(
@@ -271,6 +322,7 @@ impl crate::Program {
 
 #[derive(Debug)]
 pub struct Function {
+    pub uses_records: bool,
     pub abi: Abi,
     pub name: String,
     pub pos: usize,
@@ -377,8 +429,15 @@ impl Expr {
                     visit(id);
                 }
             }
-            Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => arg.call_targets(visit),
-            Kind::Binary(_, lhs, rhs) => {
+            Kind::Record(fields) => {
+                for (_, field) in fields {
+                    field.call_targets(visit);
+                }
+            }
+            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+                arg.call_targets(visit)
+            }
+            Kind::Update(lhs, _, rhs) | Kind::Binary(_, lhs, rhs) => {
                 lhs.call_targets(visit);
                 rhs.call_targets(visit);
             }

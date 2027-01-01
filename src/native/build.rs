@@ -121,6 +121,27 @@ impl Program {
                 String::from_utf8_lossy(&result.stderr).trim()
             )));
         }
+        if target == NativeTarget::Freestanding {
+            let symbols = Command::new("nm")
+                .arg("-u")
+                .arg(&binary)
+                .output()
+                .map_err(|e| {
+                    io::Error::other(format!("cannot check freestanding symbols with nm: {e}"))
+                })?;
+            if !symbols.status.success() || !symbols.stderr.is_empty() {
+                return Err(io::Error::other(format!(
+                    "cannot check freestanding symbols: {}",
+                    String::from_utf8_lossy(&symbols.stderr).trim()
+                )));
+            }
+            if !symbols.stdout.is_empty() {
+                return Err(io::Error::other(format!(
+                    "undefined symbols in freestanding object: {}",
+                    String::from_utf8_lossy(&symbols.stdout).trim()
+                )));
+            }
+        }
         fs::rename(binary, output)
     }
 }
