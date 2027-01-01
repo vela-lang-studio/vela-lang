@@ -60,7 +60,11 @@ fn build(
         (
             reflect_loop(body, function.params, pos)?,
             "Loop.",
-            include_str!("../proof/Loop.lean"),
+            concat!(
+                include_str!("../proof/Loop.lean"),
+                "\n",
+                include_str!("../proof/Steps.lean")
+            ),
         )
     } else {
         (reflect_block(body, 256, function.params)?, "", "")
