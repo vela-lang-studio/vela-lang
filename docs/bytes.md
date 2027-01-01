@@ -11,7 +11,11 @@ assert bytes::read_u64_be(&record, 1) == counter;
 return i64(bytes::read_u16_be(&record, 7));
 ```
 
-## 接口与契约
+## 紧凑数组和切片
+
+`bytes::load_u16_be(&data[at..])` 直接从 `&[u8]` 的起点读取两个字节，无需转换成向量。另有 `load_u16_le`、`load_u32_be`、`load_u32_le`、`load_u64_be` 和 `load_u64_le`。每个函数要求长度足以容纳该整数，后置条件逐字节说明结果的位段。`u8` 本身限定了字节值，起点可以是任意合法偏移。参见[无宿主的 C 示例与总正确性检查](slices.md)。
+
+## 向量接口与契约
 
 | 字段 | 读取 | 原地写入 |
 | --- | --- | --- |
@@ -50,7 +54,7 @@ CC=gcc cargo test --locked --test bytes
 CC=clang cargo test --locked --test bytes adjacent_fields
 ```
 
-Z3 5.5.0 独立重放整份库的 756 条查询，12 个函数入口可满足，另外 744 条未找到反例。计数器示例为 614 条查询，分别有 6 个 `sat` 和 608 个 `unsat`。在 Linux x86-64 上，解释器、JIT、独立 Node、直接 ELF、GCC 和 Clang 构建的示例均输出 `42`。
+Z3 5.5.0 独立重放整份库的 1,012 条查询，18 个函数入口可满足，另外 994 条未找到反例。计数器示例为 614 条查询，分别有 6 个 `sat` 和 608 个 `unsat`。在 Linux x86-64 上，解释器、JIT、独立 Node、直接 ELF、GCC 和 Clang 构建的示例均输出 `42`。
 
 [回归测试](../tests/bytes.rs)在六种组合上分别证明，任意合法偏移写入任意同宽无符号值，按相同端序读回必然得到原值。还检查错误调用、跨端序读取及含相邻哨兵的 35 字节完整输出。
 

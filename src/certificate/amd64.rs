@@ -1,19 +1,36 @@
+use super::Call;
 use crate::{Diagnostic, ir::*};
 
-pub(super) fn encode(f: &Function) -> Result<Vec<u8>, Diagnostic> {
+const ARGUMENTS: [u8; 6] = [7, 6, 2, 1, 8, 9];
+
+pub(super) fn encode(f: &Function, call: Option<Call<'_>>) -> Result<Vec<u8>, Diagnostic> {
     let mut emitter = Emitter {
         bytes: vec![],
         stack: vec![],
         params: f.params,
     };
     emitter.predicates(&f.requires)?;
-    emitter.block(&f.body.stmts, false)?;
+    let target = if let Some(call) = call {
+        let resume = emitter.call(call.args)?;
+        if let Some((slot, rest)) = call.binding {
+            emitter.bytes.extend([0x49, 0x89, 0xc2]); // mov r10, rax
+            emitter.bind(slot, rest, false)?;
+        }
+        Some((call.helper, resume))
+    } else {
+        emitter.block(&f.body.stmts, false)?;
+        None
+    };
     if !f.ensures.is_empty() {
         emitter.bytes.extend([0x49, 0x89, 0xc2]); // mov r10, rax
         emitter.predicates(&f.ensures)?;
         emitter.bytes.extend([0x4c, 0x89, 0xd0]); // mov rax, r10
     }
     emitter.bytes.push(0xc3);
+    if let Some((helper, resume)) = target {
+        patch(&mut emitter.bytes, resume)?;
+        emitter.bytes.extend(encode(helper, None)?);
+    }
     Ok(emitter.bytes)
 }
 
@@ -52,6 +69,19 @@ impl Emitter {
         Ok(())
     }
 
+    fn bind(&mut self, id: usize, rest: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
+        self.bytes.push(0x50);
+        self.stack.push(Some(id));
+        self.block(rest, tagged)?;
+        self.stack.pop();
+        if tagged {
+            self.bytes.extend([0x48, 0x8d, 0x64, 0x24, 8]); // lea rsp,[rsp+8]
+        } else {
+            self.bytes.extend([0x41, 0x5b]); // pop r11
+        }
+        Ok(())
+    }
+
     // A block with a shared successor sets R11 to 1 on return or 0 on fallthrough.
     fn block(&mut self, body: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
         match body {
@@ -69,15 +99,7 @@ impl Emitter {
             }
             [Stmt::Let(id, value), rest @ ..] => {
                 self.expr(value)?;
-                self.bytes.push(0x50);
-                self.stack.push(Some(*id));
-                self.block(rest, tagged)?;
-                self.stack.pop();
-                if tagged {
-                    self.bytes.extend([0x48, 0x8d, 0x64, 0x24, 8]); // lea rsp,[rsp+8]
-                } else {
-                    self.bytes.extend([0x41, 0x5b]); // pop r11
-                }
+                self.bind(*id, rest, tagged)?;
             }
             [Stmt::Assign(id, value), rest @ ..] => {
                 self.assign(*id, value)?;
@@ -156,6 +178,43 @@ impl Emitter {
         Ok(())
     }
 
+    fn load_argument(&mut self, reg: u8) {
+        self.bytes.extend([
+            if reg >= 8 { 0x4c } else { 0x48 },
+            0x89,
+            0xc0 | (reg & 7) << 3,
+        ]);
+    }
+
+    fn pop_arguments(&mut self, count: usize) {
+        for &reg in ARGUMENTS[..count].iter().rev() {
+            if reg >= 8 {
+                self.bytes.push(0x41);
+            }
+            self.bytes.push(0x58 | (reg & 7));
+        }
+    }
+
+    fn call(&mut self, args: &[Expr]) -> Result<usize, Diagnostic> {
+        // One alignment word and all six incoming registers survive the call.
+        self.bytes.push(0x50);
+        for reg in ARGUMENTS {
+            self.load_argument(reg);
+            self.bytes.push(0x50);
+        }
+        // Finish every expression before overwriting any argument register.
+        for arg in args {
+            self.expr(arg)?;
+            self.bytes.push(0x50);
+        }
+        self.pop_arguments(args.len());
+        self.bytes.extend([0xe8, 0, 0, 0, 0]);
+        let resume = self.bytes.len();
+        self.pop_arguments(ARGUMENTS.len());
+        self.bytes.extend([0x41, 0x5b]); // pop r11 (discard alignment word)
+        Ok(resume)
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Local(id) if *id >= self.params => {
@@ -163,14 +222,7 @@ impl Emitter {
                 self.bytes.extend([0x48, 0x8b, 0x84, 0x24]); // mov rax,[rsp+disp32]
                 self.bytes.extend(offset);
             }
-            Kind::Local(id) => {
-                let reg = [7, 6, 2, 1, 8, 9][*id];
-                self.bytes.extend([
-                    if reg >= 8 { 0x4c } else { 0x48 },
-                    0x89,
-                    0xc0 | (reg & 7) << 3,
-                ]);
-            }
+            Kind::Local(id) => self.load_argument(ARGUMENTS[*id]),
             Kind::Result => self.bytes.extend([0x4c, 0x89, 0xd0]),
             Kind::Int(n) if expr.ty == Ty::I64 => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),

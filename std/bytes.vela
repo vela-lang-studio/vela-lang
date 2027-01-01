@@ -214,3 +214,89 @@ pub fn write_u64_le(buf: &mut Vec<i64>, at: i64, value: u64)
     vec::set(buf, at + 7, i64(value >> 56));
     return;
 }
+
+pub fn load_u16_be(buf: &[u8]) -> u16
+    requires buf.len() >= 2;
+    ensures u8(result >> 8) == buf[0];
+    ensures u8(result & u16(0xff)) == buf[1];
+{
+    return (u16(buf[0]) << 8)
+        | u16(buf[1]);
+}
+
+pub fn load_u16_le(buf: &[u8]) -> u16
+    requires buf.len() >= 2;
+    ensures u8(result & u16(0xff)) == buf[0];
+    ensures u8(result >> 8) == buf[1];
+{
+    return u16(buf[0])
+        | (u16(buf[1]) << 8);
+}
+
+pub fn load_u32_be(buf: &[u8]) -> u32
+    requires buf.len() >= 4;
+    ensures u8(result >> 24) == buf[0];
+    ensures u8(result >> 16 & u32(0xff)) == buf[1];
+    ensures u8(result >> 8 & u32(0xff)) == buf[2];
+    ensures u8(result & u32(0xff)) == buf[3];
+{
+    return (u32(buf[0]) << 24)
+        | (u32(buf[1]) << 16)
+        | (u32(buf[2]) << 8)
+        | u32(buf[3]);
+}
+
+pub fn load_u32_le(buf: &[u8]) -> u32
+    requires buf.len() >= 4;
+    ensures u8(result & u32(0xff)) == buf[0];
+    ensures u8(result >> 8 & u32(0xff)) == buf[1];
+    ensures u8(result >> 16 & u32(0xff)) == buf[2];
+    ensures u8(result >> 24) == buf[3];
+{
+    return u32(buf[0])
+        | (u32(buf[1]) << 8)
+        | (u32(buf[2]) << 16)
+        | (u32(buf[3]) << 24);
+}
+
+pub fn load_u64_be(buf: &[u8]) -> u64
+    requires buf.len() >= 8;
+    ensures u8(result >> 56) == buf[0];
+    ensures u8(result >> 48 & u64(0xff)) == buf[1];
+    ensures u8(result >> 40 & u64(0xff)) == buf[2];
+    ensures u8(result >> 32 & u64(0xff)) == buf[3];
+    ensures u8(result >> 24 & u64(0xff)) == buf[4];
+    ensures u8(result >> 16 & u64(0xff)) == buf[5];
+    ensures u8(result >> 8 & u64(0xff)) == buf[6];
+    ensures u8(result & u64(0xff)) == buf[7];
+{
+    return (u64(buf[0]) << 56)
+        | (u64(buf[1]) << 48)
+        | (u64(buf[2]) << 40)
+        | (u64(buf[3]) << 32)
+        | (u64(buf[4]) << 24)
+        | (u64(buf[5]) << 16)
+        | (u64(buf[6]) << 8)
+        | u64(buf[7]);
+}
+
+pub fn load_u64_le(buf: &[u8]) -> u64
+    requires buf.len() >= 8;
+    ensures u8(result & u64(0xff)) == buf[0];
+    ensures u8(result >> 8 & u64(0xff)) == buf[1];
+    ensures u8(result >> 16 & u64(0xff)) == buf[2];
+    ensures u8(result >> 24 & u64(0xff)) == buf[3];
+    ensures u8(result >> 32 & u64(0xff)) == buf[4];
+    ensures u8(result >> 40 & u64(0xff)) == buf[5];
+    ensures u8(result >> 48 & u64(0xff)) == buf[6];
+    ensures u8(result >> 56) == buf[7];
+{
+    return u64(buf[0])
+        | (u64(buf[1]) << 8)
+        | (u64(buf[2]) << 16)
+        | (u64(buf[3]) << 24)
+        | (u64(buf[4]) << 32)
+        | (u64(buf[5]) << 40)
+        | (u64(buf[6]) << 48)
+        | (u64(buf[7]) << 56);
+}

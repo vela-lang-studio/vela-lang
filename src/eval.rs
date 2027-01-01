@@ -6,11 +6,20 @@ use std::{cell::RefCell, rc::Rc};
 enum Value {
     Number(i64),
     Record(Rc<[Value]>),
+    Slice(Rc<[Value]>, usize, usize),
     Vector(Rc<RefCell<Vec<i64>>>),
     Text(std::sync::Arc<str>),
 }
 
 impl Value {
+    fn elements(&self) -> &[Value] {
+        match self {
+            Self::Record(data) => data,
+            Self::Slice(data, lo, hi) => &data[*lo..*hi],
+            _ => unreachable!("type-checked array or slice"),
+        }
+    }
+
     fn number(&self) -> i64 {
         let Self::Number(n) = self else {
             unreachable!("type-checked number")
@@ -112,9 +121,9 @@ impl Frame<'_, '_, '_> {
         value
     }
 
-    fn array_index(&mut self, index: &Expr, pos: usize, array: Array) -> Result<usize, Diagnostic> {
+    fn array_index(&mut self, index: &Expr, pos: usize, len: usize) -> Result<usize, Diagnostic> {
         let i = self.eval(index)?.number();
-        if i as u64 >= u64::from(array.count) {
+        if i as u64 >= len as u64 {
             return Err(Diagnostic::new(pos, "array index out of bounds"));
         }
         Ok(i as usize)
@@ -130,7 +139,7 @@ impl Frame<'_, '_, '_> {
                     let element = path
                         .element
                         .as_ref()
-                        .map(|e| self.array_index(&e.index, e.pos, e.array))
+                        .map(|e| self.array_index(&e.index, e.pos, e.array.count as usize))
                         .transpose()?;
                     let new = self.eval(value)?;
                     let mut place = &mut self.locals[*id];
@@ -186,26 +195,149 @@ impl Frame<'_, '_, '_> {
         value
     }
 
+    fn arguments(&mut self, args: &[Expr]) -> Result<Vec<Value>, Diagnostic> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg)?);
+        }
+        Ok(values)
+    }
+
+    fn view(&mut self, view: &View, pos: usize) -> Result<Value, Diagnostic> {
+        let base = self.eval(&view.base)?;
+        let len = base.elements().len();
+        let begin = if let Some(lo) = &view.start {
+            self.eval(lo)?.number() as u64
+        } else {
+            0
+        };
+        let end = if let Some(hi) = &view.end {
+            self.eval(hi)?.number() as u64
+        } else {
+            len as u64
+        };
+        if begin > end || end > len as u64 {
+            return Err(Diagnostic::new(pos, "slice out of bounds"));
+        }
+        let (data, offset) = match base {
+            Value::Record(data) => (data, 0),
+            Value::Slice(data, lo, _) => (data, lo),
+            _ => unreachable!("type-checked array or slice"),
+        };
+        Ok(Value::Slice(
+            data,
+            offset + begin as usize,
+            offset + end as usize,
+        ))
+    }
+
+    fn builtin(
+        &mut self,
+        builtin: Builtin,
+        args: &[Value],
+        pos: usize,
+    ) -> Result<Value, Diagnostic> {
+        let io_error = |e: std::io::Error| Diagnostic::new(pos, e.to_string());
+        match builtin {
+            Builtin::VecNew => return Ok(Value::Vector(Rc::default())),
+            Builtin::VecLen => {
+                let vec = &args[0];
+                return Ok(Value::Number(vec.vector().borrow().len() as i64));
+            }
+            Builtin::VecPop => {
+                let vec = &args[0];
+                let item = vec
+                    .vector()
+                    .borrow_mut()
+                    .pop()
+                    .ok_or_else(|| Diagnostic::new(pos, "cannot pop an empty vector"))?;
+                return Ok(Value::Number(item));
+            }
+            Builtin::VecPush => {
+                let vec = &args[0];
+                let item = args[1].number();
+                vec.vector().borrow_mut().push(item);
+            }
+            Builtin::VecGet | Builtin::VecSet => {
+                let vec = &args[0];
+                let index = args[1].number();
+                let bounds = || Diagnostic::new(pos, "vector index out of bounds");
+                if builtin == Builtin::VecGet {
+                    return Ok(Value::Number(
+                        *vec.vector()
+                            .borrow()
+                            .get(usize::try_from(index).map_err(|_| bounds())?)
+                            .ok_or_else(bounds)?,
+                    ));
+                }
+                let item = args[2].number();
+                *vec.vector()
+                    .borrow_mut()
+                    .get_mut(usize::try_from(index).map_err(|_| bounds())?)
+                    .ok_or_else(bounds)? = item;
+            }
+            Builtin::Print | Builtin::Println => {
+                let value = &args[0];
+                if matches!(value, Value::Text(_)) {
+                    self.io.output.write_all(value.text()).map_err(io_error)?;
+                } else {
+                    write!(self.io.output, "{}", value.number()).map_err(io_error)?;
+                }
+                if builtin == Builtin::Println {
+                    self.io.output.write_all(b"\n").map_err(io_error)?;
+                }
+            }
+            Builtin::TextLen => {
+                return Ok(Value::Number(args[0].text().len() as i64));
+            }
+            Builtin::TextByte => {
+                let text = &args[0];
+                let index = args[1].number();
+                let byte = text
+                    .text()
+                    .get(usize::try_from(index).unwrap_or(usize::MAX))
+                    .ok_or_else(|| Diagnostic::new(pos, "text index out of bounds"))?;
+                return Ok(Value::Number(i64::from(*byte)));
+            }
+            Builtin::Read => {
+                self.io
+                    .output
+                    .flush()
+                    .map_err(|err| Diagnostic::new(pos, err.to_string()))?;
+                let mut byte = [0u8];
+                return match self.io.input.read_exact(&mut byte) {
+                    Ok(()) => Ok(Value::Number(i64::from(byte[0]))),
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        Ok(Value::Number(-1))
+                    }
+                    Err(e) => Err(io_error(e)),
+                };
+            }
+            Builtin::Write => {
+                let byte = u8::try_from(args[0].number())
+                    .map_err(|_| Diagnostic::new(pos, "byte out of range"))?;
+                self.io.output.write_all(&[byte]).map_err(io_error)?;
+            }
+        }
+        Ok(Value::Number(0))
+    }
+
     fn value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         use Op::*;
         match &expr.kind {
             Kind::Array(values) => {
-                let mut result = values
-                    .iter()
-                    .map(|v| self.eval(v))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut result = self.arguments(values)?;
                 result.resize(expr.ty.array().count as usize, result[0].clone());
                 return Ok(Value::Record(result.into()));
             }
+            Kind::View(view) => return self.view(view, expr.pos),
             Kind::Length(base) => {
-                self.eval(base)?;
-                return Ok(Value::Number(i64::from(base.ty.array().count)));
+                return Ok(Value::Number(self.eval(base)?.elements().len() as i64));
             }
             Kind::Index(base, index) => {
-                let Value::Record(items) = self.eval(base)? else {
-                    unreachable!("type-checked array")
-                };
-                let i = self.array_index(index, expr.pos, base.ty.array())?;
+                let value = self.eval(base)?;
+                let items = value.elements();
+                let i = self.array_index(index, expr.pos, items.len())?;
                 return Ok(items[i].clone());
             }
             Kind::Record(fields) => {
@@ -229,94 +361,17 @@ impl Frame<'_, '_, '_> {
             }
             Kind::Local(id) | Kind::Borrow(id) => return Ok(self.locals[*id].clone()),
             Kind::Call(id, args) => {
-                let values = args
-                    .iter()
-                    .map(|arg| self.eval(arg))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let values = self.arguments(args)?;
                 return self.program.call(*id, values, self.depth + 1, self.io);
             }
             Kind::Builtin(builtin, args) => {
-                let io_error = |e: std::io::Error| Diagnostic::new(expr.pos, e.to_string());
-                match builtin {
-                    Builtin::VecNew => return Ok(Value::Vector(Rc::default())),
-                    Builtin::VecLen => {
-                        let vec = self.eval(&args[0])?;
-                        return Ok(Value::Number(vec.vector().borrow().len() as i64));
-                    }
-                    Builtin::VecPop => {
-                        let vec = self.eval(&args[0])?;
-                        let item = vec.vector().borrow_mut().pop().ok_or_else(|| {
-                            Diagnostic::new(expr.pos, "cannot pop an empty vector")
-                        })?;
-                        return Ok(Value::Number(item));
-                    }
-                    Builtin::VecPush => {
-                        let vec = self.eval(&args[0])?;
-                        let item = self.eval(&args[1])?.number();
-                        vec.vector().borrow_mut().push(item);
-                    }
-                    Builtin::VecGet | Builtin::VecSet => {
-                        let vec = self.eval(&args[0])?;
-                        let index = self.eval(&args[1])?.number();
-                        let bounds = || Diagnostic::new(expr.pos, "vector index out of bounds");
-                        if *builtin == Builtin::VecGet {
-                            return Ok(Value::Number(
-                                *vec.vector()
-                                    .borrow()
-                                    .get(usize::try_from(index).map_err(|_| bounds())?)
-                                    .ok_or_else(bounds)?,
-                            ));
-                        }
-                        let item = self.eval(&args[2])?.number();
-                        *vec.vector()
-                            .borrow_mut()
-                            .get_mut(usize::try_from(index).map_err(|_| bounds())?)
-                            .ok_or_else(bounds)? = item;
-                    }
-                    Builtin::Print | Builtin::Println => {
-                        let value = self.eval(&args[0])?;
-                        if args[0].ty == Ty::Str {
-                            self.io.output.write_all(value.text()).map_err(io_error)?;
-                        } else {
-                            write!(self.io.output, "{}", value.number()).map_err(io_error)?;
-                        }
-                        if *builtin == Builtin::Println {
-                            self.io.output.write_all(b"\n").map_err(io_error)?;
-                        }
-                    }
-                    Builtin::TextLen => {
-                        return Ok(Value::Number(self.eval(&args[0])?.text().len() as i64));
-                    }
-                    Builtin::TextByte => {
-                        let text = self.eval(&args[0])?;
-                        let index = self.eval(&args[1])?.number();
-                        let byte = text
-                            .text()
-                            .get(usize::try_from(index).unwrap_or(usize::MAX))
-                            .ok_or_else(|| Diagnostic::new(expr.pos, "text index out of bounds"))?;
-                        return Ok(Value::Number(i64::from(*byte)));
-                    }
-                    Builtin::Read => {
-                        self.io
-                            .output
-                            .flush()
-                            .map_err(|err| Diagnostic::new(expr.pos, err.to_string()))?;
-                        let mut byte = [0u8];
-                        return match self.io.input.read_exact(&mut byte) {
-                            Ok(()) => Ok(Value::Number(i64::from(byte[0]))),
-                            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                                Ok(Value::Number(-1))
-                            }
-                            Err(e) => Err(io_error(e)),
-                        };
-                    }
-                    Builtin::Write => {
-                        let byte = u8::try_from(self.eval(&args[0])?.number())
-                            .map_err(|_| Diagnostic::new(expr.pos, "byte out of range"))?;
-                        self.io.output.write_all(&[byte]).map_err(io_error)?;
-                    }
+                // Evaluate before dispatch so builtin-specific storage does not accumulate recursively.
+                let mut values = [const { Value::Number(0) }; 3];
+                let values = &mut values[..args.len()];
+                for (place, arg) in values.iter_mut().zip(args) {
+                    *place = self.eval(arg)?;
                 }
-                Some(0)
+                return self.builtin(*builtin, values, expr.pos);
             }
             Kind::Cast(inner) => {
                 let n = self.eval(inner)?.number();
