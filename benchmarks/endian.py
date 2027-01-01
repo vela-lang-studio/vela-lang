@@ -10,7 +10,7 @@ import tempfile
 
 import bench
 
-SAMPLES = 32
+SAMPLES = 48
 WARMUPS = 4
 ITERATIONS = 2_000_000
 
@@ -27,7 +27,7 @@ def oracle(seed):
 
 def measure():
     expected = [oracle(seed) for seed in bench.SEEDS]
-    rows = {name: {"outputs": expected} for name in ("gcc", "clang", "rust")}
+    rows = {name: {"outputs": expected} for name in ("gcc", "clang", "rust", "rust_matched")}
     orders = list(permutations(rows))
     # Run both inputs in each order before changing the compiler order.
     inputs = len(bench.SEEDS)
@@ -38,13 +38,16 @@ def measure():
             for name in order:
                 root = Path(folder) / str(i) / name
                 root.mkdir(parents=True)
-                lang = "rust" if name == "rust" else "vela"
+                lang = "rust" if name.startswith("rust") else "vela"
                 src = Path(__file__).with_suffix(".rs" if lang == "rust" else ".vela")
                 exe = root / "app"
                 env = dict(os.environ, VELA_CACHE_DIR=str(root / "cache"))
                 if lang == "vela":
                     env["CC"] = name
-                elapsed, _, _ = bench.run(bench.build_cmd(lang, src, exe, "release"), env=env)
+                command = bench.build_cmd(lang, src, exe, "release")
+                if name == "rust_matched":
+                    command.extend(["--cfg", "matched"])
+                elapsed, _, _ = bench.run(command, env=env)
                 bench.record(rows[name], "release", elapsed, timed)
                 for seed, value in zip(bench.SEEDS, expected):
                     bench.execute(exe, seed, value)
@@ -55,8 +58,10 @@ def measure():
                 bench.record(rows[name], "execute", elapsed, timed)
     bench.finish(rows)
     rust = rows["rust"]["median_ms"]["execute"]
+    matched = rows["rust_matched"]["median_ms"]["execute"]
     for row in rows.values():
         row["relative_to_rust"] = row["median_ms"]["execute"] / rust
+        row["relative_to_matched"] = row["median_ms"]["execute"] / matched
     return {
         "commit": bench.version("git", "rev-parse", "HEAD"),
         "vela_sha256": hashlib.sha256(bench.VELA.read_bytes()).hexdigest(),
