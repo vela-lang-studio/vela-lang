@@ -305,3 +305,67 @@ fn shift_counts_are_checked_before_x86_masks_them_and_rcx_survives() {
         assert!(err.message.contains("shift"), "{err:?}");
     }
 }
+
+#[test]
+fn signed_division_uses_the_full_dividend_and_restores_rdx() {
+    let source = r#"pub extern "C" fn parts(x:i64,y:i64,live:i64) -> i64
+        requires y != 0;
+        requires y != -1;
+    { return (x / y) ^ (x % y) ^ live; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t parts(int64_t,int64_t,int64_t);
+        int main(void) {
+            if (parts(-11, 3, 15) != ((-3) ^ (-2) ^ 15)) return 1;
+            if (parts(11, -3, 1) != ((-3) ^ 2 ^ 1)) return 2;
+            if (parts(INT64_MIN, 1, 0) != INT64_MIN) return 3;
+            if (parts(INT64_MAX, INT64_MIN, 12) != (INT64_MAX ^ 12)) return 4;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    for op in ["/", "%"] {
+        let unsafe_case = format!("pub extern \"C\" fn bad(x:i64) -> i64 {{ return x {op} -1; }}");
+        let err = certify(&unsafe_case, None).unwrap_err();
+        assert!(err.message.contains("overflow"), "{err:?}");
+    }
+}
+
+#[test]
+fn boolean_constants_and_unary_operators_keep_their_checked_semantics() {
+    let source = r#"pub extern "C" fn opposite(x:i64) -> i64
+        requires !(x == -9223372036854775808);
+        ensures (result == 0 - x) == true;
+        ensures !(result == x) == (x != 0);
+    { return -x; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let result = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t opposite(int64_t);
+        int main(void) {
+            if (opposite(-1) != 1) return 1;
+            if (opposite(0) != 0) return 2;
+            if (opposite(INT64_MAX) != INT64_MIN + 1) return 3;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    let unsafe_case = r#"pub extern "C" fn opposite(x:i64) -> i64 { return -x; }"#;
+    let err = certify(unsafe_case, None).unwrap_err();
+    assert!(err.message.contains("overflow"), "{err:?}");
+}

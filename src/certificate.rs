@@ -130,11 +130,16 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
         )),
         Kind::Result => Ok(".result".into()),
         Kind::Int(n) => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
+        Kind::Neg(v) => Ok(format!(".bin (.arith .sub) (.lit 0) ({})", reflect(v)?)),
+        Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v)?)),
         Kind::Binary(op, a, b) => {
             let name = match op {
                 Op::Add => "arith .add",
                 Op::Sub => "arith .sub",
                 Op::Mul => "arith .mul",
+                Op::Div => "div .quot",
+                Op::Rem => "div .rem",
                 Op::Shl => "shift .left",
                 Op::Shr => "shift .right",
                 Op::BitAnd => "logic .band",
@@ -180,53 +185,15 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
             ]);
         }
         Kind::Result => bytes.extend([0x4c, 0x89, 0xd0]),
-        Kind::Int(n) => {
-            bytes.extend([0x48, 0xb8]);
-            bytes.extend(n.to_le_bytes());
+        Kind::Int(n) => immediate(*n, bytes),
+        Kind::Bool(value) => immediate(i64::from(*value), bytes),
+        Kind::Neg(v) | Kind::Not(v) => {
+            immediate(0, bytes);
+            binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v, bytes)?;
         }
         Kind::Binary(op, a, b) => {
             encode(a, bytes)?;
-            bytes.push(0x50);
-            encode(b, bytes)?;
-            bytes.extend([0x49, 0x89, 0xc3, 0x58]); // mov r11, rax; pop rax
-            match op {
-                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
-                    let cmov = match op {
-                        Op::Eq => 0x44,
-                        Op::Ne => 0x45,
-                        Op::Lt => 0x4c,
-                        Op::Ge => 0x4d,
-                        Op::Le => 0x4e,
-                        Op::Gt => 0x4f,
-                        _ => unreachable!(),
-                    };
-                    bytes.extend([0x4c, 0x39, 0xd8]); // cmp rax, r11
-                    bytes.extend([0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0]); // movabs rax, 0
-                    bytes.extend([0x41, 0xbb, 1, 0, 0, 0]); // mov r11d, 1
-                    bytes.extend([0x49, 0x0f, cmov, 0xc3]);
-                    return Ok(());
-                }
-                Op::Shl | Op::Shr => {
-                    bytes.extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
-                    bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
-                    bytes.extend([0x48, 0xd3, if *op == Op::Shl { 0xe0 } else { 0xf8 }, 0x59]);
-                    return Ok(());
-                }
-                Op::BitAnd | Op::BitOr | Op::BitXor => {
-                    let opcode = match op {
-                        Op::BitAnd => 0x21,
-                        Op::BitOr => 0x09,
-                        _ => 0x31,
-                    };
-                    bytes.extend([0x4c, opcode, 0xd8]);
-                    return Ok(());
-                }
-                Op::Add => bytes.extend([0x4c, 0x01, 0xd8]),
-                Op::Sub => bytes.extend([0x4c, 0x29, 0xd8]),
-                Op::Mul => bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
-                _ => return Err(Diagnostic::new(expr.pos, "unsupported certified operation")),
-            }
-            bytes.extend([0x71, 0x02, 0x0f, 0x0b]); // jno +2; ud2
+            binary(*op, b, bytes)?;
         }
         _ => {
             return Err(Diagnostic::new(
@@ -235,5 +202,63 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
             ));
         }
     }
+    Ok(())
+}
+
+fn immediate(n: i64, bytes: &mut Vec<u8>) {
+    bytes.extend([0x48, 0xb8]);
+    bytes.extend(n.to_le_bytes());
+}
+
+fn binary(op: Op, b: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
+    bytes.push(0x50);
+    encode(b, bytes)?;
+    bytes.extend([0x49, 0x89, 0xc3, 0x58]); // mov r11, rax; pop rax
+    match op {
+        Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+            let cmov = match op {
+                Op::Eq => 0x44,
+                Op::Ne => 0x45,
+                Op::Lt => 0x4c,
+                Op::Ge => 0x4d,
+                Op::Le => 0x4e,
+                Op::Gt => 0x4f,
+                _ => unreachable!(),
+            };
+            bytes.extend([0x4c, 0x39, 0xd8]); // cmp rax, r11
+            immediate(0, bytes);
+            bytes.extend([0x41, 0xbb, 1, 0, 0, 0]); // mov r11d, 1
+            bytes.extend([0x49, 0x0f, cmov, 0xc3]);
+            return Ok(());
+        }
+        Op::Div | Op::Rem => {
+            bytes.extend([0x52, 0x48, 0x99, 0x49, 0xf7, 0xfb]); // push rdx; cqo; idiv r11
+            if op == Op::Rem {
+                bytes.extend([0x48, 0x89, 0xd0]); // mov rax, rdx
+            }
+            bytes.push(0x5a);
+            return Ok(());
+        }
+        Op::Shl | Op::Shr => {
+            bytes.extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
+            bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
+            bytes.extend([0x48, 0xd3, if op == Op::Shl { 0xe0 } else { 0xf8 }, 0x59]);
+            return Ok(());
+        }
+        Op::BitAnd | Op::BitOr | Op::BitXor => {
+            let opcode = match op {
+                Op::BitAnd => 0x21,
+                Op::BitOr => 0x09,
+                _ => 0x31,
+            };
+            bytes.extend([0x4c, opcode, 0xd8]);
+            return Ok(());
+        }
+        Op::Add => bytes.extend([0x4c, 0x01, 0xd8]),
+        Op::Sub => bytes.extend([0x4c, 0x29, 0xd8]),
+        Op::Mul => bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
+        _ => return Err(Diagnostic::new(b.pos, "unsupported certified operation")),
+    }
+    bytes.extend([0x71, 0x02, 0x0f, 0x0b]); // jno +2; ud2
     Ok(())
 }

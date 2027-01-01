@@ -89,13 +89,24 @@ def Shift.eval (x : Word) (n : Nat) : Shift → Word
   | .left => BitVec.ofNat 64 (x.toNat <<< n)
   | .right => BitVec.ofInt 64 (x.toInt >>> n)
 
+inductive Division where
+  | quot | rem
+
+def Division.eval (x y : Int) (op : Division) : Option Word :=
+  if y = 0 ∨ (x = -2^63 ∧ y = -1) then none else
+    some (BitVec.ofInt 64 (match op with
+      | .quot => x.tdiv y
+      | .rem => x.tmod y))
+
 inductive Op where
   | arith (op : Bin)
   | shift (op : Shift)
+  | div (op : Division)
   | logic (op : Logic)
   | cmp (cc : CC)
 
 def Op.eval (x y : Word) : Op → Option Word
+  | .div op => op.eval x.toInt y.toInt
   | .shift op => if y.toNat < 64 then some (op.eval x y.toNat) else none
   | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
   | .arith op => checked (op.math x.toInt y.toInt)
@@ -120,6 +131,7 @@ inductive Inst where
   | loadArg (reg : Arg)
   | movabs (value : Word)
   | push | pop | saveRight
+  | pushDX | cqo | idiv | popDX
   | cmpCount | jb | pushCX | setCX | shift (op : Shift) | popCX
   | alu (op : Bin)
   | logic (op : Logic)
@@ -129,6 +141,8 @@ inductive Inst where
   | ret
 
 def Op.code : Op → List Inst
+  | .div .quot => [.pushDX, .cqo, .idiv, .popDX]
+  | .div .rem => [.pushDX, .cqo, .idiv, .loadArg .rdx, .popDX]
   | .shift op => [.cmpCount, .jb, .ud2, .pushCX, .setCX, .shift op, .popCX]
   | .logic op => [.logic op]
   | .arith op => [.alu op, .jno, .ud2]
@@ -160,6 +174,10 @@ def decode : List Nat → Option (List Inst)
   | 76 :: 1 :: 216 :: t => (.alu .add :: ·) <$> decode t
   | 76 :: 41 :: 216 :: t => (.alu .sub :: ·) <$> decode t
   | 73 :: 15 :: 175 :: 195 :: t => (.alu .mul :: ·) <$> decode t
+  | 82 :: t => (.pushDX :: ·) <$> decode t
+  | 72 :: 153 :: t => (.cqo :: ·) <$> decode t
+  | 73 :: 247 :: 251 :: t => (.idiv :: ·) <$> decode t
+  | 90 :: t => (.popDX :: ·) <$> decode t
   | 73 :: 131 :: 251 :: 64 :: t => (.cmpCount :: ·) <$> decode t
   | 114 :: 2 :: t => (.jb :: ·) <$> decode t
   | 81 :: t => (.pushCX :: ·) <$> decode t
@@ -227,6 +245,49 @@ theorem restoreCX (args : Inputs) (v : Word) :
 def countFlags (n : Word) : Flags :=
   {flagsAfter (n - 64) (n.toInt - 64) with carry := decide (n.toNat < 64)}
 
+theorem divisionFits (x y : Word) (nz : y.toInt ≠ 0) :
+    let q := x.toInt.tdiv y.toInt
+    (-2^63 ≤ q ∧ q < 2^63) ↔ ¬ (x.toInt = -2^63 ∧ y.toInt = -1) := by
+  have lo := BitVec.le_toInt x
+  have hi := BitVec.toInt_lt (x := x)
+  by_cases one : y.toInt = 1
+  · simp [one]; omega
+  by_cases neg : y.toInt = -1
+  · simp [neg, Int.tdiv_neg]; omega
+  have many : 2 ≤ y.toInt.natAbs := by omega
+  have small : (x.toInt.tdiv y.toInt).natAbs < 2^63 := by
+    rw [Int.natAbs_tdiv]
+    apply Nat.lt_of_le_of_lt (Nat.div_le_div_left many (by decide))
+    omega
+  omega
+
+def high (x : Word) : Word := if x.toInt < 0 then -1 else 0
+
+theorem signExtend (x : Word) :
+    (high x).toInt * 2^64 + x.toNat = x.toInt := by
+  have upper := x.isLt
+  have zero : (0 : Word).toInt = 0 := by decide
+  have neg : (-1 : Word).toInt = -1 := by decide
+  simp only [high, BitVec.toInt_eq_toNat_cond (x := x)]
+  split <;> split <;> simp only [neg, zero] <;> omega
+
+def setDX (args : Inputs) (v : Word) : Inputs
+  | .rdx => v
+  | r => args r
+
+theorem restoreDX (args : Inputs) (v w : Word) :
+    setDX (setDX (setDX args v) w) (args .rdx) = args := by
+  funext r
+  cases r <;> rfl
+
+def divide (s : CPU) : Except Stop CPU :=
+  let n := (s.args .rdx).toInt * 2^64 + s.rax.toNat
+  let d := s.r11.toInt
+  if d = 0 then .error .trap else
+    match checked (n.tdiv d) with
+    | none => .error .trap
+    | some q => .ok {s with rax := q, args := setDX s.args (BitVec.ofInt 64 (n.tmod d))}
+
 def perform (s : CPU) : Inst → Except Stop CPU
     | .loadArg r => .ok {s with rax := s.args r}
     | .movabs n => .ok {s with rax := n}
@@ -236,6 +297,13 @@ def perform (s : CPU) : Inst → Except Stop CPU
       | [] => .error .invalid
       | v :: rest => .ok {s with rax := v, stack := rest}
     | .saveRight => .ok {s with r11 := s.rax}
+    | .pushDX => .ok {s with stack := s.args .rdx :: s.stack}
+    | .cqo => .ok {s with args := setDX s.args (high s.rax)}
+    | .idiv => divide s
+    | .popDX =>
+      match s.stack with
+      | [] => .error .invalid
+      | v :: rest => .ok {s with args := setDX s.args v, stack := rest}
     | .cmpCount => .ok {s with flags := countFlags s.r11}
     | .jb => .ok {s with skip := s.flags.carry}
     | .pushCX => .ok {s with stack := s.args .rcx :: s.stack}
@@ -357,6 +425,24 @@ theorem operation (op : Op) (s : CPU) (ready : s.skip = false) :
     Computed s (op.eval s.rax s.r11) (run op.code s) := by
   cases op with
   | arith op => exact arithmetic op s ready
+  | div op =>
+    have dx : ∀ a v, setDX a v .rdx = v := by intros; rfl
+    by_cases nz : s.r11.toInt = 0
+    · cases op <;> simp [Op.eval, Division.eval, Op.code, Computed, run, step,
+        perform, divide, ready, nz]
+    have fits := divisionFits s.rax s.r11 nz
+    by_cases over : s.rax.toInt = -2^63 ∧ s.r11.toInt = -1
+    · have trap := mt fits.mp (fun h => h over)
+      have bad := Or.inr (a := s.r11.toInt = 0) over
+      cases op <;> simp only [Op.eval, Division.eval, Op.code, Computed, run, step,
+        perform, divide, ready, dx, signExtend, if_neg nz, if_pos bad, checked, if_neg trap,
+        Bool.false_eq_true, if_false]
+    · have ok := fits.mpr over
+      have good : ¬ (s.r11.toInt = 0 ∨ (s.rax.toInt = -2^63 ∧ s.r11.toInt = -1)) :=
+        fun h => h.elim nz over
+      cases op <;> simp only [Op.eval, Division.eval, Op.code, Computed, run, step,
+        perform, divide, ready, dx, signExtend, if_neg nz, if_neg good, checked, if_pos ok,
+        restoreDX, Bool.false_eq_true, if_false] <;> exact ⟨s.r11, s.flags, rfl⟩
   | shift op =>
     rw [Op.eval]
     split
