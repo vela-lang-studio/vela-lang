@@ -74,3 +74,40 @@ fn comparing_a_local_to_a_small_bound_costs_no_more_than_a_boolean_test() {
         );
     }
 }
+
+#[test]
+fn local_accumulation_retains_overflow_positions_and_right_operand_effects() {
+    let size = |update: &str| {
+        compare(
+            &format!(
+                "fn main()->i64 {{
+            let mut count=io::read();
+            {update}
+            return count;
+        }}"
+            ),
+            &[3],
+        )
+    };
+    for update in ["count=count+1;", "count=count-1;"] {
+        let growth = size(update) - size("");
+        assert!(growth <= 15, "checked counter update added {growth} bytes");
+    }
+    let program = "fn next(x:i64)->i64 {io::write(x);return io::read();}
+        fn main()->i64{
+            let mut s=9223372036854775805;
+            s=s-next(65);
+            s=s+next(66);
+            return s;
+        }";
+    compare(program, &[3, 5]);
+    compare(program, &[3, 6]);
+    compare(
+        "fn main(){
+        let mut n=u64(1);
+        n=n+u64(18446744073709551615);
+        return;
+    }",
+        &[],
+    );
+}

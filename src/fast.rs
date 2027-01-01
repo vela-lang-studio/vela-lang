@@ -342,15 +342,11 @@ impl<'a> Emitter<'a> {
                 }
                 Stmt::Assert(test) => self.check(test, rt::ASSERTION)?,
                 Stmt::Eval(expr) => self.expr(expr)?,
-                Stmt::Let(id, value) | Stmt::Assign(id, value) => {
+                Stmt::Let(id, value) => {
                     self.expr(value)?;
-                    if value.ty == Ty::Vector && matches!(stmt, Stmt::Assign(..)) {
-                        self.bytes.push(0x50);
-                        self.drop_vector(*id);
-                        self.bytes.push(0x58);
-                    }
                     self.store(*id, value.ty);
                 }
+                Stmt::Assign(id, value) => self.assign(*id, value)?,
                 Stmt::While(cond, invariants, body) => {
                     let head = self.bytes.len();
                     for inv in invariants {
@@ -369,6 +365,37 @@ impl<'a> Emitter<'a> {
                 self.drop_vector(id);
             }
         }
+        Ok(())
+    }
+
+    fn assign(&mut self, id: usize, value: &Expr) -> Result<(), Diagnostic> {
+        if let Kind::Binary(op @ (Op::Add | Op::Sub), left, right) = &value.kind
+            && matches!(left.kind, Kind::Local(slot) if slot == id)
+            && matches!(value.ty, Ty::I64 | Ty::U64)
+            && let Some(reg) = local_register(self.function, id)
+        {
+            // A scalar cannot be mutated through the right operand.
+            // ADD and SUB use the same opcode difference in both forms.
+            let mode = if *op == Op::Add { 0 } else { 0x28 };
+            if let Kind::Int(n) = right.kind
+                && let Ok(n) = i32::try_from(n)
+            {
+                self.signed_immediate(0x81, 0xc0 | mode, reg, n);
+            } else {
+                self.expr(right)?;
+                self.bytes
+                    .extend([0x48 | reg >> 3, 0x01 | mode, 0xc0 | (reg & 7)]);
+            }
+            self.check_arithmetic(value.ty, value.pos);
+            return Ok(());
+        }
+        self.expr(value)?;
+        if value.ty == Ty::Vector {
+            self.bytes.push(0x50);
+            self.drop_vector(id);
+            self.bytes.push(0x58);
+        }
+        self.store(id, value.ty);
         Ok(())
     }
 
