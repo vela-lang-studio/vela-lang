@@ -69,14 +69,22 @@ pub(super) fn inputs(
     prefix: &str,
     term: &str,
     out: &mut Vec<(String, Ty, String)>,
-) {
+    remaining: &mut usize,
+) -> bool {
     for field in &records[id].fields {
+        if *remaining == 0 {
+            return true;
+        }
         let name = format!("{prefix}.{}", field.name);
         let offset = base + field.offset;
         if let Ty::Record(child) = field.ty {
-            inputs(records, child, offset, &name, term, out);
+            if inputs(records, child, offset, &name, term, out, remaining) {
+                return true;
+            }
         } else {
+            *remaining -= 1;
             out.push((name, field.ty, extract(term, offset, field.size)));
         }
     }
+    false
 }

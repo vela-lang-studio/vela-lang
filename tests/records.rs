@@ -251,3 +251,26 @@ fn a_pure_constructor_is_valid_in_an_entry_or_exit_condition() {
     let missing = source.replace(".value;\n", ".value\n");
     assert!(compile(&missing).unwrap_err().message.contains("';'"));
 }
+
+#[test]
+fn large_record_witnesses_mark_omitted_fields_and_retain_scalar_inputs() {
+    let mut source = String::from("struct Cell0 { value:u8 }\n");
+    for i in 1..=8 {
+        let child = i - 1;
+        source.push_str(&format!(
+            "struct Cell{i} {{ a:Cell{child}, b:Cell{child} }}\n"
+        ));
+    }
+    source.push_str(
+        "fn check(page:Cell8, count:i64)
+        requires count == 42;
+        ensures page.b.b.b.b.b.b.b.b.value == u8(0);
+        { return; }",
+    );
+    let error = compile(&source).unwrap().verify().unwrap_err();
+    assert!(error.message.contains("counterexample"));
+    assert!(error.message.contains("page.a.a.a.a.a.a.a.a.value="));
+    assert!(error.message.contains("omitted"));
+    assert!(error.message.contains("count=42"));
+    assert!(error.message.len() < 3000);
+}

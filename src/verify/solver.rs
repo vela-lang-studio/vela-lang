@@ -87,11 +87,22 @@ fn model<'a>(
     let invalid = || Diagnostic::new(goal.pos, "invalid z3 counterexample");
     // Query a bounded prefix instead of parsing a solver-specific array representation.
     const PREFIX: usize = 4;
+    // A short chain of nested declarations can describe 65,536 scalar fields.
+    let mut remaining_fields = 64;
+    let mut omitted = false;
     let mut inputs = vec![];
     for (i, param) in f.locals[..f.params].iter().enumerate() {
         let term = format!("p{i}");
         if let Ty::Record(id) = param.ty {
-            super::records::inputs(goal.records, id, 0, &param.name, &term, &mut inputs);
+            omitted |= super::records::inputs(
+                goal.records,
+                id,
+                0,
+                &param.name,
+                &term,
+                &mut inputs,
+                &mut remaining_fields,
+            );
         } else {
             inputs.push((param.name.clone(), param.ty, term));
         }
@@ -154,6 +165,9 @@ fn model<'a>(
                 }
             }
         }
+    }
+    if omitted {
+        args.push("... (additional struct fields omitted)".into());
     }
     let mut witness = format!("{}({})", f.name, args.join(", "));
     if goal.access.is_some() {
