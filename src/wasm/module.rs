@@ -1,19 +1,36 @@
 use super::{Body, I32, I64, ValType, builtins, vector, wasm};
 use crate::{Diagnostic, Program, ir::*};
 
-pub(super) fn value_type(ty: Ty, record_ids: &[Option<u32>]) -> ValType {
-    match ty {
-        Ty::Record(id) => ValType::Ref(wasm::RefType {
-            nullable: true,
-            heap_type: wasm::HeapType::Concrete(record_ids[id].expect("live struct")),
-        }),
-        Ty::Bool => I32,
-        Ty::Array(_) | Ty::Slice(_) => vector::BUFFER_TYPE,
-        Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
-            I64
+pub(super) struct TypeIds {
+    pub records: Vec<Option<u32>>,
+    pub slice: Option<u32>,
+}
+
+impl TypeIds {
+    pub fn value(&self, ty: Ty) -> ValType {
+        match ty {
+            Ty::Record(id) => ValType::Ref(wasm::RefType {
+                nullable: true,
+                heap_type: wasm::HeapType::Concrete(self.records[id].expect("live struct")),
+            }),
+            Ty::Bool => I32,
+            Ty::Array(_) => vector::BUFFER_TYPE,
+            Ty::Slice(_) => ValType::Ref(wasm::RefType {
+                nullable: true,
+                heap_type: wasm::HeapType::Concrete(self.slice.expect("live slice")),
+            }),
+            Ty::I8
+            | Ty::U8
+            | Ty::I16
+            | Ty::U16
+            | Ty::I32
+            | Ty::U32
+            | Ty::I64
+            | Ty::U64
+            | Ty::Str => I64,
+            Ty::Vector | Ty::Shared | Ty::Exclusive => vector::VECTOR_TYPE,
+            Ty::Unit => unreachable!("unit has no Wasm value"),
         }
-        Ty::Vector | Ty::Shared | Ty::Exclusive => vector::VECTOR_TYPE,
-        Ty::Unit => unreachable!("unit has no Wasm value"),
     }
 }
 
@@ -24,6 +41,7 @@ struct Usage {
     write: bool,
     decimal: bool,
     arrays: bool,
+    slices: bool,
     records: Vec<bool>,
 }
 
@@ -31,7 +49,8 @@ impl Usage {
     fn ty(&mut self, ty: Ty) {
         match ty {
             Ty::Record(id) => self.records[id] = true,
-            Ty::Array(_) | Ty::Slice(_) => self.arrays = true,
+            Ty::Array(_) => self.arrays = true,
+            Ty::Slice(_) => self.slices = true,
             _ => {}
         }
     }
@@ -104,8 +123,12 @@ impl Usage {
                 self.expr(left);
                 self.expr(right);
             }
-            Kind::View(arg)
-            | Kind::Length(arg)
+            Kind::View(view) => {
+                for operand in view.operands() {
+                    self.expr(operand);
+                }
+            }
+            Kind::Length(arg)
             | Kind::Field(arg, _)
             | Kind::Cast(arg)
             | Kind::Neg(arg)
@@ -149,11 +172,15 @@ impl Program {
         }
         used.fields(&self.records);
         let vectors = self.functions.iter().any(uses_vectors);
-        if used.arrays || vectors {
+        if used.arrays || used.slices || vectors {
             vector::declare(&mut types, vectors);
         }
-        let record_ids = super::records::declare(&mut types, &self.records, used.records)?;
-        let value_type = |ty| value_type(ty, &record_ids);
+        let mut ids = TypeIds {
+            records: vec![None; self.records.len()],
+            slice: used.slices.then(|| super::slices::declare(&mut types)),
+        };
+        super::records::declare(&mut types, &self.records, used.records, &mut ids)?;
+        let value_type = |ty| ids.value(ty);
         let mut imports = wasm::ImportSection::new();
         if used.read {
             imports.import("vela", "read", wasm::EntityType::Function(types.len()));
@@ -193,7 +220,7 @@ impl Program {
                 locals: locals.collect(),
                 params: f.params as u32,
                 records: &self.records,
-                record_ids: &record_ids,
+                ids: &ids,
                 temp,
                 result_temp: temp + 3,
                 vector_temp: temp + 3 + u32::from(result_local.is_some()),

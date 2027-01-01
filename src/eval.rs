@@ -6,11 +6,20 @@ use std::{cell::RefCell, rc::Rc};
 enum Value {
     Number(i64),
     Record(Rc<[Value]>),
+    Slice(Rc<[Value]>, usize, usize),
     Vector(Rc<RefCell<Vec<i64>>>),
     Text(std::sync::Arc<str>),
 }
 
 impl Value {
+    fn elements(&self) -> &[Value] {
+        match self {
+            Self::Record(data) => data,
+            Self::Slice(data, lo, hi) => &data[*lo..*hi],
+            _ => unreachable!("type-checked array or slice"),
+        }
+    }
+
     fn number(&self) -> i64 {
         let Self::Number(n) = self else {
             unreachable!("type-checked number")
@@ -197,17 +206,39 @@ impl Frame<'_, '_, '_> {
                 result.resize(expr.ty.array().count as usize, result[0].clone());
                 return Ok(Value::Record(result.into()));
             }
-            Kind::View(base) => return self.eval(base),
-            Kind::Length(base) => {
-                let Value::Record(items) = self.eval(base)? else {
-                    unreachable!("type-checked array or slice")
+            Kind::View(view) => {
+                let base = self.eval(&view.base)?;
+                let len = base.elements().len();
+                let begin = if let Some(lo) = &view.start {
+                    self.eval(lo)?.number() as u64
+                } else {
+                    0
                 };
-                return Ok(Value::Number(items.len() as i64));
+                let end = if let Some(hi) = &view.end {
+                    self.eval(hi)?.number() as u64
+                } else {
+                    len as u64
+                };
+                if begin > end || end > len as u64 {
+                    return Err(Diagnostic::new(expr.pos, "slice out of bounds"));
+                }
+                let (data, offset) = match base {
+                    Value::Record(data) => (data, 0),
+                    Value::Slice(data, lo, _) => (data, lo),
+                    _ => unreachable!("type-checked array or slice"),
+                };
+                return Ok(Value::Slice(
+                    data,
+                    offset + begin as usize,
+                    offset + end as usize,
+                ));
+            }
+            Kind::Length(base) => {
+                return Ok(Value::Number(self.eval(base)?.elements().len() as i64));
             }
             Kind::Index(base, index) => {
-                let Value::Record(items) = self.eval(base)? else {
-                    unreachable!("type-checked array")
-                };
+                let value = self.eval(base)?;
+                let items = value.elements();
                 let i = self.array_index(index, expr.pos, items.len())?;
                 return Ok(items[i].clone());
             }

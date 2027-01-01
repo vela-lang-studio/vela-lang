@@ -252,6 +252,29 @@ impl Expr {
 }
 
 #[derive(Debug)]
+pub struct View {
+    pub base: Expr,
+    pub start: Option<Expr>,
+    pub end: Option<Expr>,
+}
+
+impl View {
+    pub fn operands(&self) -> impl Iterator<Item = &Expr> {
+        std::iter::once(&self.base)
+            .chain(&self.start)
+            .chain(&self.end)
+    }
+
+    pub fn item(&self) -> Ty {
+        match self.base.ty {
+            Ty::Array(a) => a.element(),
+            Ty::Slice(item) => Ty::Int(item),
+            _ => unreachable!("type-checked slice"),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub enum Kind {
     // Indices address declaration order. Expressions stay in source order.
     Record(Vec<(usize, Expr)>),
@@ -259,7 +282,7 @@ pub enum Kind {
     Array(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Length(Box<Expr>),
-    View(Box<Expr>),
+    View(Box<View>),
     Field(Box<Expr>, usize),
     Str(std::sync::Arc<str>),
     Result,
@@ -542,8 +565,13 @@ impl Expr {
                     field.call_targets(visit);
                 }
             }
-            Kind::View(arg)
-            | Kind::Length(arg)
+            Kind::View(view) => {
+                view.base.call_targets(visit);
+                for arg in view.start.iter_mut().chain(&mut view.end) {
+                    arg.call_targets(visit);
+                }
+            }
+            Kind::Length(arg)
             | Kind::Field(arg, _)
             | Kind::Cast(arg)
             | Kind::Neg(arg)

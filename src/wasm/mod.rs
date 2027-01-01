@@ -2,6 +2,7 @@ mod builtins;
 mod jit;
 mod module;
 mod records;
+mod slices;
 mod vector;
 
 use crate::{Diagnostic, ir::*};
@@ -19,7 +20,7 @@ struct Body<'a> {
     locals: Vec<ValType>,
     params: u32,
     records: &'a [Record],
-    record_ids: &'a [Option<u32>],
+    ids: &'a module::TypeIds,
     temp: u32,
     result_temp: u32,
     vector_temp: u32,
@@ -283,26 +284,20 @@ impl Body<'_> {
                     });
                 }
             }
-            Kind::View(base) => self.expr(base)?,
+            Kind::View(view) => self.view(view, expr.pos)?,
             Kind::Length(base) => {
                 self.expr(base)?;
-                self.seq(&[I::ArrayLen, I::I64ExtendI32U]);
+                if matches!(base.ty, Ty::Slice(_)) {
+                    self.slice_field(2);
+                } else {
+                    self.emit(I::ArrayLen);
+                }
+                self.emit(I::I64ExtendI32U);
             }
             Kind::Index(base, index) => {
                 self.expr(base)?;
                 if matches!(base.ty, Ty::Slice(_)) {
-                    let old = self.spill(base.ty);
-                    self.emit(I::LocalGet(old));
-                    self.expr(index)?;
-                    self.seq(&[
-                        I::LocalTee(self.temp),
-                        I::LocalGet(old),
-                        I::ArrayLen,
-                        I::I64ExtendI32U,
-                        I::I64GeU,
-                    ]);
-                    self.trap_if(expr.pos, "array index out of bounds");
-                    self.seq(&[I::LocalGet(self.temp), I::I32WrapI64]);
+                    self.slice_index(base.ty, index, expr.pos)?;
                 } else {
                     self.array_index(index, expr.pos, base.ty.array())?;
                 }

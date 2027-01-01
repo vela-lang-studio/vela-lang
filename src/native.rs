@@ -375,18 +375,7 @@ impl Emitter<'_> {
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
             Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
-            Kind::View(base) => {
-                let array = if let Kind::Field(record, index) = &base.kind {
-                    let field = self.program.record(record.ty).c_field(*index);
-                    format!("{}.{field}", self.expr(record)?)
-                } else {
-                    format!("{}.items", self.expr(base)?)
-                };
-                format!(
-                    "(struct vela_rt_slice){{{array}, {}}}",
-                    base.ty.array().count
-                )
-            }
+            Kind::View(view) => self.view(view, expr.pos)?,
             Kind::Length(base) => {
                 let v = self.expr(base)?;
                 if matches!(base.ty, Ty::Slice(_)) {

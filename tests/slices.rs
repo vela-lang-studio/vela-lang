@@ -93,3 +93,131 @@ fn native_slice_descriptors_remain_distinct_across_calls_and_keep_element_width(
         check(&src, b"42\n");
     }
 }
+
+#[test]
+fn half_open_slices_can_be_empty_and_forward_a_smaller_region() {
+    let src = "fn size(a:&[u8])->i64 ensures result==a.len(); {return a.len();}
+    fn head(a:&[u8])->u8 requires a.len()>0; ensures result==a[0]; {return a[0];}
+    fn pick(a:&[u8], i:i64)->u8
+        requires 0<=i && i<a.len();
+        ensures result==a[i];
+    {
+        assert size(&a[..i])==i;
+        assert size(&a[i..i])==0;
+        return head(&a[i..]);
+    }
+    fn main()->i64 ensures result==42; {
+        let a=[u8(20),u8(21),u8(42),u8(8)];
+        assert size(&a[..])==4;
+        assert size(&a[4..4])==0;
+        return i64(pick(&a[1..3],1));
+    }";
+    check(src, b"42\n");
+    compile(src).unwrap().verify_total().unwrap();
+}
+
+fn trapped(src: &str, offset: usize, why: &str, expected: &[u8]) {
+    let p = compile(src).unwrap();
+    for run in [vela::Program::run, vela::Program::run_jit] {
+        let mut out = vec![];
+        let err = run(&p, &mut &b""[..], &mut out).unwrap_err();
+        assert_eq!(err.offset, Some(offset));
+        assert_eq!(err.message, why);
+        assert_eq!(out, expected);
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    for direct in [true, false] {
+        let out = executable(src, direct);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.stdout, expected);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!(
+                "{} byte {offset}: {why}\n",
+                if direct { "error at" } else { "vela:" }
+            )
+        );
+    }
+}
+
+#[test]
+fn range_bounds_use_full_width_and_both_endpoints_are_evaluated_once() {
+    let code = "fn mark(n:i64,c:i64)->i64 {io::write(c);return n;}
+        fn length(xs:&[u32])->i64 {io::write(67);return xs.len();}
+        fn main()->i64 {let a=[u32(5);3];return length(&a[mark(1,65)..mark(3,66)])+40;}";
+    check(code, b"ABC42\n");
+    for (lo, hi) in [
+        (-1, 3),
+        (2, 1),
+        (0, -1),
+        (0, 4),
+        (1i64 << 32, 1i64 << 32),
+        (0, i64::MAX),
+    ] {
+        let src = code
+            .replace("1,65", &format!("{lo},65"))
+            .replace("3,66", &format!("{hi},66"));
+        trapped(
+            &src,
+            src.rfind("[mark").unwrap(),
+            "slice out of bounds",
+            b"AB",
+        );
+        let pure = format!("fn f(xs:&[u8])->i64 {{return (&xs[{lo}..{hi}]).len();}}");
+        let err = compile(&pure).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("slice out of bounds"), "{err:?}");
+        assert_eq!(err.offset, pure.rfind('['));
+    }
+}
+
+#[test]
+fn reading_a_slice_is_restricted_to_that_slice_even_if_the_owner_is_larger() {
+    for i in [-1, 1, 1i64 << 32, i64::MAX] {
+        let src = format!(
+            "fn at(xs:&[i64])->i64 {{return xs[{i}];}}
+            fn main()->i64 {{let a=[19,42,1];return at(&a[1..2]);}}"
+        );
+        trapped(
+            &src,
+            src.find(&format!("[{i}]")).unwrap(),
+            "array index out of bounds",
+            b"",
+        );
+        let err = compile(&src).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("array index out of bounds"), "{err:?}");
+    }
+}
+
+#[test]
+fn slices_do_not_escape_their_call_or_change_the_element_type() {
+    for (src, why) in [
+        ("fn f(x:&[i8])->&[i8] {return x;}", "escape"),
+        ("fn f() {let a=[0];let y=&a;return;}", "cannot be stored"),
+        ("fn f(x:&[i8]) {let y=x;return;}", "cannot be stored"),
+        ("struct Hidden { data:&[u8] } fn f(){return;}", "field"),
+        (
+            "fn f(x:&[u8]) {x[0]=u8(1);return;}",
+            "expected a fixed array",
+        ),
+        (
+            "fn f(x:&[i8]){return;} fn g(){let a=[u8(1)];f(&a);return;}",
+            "expected &[i8], found &[u8]",
+        ),
+        (
+            "fn f(x:&[i8]){return;} fn g(){let a=[i8(1)];f(&a[0]);return;}",
+            "expected '..'",
+        ),
+        (
+            "fn f(x:&[i8]){return;} fn g(){let a=[i8(1)];f(&a[false..]);return;}",
+            "expected i64",
+        ),
+        (
+            "fn f(x:&[i8]){return;} fn g(){let a=[i8(1)];f(&a[..u8(1)]);return;}",
+            "expected i64",
+        ),
+        (r#"extern "C" fn outside(a:&[u8]);"#, "C ABI"),
+    ] {
+        let err = compile(src).unwrap_err();
+        assert!(err.message.contains(why), "{src}: {err:?}");
+    }
+}

@@ -150,8 +150,13 @@ pub(super) fn expression(
             }
             return Ok(());
         }
-        Kind::View(arg)
-        | Kind::Length(arg)
+        Kind::View(view) => {
+            for operand in view.operands() {
+                expression(functions, operand, visit)?;
+            }
+            return Ok(());
+        }
+        Kind::Length(arg)
         | Kind::Field(arg, _)
         | Kind::Cast(arg)
         | Kind::Neg(arg)

@@ -388,16 +388,7 @@ impl<'a> Emitter<'a> {
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
-            Kind::View(base) => {
-                self.expr(base)?;
-                let descriptor = self.storage(16)?;
-                self.bytes.extend([0x48, 0x89, 0x85]); // mov [rbp + descriptor], rax
-                self.bytes.extend(descriptor.to_le_bytes());
-                self.bytes.extend([0x48, 0xc7, 0x85]); // mov qword [rbp + descriptor + 8], count
-                self.bytes.extend((descriptor + 8).to_le_bytes());
-                self.bytes.extend(base.ty.array().count.to_le_bytes());
-                self.address(descriptor);
-            }
+            Kind::View(view) => self.view(view, expr.pos)?,
             Kind::Length(base) if matches!(base.ty, Ty::Slice(_)) => {
                 self.expr(base)?;
                 self.bytes.extend([0x48, 0x8b, 0x40, 8]); // mov rax,[rax + 8]

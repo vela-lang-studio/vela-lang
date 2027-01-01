@@ -61,13 +61,44 @@ impl Proof<'_> {
         }
     }
 
-    pub(super) fn view(&mut self, state: &mut State, base: &Expr) -> Result<String, Diagnostic> {
-        let data = self.expr(state, base)?;
-        let a = base.ty.array();
-        let shift = Self::element_shift(a, "i");
-        let last = a.element().bits() - 1;
-        let read = format!("((_ extract {last} 0) (bvlshr {data} {shift}))");
-        Ok(self.sequence(&literal(Ty::I64, i64::from(a.count)), a.element(), read))
+    pub(super) fn view(
+        &mut self,
+        state: &mut State,
+        view: &super::View,
+        pos: usize,
+    ) -> Result<String, Diagnostic> {
+        let data = self.expr(state, &view.base)?;
+        let len = match view.base.ty {
+            Ty::Array(a) => literal(Ty::I64, i64::from(a.count)),
+            _ => super::sequence::length(&data, view.base.ty),
+        };
+        let begin = if let Some(lo) = &view.start {
+            self.expr(state, lo)?
+        } else {
+            literal(Ty::I64, 0)
+        };
+        let end = if let Some(hi) = &view.end {
+            self.expr(state, hi)?
+        } else {
+            len.clone()
+        };
+        if view.start.is_some() || view.end.is_some() {
+            self.arithmetic(
+                state,
+                pos,
+                "slice out of bounds",
+                &format!("(and (bvule {begin} {end}) (bvule {end} {len}))"),
+            );
+        }
+        let index = format!("(bvadd {begin} i)");
+        let read = if let Ty::Array(a) = view.base.ty {
+            let shift = Self::element_shift(a, &index);
+            let last = a.element().bits() - 1;
+            format!("((_ extract {last} 0) (bvlshr {data} {shift}))")
+        } else {
+            format!("({data} {index})")
+        };
+        Ok(self.sequence(&format!("(bvsub {end} {begin})"), view.item(), read))
     }
 
     pub(super) fn array_set(

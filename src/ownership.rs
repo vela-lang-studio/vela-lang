@@ -171,12 +171,14 @@ impl State<'_> {
                     self.expr(field)?;
                 }
             }
-            Kind::View(v)
-            | Kind::Length(v)
-            | Kind::Field(v, _)
-            | Kind::Cast(v)
-            | Kind::Neg(v)
-            | Kind::Not(v) => self.expr(v)?,
+            Kind::View(view) => {
+                for operand in view.operands() {
+                    self.expr(operand)?;
+                }
+            }
+            Kind::Length(v) | Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => {
+                self.expr(v)?
+            }
             Kind::Index(left, right) | Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;

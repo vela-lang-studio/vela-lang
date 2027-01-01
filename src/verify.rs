@@ -433,7 +433,7 @@ impl<'a> Proof<'a> {
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
             Kind::Array(elements) => self.array(state, expr.ty, elements),
-            Kind::View(base) => self.view(state, base),
+            Kind::View(view) => self.view(state, view, expr.pos),
             Kind::Length(base) => {
                 let data = self.expr(state, base)?;
                 if matches!(base.ty, Ty::Slice(_)) {
