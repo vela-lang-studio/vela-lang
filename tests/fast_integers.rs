@@ -332,7 +332,10 @@ fn a_scalar_next_to_a_call_needs_no_extra_stack_pair() {
             &[43, 1],
         )
     };
-    assert!(size("n - io::read()") <= size("io::read() - n") + 3);
+    // A register source now saves a second copy in one direction only.
+    let read = size("io::read()");
+    assert!(size("n - io::read()") <= read + 20);
+    assert!(size("io::read() - n") <= read + 14);
     compare(
         "fn read(x:i64)->i64{io::write(x); return io::read();}
         fn main()->i64 {return read(65) - read(66);}",

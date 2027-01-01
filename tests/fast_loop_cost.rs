@@ -312,3 +312,57 @@ fn calls_and_slice_updates_in_a_vector_loop_keep_the_original_order() {
         &[1, 2, 3],
     );
 }
+
+#[test]
+fn immediate_products_use_the_local_directly_without_a_temporary_copy() {
+    let size = |term: &str| {
+        compare(
+            &format!("fn main()->i64{{let x=io::read();return {term};}}"),
+            &[3],
+        )
+    };
+    let base = size("x");
+    for (term, max) in [("x*7", 12), ("x*2147483647", 15)] {
+        let growth = size(term) - base;
+        assert!(growth <= max, "{term} added {growth} bytes");
+    }
+    for multiplier in [1, 128, 32768, i32::MAX] {
+        for tail in [
+            "",
+            "let b=2;",
+            "let b=2;let c=3;",
+            "let b=2;let c=3;let d=4;",
+        ] {
+            compare(
+                &format!(
+                    "fn main()->i64{{let x=9223372036854775807;
+                    {tail} return x*{multiplier};}}"
+                ),
+                &[],
+            );
+        }
+    }
+}
+
+#[test]
+fn two_operand_arithmetic_can_consume_an_existing_local_or_parameter_in_place() {
+    let size = |term: &str| {
+        compare(
+            &format!(
+                "fn diff(a:i64,b:i64)->i64 {{return {term};}}
+                  fn main()->i64{{return diff(9223372036854775807, io::read());}}"
+            ),
+            &[1],
+        )
+    };
+    let base = size("a");
+    for term in ["a+b", "a-b"] {
+        let growth = size(term) - base;
+        assert!(growth <= 15, "{term} added {growth} bytes");
+    }
+    compare(
+        "fn left()->i64 {io::write(65);return io::read();}
+         fn main()->i64 {let right=io::read();return left()-right;}",
+        &[9, 4],
+    );
+}

@@ -514,8 +514,21 @@ impl<'a> Emitter<'a> {
                     && let Ok(n) = i32::try_from(value)
                     && (matches!(op, Op::Add | Op::Sub) || (*op == Op::Mul && left.ty.signed()))
                 {
+                    if *op == Op::Mul
+                        && let Kind::Local(id) = left.kind
+                        && let Some(reg) = local_register(self.function, id)
+                    {
+                        self.signed_immediate(0x69, 0xc0, reg, n); // imul rax, reg, n
+                    } else {
+                        self.expr(left)?;
+                        self.arithmetic_immediate(*op, n);
+                    }
+                    self.check_arithmetic(expr);
+                } else if matches!(op, Op::Add | Op::Sub)
+                    && let Kind::Local(id) = right.kind
+                {
                     self.expr(left)?;
-                    self.arithmetic_immediate(*op, n);
+                    self.frame(if *op == Op::Add { 0x03 } else { 0x2b }, id, 0);
                     self.check_arithmetic(expr);
                 } else {
                     self.operands(left, right)?;
