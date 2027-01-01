@@ -4,7 +4,20 @@ use toml_edit::{DocumentMut, InlineTable, table, value};
 
 use super::{LockMode, lock::Lock, read_text, resolve, validate_name};
 
-pub fn add_path(manifest: &Path, name: &str, path: &Path) -> Result<(), String> {
+pub enum DependencyEdit<'a> {
+    Path {
+        dir: &'a Path,
+        version: Option<&'a str>,
+    },
+    Vendor(&'a str),
+    Remove,
+}
+
+pub fn edit_dependency(
+    manifest: &Path,
+    name: &str,
+    edit: DependencyEdit<'_>,
+) -> Result<(), String> {
     validate_name(name)?;
     let root = resolve::project_root(manifest)?;
     let manifest = root.join("Vela.toml");
@@ -19,13 +32,28 @@ pub fn add_path(manifest: &Path, name: &str, path: &Path) -> Result<(), String> 
         .or_insert_with(table)
         .as_table_like_mut()
         .ok_or("expected a dependencies table")?;
-    if dependencies.contains_key(name) {
-        return Err(format!("direct dependency {name} already exists"));
-    }
-    let dir = resolve::directory(&root.join(path))?;
-    let mut spec = InlineTable::new();
-    spec.insert("path", resolve::relative(&root, &dir)?.into());
-    dependencies.insert(name, value(spec));
+    match edit {
+        DependencyEdit::Remove => {
+            dependencies
+                .remove(name)
+                .ok_or_else(|| format!("no direct dependency named {name}"))?;
+        }
+        _ if dependencies.contains_key(name) => {
+            return Err(format!("direct dependency {name} already exists"));
+        }
+        DependencyEdit::Path { dir, version } => {
+            let dir = resolve::directory(&root.join(dir))?;
+            let mut spec = InlineTable::new();
+            spec.insert("path", resolve::relative(&root, &dir)?.into());
+            if let Some(req) = version {
+                spec.insert("version", req.into());
+            }
+            dependencies.insert(name, value(spec));
+        }
+        DependencyEdit::Vendor(req) => {
+            dependencies.insert(name, value(req));
+        }
+    };
     let edited = doc.to_string();
     let (_, next) = resolve::plan(&root, &edited, previous.as_ref(), LockMode::Default)?;
 

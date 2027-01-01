@@ -13,7 +13,7 @@ mod lock;
 mod resolve;
 
 pub use build::Artifact;
-pub use edit::add_path;
+pub use edit::{DependencyEdit, edit_dependency};
 pub use resolve::resolve;
 
 fn create(path: &Path, contents: &str) -> Result<(), String> {

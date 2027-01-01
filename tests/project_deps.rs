@@ -51,3 +51,94 @@ fn adding_a_path_dependency_makes_it_callable_in_locked_mode() {
     assert!(lock.contains("path:../my lib"), "{lock}");
     assert_eq!(ok(&app, &["run", "--locked"]), "42\n");
 }
+
+#[test]
+fn adding_a_vendor_requirement_keeps_compatible_pins_and_comments_offline() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    vela::project::init(root, "app").unwrap();
+    let original = "# keep header\n[package] # app\nname='app'\nversion='0.1.0'\n\n[dependencies]\n# use stable units\nunits  =  '^1' # keep pin\n";
+    fs::write(root.join("Vela.toml"), original).unwrap();
+    library(&root.join("vendor/units/1.0.0"), "units", "1.0.0", "");
+    ok(root, &["lock"]);
+    library(&root.join("vendor/units/1.8.0"), "units", "1.8.0", "");
+    for version in ["1.0.0", "1.3.0", "1.8.0", "2.0.0"] {
+        library(
+            &root.join("vendor/mathlib").join(version),
+            "mathlib",
+            version,
+            "units='^1'",
+        );
+    }
+    ok(
+        root,
+        &["add", "mathlib", "--version", ">=1.1, <1.5", "--offline"],
+    );
+    let manifest = fs::read_to_string(root.join("Vela.toml")).unwrap();
+    assert_eq!(manifest, format!("{original}mathlib = \">=1.1, <1.5\"\n"));
+    let tree = ok(root, &["tree", "--locked"]);
+    assert_eq!(
+        tree,
+        "units 1.0.0\nmathlib 1.3.0 -> units\napp 0.1.0 -> mathlib, units\n"
+    );
+}
+
+#[test]
+fn project_selection_is_explicit_and_relative_paths_use_the_manifest_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let app = root.join("app");
+    vela::project::init(&app, "app").unwrap();
+    library(&app.join("src dir/lib"), "lib", "1.0.2", "");
+    ok(
+        root,
+        &[
+            "add",
+            "--project",
+            "app/Vela.toml",
+            "lib",
+            "--path",
+            "src dir/lib",
+            "--version",
+            "^1",
+        ],
+    );
+    let manifest = fs::read_to_string(app.join("Vela.toml")).unwrap();
+    assert!(
+        manifest.contains(r#"lib = { path = "src dir/lib", version = "^1" }"#),
+        "{manifest}"
+    );
+    library(&app.join("vendor/units/2.3.4"), "units", "2.3.4", "");
+    ok(root, &["add", "units@=2.3.4", "--project", "app"]);
+    assert_eq!(
+        ok(&app, &["tree", "--locked"]),
+        "lib 1.0.2\nunits 2.3.4\napp 0.1.0 -> lib, units\n"
+    );
+    assert!(!root.join("Vela.lock").exists());
+}
+
+#[test]
+fn removing_a_direct_dependency_keeps_shared_transitive_packages_and_prunes_orphans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    vela::project::init(root, "app").unwrap();
+    let original = "[package]\nname='app'\nversion='0.1.0'\n\n[dependencies]\nunits='1'\n# scale still needs units\nscale = { path='scale' } # keep\n";
+    fs::write(root.join("Vela.toml"), original).unwrap();
+    library(&root.join("scale"), "scale", "1.0.0", "units='1'");
+    library(&root.join("vendor/units/1.0.0"), "units", "1.0.0", "");
+    ok(root, &["lock"]);
+    library(&root.join("vendor/units/1.5.0"), "units", "1.5.0", "");
+    ok(root, &["remove", "units", "--offline"]);
+    assert_eq!(
+        fs::read_to_string(root.join("Vela.toml")).unwrap(),
+        original.replace("units='1'\n", "")
+    );
+    assert_eq!(
+        ok(root, &["tree", "--locked"]),
+        "units 1.0.0\nscale 1.0.0 -> units\napp 0.1.0 -> scale\n"
+    );
+    ok(root, &["remove", "scale", "--project", "Vela.toml"]);
+    assert_eq!(ok(root, &["tree", "--locked"]), "app 0.1.0\n");
+    assert!(root.join("scale/src/lib.vela").is_file());
+    assert!(root.join("vendor/units/1.0.0/src/lib.vela").is_file());
+}
