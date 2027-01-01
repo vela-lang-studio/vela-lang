@@ -35,9 +35,23 @@ example (code : Loop.Code)
 
 example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
     (pre : conditions a s.r10 subject.pre = some true) :
-    ∃ n v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0} n =
-        some (.returned v ra stack) ∧ conditions a v subject.post = some true :=
-  object_correct.2.2 a s ra stack pre
+    ∃ v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0}
+       ((a .rsi).toInt.toNat + 1) = some (.returned v ra stack) ∧
+       conditions a v subject.post = some true := by
+  obtain ⟨x, rank, v, init, visit, returned⟩ :=
+    Loop.returnWithin object_correct.1 object_correct.2.1 a s ra stack pre
+  obtain ⟨used, remaining⟩ := x
+  have bound : -2^63 ≤ (a .rsi).toInt ∧ (a .rsi).toInt < 2^63 :=
+    ⟨BitVec.le_toInt (a .rsi), BitVec.toInt_lt⟩
+  have same : checked (a .rsi).toInt = some (a .rsi) := by
+    rw [checked, if_pos bound, BitVec.ofInt_toInt]
+  simp [subject, Loop.single, update, eval, Op.eval, Bin.math, same] at init
+  obtain ⟨_, rest⟩ := init
+  obtain ⟨_, measure⟩ := visit
+  simp [subject, Loop.single, update, eval] at measure
+  have steps : (a .rsi).toInt.toNat = rank := by simp [rest, measure]
+  rw [steps]
+  exact ⟨v, returned⟩
 
 set_option maxRecDepth 8192 in
 example : subject.stackWords = 16 := by decide

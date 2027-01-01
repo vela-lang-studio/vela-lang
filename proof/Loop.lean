@@ -715,15 +715,26 @@ def Certified (f : Function) (text : List Nat) : Prop :=
     ∃ n v, runObject f text {initial with args := a, stack := ra :: stack, skip := 0} n =
       some (.returned v ra stack) ∧ conditions a v f.post = some true
 
+-- Expose the observation bound at the byte level together with the
+-- initialization and rank facts needed to express it in terms of inputs.
+theorem returnWithin {f : Function} {text : List Nat} (code : Preserves f text)
+    (proof : Meets f) (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word)
+    (entry : conditions a initial.r10 f.pre = some true) :
+    ∃ x rank v, f.locals.initial a initial.r10 = some x ∧ Visit f a initial.r10 x rank ∧
+      runObject f text {initial with args := a, stack := ra :: stack, skip := 0} (rank + 1) =
+        some (.returned v ra stack) ∧ conditions a v f.post = some true := by
+  obtain ⟨_, ⟨x, rank, init, valid⟩, progress⟩ := (proof.2 a initial.r10).2 entry
+  obtain ⟨v, reached, post⟩ := finishWithin progress x rank (rank + 1) valid (Nat.lt_succ_self _)
+  refine ⟨x, rank, v, init, valid, ?_, post⟩
+  rw [code.2.2.2]
+  simp only [meaning, start, entry, init, if_true, advance, reached]
+  rfl
+
 theorem link {f : Function} {text : List Nat} (code : Preserves f text)
     (proof : Meets f) : Certified f text := by
   refine ⟨code, proof, ?_⟩
   intro a initial ra stack entry
-  obtain ⟨_, ⟨x, rank, init, valid⟩, progress⟩ := (proof.2 a initial.r10).2 entry
-  obtain ⟨v, reached, post⟩ := finishWithin progress x rank (rank + 1) valid (Nat.lt_succ_self _)
-  refine ⟨rank + 1, v, ?_, post⟩
-  rw [code.2.2.2]
-  simp only [meaning, start, entry, init, if_true, advance, reached]
-  rfl
+  obtain ⟨_, rank, v, _, _, returned⟩ := returnWithin code proof a initial ra stack entry
+  exact ⟨rank + 1, v, returned⟩
 
 end Loop
