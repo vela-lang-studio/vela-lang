@@ -227,7 +227,7 @@ impl<'a> Proof<'a> {
                         self.measure(state, expr)?;
                     }
                     // An arbitrary iteration may start with any values for the written locals.
-                    self.freshen_writes(state, test, body);
+                    self.freshen_writes(state, test, body)?;
                     self.invariants(state, invariants, None)?;
                     let rank = if let Some(expr) = measure {
                         // Definedness and nonnegativity hold initially and on every back edge.
@@ -273,28 +273,23 @@ impl<'a> Proof<'a> {
         }
     }
 
-    fn freshen_writes(&mut self, state: &mut State, test: &Expr, body: &Block) {
-        let f = &self.program.functions[self.current];
-        let program = self.program;
-        let mut freshen = |id: usize| {
-            if !state.locals[id].is_empty() {
+    fn freshen_writes(
+        &mut self,
+        state: &mut State,
+        test: &Expr,
+        body: &Block,
+    ) -> Result<(), Diagnostic> {
+        let functions = &self.program.functions;
+        let f = &functions[self.current];
+        let mut freshen = |effect| {
+            if let calls::Effect::Write(id) = effect
+                && !state.locals[id].is_empty()
+            {
                 state.locals[id] = self.fresh(f.locals[id].ty);
             }
         };
-        let mut effects = |effect: calls::Effect<'_>| match effect {
-            calls::Effect::Write(id) => freshen(id),
-            calls::Effect::Call(callee, args) => {
-                for (param, arg) in program.functions[callee].locals.iter().zip(args) {
-                    if param.ty == Ty::Exclusive
-                        && let Kind::Borrow(id) = arg.kind
-                    {
-                        freshen(id);
-                    }
-                }
-            }
-        };
-        calls::expression(test, &mut effects);
-        calls::block(body, &mut effects);
+        calls::expression(functions, test, &mut freshen)?;
+        calls::block(functions, body, &mut freshen)
     }
 
     fn measure(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
@@ -464,14 +459,9 @@ impl<'a> Proof<'a> {
                     );
                 }
                 self.freshen_outputs(&mut call, f);
-                for (i, arg) in args.iter().enumerate() {
-                    if f.locals[i].ty == Ty::Exclusive {
-                        let Kind::Borrow(id) = arg.kind else {
-                            return Err(Diagnostic::new(arg.pos, "unsupported vector borrow"));
-                        };
-                        state.locals[id] = call.locals[i].clone();
-                    }
-                }
+                calls::updates(f, args, |i, slot| {
+                    state.locals[slot] = call.locals[i].clone();
+                })?;
                 for cond in &f.ensures {
                     let post = self.expr(&mut call, cond)?;
                     self.assume(&mut call, &post);
