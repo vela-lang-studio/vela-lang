@@ -214,3 +214,15 @@ fn owned_vectors_survive_growth_transfer_and_early_return() {
         );
     }
 }
+
+#[test]
+fn the_private_calling_convention_cannot_stand_in_for_a_c_abi() {
+    for decl in [
+        r#"extern "C" fn c_noop();"#,
+        r#"pub extern "C" fn v_noop() { return; }"#,
+    ] {
+        let source = format!("{decl} fn main() {{ return; }}");
+        let result = compile(&source).unwrap().emit_elf();
+        assert!(matches!(result, Err(e) if e.message.contains("C ABI")));
+    }
+}
