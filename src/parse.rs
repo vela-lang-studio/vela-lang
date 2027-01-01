@@ -415,6 +415,19 @@ impl<'s> Parser<'s, '_> {
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
             self.expect("(")?;
+            if module && text == "mem" && matches!(name, "size_of" | "align_of") {
+                let start = self.peek();
+                let ty = self.ty()?;
+                if !ty.is_integer() {
+                    return Err(Diagnostic::new(start.pos, "type has no public layout"));
+                }
+                self.expect(")")?;
+                return Ok(Expr {
+                    kind: Kind::Int(i64::from(ty.bits() / 8)),
+                    ty: Ty::I64,
+                    pos,
+                });
+            }
             let observation = module
                 && matches!(
                     (text, name),
