@@ -25,3 +25,95 @@ fn a_caller_can_rely_on_the_exact_wire_buffer_length_after_each_write() {
         }
     }
 }
+
+#[test]
+fn old_values_are_eager_after_preconditions_and_before_any_body_effect() {
+    let source = "fn read(xs:&Vec<i64>) -> i64
+        requires vec::len(xs) > 0;
+        ensures true || old(vec::get(xs,0)) == result;
+    { io::write(65); return 42; }
+    fn main()->i64 { let xs = vec::new(); return read(&xs); }";
+    for (p, reason) in [
+        (source.to_owned(), "precondition failed"),
+        (
+            source.replace(" > 0;", " >= 0;"),
+            "vector index out of bounds",
+        ),
+    ] {
+        let prog = compile(&p).unwrap();
+        for run in [vela::Program::run, vela::Program::run_jit] {
+            let mut out = Vec::new();
+            let err = run(&prog, &mut &b""[..], &mut out).unwrap_err();
+            assert_eq!(err.message, reason);
+            assert!(out.is_empty());
+        }
+    }
+    let p = source
+        .replace(" > 0;", " >= 0;")
+        .replace("io::write(65);", "");
+    let err = compile(&p).unwrap().verify_total().unwrap_err();
+    assert_eq!(err.offset, p.find("vec::get"));
+    assert!(err.message.contains("out of bounds"), "{err:?}");
+}
+
+#[test]
+fn entry_observations_allow_moving_the_original_afterwards() {
+    let source = "fn preserve(xs:Vec<i64>) -> Vec<i64>
+        ensures vec::len(&result) == old(vec::len(&xs));
+        ensures vec::len(&result) == 0 || vec::get(&result, 0) == old(vec::get(&xs, 0));
+    { return xs; }";
+    let bad = compile(source).unwrap().verify().unwrap_err();
+    assert!(bad.message.contains("out of bounds"), "{bad:?}");
+    let valid = source.replace(
+        "ensures vec::len(&result) == old",
+        "requires vec::len(&xs) > 0; ensures vec::len(&result) == old",
+    );
+    let main = "fn main()->i64 ensures result == 42; {
+        let mut xs = vec::new();
+        vec::push(&mut xs, 42);
+        let moved = preserve(xs);
+        return vec::get(&moved, 0);
+    }";
+    let program = compile(&format!("{valid} {main}")).unwrap();
+    program.verify_total().unwrap();
+    let mut output = Vec::new();
+    program.run_jit(&mut &b""[..], &mut output).unwrap();
+    assert_eq!(output, b"42\n");
+}
+
+#[test]
+fn snapshots_must_be_pure_and_cannot_capture_borrows_result_or_a_previous_snapshot() {
+    for value in [
+        "&owned",
+        "owned",
+        "xs",
+        "result",
+        "&result",
+        "vec::pop(xs)",
+        "io::read()",
+        "old(1)",
+    ] {
+        let source = format!(
+            "fn f(xs:&mut Vec<i64>, owned:Vec<i64>)->i64
+           ensures old({value}) == 1;
+           {{ return 1; }}"
+        );
+        assert!(compile(&source).is_err(), "accepted {source}");
+    }
+    let outside = "fn f(n:i64) requires old(n) >= 0; { return; }";
+    assert!(compile(outside).is_err());
+    let outside = "fn old(n:i64)->i64 { return n; } fn main()->i64 { return old(42); }";
+    compile(outside).unwrap().verify_total().unwrap();
+}
+
+#[test]
+fn a_certified_function_must_not_discard_an_unmodeled_entry_obligation() {
+    let source = r#"pub extern "C" fn echo(x:i64)->i64
+        ensures result == old(x);
+    { return x; }"#;
+    compile(source).unwrap().verify_total().unwrap();
+    for proof in [None, Some("by rfl")] {
+        let err = vela::certify(source, proof).unwrap_err();
+        assert!(err.message.contains("old"), "{err:?}");
+    }
+}
