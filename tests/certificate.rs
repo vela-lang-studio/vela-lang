@@ -30,6 +30,25 @@ impl Build {
 }
 
 #[test]
+fn certificates_reject_narrow_parameters_even_when_unused() {
+    let source = r#"pub extern "C" fn fixed(x:u8)->i64 { return 42; }"#;
+    let error = certify(source, Some("by decide")).unwrap_err();
+    assert_eq!(error.offset, source.find("fixed"));
+    assert_eq!(error.message, "certified parameters must be i64");
+}
+
+#[test]
+fn signed_certificates_reject_unsigned_literals_inside_a_branch() {
+    let source = r#"pub extern "C" fn sample()->i64 {
+        if u64(0xffff_ffff_ffff_ffff) < u64(1) { return 0; }
+        return 42;
+    }"#;
+    let error = certify(source, Some("by decide")).unwrap_err();
+    assert_eq!(error.offset, source.find("u64"));
+    assert_eq!(error.message, "unsupported certified expression");
+}
+
+#[test]
 fn an_exported_argument_is_returned_for_real_c_callers() {
     let source =
         r#"pub extern "C" fn sixth(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64) -> i64 { return f; }"#;
@@ -606,8 +625,14 @@ echo "'Vela.object_correct' depends on axioms: [propext]"
 #[test]
 fn the_certificate_abi_requires_six_or_fewer_i64_parameters() {
     for (source, expected) in [
-        (r#"pub extern "C" fn f(x:bool) -> i64 { return 1; }"#, "i64"),
-        (r#"pub extern "C" fn f(x:str) -> i64 { return 1; }"#, "i64"),
+        (
+            r#"pub extern "C" fn f(x:bool) -> i64 { return 1; }"#,
+            "C ABI requires integer parameters",
+        ),
+        (
+            r#"pub extern "C" fn f(x:str) -> i64 { return 1; }"#,
+            "C ABI requires integer parameters",
+        ),
         (
             r#"pub extern "C" fn f(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64) -> i64 { return g; }"#,
             "unsupported certified",

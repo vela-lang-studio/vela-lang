@@ -93,15 +93,14 @@ static inline void vela_rt_vec_push(vela_rt_vec *v, int64_t value, size_t offset
 }
 #endif
 
-static inline int64_t vela_rt_shl(int64_t value, int64_t count, size_t offset) {
-    if ((uint64_t)count >= 64) vela_rt_fail(offset, "shift count out of range");
-    uint64_t bits = (uint64_t)value << count;
+static inline int64_t vela_rt_shl(int64_t value, uint64_t count, unsigned width) {
+    uint64_t mask = UINT64_MAX >> (64 - width);
+    uint64_t bits = ((uint64_t)value << count) & mask;
     // Reconstruct the signed result without an out-of-range conversion.
-    return bits <= INT64_MAX ? (int64_t)bits : -1 - (int64_t)~bits;
+    return bits <= (mask >> 1) ? (int64_t)bits : -1 - (int64_t)(mask ^ bits);
 }
 
-static inline int64_t vela_rt_shr(int64_t value, int64_t count, size_t offset) {
-    if ((uint64_t)count >= 64) vela_rt_fail(offset, "shift count out of range");
+static inline int64_t vela_rt_shr(int64_t value, uint64_t count) {
     // Shift only nonnegative operands, even for INT64_MIN.
     return value < 0 ? -1 - ((-1 - value) >> count) : value >> count;
 }

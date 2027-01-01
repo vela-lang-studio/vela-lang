@@ -91,7 +91,7 @@ fn expression(expr: &Expr, calls: &mut Vec<usize>) {
                 expression(arg, calls);
             }
         }
-        Kind::Neg(arg) | Kind::Not(arg) => expression(arg, calls),
+        Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => expression(arg, calls),
         Kind::Binary(_, left, right) => {
             expression(left, calls);
             expression(right, calls);

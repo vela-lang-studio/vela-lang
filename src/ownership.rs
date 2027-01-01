@@ -142,7 +142,7 @@ impl State<'_> {
                 }
                 self.loans.truncate(base);
             }
-            Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
+            Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
             Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;

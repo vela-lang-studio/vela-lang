@@ -87,7 +87,7 @@ impl Emitter {
                 ]);
             }
             Kind::Result => self.bytes.extend([0x4c, 0x89, 0xd0]),
-            Kind::Int(n) => self.immediate(*n),
+            Kind::Int(n) if expr.ty == Ty::I64 => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),
             Kind::Neg(v) | Kind::Not(v) => {
                 self.immediate(0);

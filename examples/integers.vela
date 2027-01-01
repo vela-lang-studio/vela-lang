@@ -1,0 +1,15 @@
+// Read a big-endian 16-bit word and extract its low six bits.
+fn be16(high:u8, low:u8) -> u16
+    ensures result >> 8 == u16(high);
+    ensures result & u16(0xff) == u16(low);
+{
+    return (u16(high) << 8) | u16(low);
+}
+
+fn main() -> i64 {
+    let word = be16(u8(0x81), u8(0xea));
+    assert word << 8 == u16(0xea00);
+    assert ~word == u16(0x7e15);
+    let payload = u8(word & u16(0x3f));
+    return i64(payload);
+}

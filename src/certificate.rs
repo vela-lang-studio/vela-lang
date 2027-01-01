@@ -143,7 +143,7 @@ fn reflect(expr: &Expr, params: usize) -> Result<String, Diagnostic> {
             ["rdi", "rsi", "rdx", "rcx", "r8", "r9"][*id]
         )),
         Kind::Result => Ok(".result".into()),
-        Kind::Int(n) => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
         Kind::Neg(v) => Ok(format!(
             ".bin (.arith .sub) (.lit 0) ({})",
