@@ -276,3 +276,17 @@ fn contracts_are_checked_on_early_and_zero_iteration_paths() {
         assert!(compile(source).is_err(), "{source}");
     }
 }
+
+#[test]
+fn builtins_nested_across_calls_reach_the_interpreter_limit_before_the_host_stack() {
+    let body = format!("{}repeat(xs){}", "vec::get(xs,".repeat(50), ")".repeat(50));
+    let src = format!(
+        "fn repeat(xs:&Vec<i64>)->i64 {{ return {body}; }}
+        fn main()->i64 {{let v=vec::new(); return repeat(&v);}}"
+    );
+    let err = compile(&src)
+        .unwrap()
+        .run(&mut &b""[..], &mut vec![])
+        .unwrap_err();
+    assert_eq!(err.message, "interpreter stack limit exceeded");
+}

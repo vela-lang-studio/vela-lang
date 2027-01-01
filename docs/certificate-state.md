@@ -84,7 +84,7 @@ python3 scripts/check-certificates.py "$vela"
 
 ## 实测指令与资源
 
-[链接脚本](../scripts/check-certificates.py)把七个手证例子和[同一个 C 调用者](../proof/examples/linked.c)链接。实测 `advance_by` 的 547 个字节在 Lean、ELF 目标文件和链接后可执行文件中逐字节一致。以下偏移从函数开头计。
+[链接脚本](../scripts/check-certificates.py)把全部手证例子和[同一个 C 调用者](../proof/examples/linked.c)链接。实测 `advance_by` 的 547 个字节在 Lean、ELF 目标文件和链接后可执行文件中逐字节一致。以下偏移从函数开头计。
 
 | 偏移 | 动作 |
 | --- | --- |

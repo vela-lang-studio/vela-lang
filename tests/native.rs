@@ -1430,3 +1430,43 @@ fn inline_arrays_survive_c_callbacks_and_struct_returns() {
     ]));
     success(&mut Command::new(dir.0.join("client")));
 }
+
+#[test]
+fn freestanding_byte_loads_keep_the_borrow_inside_the_c_entry_point() {
+    let src = fs::read_to_string("examples/ffi/header.vela").unwrap();
+    let wrong_order = compile(&src.replace("load_u16_be", "load_u16_le")).unwrap();
+    let err = wrong_order.verify_total().unwrap_err();
+    assert!(
+        err.message
+            .contains("postcondition obligation counterexample"),
+        "{err:?}"
+    );
+    let program = compile(&src).unwrap();
+    program.verify_total().unwrap();
+    let dir = ArtifactDir::new();
+    let object = dir.0.join("header.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    assert!(
+        success(Command::new("nm").arg("-u").arg(&object))
+            .stdout
+            .is_empty()
+    );
+    let header = program.c_header();
+    assert!(!header.contains("vela_rt_slice"));
+    fs::write(dir.0.join("header.h"), header).unwrap();
+    fs::copy("examples/ffi/header.c", dir.0.join("client.c")).unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11",
+        "-pedantic-errors",
+        "-O3",
+        "-Wall",
+        "-Werror",
+        "client.c",
+        "header.o",
+        "-o",
+        "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}

@@ -28,41 +28,55 @@ fn build(
     proof: Option<&str>,
 ) -> Result<Certificate, Diagnostic> {
     let program = compile(source)?;
-    let [function] = &program.functions[program.exported.clone()] else {
-        return Err(Diagnostic::tool("expected one function"));
+    let first = program.exported.start;
+    let (function, helper) = match &program.functions[program.exported.clone()] {
+        [f] if f.abi == Abi::ExportC => (f, None),
+        [f] => return Err(Diagnostic::new(f.pos, "unsupported certified function")),
+        [f, h] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first + 1, h))),
+        [h, f] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first, h))),
+        _ => return Err(Diagnostic::tool("unsupported certified function set")),
     };
-    let unsupported = || Diagnostic::new(function.pos, "unsupported certified function");
-    if function.abi != Abi::ExportC || function.ret != Ty::I64 || function.params > 6 {
-        return Err(unsupported());
-    }
-    if function.locals[..function.params]
-        .iter()
-        .any(|p| p.ty != Ty::I64)
-    {
-        return Err(Diagnostic::new(
-            function.pos,
-            "certified parameters must be i64",
-        ));
-    }
-    if let Some(value) = function.captures.first() {
-        return Err(Diagnostic::new(
-            value.pos,
-            "unsupported old expression in a certified object",
-        ));
-    }
-    if let Some(measure) = &function.body.decreases {
-        return Err(Diagnostic::new(
-            measure.pos,
-            "unsupported decreases clause in a certified object",
-        ));
-    }
+    check_signature(function)?;
     let body = &function.body.stmts;
-    let pre = reflect_predicates(&function.requires, function.params)?;
+    let pre = reflect_list(&function.requires, function.params)?;
     let loop_pos = body.iter().rev().find_map(|stmt| match stmt {
         Stmt::While(test, ..) => Some(test.pos),
         _ => None,
     });
-    let (term, scope, extra) = if let Some(pos) = loop_pos {
+    let (term, scope, extra, call) = if let Some((id, h)) = helper {
+        check_signature(h)?;
+        let [
+            Stmt::Return(Expr {
+                kind: Kind::Call(target, args),
+                ..
+            }),
+        ] = body.as_slice()
+        else {
+            return Err(Diagnostic::new(
+                function.pos,
+                "expected return of a certified call",
+            ));
+        };
+        if *target != id {
+            return Err(Diagnostic::new(
+                function.pos,
+                "expected a call to the local helper",
+            ));
+        }
+        let term = format!(
+            "[{}], ⟨[{}], {}, [{}]⟩",
+            reflect_list(args, function.params)?,
+            reflect_list(&h.requires, h.params)?,
+            reflect_block(&h.body.stmts, 256, h.params)?,
+            reflect_list(&h.ensures, h.params)?,
+        );
+        (
+            term,
+            "Calls.",
+            include_str!("../proof/Calls.lean"),
+            Some((h, args.as_slice())),
+        )
+    } else if let Some(pos) = loop_pos {
         (
             reflect_loop(body, function.params, pos)?,
             "Loop.",
@@ -71,12 +85,13 @@ fn build(
                 "\n",
                 include_str!("../proof/Steps.lean")
             ),
+            None,
         )
     } else {
-        (reflect_block(body, 256, function.params)?, "", "")
+        (reflect_block(body, 256, function.params)?, "", "", None)
     };
-    let post = reflect_predicates(&function.ensures, function.params)?;
-    let code = amd64::encode(function)?;
+    let post = reflect_list(&function.ensures, function.params)?;
+    let code = amd64::encode(function, call)?;
     let object = elf::object(source, &function.name, &code);
     let bytes = supplied.unwrap_or(&object);
     if bytes != object {
@@ -118,6 +133,43 @@ theorem object_correct : {scope}Preserves subject text := {scope}translation sub
         lean,
         symbol: function.name.clone(),
     })
+}
+
+fn check_signature(function: &Function) -> Result<(), Diagnostic> {
+    if function.ret != Ty::I64 || function.params > 6 {
+        return Err(Diagnostic::new(
+            function.pos,
+            "unsupported certified function",
+        ));
+    }
+    if let Some(range) = function.modifies.first() {
+        return Err(Diagnostic::new(
+            range.pos,
+            "unsupported modifies clause in a certified object",
+        ));
+    }
+    if function.locals[..function.params]
+        .iter()
+        .any(|p| p.ty != Ty::I64)
+    {
+        return Err(Diagnostic::new(
+            function.pos,
+            "certified parameters must be i64",
+        ));
+    }
+    if let Some(value) = function.captures.first() {
+        return Err(Diagnostic::new(
+            value.pos,
+            "unsupported old expression in a certified object",
+        ));
+    }
+    if let Some(measure) = &function.body.decreases {
+        return Err(Diagnostic::new(
+            measure.pos,
+            "unsupported decreases clause in a certified object",
+        ));
+    }
+    Ok(())
 }
 
 fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diagnostic> {
@@ -167,7 +219,7 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
         .ok_or_else(|| Diagnostic::new(test.pos, "missing loop decreases clause"))?;
     Ok(format!(
         "({locals}), [{}], ({}), ({}), ({changes}), ({})",
-        reflect_predicates(invariants, params)?,
+        reflect_list(invariants, params)?,
         reflect(measure, params)?,
         reflect(test, params)?,
         reflect(result, params)?,
@@ -254,7 +306,7 @@ fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, 
     }
 }
 
-fn reflect_predicates(list: &[Expr], params: usize) -> Result<String, Diagnostic> {
+fn reflect_list(list: &[Expr], params: usize) -> Result<String, Diagnostic> {
     Ok(list
         .iter()
         .map(|e| reflect(e, params))

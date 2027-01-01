@@ -1,0 +1,15 @@
+fn distance(end:i64, start:i64) -> i64
+    requires 0 <= start;
+    requires start <= end;
+    ensures result == end - start;
+{
+    return end - start;
+}
+
+pub extern "C" fn tail_room(used:i64, capacity:i64) -> i64
+    requires 0 <= used;
+    requires used < capacity;
+    ensures result == capacity - (used + 1);
+{
+    return distance(capacity, used + 1);
+}
