@@ -45,7 +45,7 @@ vela run examples/verified/alignment.vela
 
 ## 布局常量
 
-`mem::size_of(T)`、`mem::align_of(T)` 和 `mem::offset_of(T, nested.member)` 在类型检查时求值。前两者适用于定宽整数和[按值结构体](records.md)，后者适用于结构体的字段路径。结果均为 `i64` 字节数，可用于契约。
+`mem::size_of(T)`、`mem::align_of(T)` 和 `mem::offset_of(T, nested.member)` 在类型检查时求值。前两者适用于定宽整数、[定长数组](arrays.md)和[按值结构体](records.md)，后者适用于结构体的字段路径。结果均为 `i64` 字节数，可用于契约。
 
 ## 字节序
 
