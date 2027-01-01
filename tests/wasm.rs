@@ -542,3 +542,12 @@ fn engine_resource_failures_do_not_blame_source_byte_zero() {
     assert!(error.message.contains("stack"), "{error:?}");
     assert_eq!(error.offset, None);
 }
+
+#[test]
+fn implicit_math_dependencies_are_private_even_beside_a_same_named_export() {
+    in_engine(
+        "fn min(a:i64, b:i64) -> i64 { return math::min(a, b); }",
+        "assert.equal(api.min(42n, 50n), 42n);
+         assert.deepEqual(Object.keys(api).filter(k => typeof api[k] === 'function'), ['min']);",
+    );
+}

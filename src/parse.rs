@@ -429,7 +429,7 @@ impl<'s> Parser<'s, '_> {
                     ),
                 ))
             };
-            if module && builtin_module(text) {
+            if module && builtin_module(text) && !self.imports.contains_key(text) {
                 let (builtin, params, ty) =
                     Builtin::lookup(text, name, &args).ok_or_else(|| {
                         Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
@@ -747,12 +747,71 @@ impl<'s> Parser<'s, '_> {
     }
 }
 
+fn definitions<'s>(
+    tokens: Vec<Token<'s>>,
+    functions: &mut Vec<Function>,
+    imports: HashMap<&'s str, &Namespace<'s>>,
+) -> Result<Namespace<'s>, Diagnostic> {
+    let first = functions.len();
+    let mut parser = Parser {
+        mode: Mode::Code,
+        remaining: 0,
+        tokens,
+        at: 0,
+        functions,
+        ids: HashMap::new(),
+        imports,
+        current: first,
+        scope: HashMap::new(),
+    };
+    let mut starts = Vec::new();
+    while !parser.peek().text.is_empty() {
+        starts.push(parser.header()?);
+    }
+    for (offset, start) in starts.into_iter().enumerate() {
+        let id = first + offset;
+        if parser.functions[id].abi == Abi::ImportC {
+            continue;
+        }
+        parser.current = id;
+        parser.at = start;
+        parser.scope.clear();
+        for (id, local) in parser.functions[id].locals.iter().enumerate() {
+            parser.scope.insert(local.name.clone(), id);
+        }
+        while parser.eat("requires") {
+            let pre = parser.clause(Mode::Spec, Ty::Bool)?;
+            parser.functions[id].requires.push(pre);
+        }
+        while parser.eat("ensures") {
+            let post = parser.clause(Mode::Post, Ty::Bool)?;
+            parser.functions[id].ensures.push(post);
+        }
+        let body = parser.ranked_block()?;
+        let function = &mut parser.functions[id];
+        if !body.returns {
+            return Err(Diagnostic::new(
+                function.pos,
+                "missing explicit return on some paths",
+            ));
+        }
+        function.body = body;
+    }
+    Ok(parser.ids)
+}
+
+pub(super) const MATH: &str = include_str!("../std/math.vela");
+
 pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
     let mut functions = Vec::new();
     let mut namespaces = HashMap::new();
     let mut main = None;
+    let mut exported = 0..0;
+    let mut math = None;
+    let modules: Vec<_> = modules.into_iter().collect();
+    let std_base = modules.last().map_or(0, |m| m.base + m.source.len() + 1);
     let mut modules = modules.into_iter().peekable();
     while let Some(module) = modules.next() {
         let mut imports = HashMap::new();
@@ -762,73 +821,49 @@ pub(super) fn program<'s>(
             })?;
             imports.insert(name.as_str(), namespace);
         }
-        let first = functions.len();
-        let mut parser = Parser {
-            mode: Mode::Code,
-            remaining: 0,
-            tokens: lex(module.source, module.base)?,
-            at: 0,
-            functions: &mut functions,
-            ids: HashMap::new(),
-            imports,
-            current: first,
-            scope: HashMap::new(),
-        };
-        let mut starts = Vec::new();
-        while !parser.peek().text.is_empty() {
-            starts.push(parser.header()?);
+        let tokens = lex(module.source, module.base)?;
+        if tokens
+            .windows(2)
+            .any(|pair| pair[0].text == "math" && pair[1].text == "::")
+        {
+            if math.is_none() {
+                math = Some(definitions(
+                    lex(MATH, std_base)?,
+                    &mut functions,
+                    HashMap::new(),
+                )?);
+            }
+            imports.insert("math", math.as_ref().unwrap());
         }
-        main = parser.ids.get("main").map(|binding| binding.id);
+        let first = functions.len();
+        let ids = definitions(tokens, &mut functions, imports)?;
+        main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
             && let Some(id) = main
         {
             return Err(Diagnostic::new(
-                parser.functions[id].pos,
+                functions[id].pos,
                 "a library cannot define main",
             ));
         }
         if modules.peek().is_none() && module.name.is_some() && main.is_none() {
             return Err(Diagnostic::new(module.base, "missing main function"));
         }
-        if starts.is_empty() {
+        if ids.is_empty() {
             return Err(Diagnostic::new(module.base, "expected a function"));
         }
-        for (offset, start) in starts.into_iter().enumerate() {
-            let id = first + offset;
-            if parser.functions[id].abi == Abi::ImportC {
-                continue;
-            }
-            parser.current = id;
-            parser.at = start;
-            parser.scope.clear();
-            for (id, local) in parser.functions[id].locals.iter().enumerate() {
-                parser.scope.insert(local.name.clone(), id);
-            }
-            while parser.eat("requires") {
-                let pre = parser.clause(Mode::Spec, Ty::Bool)?;
-                parser.functions[id].requires.push(pre);
-            }
-            while parser.eat("ensures") {
-                let post = parser.clause(Mode::Post, Ty::Bool)?;
-                parser.functions[id].ensures.push(post);
-            }
-            let body = parser.ranked_block()?;
-            let function = &mut parser.functions[id];
-            if !body.returns {
-                return Err(Diagnostic::new(
-                    function.pos,
-                    "missing explicit return on some paths",
-                ));
-            }
-            function.body = body;
-        }
         if let Some(name) = module.name {
-            namespaces.insert(name, parser.ids);
+            namespaces.insert(name, ids);
+            if let Some(id) = main {
+                exported = id..id + 1;
+            }
+        } else {
+            exported = first..functions.len();
         }
     }
     Ok(Program {
         main,
         functions,
-        is_project: !namespaces.is_empty(),
+        exported,
     })
 }

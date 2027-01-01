@@ -101,3 +101,11 @@ fn stack_operations_and_print_use_the_original_types() {
     .unwrap_err();
     assert!(err.contains("empty vector"), "{err}");
 }
+
+#[test]
+fn standard_min_uses_a_separate_namespace_and_each_argument_once_in_order() {
+    let source = "fn min(x: i64) -> i64 { return x + 1; }
+        fn read() -> i64 { let v = io::read(); io::write(v); return v; }
+        fn main() -> i64 { return min(math::min(read(), read())); }";
+    assert_eq!(execute(source, &[43, 41]).unwrap(), b"+)42\n");
+}
