@@ -243,6 +243,9 @@ fn check_programs(session: Session) {
     slice_diagnostics(&session);
     slice_widths(&session);
     slice_inputs(&session);
+    exclusive_forwarding(&session);
+    exclusive_conflicts(&session);
+    exclusive_diagnostics(&session);
     array_layout(&session);
     array_types(&session);
     array_lengths(&session);
@@ -363,7 +366,7 @@ fn slice_diagnostics(session: &Session) {
         ),
         (
             "fn f(a:&[i8]){a[0]=i8(0);return;}",
-            "expected a fixed array",
+            "cannot write to a shared slice",
         ),
         (
             "fn f(a:&[i8]) ensures old(a).len()==1;{return;}",
@@ -494,6 +497,128 @@ fn slice_inputs(session: &Session) {
             String::from_utf8_lossy(&out.stderr).contains(reason),
             "{out:?}"
         );
+    }
+}
+
+fn exclusive_forwarding(session: &Session) {
+    session.expect(
+        "fn read(s:&[i64])->i64 {return s[0];}
+        fn f(s:&mut [i64])->i64 {return read(&s[..s.len()]);}
+        fn pass(s:&mut [i64])->i64 {return f(s);}
+        fn main()->i64 {
+            let mut a=[7,42,9];
+            return pass(&mut a[1..a.len()]);
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn exclusive_conflicts(session: &Session) {
+    let prelude = "struct Row { a:[i64;2], b:[i64;2], n:i64 }
+        fn read(s:&[i64])->i64 {return s[0];}
+        fn probe(s:&mut [i64])->i64 {return s.len();}
+        fn take(s:&mut [i64], n:i64) {return;}
+        fn both(a:&mut [i64], b:&mut [i64]) {return;}
+        fn pair(a:&[i64], b:&mut [i64]) {return;}
+        fn copy(a:&mut [i64], b:Row) {return;}
+        fn arr(a:&mut [i64], b:[i64;2]) {return;}";
+    let setup = "let mut p=Row{a:[1,2],b:[3,4],n:1}; let mut q=p;";
+    session.expect(
+        &format!(
+            "{prelude} fn main()->i64 {{ {setup}
+            both(&mut p.a, &mut q.a);
+            pair(&p.b, &mut q.b);
+            take(&mut p.b[..p.a[0]], read(&q.a));
+            assert read(&p.a)==p.a[0];
+            return probe(&mut p.a[p.n..])+41;
+        }}"
+        ),
+        b"",
+        b"42\n",
+    );
+    for bad in [
+        "both(&mut p.a, &mut p.a);",
+        "both(&mut p.a, &mut p.b);",
+        "both(&mut p.a[..1], &mut p.a[1..]);",
+        "pair(&p.a, &mut p.b);",
+        "take(&mut p.a, read(&p.a));",
+        "take(&mut p.a, p.a[0]);",
+        "take(&mut p.a, p.a.len());",
+        "take(&mut p.a, ((p).b)[0]);",
+        "take(&mut p.a, p.n);",
+        "copy(&mut p.a, p);",
+        "arr(&mut p.a, p.b);",
+        "let v=probe(&mut p.a[..probe(&mut p.b)]);",
+        "let v=probe(&mut p.b[probe(&mut p.a)..]);",
+        "let v=p.a[probe(&mut p.b)];",
+        "let v=(&mut p.a)[p.n];",
+        "p.a[probe(&mut p.b)]=0;",
+        "p.a[0]=probe(&mut p.b);",
+        "p.n=probe(&mut p.b);",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("{prelude} fn main(){{ {setup} {bad} return; }}"),
+            "conflicting borrow",
+        );
+    }
+    for bad in [
+        "both(s,s);",
+        "take(s,s[0]);",
+        "take(s,read(&s));",
+        "take(s,s.len());",
+        "take(&mut s, (s)[0]);",
+        "let e=s[probe(s)];",
+        "let e=(&mut s)[s.len()];",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("{prelude} fn f(s:&mut [i64]){{ {bad} return; }} fn main(){{return;}}"),
+            "conflicting borrow",
+        );
+    }
+}
+
+fn exclusive_diagnostics(session: &Session) {
+    for (source, reason) in [
+        (
+            "fn f(s:&mut [i64]){let a=[1]; f(&mut a);return;}",
+            "expected a mutable array or exclusive slice",
+        ),
+        (
+            "struct P{a:[i64;1]} fn f(p:P){let b=&mut p.a;return;}",
+            "expected a mutable array or exclusive slice",
+        ),
+        (
+            "fn f(s:&[i64]){let b=&mut s;return;}",
+            "expected a mutable array or exclusive slice",
+        ),
+        (
+            "fn f(s:&mut [i64]){f(&s[..]);return;}",
+            "expected &mut [i64], found &[i64]",
+        ),
+        (
+            "fn f(s:&[i64]){let mut a=[1]; f(&mut a);return;}",
+            "expected &[i64], found &mut [i64]",
+        ),
+        (
+            "fn f(s:&mut [i64]){let mut a=[u64(1)]; f(&mut a);return;}",
+            "expected &mut [i64], found &mut [u64]",
+        ),
+        (
+            "fn f(s:&mut [i64]){let b=s;return;}",
+            "cannot store a borrow",
+        ),
+        (
+            "fn f(s:&mut [i64])->&mut [i64]{return s;}",
+            "cannot return a borrow",
+        ),
+        (
+            "fn f(s:&mut [i64]) ensures old(s).len()==1;{return;}",
+            "old needs a copyable value",
+        ),
+        ("fn f(s:&mut [i64]){s=s;return;}", "immutable local"),
+    ] {
+        session.reject_at_seed_offset(&format!("{source} fn main(){{return;}}"), reason);
     }
 }
 
@@ -851,7 +976,7 @@ fn array_rejections(session: &Session) {
         ("a=[u8(1);3];", "expected [u8; 2], found [u8; 3]"),
         ("x[0]=u8(2);", "immutable"),
         ("let y=0;y[0]=2;", "expected a fixed array"),
-        ("let b=&mut a;", "expected a shared array borrow"),
+        ("let b=&mut a;", "cannot store a borrow"),
         ("assert a==x;", "invalid comparison"),
     ] {
         session.reject_at_seed_offset(

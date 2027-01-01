@@ -301,7 +301,12 @@ fn is_indexed(ty: i64) -> bool {
     return is_array(ty) || is_slice(ty);
 }
 
-fn slice_type(element: i64) -> i64 {
+fn is_exclusive(ty: i64) -> bool {
+    return ty == 6 || is_slice(ty) && (ty & 16) != 0;
+}
+
+fn slice_type(element: i64, exclusive: bool) -> i64 {
+    if exclusive { return 0x9000_0010 + element; }
     return 0x9000_0000 + element;
 }
 
@@ -417,15 +422,16 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if matches(s, cursor(state), "Vec") || matches(s, cursor(state), "&") {
         let mut ty = 4;
         if eat(s, state, "&") {
+            let exclusive = eat(s, state, "mut");
             if eat(s, state, "[") {
                 let item = integer_type(s, cursor(state));
                 check(item != 0, cursor(state), "expected an integer slice element type");
                 step(s, state);
                 expect(s, state, "]");
-                return slice_type(item);
+                return slice_type(item, exclusive);
             }
             ty = 5;
-            if eat(s, state, "mut") {
+            if exclusive {
                 ty = 6;
             }
         }
@@ -466,6 +472,7 @@ fn write_name(s: &Vec<i64>, name: i64) {
 fn write_kind(ty: i64) {
     if is_indexed(ty) {
         if is_slice(ty) { io::print("&"); }
+        if is_exclusive(ty) { io::print("mut "); }
         io::print("[");
         write_kind(element_type(ty));
         if is_array(ty) {
@@ -1021,6 +1028,25 @@ fn push_local(types: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutabl
     return;
 }
 
+// A copy only checks active loans (hold == 0). A view or a read through an
+// index holds the root through the call or the last step of the read.
+fn access(state: &mut Vec<i64>, i: i64, pos: i64, exclusive: bool, hold: i64) {
+    if collecting(vec::get(state, 3)) { return; }
+    let loan = vec::get(state, i + 4);
+    if loan < 0 || loan != 0 && exclusive { record_use_error(state, pos, 0); }
+    if hold != 0 && loan == 0 {
+        let previous = vec::get(state, 6);
+        vec::set(state, i + 6, previous);
+        vec::set(state, 6, i);
+        if exclusive {
+            vec::set(state, i + 4, -hold);
+        } else {
+            vec::set(state, i + 4, hold);
+        }
+    }
+    return;
+}
+
 // The oldest active temporary owns the loan. A negative number means exclusive.
 fn release_loans(state: &mut Vec<i64>, first: i64) {
     let mut i = vec::get(state, 6);
@@ -1036,17 +1062,19 @@ fn release_loans(state: &mut Vec<i64>, first: i64) {
 
 // A projected local can remain in its own slot until we know whether the
 // caller needs the value, just its length, or one checked element.
-struct Operand { id: i64, binding: i64 }
+// Owner and origin follow projections and parentheses even after emission.
+// Indexing an exclusive slice needs a shared read; forwarding it needs a loan.
+struct Operand { id: i64, binding: i64, owner: i64, origin: i64 }
 
 fn evaluated(id: i64) -> Operand {
-    return Operand { id: id, binding: -1 };
+    return Operand { id: id, binding: -1, owner: -1, origin: -1 };
 }
 
 fn postfix(s: &Vec<i64>, state: &Vec<i64>) -> bool {
     return matches(s, cursor(state), "[") || matches(s, cursor(state), ".");
 }
 
-fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, binding: i64, pos: i64) -> Operand {
+fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, binding: i64, pos: i64, exclusive: bool) -> Operand {
     let mut ty = vec::get(state, binding + 1);
     let mut fields = vec::new();
     if is_record(ty) && eat(s, state, ".") {
@@ -1055,7 +1083,7 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     }
     check(is_indexed(ty), pos, "expected an array to borrow");
     let emit = emitting(vec::get(state, 3));
-    let id = fresh(state, slice_type(element_type(ty)));
+    let id = fresh(state, slice_type(element_type(ty), exclusive));
     if emit {
         if is_slice(ty) {
             emit_local(out, state, binding, id);
@@ -1065,6 +1093,8 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     }
     let bracket = cursor(state);
     if eat(s, state, "[") {
+        // Endpoints can inspect the root before an exclusive reborrow.
+        access(state, binding, bracket, false, id);
         let mut start = 0;
         let mut stop = 0;
         if !matches(s, cursor(state), "..") {
@@ -1081,10 +1111,13 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if emit && (start != 0 || stop != 0) {
             emit_window(out, id, start, stop, bracket);
         }
+        release_loans(state, id);
         vec::set(state, 4, bracket);
     } else {
         vec::set(state, 4, pos);
     }
+    let at = vec::get(state, 4);
+    access(state, binding, at, exclusive, id);
     return evaluated(id);
 }
 
@@ -1095,8 +1128,8 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     let mode = vec::get(state, 3);
     let mut ty = original;
     if borrow != 0 && original >= 16 {
-        check(borrow == 5, pos, "expected a shared array borrow");
-        return view(out, s, functions, state, i, pos);
+        check(borrow == 5 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
+        return view(out, s, functions, state, i, pos, borrow == 6);
     }
     if borrow != 0 {
         check(original == 4 || is_vector_borrow(original), pos, "expected vector to borrow");
@@ -1109,9 +1142,7 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
     if mode != 0 && ty == 4 { return evaluated(fresh(state, ty)); }
-    let loan = vec::get(state, i + 4);
     if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
-    if loan != 0 && (loan < 0 || ty != 5) { record_use_error(state, pos, 0); }
     if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
         vec::set(state, i + 7, pos);
     }
@@ -1119,20 +1150,20 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     if ty == 4 {
         vec::set(state, i + 3, 1);
     }
-    if is_vector_borrow(ty) && loan == 0 {
-        let previous = vec::get(state, 6);
-        vec::set(state, i + 6, previous);
-        vec::set(state, 6, i);
-        if ty == 5 {
-            vec::set(state, i + 4, id);
-        } else {
-            vec::set(state, i + 4, -id);
+    if is_vector_borrow(ty) { access(state, i, pos, ty == 6, id); }
+    if ty == 4 { access(state, i, pos, true, 0); }
+    if ty >= 16 {
+        let mut binding = -1;
+        if emitting(mode) {
+            if !is_slice(ty) && postfix(s, state) {
+                binding = i;
+            } else {
+                emit_local(out, state, i, id);
+            }
         }
+        return Operand { id: id, binding: binding, owner: i, origin: name };
     }
-    if emitting(mode) {
-        if ty >= 16 && !is_slice(ty) && postfix(s, state) { return Operand { id: id, binding: i }; }
-        emit_local(out, state, i, id);
-    }
+    if emitting(mode) { emit_local(out, state, i, id); }
     return evaluated(id);
 }
 
@@ -1203,6 +1234,17 @@ fn array_index(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &m
 }
 
 fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> i64 {
+    let operand = parse_operand(out, s, functions, state, min);
+    if operand.owner >= 0 {
+        let ty = type_of(operand.id);
+        let mut hold = 0;
+        if is_slice(ty) { hold = operand.id; }
+        access(state, operand.owner, operand.origin, is_exclusive(ty), hold);
+    }
+    return operand.id;
+}
+
+fn parse_operand(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> Operand {
     let emit = emitting(vec::get(state, 3));
     let remaining = vec::get(state, 2);
     check(remaining > 0, cursor(state), "expression complexity limit exceeded");
@@ -1211,12 +1253,17 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     let first = primary(out, s, functions, state);
     let mut left = first.id;
     let mut binding = first.binding;
+    let mut owner = first.owner;
     let mut fields = vec::new();
     if matches(s, root, "(") || matches(s, root, "&") && is_slice(type_of(left)) {
         root = vec::get(state, 4);
     }
     while postfix(s, state) {
         let ty = type_of(left);
+        if is_indexed(ty) && owner >= 0 {
+            access(state, owner, root, false, left);
+            owner = -1;
+        }
         root = cursor(state);
         if eat(s, state, "[") {
             let index = array_index(out, s, functions, state, ty, left, root);
@@ -1228,6 +1275,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
                     emit_index(out, functions, left, index, id);
                 }
             }
+            release_loans(state, left);
             binding = -1;
             left = id;
         } else {
@@ -1244,6 +1292,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
                         emit_length(out, functions, left, id);
                     }
                 }
+                release_loans(state, left);
                 binding = -1;
                 left = id;
             } else {
@@ -1258,6 +1307,10 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
                 left = id;
             }
         }
+    }
+    if owner >= 0 && type_of(left) < 16 {
+        access(state, owner, first.origin, false, 0);
+        owner = -1;
     }
     let mut pos = cursor(state);
     let mut level = precedence(s, pos);
@@ -1293,7 +1346,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
         level = precedence(s, pos);
     }
     vec::set(state, 4, root);
-    return left;
+    return Operand { id: left, binding: -1, owner: owner, origin: first.origin };
 }
 
 fn unescape(ch: i64, pos: i64) -> i64 {
@@ -1462,9 +1515,9 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         return evaluated(id);
     }
     if eat(s, state, "(") {
-        let inner = expression(out, s, functions, state, 1);
+        let inner = parse_operand(out, s, functions, state, 1);
         expect(s, state, ")");
-        return evaluated(inner);
+        return inner;
     }
     let negative = eat(s, state, "-");
     if negative && !digit(byte(s, cursor(state))) {
@@ -1735,8 +1788,14 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
             target = vec::get(&fields, 1);
         }
         let bracket = cursor(state);
+        let mut guard = 0;
+        if vec::len(&fields) > 0 || matches(s, bracket, "[") {
+            guard = fresh(state, target);
+            access(state, i, name, false, guard);
+        }
         let mut index = 0;
         if eat(s, state, "[") {
+            check(!is_slice(target), bracket, "cannot write to a shared slice");
             vec::set(state, 2, 128);
             index = array_index(out, s, functions, state, target, 0, bracket);
             target = element_type(target);
@@ -1751,7 +1810,8 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         } else {
             require_type(s, functions, type_of(id), target, vec::get(state, 4), "assignment type mismatch");
         }
-        if index != 0 || vec::len(&fields) > 0 {
+        if guard != 0 {
+            release_loans(state, guard);
             emit_update(out, functions, state, i, &fields, index, id);
             return false;
         }
@@ -1929,7 +1989,8 @@ fn check_layout(types: &Vec<i64>, ty: i64) {
 // Pass arrays by value and slice descriptors by value with a borrowed pointer.
 fn sequence_body(ty: i64) {
     if is_slice(ty) {
-        io::print("{const ");
+        io::print("{");
+        if !is_exclusive(ty) { io::print("const "); }
         io::print(c_type(element_type(ty)));
         io::print(" *items;int64_t len;}");
         return;
