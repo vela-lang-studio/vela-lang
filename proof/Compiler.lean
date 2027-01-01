@@ -462,17 +462,21 @@ theorem sequence (i j : List Inst) (s : CPU) :
     | ok t => exact ih t
     | error => rfl
 
-theorem skipping (code : List Inst) (s : CPU) :
-    run code {s with skip := span code} = .ok {s with skip := 0} := by
+theorem skippingPast (code : List Inst) (s : CPU) (past : Nat) :
+    run code {s with skip := span code + past} = .ok {s with skip := past} := by
   induction code with
-  | nil => rfl
+  | nil => simp [run, span]
   | cons i rest ih =>
     have pos : 0 < i.width := by
       cases i <;> simp [Inst.width]
       split <;> decide
-    have nz : i.width + span rest ≠ 0 := by omega
-    simp only [span, run, step, if_neg nz, if_pos (Nat.le_add_right _ _),
+    have nz : i.width + (span rest + past) ≠ 0 := by omega
+    simp only [span, Nat.add_assoc, run, step, if_neg nz, if_pos (Nat.le_add_right _ _),
       Nat.add_sub_cancel_left, ih]
+
+theorem skipping (code : List Inst) (s : CPU) :
+    run code {s with skip := span code} = .ok {s with skip := 0} :=
+  skippingPast code s 0
 
 theorem wrapped (op : Bin) (x y : Word) :
     BitVec.ofInt 64 (op.math x.toInt y.toInt) = op.machine x y := by
@@ -1072,12 +1076,14 @@ structure Function where
   body : Block
   post : List Expr
 
-def conditions (a : Inputs) (result : Word) : List Expr → Option Bool
+def conditions (a : Inputs) (result : Word) (clauses : List Expr)
+    (env : Bindings Word := fun _ => none) : Option Bool :=
+  match clauses with
   | [] => some true
   | c :: rest =>
-    match eval a result c with
+    match eval a result c env with
     | none => none
-    | some v => if v.toInt = 0 then some false else conditions a result rest
+    | some v => if v.toInt = 0 then some false else conditions a result rest env
 
 def meaning (f : Function) (a : Inputs) (old : Word) : Option Word :=
   if conditions a old f.pre = some true then
@@ -1086,9 +1092,10 @@ def meaning (f : Function) (a : Inputs) (old : Word) : Option Word :=
     | some v => if conditions a v f.post = some true then some v else none
   else none
 
-def tests : List Expr → List Inst
+def tests (clauses : List Expr) (slots : Bindings Nat := fun _ => none) : List Inst :=
+  match clauses with
   | [] => []
-  | c :: rest => lower c ++ [.test, .jnz, .ud2] ++ tests rest
+  | c :: rest => lower c slots ++ [.test, .jnz, .ud2] ++ tests rest slots
 
 def finish : List Expr → List Inst
   | [] => [.ret]
@@ -1102,16 +1109,18 @@ def Tested (s : CPU) (v : Option Bool) (out : Except Stop CPU) : Prop :=
     ∃ x tmp flags, out = .ok {s with rax := x, r11 := tmp, flags := flags, skip := 0}
   else out = .error .trap
 
-theorem predicates (cs : List Expr) (s : CPU) (ready : s.skip = 0) :
-    Tested s (conditions s.args s.r10 cs) (run (tests cs) s) := by
+theorem predicatesWith (cs : List Expr) (s : CPU) (ready : s.skip = 0)
+    (env : Bindings Word) (slots : Bindings Nat) (frame : Nat)
+    (layout : Located env slots s.stack frame) :
+    Tested s (conditions s.args s.r10 cs env) (run (tests cs slots) s) := by
   induction cs generalizing s with
   | nil =>
     simp only [Tested, conditions, if_true]
     exact ⟨s.rax, s.r11, s.flags, by rw [← ready]; rfl⟩
   | cons c cs ih =>
-    have correct := expression c s ready
+    have correct := expressionWith c s ready env slots frame layout
     rw [tests, conditions, sequence, sequence]
-    cases ev : eval s.args s.r10 c with
+    cases ev : eval s.args s.r10 c env with
     | none =>
       simp [Computed, ev] at correct
       simp [correct, Tested]
@@ -1121,9 +1130,12 @@ theorem predicates (cs : List Expr) (s : CPU) (ready : s.skip = 0) :
       by_cases hz : v.toInt = 0
       · simp [done, run, step, perform, Inst.width, flagsAfter, hz, Tested]
       · let next := {s with rax := v, r11 := tmp, flags := flagsAfter v v.toInt, skip := 0}
-        have h := ih next rfl
+        have h := ih next rfl layout
         simpa [done, run, step, perform, Inst.width, flagsAfter, hz, Tested, next] using h
 
+theorem predicates (cs : List Expr) (s : CPU) (ready : s.skip = 0) :
+    Tested s (conditions s.args s.r10 cs) (run (tests cs) s) :=
+  predicatesWith cs s ready _ _ s.stack.length ⟨Nat.le_refl _, fun _ => rfl⟩
 
 theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
     (stack : List Word) (ready : s.skip = 0) (frame : s.stack = ra :: stack) :
@@ -1228,11 +1240,12 @@ theorem spanBlock (b : Block) (tag : Bool) (slots : Bindings Nat) :
     simp only [lowerBlock, spanAppend, span, Inst.width, Block.nodes]
     omega
 
-theorem spanTests (cs : List Expr) : span (tests cs) ≤ 28 * conditionNodes cs := by
+theorem spanTests (cs : List Expr) (slots : Bindings Nat := fun _ => none) :
+    span (tests cs slots) ≤ 28 * conditionNodes cs := by
   induction cs with
   | nil => simp [tests, span, conditionNodes]
   | cons c rest ih =>
-    have h := spanExpression c (fun _ => none)
+    have h := spanExpression c slots
     simp only [tests, spanAppend, span, Inst.width, conditionNodes]
     omega
 
@@ -1244,8 +1257,8 @@ theorem spanFinish (post : List Expr) : span (finish post) ≤ 7 + 28 * conditio
     simp only [finish, span, spanAppend, Inst.width]
     omega
 
-theorem decodedWidth (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
-    span (compile f) = text.length := by
+theorem decodedWidth {code : List Inst} {text : List Nat} (decoding : decode text = some code) :
+    span code = text.length := by
   unfold decode at decoding
   split at decoding
   · cases eq : decodeSized text with
@@ -1258,7 +1271,7 @@ theorem decodedWidth (f : Function) (text : List Nat) (decoding : decode text = 
 
 theorem byteBound (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
     text.length ≤ f.codeBound := by
-  have bytes := decodedWidth f text decoding
+  have bytes := decodedWidth decoding
   have pre := spanTests f.pre
   have main := spanBlock f.body false (fun _ => none)
   have post := spanFinish f.post
@@ -1328,7 +1341,7 @@ def StackBound (f : Function) (text : List Nat) : Prop :=
 theorem stackBound (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
     StackBound f text := by
   constructor
-  · rw [← decodedWidth f text decoding]
+  · rw [← decodedWidth decoding]
     exact pushesSpan (compile f)
   · intro front back s t bytes ok
     have eq : compile f = front ++ back := Option.some.inj (decoding.symm.trans bytes)
