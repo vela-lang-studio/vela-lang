@@ -442,3 +442,242 @@ fn invalid_lock_files_are_never_replaced_even_by_update() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 }
+
+#[test]
+fn unchanged_builds_reuse_the_output_without_calling_the_emitter() {
+    let temp = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let root = temp.path();
+    init(root, "demo").unwrap();
+    let manifest = root.join("Vela.toml");
+    let fresh = resolve(&manifest, LockMode::Default)
+        .unwrap()
+        .build_in(&cache.path().join("cache"), "wasm", b"debug", |output| {
+            fs::write(output, b"first build").map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert!(!fresh.cached);
+    assert!(fresh.path.starts_with(cache.path()));
+    assert!(fresh.path.ends_with("demo.wasm"));
+    let reused = resolve(&manifest, LockMode::Locked)
+        .unwrap()
+        .build_in(&cache.path().join("cache"), "wasm", b"debug", |_| {
+            panic!("unexpected rebuild")
+        })
+        .unwrap();
+    assert!(reused.cached);
+    assert_eq!(reused.path, fresh.path);
+    assert_eq!(fs::read(reused.path).unwrap(), b"first build");
+}
+
+#[test]
+fn a_corrupt_cache_entry_is_not_used_or_overwritten() {
+    let temp = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    init(temp.path(), "check").unwrap();
+    let project = resolve(&temp.path().join("Vela.toml"), LockMode::Default).unwrap();
+    let build = || {
+        project
+            .build_in(&cache.path().join("cache"), "native", b"", |p| {
+                fs::write(p, "trusted").map_err(|e| e.to_string())
+            })
+            .unwrap()
+    };
+    let first = build();
+    fs::write(&first.path, "unrelated").unwrap();
+    let fresh = build();
+    assert!(!fresh.cached);
+    assert_eq!(fs::read_to_string(&fresh.path).unwrap(), "trusted");
+    assert_eq!(fs::read_to_string(&first.path).unwrap(), "unrelated");
+    assert!(build().cached);
+}
+
+#[test]
+fn cache_root_must_be_outside_application_and_dependency_trees() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let app = root.join("app");
+    let dep = root.join("dep");
+    package(&app, "app", "0.1.0", "dep = {path='../dep'}", "app");
+    package(&dep, "dep", "0.1.0", "", "lib");
+    let project = resolve(&app.join("Vela.toml"), LockMode::Default).unwrap();
+    for cache in [app.join(".vela"), dep.join(".cache")] {
+        let err = project
+            .build_in(&cache, "native", b"", |_| panic!("invalid cache accepted"))
+            .unwrap_err();
+        assert!(err.contains("cache"), "{err}");
+        assert!(!cache.exists());
+    }
+}
+
+#[test]
+fn separate_tool_processes_share_the_user_build_cache() {
+    const ROOT: &str = "VELA_TEST_PROJECT_ROOT";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let project = resolve(&Path::new(&root).join("Vela.toml"), LockMode::Default).unwrap();
+        let result = project
+            .build("wasm", b"debug", |output| {
+                fs::write(output, b"emitted wasm").map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(
+            result.cached,
+            std::env::var("VELA_TEST_HIT").unwrap() == "yes"
+        );
+        assert!(
+            result
+                .path
+                .starts_with(std::env::var_os("VELA_CACHE_DIR").unwrap())
+        );
+        return;
+    }
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("project");
+    init(&root, "hello").unwrap();
+    for hit in ["no", "yes"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "separate_tool_processes_share_the_user_build_cache",
+            ])
+            .env(ROOT, &root)
+            .env("VELA_CACHE_DIR", temp.path().join("cache"))
+            .env("VELA_TEST_HIT", hit)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[test]
+fn a_failed_or_empty_build_cannot_poison_a_later_retry() {
+    let temp = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    init(temp.path(), "demo").unwrap();
+    let project = resolve(&temp.path().join("Vela.toml"), LockMode::Default).unwrap();
+    let result = project.build_in(&cache.path().join("cache"), "native", b"", |out| {
+        fs::write(out, "partial output").unwrap();
+        Err("link failed".to_owned())
+    });
+    assert_eq!(result.unwrap_err(), "link failed");
+    let error = project
+        .build_in(&cache.path().join("cache"), "native", b"", |out| {
+            fs::write(out, b"").map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+    assert!(error.contains("empty"), "{error}");
+    let retry = project
+        .build_in(&cache.path().join("cache"), "native", b"", |out| {
+            fs::write(out, "complete").map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert!(!retry.cached);
+    assert_eq!(fs::read_to_string(retry.path).unwrap(), "complete");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_at_manifest_lock_source_and_output_paths_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("app");
+    let cache = temp.path().join("cache");
+    init(&root, "demo").unwrap();
+    let manifest = root.join("Vela.toml");
+    let project = resolve(&manifest, LockMode::Default).unwrap();
+    for relative in ["Vela.toml", "Vela.lock", "src/main.vela"] {
+        let file = root.join(relative);
+        let other = temp.path().join("unrelated");
+        fs::rename(&file, &other).unwrap();
+        let original = fs::read(&other).unwrap();
+        symlink(&other, &file).unwrap();
+        let err = resolve(&manifest, LockMode::Update).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert_eq!(fs::read(&other).unwrap(), original);
+        fs::remove_file(&file).unwrap();
+        fs::rename(&other, &file).unwrap();
+    }
+    let other = temp.path().join("unrelated");
+    fs::write(&other, b"untouched").unwrap();
+    let error = project
+        .build_in(&cache, "native", b"", |out| {
+            symlink(&other, out).map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+    assert!(error.contains("symlink"), "{error}");
+    assert_eq!(fs::read(&other).unwrap(), b"untouched");
+}
+
+#[cfg(unix)]
+#[test]
+fn lost_native_execution_permissions_trigger_a_rebuild() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir().unwrap();
+    let project_dir = temp.path().join("app");
+    init(&project_dir, "demo").unwrap();
+    let project = resolve(&project_dir.join("Vela.toml"), LockMode::Default).unwrap();
+    let build = || {
+        project
+            .build_in(&temp.path().join("cache"), "native", b"", |out| {
+                fs::write(out, "executable").unwrap();
+                fs::set_permissions(out, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap()
+    };
+    let first = build();
+    assert!(build().cached);
+    fs::set_permissions(&first.path, fs::Permissions::from_mode(0o600)).unwrap();
+    let rebuilt = build();
+    assert!(!rebuilt.cached);
+    assert_eq!(
+        fs::metadata(rebuilt.path).unwrap().permissions().mode() & 0o700,
+        0o700
+    );
+}
+
+#[test]
+fn build_changes_with_target_options_or_transitive_source_and_reuses_previous_inputs() {
+    let temp = tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    let root = temp.path().join("app");
+    package(&root, "app", "0.1.0", "ui = {path='ui'}", "app");
+    package(
+        &root.join("ui"),
+        "ui",
+        "1.0.0",
+        "color = {path='../color'}",
+        "lib",
+    );
+    package(&root.join("color"), "color", "1.0.0", "", "lib");
+    let manifest = root.join("Vela.toml");
+    let build = |target: &str, flags: &[u8]| {
+        let project = resolve(&manifest, LockMode::Default).unwrap();
+        project
+            .build_in(&cache, target, flags, |out| {
+                fs::write(out, project.packages[0].source.as_bytes()).map_err(|e| e.to_string())
+            })
+            .unwrap()
+    };
+    let first = build("wasm", b"debug");
+    assert!(!first.cached);
+    assert!(!build("native", b"debug").cached);
+    assert!(!build("wasm", b"release").cached);
+    assert!(build("wasm", b"debug").cached);
+    let src = root.join("color/src/lib.vela");
+    let original = fs::read(&src).unwrap();
+    fs::write(&src, "pub fn value() -> i64 { return 9; }").unwrap();
+    let edited = build("wasm", b"debug");
+    assert!(!edited.cached);
+    assert!(
+        fs::read_to_string(edited.path)
+            .unwrap()
+            .contains("return 9;")
+    );
+    fs::write(&src, original).unwrap();
+    assert_eq!(build("wasm", b"debug").path, first.path);
+}

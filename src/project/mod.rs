@@ -3,9 +3,11 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod build;
 mod lock;
 mod resolve;
 
+pub use build::Artifact;
 pub use resolve::resolve;
 
 fn create(path: &Path, contents: &str) -> Result<(), String> {
