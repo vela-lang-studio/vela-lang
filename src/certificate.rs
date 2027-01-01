@@ -52,7 +52,16 @@ fn build(
     }
     let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires, function.params)?;
-    let term = reflect_block(body, 256, function.params)?;
+    let has_loop = body.iter().any(|s| matches!(s, Stmt::While(..)));
+    let (term, scope, extra) = if has_loop {
+        (
+            reflect_loop(body, function.params)?,
+            "Loop.",
+            include_str!("../proof/Loop.lean"),
+        )
+    } else {
+        (reflect_block(body, 256, function.params)?, "", "")
+    };
     let post = reflect_predicates(&function.ensures, function.params)?;
     let code = amd64::encode(function)?;
     let object = elf::object(source, &function.name, &code);
@@ -73,20 +82,25 @@ fn build(
         let delimiter = "#".repeat(longest + 1);
         format!(
             r#"
-theorem user_contract : Meets subject := inputProof r{delimiter}"{term}"{delimiter}
+theorem user_contract : {scope}Meets subject := inputProof r{delimiter}"{term}"{delimiter}
 
 set_option maxRecDepth 8192 in
-theorem object_correct : Certified subject text :=
-  link (translation subject text (by rfl)) user_contract"#
+theorem object_correct : {scope}Certified subject text :=
+  {scope}link ({scope}translation subject text (by rfl)) user_contract"#
         )
     } else {
-        program.verify()?;
-        "set_option maxRecDepth 8192 in
-theorem object_correct : Preserves subject text := translation subject text (by rfl)"
-            .to_owned()
+        if has_loop {
+            program.verify_total()?;
+        } else {
+            program.verify()?;
+        }
+        format!(
+            "set_option maxRecDepth 8192 in
+theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
+        )
     };
     let lean = format!(
-        "{model}\ndef subject : Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n#print axioms Vela.object_correct\n",
+        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n#print axioms Vela.object_correct\n",
         model = include_str!("../proof/Compiler.lean")
     );
     lean::check(&lean)?;
@@ -95,6 +109,43 @@ theorem object_correct : Preserves subject text := translation subject text (by 
         lean,
         symbol: function.name.clone(),
     })
+}
+
+fn reflect_loop(body: &[Stmt], params: usize) -> Result<String, Diagnostic> {
+    let [
+        Stmt::Let(slot, initial),
+        Stmt::While(test, invariants, inner),
+        Stmt::Return(result),
+    ] = body
+    else {
+        return Err(Diagnostic::tool("unsupported certified loop placement"));
+    };
+    let unsupported = || Diagnostic::new(test.pos, "unsupported certified loop body");
+    let [Stmt::Assign(id, value)] = &inner.stmts[..] else {
+        return Err(unsupported());
+    };
+    if slot != id || initial.ty != Ty::I64 {
+        return Err(unsupported());
+    }
+    if invariants.is_empty() {
+        return Err(Diagnostic::new(
+            test.pos,
+            "missing loop invariant in certified function",
+        ));
+    }
+    let measure = inner
+        .decreases
+        .as_deref()
+        .ok_or_else(|| Diagnostic::new(test.pos, "missing loop decreases clause"))?;
+    Ok(format!(
+        "{slot}, ({}), [{}], ({}), ({}), ({}), ({})",
+        reflect(initial, params)?,
+        reflect_predicates(invariants, params)?,
+        reflect(measure, params)?,
+        reflect(test, params)?,
+        reflect(value, params)?,
+        reflect(result, params)?,
+    ))
 }
 
 fn reflect_block(body: &[Stmt], budget: usize, params: usize) -> Result<String, Diagnostic> {
