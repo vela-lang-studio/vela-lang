@@ -150,7 +150,8 @@ def eval (a : Inputs) (result : Word) (expr : Expr) (env : Bindings Word := fun 
     op.eval x y
 
 inductive Inst where
-  | readStack (offset : Nat) | popRight
+  | readStack (offset : Nat) | writeStack (offset : Nat) | popRight | dropStack
+  | zeroRight | testRight | jnzFar (bytes : Nat)
   | loadArg (reg : Arg)
   | movabs (value : Word)
   | push | pop | saveRight
@@ -168,11 +169,11 @@ def Inst.width : Inst → Nat
   | .push | .pop | .ret | .pushCX | .popCX | .pushDX | .popDX => 1
   | .popRight | .jb | .jno | .jnz | .ud2 | .cqo => 2
   | .loadArg _ | .saveRight | .saveResult | .readResult | .setCX | .logic _
-  | .cmp | .test | .alu .add | .alu .sub | .shift _ | .idiv => 3
+  | .cmp | .test | .testRight | .alu .add | .alu .sub | .shift _ | .idiv => 3
   | .alu .mul | .cmpCount | .cmov _ => 4
-  | .jump _ => 5
-  | .one | .jz _ => 6
-  | .readStack _ => 8
+  | .jump _ | .dropStack => 5
+  | .one | .zeroRight | .jz _ | .jnzFar _ => 6
+  | .readStack _ | .writeStack _ => 8
   | .movabs _ => 10
 
 def span : List Inst → Nat
@@ -230,6 +231,13 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 76 :: 137 :: 200 :: t => prepend _ t (.loadArg .r9) rfl (decodeSized t)
   | 72 :: 139 :: 132 :: 36 :: a :: b :: c :: d :: t =>
     if d < 128 then prepend _ t (.readStack (displacement a b c d)) rfl (decodeSized t) else none
+  | 72 :: 137 :: 132 :: 36 :: a :: b :: c :: d :: t =>
+    if d < 128 then prepend _ t (.writeStack (displacement a b c d)) rfl (decodeSized t) else none
+  | 72 :: 141 :: 100 :: 36 :: 8 :: t => prepend _ t .dropStack rfl (decodeSized t)
+  | 65 :: 187 :: 0 :: 0 :: 0 :: 0 :: t => prepend _ t .zeroRight rfl (decodeSized t)
+  | 77 :: 133 :: 219 :: t => prepend _ t .testRight rfl (decodeSized t)
+  | 15 :: 133 :: a :: b :: c :: d :: t =>
+    if d < 128 then prepend _ t (.jnzFar (displacement a b c d)) rfl (decodeSized t) else none
   | 65 :: 91 :: t => prepend _ t .popRight rfl (decodeSized t)
   | 80 :: t => prepend _ t .push rfl (decodeSized t)
   | 88 :: t => prepend _ t .pop rfl (decodeSized t)
@@ -366,6 +374,17 @@ def perform (s : CPU) : Inst → Except Stop CPU
         match s.stack[offset / 8]? with
         | none => .error .invalid
         | some v => .ok {s with rax := v}
+    | .writeStack offset =>
+      if offset % 8 = 0 ∧ offset / 8 < s.stack.length then
+        .ok {s with stack := s.stack.set (offset / 8) s.rax}
+      else .error .invalid
+    | .dropStack =>
+      match s.stack with
+      | [] => .error .invalid
+      | _ :: rest => .ok {s with stack := rest}
+    | .zeroRight => .ok {s with r11 := 0}
+    | .testRight => .ok {s with flags := flagsAfter s.r11 s.r11.toInt}
+    | .jnzFar n => .ok {s with skip := if s.flags.zero then 0 else n}
     | .popRight =>
       match s.stack with
       | [] => .error .invalid
@@ -695,9 +714,399 @@ theorem expression (body : Expr) (s : CPU) (ready : s.skip = 0) :
     Computed s (eval s.args s.r10 body) (run (lower body) s) :=
   expressionWith body s ready _ _ s.stack.length ⟨Nat.le_refl _, fun _ => rfl⟩
 
+-- Structured control keeps local word offsets distinct from the caller's stack.
+def Distinct (slots : Bindings Nat) : Prop :=
+  ∀ i j p, slots i = some p → slots j = some p → i = j
+
+theorem Distinct.extend {slots} (unique : Distinct slots) (id : Nat) :
+    Distinct (update (raised slots) id 0) := by
+  intro i j pos hi hj
+  by_cases a : i = id <;> by_cases b : j = id
+  · exact a.trans b.symm
+  · simp [update, raised, a, b] at hi hj
+    obtain ⟨p, _, eq⟩ := hj
+    omega
+  · simp [update, raised, a, b] at hi hj
+    obtain ⟨p, _, eq⟩ := hi
+    omega
+  · simp [update, raised, a, b] at hi hj
+    obtain ⟨p, hp, ep⟩ := hi
+    obtain ⟨q, hq, eq⟩ := hj
+    have same : p = q := by omega
+    subst q
+    exact unique i j p hp hq
+
+def removeLocal (env : Bindings Word) (id : Nat) : Bindings Word :=
+  fun k => if k = id then none else env k
+
+theorem Located.attach {env slots cells} (h : Located env slots cells 0) (tail : List Word) :
+    Located env slots (cells ++ tail) tail.length := by
+  refine ⟨by simp, ?_⟩
+  intro id
+  have loc := h.live id
+  cases hi : slots id with
+  | none => simpa [hi] using loc
+  | some pos =>
+    simp only [hi, Nat.add_zero] at loc
+    simp only [List.length_append, Nat.add_lt_add_iff_right, List.getElem?_append_left loc.1]
+    exact loc
+
+theorem Located.release {env slots cells id x} (fresh : slots id = none)
+    (h : Located env (update (raised slots) id 0) (x :: cells) 0) :
+    Located (removeLocal env id) slots cells 0 := by
+  refine ⟨Nat.zero_le _, ?_⟩
+  intro k
+  have loc := h.live k
+  by_cases eq : k = id
+  · simp [eq, fresh, removeLocal]
+  · cases hk : slots k <;> simpa [removeLocal, update, raised, eq, hk] using loc
+
+theorem Located.write {env slots cells id pos} (h : Located env slots cells 0)
+    (unique : Distinct slots) (hit : slots id = some pos) (x : Word) :
+    Located (update env id x) slots (cells.set pos x) 0 := by
+  refine ⟨Nat.zero_le _, ?_⟩
+  intro k
+  have loc := h.live k
+  by_cases same : k = id
+  · subst k
+    simp only [hit, Nat.add_zero] at loc
+    simp [update, hit, loc.1, List.getElem?_set_self loc.1]
+  · cases hk : slots k with
+    | none => simpa [hk, same, update] using loc
+    | some p =>
+      have ne : pos ≠ p := by
+        intro eq
+        subst p
+        exact same (unique k id pos hk hit)
+      simpa [hk, same, update, List.getElem?_set_ne ne] using loc
+
+inductive Block where
+  | fallthrough
+  | trap
+  | ret (value : Expr)
+  | bind (id : Nat) (value : Expr) (next : Block)
+  | write (id : Nat) (value : Expr) (next : Block)
+  | choose (cond : Expr) (yes no : Block)
+  | seq (first next : Block)
+
+inductive Exit where
+  | stop (result : Option Word)
+  | next (env : Bindings Word)
+
+@[simp] def Exit.leave (id : Nat) : Exit → Exit
+  | .stop v => .stop v
+  | .next env => .next (removeLocal env id)
+
+def Exit.value : Exit → Option Word
+  | .stop v => v
+  | .next _ => none
+
+@[simp] theorem Exit.value_stop (v : Option Word) : (Exit.stop v).value = v := rfl
+
+@[simp] theorem Exit.value_next (env : Bindings Word) : (Exit.next env).value = none := rfl
+
+@[simp] theorem Exit.value_if (c : Prop) [Decidable c] (yes no : Exit) :
+    (if c then yes else no).value = (if c then yes.value else no.value) := by
+  split <;> rfl
+
+@[simp] def executeBlock (a : Inputs) (old : Word) (b : Block) (env : Bindings Word) : Exit :=
+  match b with
+  | .fallthrough => .next env
+  | .trap => .stop none
+  | .ret e => .stop (eval a old e env)
+  | .bind id e next =>
+    match env id with
+    | some _ => .stop none
+    | none =>
+      match eval a old e env with
+      | none => .stop none
+      | some v => (executeBlock a old next (update env id v)).leave id
+  | .write id e next =>
+    match env id with
+    | none => .stop none
+    | some _ =>
+      match eval a old e env with
+      | none => .stop none
+      | some v => executeBlock a old next (update env id v)
+  | .choose c yes no =>
+    match eval a old c env with
+    | none => .stop none
+    | some v =>
+      if v.toInt = 0 then executeBlock a old no env else executeBlock a old yes env
+  | .seq first next =>
+    match executeBlock a old first env with
+    | .stop value => .stop value
+    | .next env' => executeBlock a old next env'
+
+@[simp] def resultOf (a : Inputs) (old : Word) (b : Block) : Option Word :=
+  (executeBlock a old b (fun _ => none)).value
+
+-- Only a block feeding a common continuation needs an exit tag in R11.
+def lowerBlock (b : Block) (tag : Bool) (slots : Bindings Nat) : List Inst :=
+  match b with
+  | .fallthrough => if tag then [.zeroRight] else [.ud2]
+  | .trap => [.ud2]
+  | .ret v => lower v slots ++ (if tag then [.one] else [])
+  | .bind id e next =>
+    match slots id with
+    | some _ => [.ud2]
+    | none =>
+      lower e slots ++ (.push :: (lowerBlock next tag (update (raised slots) id 0) ++
+        [if tag then .dropStack else .popRight]))
+  | .write id e next =>
+    match slots id with
+    | none => [.ud2]
+    | some pos => lower e slots ++ (.writeStack (8 * pos) :: lowerBlock next tag slots)
+  | .choose c yes no =>
+    lower c slots ++ branch (lowerBlock yes tag slots) (lowerBlock no tag slots)
+  | .seq first next =>
+    let tail := lowerBlock next tag slots
+    lowerBlock first true slots ++ (.testRight :: .jnzFar (span tail) :: tail)
+
+def Completed (s : CPU) (tag : Bool) (slots : Bindings Nat) (n : Nat) (tail : List Word)
+    (expected : Exit) (out : Except Stop CPU) : Prop :=
+  match expected with
+  | .stop none => out = .error .trap
+  | .stop (some v) =>
+    ∃ cells tmp flags, List.length cells = n ∧ out = .ok {s with
+      stack := cells ++ tail, rax := v, r11 := if tag then 1 else tmp, flags := flags, skip := 0}
+  | .next env =>
+    if tag then
+      ∃ cells v flags, List.length cells = n ∧ Located env slots cells 0 ∧ out = .ok {s with
+        stack := cells ++ tail, rax := v, r11 := 0, flags := flags, skip := 0}
+    else out = .error .trap
+
+theorem Completed.ready {s tag slots n tail expected out} {t : CPU}
+    (h : Completed s tag slots n tail expected out) (ok : out = .ok t) : t.skip = 0 := by
+  rw [ok] at h
+  cases expected with
+  | stop result =>
+    cases result with
+    | none => simp [Completed] at h
+    | some =>
+      obtain ⟨_, _, _, _, e⟩ := h
+      cases e
+      rfl
+  | next env =>
+    cases tag with
+    | false => simp [Completed] at h
+    | true =>
+      obtain ⟨_, _, _, _, _, e⟩ := h
+      cases e
+      rfl
+
+theorem Completed.past {s tag slots n tail expected yes}
+    (h : Completed s tag slots n tail expected (run yes s)) (no : List Inst) :
+    Completed s tag slots n tail expected
+      (run ((yes ++ [.jump (span no)]) ++ no) s) := by
+  suffices same : run ((yes ++ [.jump (span no)]) ++ no) s = run yes s by
+    rw [same]
+    exact h
+  rw [sequence, sequence]
+  cases done : run yes s with
+  | error => rfl
+  | ok t =>
+    have clear := h.ready done
+    simp only [run, step, clear, if_true, perform]
+    rw [skipping, ← clear]
+
+theorem Completed.leave {s tag slots id n tail expected code} (fresh : slots id = none)
+    (h : Completed s tag (update (raised slots) id 0) (n + 1) tail expected (run code s)) :
+    Completed s tag slots n tail (expected.leave id)
+      (run (code ++ [if tag then .dropStack else .popRight]) s) := by
+  rw [sequence]
+  cases expected with
+  | stop result =>
+    cases result with
+    | none => simp only [Completed] at h; simp only [Completed, Exit.leave, h]
+    | some v =>
+      obtain ⟨cells, tmp, fl, len, done⟩ := h
+      cases cells with
+      | nil => simp at len
+      | cons x cells =>
+        simp only [List.length_cons, Nat.succ.injEq] at len
+        refine ⟨cells, x, fl, len, ?_⟩
+        cases tag <;> simp only [done, run, step, if_true, perform, List.cons_append,
+          Bool.false_eq_true, if_false]
+  | next env =>
+    cases tag with
+    | false =>
+      simp only [Completed, Bool.false_eq_true, if_false] at h
+      simp only [Exit.leave, Completed, Bool.false_eq_true, if_false, h]
+    | true =>
+      obtain ⟨cells, v, fl, len, located, done⟩ := h
+      cases cells with
+      | nil => simp at len
+      | cons x cells =>
+        simp only [List.length_cons, Nat.succ.injEq] at len
+        refine ⟨cells, v, fl, len, located.release fresh, ?_⟩
+        simp only [done, run, step, if_true, perform, List.cons_append]
+
+theorem writeWithinLocals {s : CPU} {cells tail : List Word} {pos : Nat}
+    (ready : s.skip = 0) (stack : s.stack = cells ++ tail) (ok : pos < cells.length) :
+    step s (.writeStack (8 * pos)) = .ok {s with stack := cells.set pos s.rax ++ tail} := by
+  have safe : pos < cells.length + tail.length := by omega
+  simp [step, perform, ready, stack, safe, List.set_append_left pos s.rax ok]
+
+theorem executeRhs {s : CPU} {env slots cells tail}
+    (ready : s.skip = 0) (stack : s.stack = cells ++ tail)
+    (layout : Located env slots cells 0) (e : Expr) :
+    Computed s (eval s.args s.r10 e env) (run (lower e slots) s) := by
+  apply expressionWith _ _ ready _ _ tail.length
+  rw [stack]
+  exact layout.attach tail
+
+theorem blocks (b : Block) (s : CPU) (ready : s.skip = 0) (tag : Bool)
+    (env : Bindings Word) (slots : Bindings Nat) (cells tail : List Word)
+    (stack : s.stack = cells ++ tail) (layout : Located env slots cells 0)
+    (unique : Distinct slots) :
+    Completed s tag slots cells.length tail (executeBlock s.args s.r10 b env)
+      (run (lowerBlock b tag slots) s) := by
+  induction b generalizing s tag env slots cells with
+  | fallthrough =>
+    cases tag with
+    | false => simp [Completed, lowerBlock, run, step, ready, perform]
+    | true =>
+      exact ⟨cells, s.rax, s.flags, rfl, layout,
+        by simp [lowerBlock, run, step, perform, stack, ready]⟩
+  | trap => simp [Completed, lowerBlock, run, step, ready, perform]
+  | ret value =>
+    have e := executeRhs ready stack layout value
+    rw [lowerBlock, executeBlock, sequence]
+    cases ev : eval s.args s.r10 value env with
+    | none =>
+      simp only [Computed, ev] at e
+      simp only [Completed, e]
+    | some v =>
+      simp only [Computed, ev] at e
+      obtain ⟨tmp, fl, done⟩ := e
+      refine ⟨cells, tmp, fl, rfl, ?_⟩
+      cases tag <;> simp [done, stack, run, step, perform]
+  | bind id value next ih =>
+    have loc := layout.live id
+    rw [executeBlock, lowerBlock]
+    cases atId : slots id with
+    | some =>
+      simp only [atId] at loc
+      obtain ⟨_, _, bound, _⟩ := loc
+      simp [bound, Completed, run, step, ready, perform]
+    | none =>
+      simp only [atId] at loc
+      have e := executeRhs ready stack layout value
+      simp only [loc, sequence]
+      cases ev : eval s.args s.r10 value env with
+      | none =>
+        simp only [Computed, ev] at e
+        simp only [Completed, e]
+      | some v =>
+        simp only [Computed, ev] at e
+        obtain ⟨tmp, fl, done⟩ := e
+        let pushed := {s with rax := v, r11 := tmp, flags := fl, skip := 0, stack := v :: s.stack}
+        have nextOk := ih pushed rfl tag _ _ (v :: cells)
+          (by simp [pushed, stack]) (layout.bind id v) (unique.extend id)
+        simp only [done, run, step, if_true, perform]
+        exact Completed.leave atId nextOk
+  | write id value next ih =>
+    have loc := layout.live id
+    rw [executeBlock, lowerBlock]
+    cases atId : slots id with
+    | none =>
+      simp only [atId] at loc
+      simp [loc, Completed, run, step, ready, perform]
+    | some pos =>
+      simp only [atId, Nat.add_zero] at loc
+      obtain ⟨inRange, _, bound, _⟩ := loc
+      have e := executeRhs ready stack layout value
+      simp only [bound, sequence]
+      cases ev : eval s.args s.r10 value env with
+      | none =>
+        simp only [Computed, ev] at e
+        simp only [Completed, e]
+      | some v =>
+        simp only [Computed, ev] at e
+        obtain ⟨tmp, fl, done⟩ := e
+        let stored := {s with rax := v, r11 := tmp, flags := fl, skip := 0, stack := cells.set pos v ++ tail}
+        have nextOk := ih stored rfl tag _ _ (cells.set pos v) rfl
+          (layout.write unique atId v) unique
+        rw [List.length_set] at nextOk
+        simp only [done, run]
+        rw [writeWithinLocals (s := {s with rax := v, r11 := tmp, flags := fl, skip := 0}) rfl stack inRange]
+        exact nextOk
+  | choose cond yes no ihy ihn =>
+    have e := executeRhs ready stack layout cond
+    rw [executeBlock, lowerBlock, sequence]
+    cases ev : eval s.args s.r10 cond env with
+    | none =>
+      simp only [Computed, ev] at e
+      simp only [Completed, e]
+    | some v =>
+      simp only [Computed, ev] at e
+      obtain ⟨tmp, fl, done⟩ := e
+      let after := {s with rax := v, r11 := tmp, flags := flagsAfter v v.toInt, skip := 0}
+      have zero : (flagsAfter v v.toInt).zero = decide (v.toInt = 0) := rfl
+      simp only [done, branch, run, step, if_true, perform, zero]
+      by_cases hz : v.toInt = 0
+      · simp only [if_pos hz, decide_eq_true hz, if_true]
+        have skip := skipping (lowerBlock yes tag slots ++
+          [.jump (span (lowerBlock no tag slots))]) after
+        simp only [after] at skip
+        rw [sequence, skip]
+        exact ihn after rfl tag env slots cells stack layout unique
+      · simp only [if_neg hz, decide_eq_false hz, Bool.false_eq_true, if_false]
+        exact (ihy after rfl tag env slots cells stack layout unique).past _
+  | seq first next ihf ihn =>
+    have before := ihf s ready true env slots cells stack layout unique
+    rw [executeBlock, lowerBlock, sequence]
+    cases flow : executeBlock s.args s.r10 first env with
+    | stop result =>
+      cases result with
+      | none =>
+        simp only [flow, Completed] at before
+        simp only [Completed, before]
+      | some v =>
+        simp only [flow, Completed] at before
+        obtain ⟨words, _, fl, len, done⟩ := before
+        let flags := flagsAfter (1 : Word) (1 : Word).toInt
+        refine ⟨words, 1, flags, len, ?_⟩
+        simp only [done, run, step, if_true, perform, ite_self]
+        have skip := skipping (lowerBlock next tag slots)
+          {s with rax := v, r11 := 1, flags := flags, stack := words ++ tail}
+        exact skip
+    | next env' =>
+      simp only [flow, Completed, if_true] at before
+      obtain ⟨words, v, fl, len, newLayout, done⟩ := before
+      let after := {s with rax := v, r11 := 0, flags := flagsAfter 0 0, stack := words ++ tail, skip := 0}
+      have nextOk := ihn after rfl tag env' slots words rfl newLayout unique
+      rw [len] at nextOk
+      simp only [done, run, step, if_true, perform]
+      exact nextOk
+
+def bodyCode (b : Block) : List Inst := lowerBlock b false (fun _ => none)
+
+theorem bodyCorrect (b : Block) (s : CPU) (ready : s.skip = 0) :
+    Computed s (resultOf s.args s.r10 b) (run (bodyCode b) s) := by
+  have h := blocks b s ready false (fun _ => none) (fun _ => none) [] s.stack
+    rfl ⟨by simp, fun _ => rfl⟩ (by simp [Distinct])
+  unfold resultOf
+  cases flow : executeBlock s.args s.r10 b (fun _ => none) with
+  | next env =>
+    simp only [flow, Completed, Bool.false_eq_true, if_false] at h
+    exact h
+  | stop result =>
+    cases result with
+    | none =>
+      simp only [flow, Completed] at h
+      exact h
+    | some v =>
+      simp only [flow, Completed] at h
+      obtain ⟨cells, tmp, fl, len, done⟩ := h
+      have empty : cells = [] := List.length_eq_zero_iff.mp len
+      subst cells
+      exact ⟨tmp, fl, done⟩
+
 structure Function where
   pre : List Expr
-  body : Expr
+  body : Block
   post : List Expr
 
 def conditions (a : Inputs) (result : Word) : List Expr → Option Bool
@@ -709,7 +1118,7 @@ def conditions (a : Inputs) (result : Word) : List Expr → Option Bool
 
 def meaning (f : Function) (a : Inputs) (old : Word) : Option Word :=
   if conditions a old f.pre = some true then
-    match eval a old f.body with
+    match resultOf a old f.body with
     | none => none
     | some v => if conditions a v f.post = some true then some v else none
   else none
@@ -723,7 +1132,7 @@ def finish : List Expr → List Inst
   | c :: cs => .saveResult :: (tests (c :: cs) ++ [.readResult, .ret])
 
 def compile (f : Function) : List Inst :=
-  tests f.pre ++ lower f.body ++ finish f.post
+  tests f.pre ++ bodyCode f.body ++ finish f.post
 
 def Tested (s : CPU) (v : Option Bool) (out : Except Stop CPU) : Prop :=
   if v = some true then
@@ -790,12 +1199,12 @@ theorem translation (f : Function) (text : List Nat)
   · rename_i passed
     obtain ⟨x, tmp, fl, start⟩ := checks
     let next := {s with rax := x, r11 := tmp, flags := fl, skip := 0}
-    have e := expression f.body next rfl
+    have e := bodyCorrect f.body next rfl
     simp only [s] at passed start
     simp only [start, passed, if_true]
-    cases ev : eval a initial.r10 f.body with
+    cases ev : resultOf a initial.r10 f.body with
     | none =>
-      simp [Computed, next, s, ev] at e
+      simp only [Computed, next, s, ev] at e
       rw [e]
       rfl
     | some y =>
@@ -817,7 +1226,7 @@ def Meets (f : Function) : Prop :=
     conditions a old f.pre ≠ none ∧
     (conditions a old f.pre = some true →
       (∀ v, conditions a v f.post ≠ none) ∧
-      ∃ value, eval a old f.body = some value ∧ conditions a value f.post = some true)
+      ∃ value, resultOf a old f.body = some value ∧ conditions a value f.post = some true)
 
 def Certified (f : Function) (text : List Nat) : Prop :=
   Preserves f text ∧ Meets f ∧
@@ -833,7 +1242,7 @@ theorem link {f : Function} {text : List Nat} (code : Preserves f text)
   obtain ⟨v, body, post⟩ := ((proof.2 a initial.r10).2 entry).2
   refine ⟨v, ?_, post⟩
   rw [code]
-  simp [meaning, entry, body, post, observation]
+  simp only [meaning, entry, body, post, if_true, observation]
 
 -- Keep proof input in a single term. Command syntax and arbitrary tactic code
 -- must not be able to replace the generated subject, target or theorem.
