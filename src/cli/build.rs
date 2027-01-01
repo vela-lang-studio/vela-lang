@@ -151,10 +151,14 @@ impl Options {
                 && target == Target::Development
                 && verified.is_none()
             {
-                let (bytes, reused) = project.emit_elf(self.allow_ffi)?;
+                let elf = project.emit_elf(self.allow_ffi)?;
+                let reused = elf.reused_packages;
                 let compiled = project.packages().len() - reused;
-                packages = format!("\nELF packages compiled={compiled} reused={reused}");
-                return write_elf(out, bytes);
+                packages = format!(
+                    "\nELF packages compiled={compiled} reused={reused} checked_functions={}",
+                    elf.checked_functions
+                );
+                return write_elf(out, elf.bytes);
             }
             let program = verified.map_or_else(|| input.compile(), Ok)?;
             if program.has_c_imports() && !self.allow_ffi && target != Target::Header {

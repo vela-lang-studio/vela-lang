@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 mod build;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod elf;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub use elf::DevelopmentElf;
 mod lock;
 mod resolve;
 
@@ -94,12 +96,16 @@ impl Project {
 
     /// Compile the resolved snapshot in dependency order. Only the root supplies main.
     pub fn compile(&self) -> Result<crate::Program, crate::Diagnostic> {
-        crate::compile_modules(self.sources().map(|(base, package)| crate::parse::Module {
+        crate::compile_modules(self.modules())
+    }
+
+    fn modules(&self) -> impl Iterator<Item = crate::parse::Module<'_>> {
+        self.sources().map(|(base, package)| crate::parse::Module {
             name: Some(&package.name),
             dependencies: &package.dependencies,
             source: &package.source,
             base,
-        }))
+        })
     }
 
     /// Interpret a diagnostic offset against the same snapshot used for compilation.

@@ -136,3 +136,139 @@ fn projects_require_explicit_trust_for_c_imports_before_elf_codegen() {
         "{out:?}"
     );
 }
+
+#[test]
+fn an_unchanged_import_signature_reuses_previously_checked_function_bodies() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    package(root, "lib", "", "pub fn answer()->i64 { return 42; }");
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64 { return call(); } fn call()->i64 { return lib::answer(); }",
+    );
+    let initial = command(root).output().unwrap();
+    assert!(initial.status.success(), "{initial:?}");
+    assert!(
+        String::from_utf8_lossy(&initial.stderr).contains("checked_functions=3"),
+        "{initial:?}"
+    );
+    package(root, "lib", "", "pub fn answer()->i64 { return 43; }");
+    let edited = command(root).arg("--locked").output().unwrap();
+    assert!(edited.status.success(), "{edited:?}");
+    assert!(
+        String::from_utf8_lossy(&edited.stderr).contains("checked_functions=1"),
+        "{edited:?}"
+    );
+    let output = Command::new(root.join("app/.vela/app")).output().unwrap();
+    assert_eq!(output.stdout, b"43\n");
+}
+
+#[test]
+fn changed_bindings_and_ownership_cannot_reuse_previously_valid_callers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let original = "pub fn answer()->i64 { return 42; }";
+    package(root, "lib", "", original);
+    let main = "fn unused(){ let x = lib::answer(); let y = x; let z = x; return; } fn main()->i64 { return 7; }";
+    package(root, "app", "lib={path='../lib'}", main);
+    assert_eq!(build(root, 2, 0).stdout, b"7\n");
+    let published = root.join("app/.vela/app");
+    let previous = fs::read(&published).unwrap();
+    for (library, error) in [
+        (
+            "pub fn renamed()->i64 { return 42; }",
+            "unknown function 'lib::answer'",
+        ),
+        (
+            "fn answer()->i64 { return 42; }",
+            "'lib::answer' is private",
+        ),
+        (
+            "pub fn answer(x:i64)->i64 { return x; }",
+            "expects 1 arguments",
+        ),
+        (
+            "pub fn answer()->Vec<i64> { return vec::new(); }",
+            "use of moved vector 'x'",
+        ),
+    ] {
+        package(root, "lib", "", library);
+        let out = command(root).arg("--locked").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let diagnostic = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            diagnostic.contains("app/src/main.vela:1:") && diagnostic.contains(error),
+            "{out:?}"
+        );
+        assert_eq!(fs::read(&published).unwrap(), previous);
+    }
+    package(root, "lib", "", original);
+    package(root, "app", "", main);
+    let out = command(root).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not a direct dependency"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(&published).unwrap(), previous);
+}
+
+#[test]
+fn writable_package_code_is_discarded_even_if_its_bytes_match() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    package(root, "lib", "", "pub fn x()->i64 { return 42; }");
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64 { return lib::x(); }",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    for file in fs::read_dir(root.join("cache")).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o666)).unwrap();
+        }
+    }
+    package(root, "lib", "", "pub fn x()->i64 { return 43; }");
+    assert_eq!(build(root, 2, 0).stdout, b"43\n");
+}
+
+#[test]
+fn a_damaged_or_symlinked_fragment_cannot_supply_machine_code() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let app = "fn main()->i64 { return lib::x(); }";
+    package(root, "lib", "", "pub fn x()->i64 { return 42; }");
+    package(root, "app", "lib={path='../lib'}", app);
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    let fragments = || {
+        fs::read_dir(root.join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .collect::<Vec<_>>()
+    };
+    for path in fragments() {
+        fs::write(path, b"truncated").unwrap();
+    }
+    package(root, "lib", "", "pub fn x()->i64 { return 43; }");
+    assert_eq!(build(root, 2, 0).stdout, b"43\n");
+    package(root, "lib", "", "pub fn x()->i64 { return 44; }");
+    assert_eq!(build(root, 1, 1).stdout, b"44\n");
+    let links = fragments();
+    let other = root.join("untouched");
+    fs::write(&other, b"keep").unwrap();
+    for path in &links {
+        fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(&other, path).unwrap();
+    }
+    package(root, "lib", "", "pub fn x()->i64 { return 45; }");
+    assert_eq!(build(root, 2, 0).stdout, b"45\n");
+    assert_eq!(fs::read(other).unwrap(), b"keep");
+    assert!(links.iter().all(|p| p.is_symlink()));
+}

@@ -765,6 +765,7 @@ fn definitions<'s>(
     tokens: Vec<Token<'s>>,
     functions: &mut Vec<Function>,
     imports: HashMap<&'s str, &Namespace<'s>>,
+    signatures_only: bool,
 ) -> Result<Namespace<'s>, Diagnostic> {
     let first = functions.len();
     let mut parser = Parser {
@@ -781,6 +782,9 @@ fn definitions<'s>(
     let mut starts = Vec::new();
     while !parser.peek().text.is_empty() {
         starts.push(parser.header()?);
+    }
+    if signatures_only {
+        return Ok(parser.ids);
     }
     for (offset, start) in starts.into_iter().enumerate() {
         let id = first + offset;
@@ -817,6 +821,23 @@ fn definitions<'s>(
 pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
+    bind(modules, None).map(|(program, _)| program)
+}
+
+pub(super) struct Group {
+    pub range: std::ops::Range<usize>,
+    pub imports: Vec<usize>,
+}
+
+type Reuse<'a> = dyn FnMut(&[Function], &[usize]) -> bool + 'a;
+
+// Skipped bodies have a checked machine-code replacement. This partial program
+// is for development linking only, never for interpretation or verification.
+pub(super) fn bind<'s>(
+    modules: impl IntoIterator<Item = Module<'s>>,
+    mut reuse: Option<&mut Reuse<'_>>,
+) -> Result<(Program, Vec<Group>), Diagnostic> {
+    let mut groups = Vec::new();
     let mut functions = Vec::new();
     let mut namespaces = HashMap::new();
     let mut main = None;
@@ -840,13 +861,33 @@ pub(super) fn program<'s>(
                     .windows(2)
                     .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
             {
-                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new())?;
+                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new(), false)?;
                 loaded.insert(lib.name, ids);
             }
         }
         imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
         let first = functions.len();
-        let ids = definitions(tokens, &mut functions, imports)?;
+        let skip = if let Some(reuse) = reuse.as_mut() {
+            let targets: Vec<_> = tokens
+                .windows(3)
+                .filter(|w| w[1].text == "::")
+                .filter_map(|w| imports.get(w[0].text)?.get(w[2].text))
+                .filter(|binding| binding.public)
+                .map(|binding| binding.id)
+                .collect();
+            let hit = reuse(&functions, &targets);
+            groups.push(Group {
+                range: first..first,
+                imports: targets,
+            });
+            hit
+        } else {
+            false
+        };
+        let ids = definitions(tokens, &mut functions, imports, skip)?;
+        if let Some(group) = groups.last_mut() {
+            group.range.end = functions.len();
+        }
         main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
             && let Some(id) = main
@@ -879,10 +920,11 @@ pub(super) fn program<'s>(
     if !loaded.is_empty() {
         crate::stdlib::link(
             &mut program,
+            &mut groups,
             loaded
                 .values()
                 .flat_map(|ns| ns.values().map(|item| item.id)),
         );
     }
-    Ok(program)
+    Ok((program, groups))
 }

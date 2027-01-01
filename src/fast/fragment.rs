@@ -4,10 +4,10 @@ use std::{fs, io::Write, ops::Range, path::PathBuf};
 
 pub(crate) struct Module {
     pub range: Range<usize>,
-    pub base: usize,
+    base: usize,
     pub targets: Vec<usize>,
-    pub path: PathBuf,
-    pub reused: bool,
+    path: PathBuf,
+    cached: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -25,6 +25,22 @@ fn put(data: &mut Vec<u8>, value: usize) {
 }
 
 impl Module {
+    pub(crate) fn load(path: PathBuf, base: usize) -> Self {
+        let mut module = Self {
+            path,
+            base,
+            range: 0..0,
+            targets: Vec::new(),
+            cached: None,
+        };
+        module.cached = module.read();
+        module
+    }
+
+    pub(crate) fn reused(&self) -> bool {
+        self.cached.is_some()
+    }
+
     pub(super) fn emit<'a>(
         &mut self,
         code: &mut Emitter<'a>,
@@ -34,14 +50,11 @@ impl Module {
         let base = code.bytes.len();
         let calls = code.calls.len();
         let literals = code.literals.len();
-        if self.restore(code, starts).is_some() {
-            self.reused = true;
-            return Ok(());
+        if let Some(cached) = self.cached.take() {
+            return self
+                .restore(&cached[32..], code, starts)
+                .ok_or_else(|| Diagnostic::tool("invalid cached package"));
         }
-        starts.truncate(self.range.start);
-        code.calls.truncate(calls);
-        code.literals.truncate(literals);
-        code.bytes.truncate(base);
         code.relocations = Some(Relocations::default());
         code.functions(functions, starts)?;
         let sites = code.relocations.take().unwrap();
@@ -52,10 +65,14 @@ impl Module {
             for &start in &starts[self.range.clone()] {
                 put(&mut data, start - base);
             }
-            // Store the call's index in this package's checked traversal. Global
-            // function indices may change when dependencies gain or lose code.
+            // Store local calls by declaration order and imports by call order.
             let mut slots = vec![0; self.range.end];
-            for (i, &id) in self.targets.iter().enumerate() {
+            for (i, id) in self
+                .range
+                .clone()
+                .chain(self.targets.iter().copied())
+                .enumerate()
+            {
                 slots[id] = i;
             }
             put(&mut data, code.calls.len() - calls);
@@ -89,6 +106,9 @@ impl Module {
     }
 
     fn save(&self, data: &[u8]) -> std::io::Result<()> {
+        if self.path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            return Ok(());
+        }
         let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         file.write_all(&self.checksum(data))?;
         file.write_all(data)?;
@@ -96,15 +116,26 @@ impl Module {
         Ok(())
     }
 
-    fn restore(&self, code: &mut Emitter<'_>, starts: &mut Vec<usize>) -> Option<()> {
-        if !self.path.symlink_metadata().ok()?.is_file() {
+    fn read(&self) -> Option<Vec<u8>> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = self.path.symlink_metadata().ok()?;
+        if !metadata.is_file()
+            || metadata.mode() & 0o022 != 0
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+        {
             return None;
         }
         let data = fs::read(&self.path).ok()?;
-        let (checksum, mut bytes) = data.split_at_checked(32)?;
-        if checksum != self.checksum(bytes) {
-            return None;
-        }
+        let (checksum, bytes) = data.split_at_checked(32)?;
+        (checksum == self.checksum(bytes)).then_some(data)
+    }
+
+    fn restore(
+        &self,
+        mut bytes: &[u8],
+        code: &mut Emitter<'_>,
+        starts: &mut Vec<usize>,
+    ) -> Option<()> {
         let base = code.bytes.len();
         let len = number(&mut bytes)?;
         code.bytes.extend_from_slice(bytes.split_off(..len)?);
@@ -117,7 +148,12 @@ impl Module {
         for _ in 0..number(&mut bytes)? {
             let site = number(&mut bytes)?;
             image.get(site..site + 4)?;
-            let id = *self.targets.get(number(&mut bytes)?)?;
+            let slot = number(&mut bytes)?;
+            let id = if slot < self.range.len() {
+                self.range.start + slot
+            } else {
+                *self.targets.get(slot - self.range.len())?
+            };
             code.calls.push((base + site, id));
         }
         for _ in 0..number(&mut bytes)? {

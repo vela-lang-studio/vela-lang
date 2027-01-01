@@ -32,10 +32,20 @@ pub(super) fn sources(start: usize) -> impl Iterator<Item = (usize, &'static Sou
 
 // Every declared application and dependency function is a verification root.
 // Only the functions supplied implicitly by the toolchain may be removed.
-pub(super) fn link(program: &mut crate::Program, embedded: impl Iterator<Item = usize>) {
+pub(super) fn link(
+    program: &mut crate::Program,
+    groups: &mut [crate::parse::Group],
+    embedded: impl Iterator<Item = usize>,
+) {
     let mut keep = vec![true; program.functions.len()];
     for id in embedded {
         keep[id] = false;
+    }
+    // A reused body still needs the standard operations it references.
+    for group in groups.iter() {
+        for &id in &group.imports {
+            keep[id] = true;
+        }
     }
     let mut pending: Vec<_> = (0..keep.len()).filter(|&id| keep[id]).collect();
     while let Some(id) = pending.pop() {
@@ -57,6 +67,12 @@ pub(super) fn link(program: &mut crate::Program, embedded: impl Iterator<Item = 
     program.functions.retain(|_| flags.next().unwrap());
     for function in &mut program.functions {
         function.call_targets(&mut |target| *target = index[*target]);
+    }
+    for group in groups {
+        group.range = index[group.range.start]..index[group.range.end];
+        for id in &mut group.imports {
+            *id = index[*id];
+        }
     }
     program.main = program.main.map(|id| index[id]);
     program.exported = index[program.exported.start]..index[program.exported.end];
