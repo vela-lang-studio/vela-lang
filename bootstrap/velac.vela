@@ -668,31 +668,32 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     let mut pos = cursor(state);
     let mut level = precedence(s, pos);
     while level >= min {
-        root = pos;
         step(s, state);
         if level <= 2 {
-            check(type_of(left) == 2, pos, "expected boolean");
+            check(type_of(left) == 2, root, "expected boolean");
             let skip_right = begin_short(out, left, level);
             let right = expression(out, s, functions, state, level + 1);
-            check(type_of(right) == 2, pos, "expected boolean");
+            check(type_of(right) == 2, vec::get(state, 4), "expected boolean");
             end_short(out, skip_right, left, right);
         } else {
             save_operand(out);
             let right = expression(out, s, functions, state, level + 1);
             let mut kind = type_of(left);
             if level <= 4 {
-                check((is_integer(kind) || level == 3 && kind == 2) && kind == type_of(right),
-                    pos, "invalid comparison");
+                check(is_integer(kind) || level == 3 && kind == 2, root, "invalid comparison");
+                check(kind == type_of(right), vec::get(state, 4), "invalid comparison");
                 kind = 2;
             } else {
                 let mut expected = kind;
                 if level == 8 { expected = 14; }
-                check(is_integer(kind) && expected == type_of(right), pos, "expected integer operands");
+                check(is_integer(kind), root, "expected integer operands");
+                check(expected == type_of(right), vec::get(state, 4), "expected integer operands");
             }
             let id = fresh(state, kind);
             emit_operator(out, s, pos, left, right, id);
             left = id;
         }
+        root = pos;
         pos = cursor(state);
         level = precedence(s, pos);
     }
@@ -767,14 +768,14 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     }
     if eat(s, state, "~") {
         let operand = expression(out, s, functions, state, 11);
-        check(is_integer(type_of(operand)), pos, "expected integer");
+        check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer");
         let id = fresh(state, type_of(operand));
         emit_not(out, id, operand);
         return id;
     }
     if eat(s, state, "!") {
         let operand = expression(out, s, functions, state, 11);
-        check(type_of(operand) == 2, pos, "expected boolean");
+        check(type_of(operand) == 2, vec::get(state, 4), "expected boolean");
         let id = fresh(state, 2);
         emit_not(out, id, operand);
         return id;
@@ -787,7 +788,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     let negative = eat(s, state, "-");
     if negative && !digit(byte(s, cursor(state))) {
         let operand = expression(out, s, functions, state, 11);
-        check(is_integer(type_of(operand)), pos, "expected integer operands");
+        check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer operands");
         let id = fresh(state, type_of(operand));
         emit_operator(out, s, pos, -1, operand, id);
         return id;
@@ -811,7 +812,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
             return id;
         }
         let inner = expression(out, s, functions, state, 1);
-        check(is_integer(type_of(inner)), pos, "expected integer");
+        check(is_integer(type_of(inner)), vec::get(state, 4), "expected integer");
         expect(s, state, ")");
         let id = fresh(state, target);
         emit_cast(out, inner, id, pos);

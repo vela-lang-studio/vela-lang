@@ -181,6 +181,7 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 
 fn check_programs(session: Session) {
     functions_and_control_flow(&session);
+    operand_diagnostics(&session);
     fixed_width_integers(&session);
     fixed_width_bits(&session);
     fixed_width_arithmetic(&session);
@@ -188,6 +189,37 @@ fn check_programs(session: Session) {
     contracts(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
+}
+
+fn operand_diagnostics(session: &Session) {
+    for expr in [
+        "i8(1) + (u8(2) * u8(2))",
+        "1 + i32(8)",
+        "u32(false)",
+        "u8((true && false))",
+        "u32(1) >> i8(1)",
+        "i8(1) < u8(1)",
+        "false == i64(1)",
+        "true + 1",
+        "(true || false) > 4",
+        "true && i32(1)",
+        "u8(2) || true",
+        "!(2 - 1)",
+        "~false",
+        "-(true == false)",
+    ] {
+        let source = format!("fn main() {{ let n = {expr}; return; }}");
+        let pos = vela::compile(&source).unwrap_err().offset.unwrap();
+        let out = session.run("stage2", source.as_bytes());
+        assert_eq!(out.status.code(), Some(1));
+        let text = String::from_utf8_lossy(&out.stdout);
+        let expected = format!("#error byte {pos} ");
+        assert!(
+            text.lines().any(|line| line.starts_with(&expected)),
+            "{expr} expected {expected}, got {}",
+            text.lines().last().unwrap_or_default()
+        );
+    }
 }
 
 fn functions_and_control_flow(session: &Session) {
