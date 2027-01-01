@@ -544,10 +544,133 @@ fn engine_resource_failures_do_not_blame_source_byte_zero() {
 }
 
 #[test]
+fn exported_narrow_parameters_and_conversions_guard_full_wasm_values() {
+    in_engine(
+        "fn widen(x:i8)->i16 { return i16(x); }
+         fn narrow(x:u32)->u16 { return u16(x); }
+         fn byte(x:i64)->u8 { return u8(x); }",
+        "assert.equal(api.widen(-128n), -128n);
+         assert.equal(api.narrow(65535n), 65535n);
+         assert.equal(api.byte(255n), 255n);
+         for (const x of [-129n, 128n, 1n<<32n])
+             assert.throws(() => api.widen(x), WebAssembly.RuntimeError);
+         for (const x of [-1n, 65536n, 1n<<32n])
+             assert.throws(() => api.narrow(x), WebAssembly.RuntimeError);
+         assert.throws(() => api.byte(-1n), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn jit_reports_checked_arithmetic_before_widening_the_result() {
+    for expr in [
+        "i8(127) + i8(1)",
+        "u16(0) - u16(1)",
+        "-i16(-32768)",
+        "u32(65536) * u32(65536)",
+        "i8(-128) / i8(-1)",
+        "i32(-2147483648) % i32(-1)",
+    ] {
+        compare_error(
+            &format!("fn main()->i64 {{ return i64({expr}); }}"),
+            "integer overflow",
+        );
+    }
+}
+
+#[test]
+fn wasm_shifts_and_masks_preserve_narrow_operand_widths() {
+    in_engine(
+        include_str!("../examples/integers.vela"),
+        "assert.equal(api.main(), 42n);
+         assert.equal(api.be16(255n, 255n), 65535n);",
+    );
+    in_engine(
+        "fn left(x:i8, n:i64)->i8 { return x << n; }
+         fn right(x:u32, n:i64)->u32 { return x >> n; }",
+        "assert.equal(api.left(1n, 7n), -128n);
+         assert.equal(api.right(4294967295n, 31n), 1n);
+         assert.throws(() => api.left(1n, 8n), WebAssembly.RuntimeError);
+         assert.throws(() => api.right(1n, 32n), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn wasm_checks_the_sign_when_converting_to_or_from_u64() {
+    in_engine(
+        "fn as_unsigned(x:i64)->u64 { return u64(x); }
+         fn as_signed(x:u64)->i64 { return i64(x); }
+         fn narrow(x:u64)->i8 { return i8(x); }
+         fn unsigned(x:u64)->u64 { return u64(x); }",
+        "const high = 1n<<63n, max = 2n*high - 1n;
+         assert.equal(api.as_unsigned(high-1n), high-1n);
+         assert.equal(api.as_signed(high-1n), high-1n);
+         assert.equal(api.narrow(127n), 127n);
+         assert.equal(BigInt.asUintN(64, api.unsigned(max)), max);
+         assert.throws(() => api.as_unsigned(-1n), WebAssembly.RuntimeError);
+         assert.throws(() => api.as_signed(high), WebAssembly.RuntimeError);
+         assert.throws(() => api.narrow(max), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn unsigned_wasm_operations_match_unbounded_arithmetic() {
+    in_engine(
+        "fn add(a:u64,b:u64)->u64 { return a + b; }
+         fn sub(a:u64,b:u64)->u64 { return a - b; }
+         fn mul(a:u64,b:u64)->u64 { return a * b; }
+         fn div(a:u64,b:u64)->u64 { return a / b; }
+         fn rem(a:u64,b:u64)->u64 { return a % b; }
+         fn neg(a:u64)->u64 { return -a; }
+         fn shr(a:u64,b:i64)->u64 { return a >> b; }
+         fn shl(a:u64,b:i64)->u64 { return a << b; }
+         fn lt(a:u64,b:u64)->bool { return a < b; }
+         fn le(a:u64,b:u64)->bool { return a <= b; }
+         fn gt(a:u64,b:u64)->bool { return a > b; }
+         fn ge(a:u64,b:u64)->bool { return a >= b; }",
+        "const hi = 1n<<63n, max = 2n*hi - 1n;
+         function check(run, expected) {
+             if (expected < 0n || expected > max)
+                 assert.throws(run, WebAssembly.RuntimeError);
+             else
+                 assert.equal(BigInt.asUintN(64, run()), expected);
+         }
+         const values = [0n, 1n, 2n, 65535n, 1n<<32n, hi-1n, hi, hi+1n, max-1n, max];
+         for (const a of values) {
+             check(() => api.neg(a), -a);
+             for (const n of [0n, 1n, 32n, 63n]) {
+                 check(() => api.shr(a,n), a >> n);
+                 check(() => api.shl(a,n), (a << n) & max);
+             }
+             for (const b of values) {
+                 assert.equal(api.lt(a,b), Number(a < b));
+                 assert.equal(api.le(a,b), Number(a <= b));
+                 assert.equal(api.gt(a,b), Number(a > b));
+                 assert.equal(api.ge(a,b), Number(a >= b));
+                 check(() => api.add(a,b), a+b);
+                 check(() => api.sub(a,b), a-b);
+                 check(() => api.mul(a,b), a*b);
+                 check(() => api.div(a,b), b ? a/b : -1n);
+                 check(() => api.rem(a,b), b ? a%b : -1n);
+             }
+         }",
+    );
+}
+
+#[test]
 fn implicit_math_dependencies_are_private_even_beside_a_same_named_export() {
     in_engine(
         "fn min(a:i64, b:i64) -> i64 { return math::min(a, b); }",
         "assert.equal(api.min(42n, 50n), 42n);
          assert.deepEqual(Object.keys(api).filter(k => typeof api[k] === 'function'), ['min']);",
+    );
+}
+
+#[test]
+fn wasm_result_contracts_can_observe_a_vector_before_the_caller_reads_it() {
+    let src = include_str!("../examples/verified/returned.vela");
+    in_engine(src, "assert.equal(api.main(), 42n);");
+    in_engine(
+        &src.replace("values, value", "values, 0"),
+        "assert.throws(() => api.main(), WebAssembly.RuntimeError);",
     );
 }

@@ -10,7 +10,7 @@
 set -eu
 cargo test --locked --test heap_proof
 out=$(mktemp -d)
-for example in drain text_bytes; do
+for example in drain text_bytes returned; do
     src="examples/verified/$example.vela"
     vela verify "$src" --total --emit-smt "$out/$example.smt2"
     sed -n 's/^; .*expect //p' "$out/$example.smt2" > "$out/expected"
@@ -21,14 +21,15 @@ for example in drain text_bytes; do
 done
 ```
 
-Z3 5.5.0 独立重放两份脚本，逐项符合预期。
+Z3 5.5.0 独立重放三份脚本，逐项符合预期。
 
 | 示例 | 查询数 | 函数入口有解 `sat` | 违反义务无解 `unsat` | 执行输出 |
 | --- | ---: | ---: | ---: | ---: |
 | `drain` | 24 | 2 | 22 | 42 |
 | `text_bytes` | 27 | 2 | 25 | 42 |
+| `returned` | 10 | 2 | 8 | 42 |
 
-另行用解释器、JIT、开发和优化原生构建以及独立 Node 运行 Wasm，两个示例都得到表中输出。执行结果用于对照，证明范围限于 IR。
+另行用解释器、JIT、开发和优化原生构建以及独立 Node 运行 Wasm，三个示例都得到表中输出。执行结果用于对照，证明范围限于 IR。
 
 ## 写出借用契约
 
@@ -50,7 +51,7 @@ fn put(xs: &mut Vec<i64>, x: i64)
 - 形参为 `&Vec<i64>` 时，调用者可以保留输入的长度和内容。将独占借用传给只读形参也遵循这条规则。
 - 形参为 `&mut Vec<i64>` 时，后置条件读取返回时的向量。验证器在每个实际返回处证明这些条款。调用者得到任意合法的新向量，只能依靠已证明的后置条件了解它。上例删掉第二条后置后，调用者就无法从契约推断首元素等于 `x`。
 - 验证器还独立检查后置条款能否按书写顺序安全求值，即使函数体不返回也会检查。此时返回值和独占借用的输出都取任意合法值。上例第一条后置给出了第二条所需的下标范围，调换顺序会导致越界义务失败。
-- 按值传递 `Vec<i64>` 会转移所有权。前置条件和函数度量可借用输入 `&xs`。后置条件禁止借用按值传入的向量，因为它可能已经移走。当前也不支持 `&result`，无法通过 `vec::len(&result)` 或 `vec::get(&result, 0)` 约束按值返回的向量。调用者只知道其长度是非负 `i64`，读取前需另证下标有效。`str` 可以直接使用 `text::len(result)` 和有范围保证的 `text::byte(result, i)`。
+- 按值传递 `Vec<i64>` 会转移所有权。前置条件和函数度量可借用输入 `&xs`。后置条件禁止借用按值传入的向量，因为它可能已经移走。[按值返回](../examples/verified/returned.vela)的向量可在后置条件里通过共享借用 `&result` 读取。先写 `ensures vec::len(&result) == 1;`，再写 `ensures vec::get(&result, 0) == value;`，调用者就能安全地读取首元素并使用这个等式。省略契约时，调用者只知道长度是非负 `i64`。不能独占借用结果、改变其内容或提前转移所有权。`str` 可以直接使用 `text::len(result)` 和有范围保证的 `text::byte(result, i)`。
 
 ## 向量和控制流
 

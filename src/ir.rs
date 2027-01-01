@@ -7,11 +7,77 @@ pub enum Ty {
     Exclusive,
     Str,
     Unit,
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
     I64,
+    U64,
     Bool,
 }
 
 impl Ty {
+    pub fn integer(name: &str) -> Option<Self> {
+        Some(match name {
+            "i8" => Self::I8,
+            "u8" => Self::U8,
+            "i16" => Self::I16,
+            "u16" => Self::U16,
+            "i32" => Self::I32,
+            "u32" => Self::U32,
+            "i64" => Self::I64,
+            "u64" => Self::U64,
+            _ => return None,
+        })
+    }
+
+    pub fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I8
+                | Self::U8
+                | Self::I16
+                | Self::U16
+                | Self::I32
+                | Self::U32
+                | Self::I64
+                | Self::U64
+        )
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
+            _ => unreachable!("expected integer type"),
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
+    }
+
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            -(1 << (self.bits() - 1))
+        } else {
+            0
+        }
+    }
+
+    pub fn max(self) -> i128 {
+        (1 << (self.bits() - u32::from(self.signed()))) - 1
+    }
+
+    // For these casts, a set high bit changes the sign even when all 64 bits fit.
+    pub fn needs_sign_check(self, source: Ty) -> bool {
+        (self == Ty::U64 && source.signed()) || (source == Ty::U64 && self.signed())
+    }
+
     pub fn is_borrow(self) -> bool {
         matches!(self, Self::Shared | Self::Exclusive)
     }
@@ -23,7 +89,14 @@ impl Ty {
             Self::Exclusive => "&mut Vec<i64>",
             Self::Str => "str",
             Self::Unit => "()",
+            Self::I8 => "i8",
+            Self::U8 => "u8",
+            Self::I16 => "i16",
+            Self::U16 => "u16",
+            Self::I32 => "i32",
+            Self::U32 => "u32",
             Self::I64 => "i64",
+            Self::U64 => "u64",
             Self::Bool => "bool",
         }
     }
@@ -85,8 +158,10 @@ pub enum Kind {
     Borrow(usize),
     Call(usize, Vec<Expr>),
     Builtin(Builtin, Vec<Expr>),
+    // A u64 literal keeps its full bit pattern in the same slot as signed values.
     Int(i64),
     Bool(bool),
+    Cast(Box<Expr>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Binary(Op, Box<Expr>, Box<Expr>),
@@ -143,15 +218,19 @@ impl Op {
     pub fn check(self, left: &Expr, right: &Expr) -> Result<Ty, Diagnostic> {
         use Op::*;
         use Ty::*;
+        let integer = if left.ty.is_integer() { left.ty } else { I64 };
         let (operand, result) = match self {
             Eq | Ne if left.ty == Bool => (Bool, Bool),
-            Eq | Ne => (I64, Bool),
-            Lt | Le | Gt | Ge => (I64, Bool),
+            Eq | Ne | Lt | Le | Gt | Ge => (integer, Bool),
             And | Or => (Bool, Bool),
-            Add | Sub | Mul | Div | Rem | BitAnd | BitXor | BitOr | Shl | Shr => (I64, I64),
+            Add | Sub | Mul | Div | Rem | BitAnd | BitXor | BitOr | Shl | Shr => (integer, integer),
         };
         left.require(operand)?;
-        right.require(operand)?;
+        right.require(if matches!(self, Shl | Shr) {
+            I64
+        } else {
+            operand
+        })?;
         Ok(result)
     }
 }
@@ -298,7 +377,7 @@ impl Expr {
                     visit(id);
                 }
             }
-            Kind::Neg(arg) | Kind::Not(arg) => arg.call_targets(visit),
+            Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => arg.call_targets(visit),
             Kind::Binary(_, lhs, rhs) => {
                 lhs.call_targets(visit);
                 rhs.call_targets(visit);

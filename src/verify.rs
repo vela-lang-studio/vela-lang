@@ -1,5 +1,6 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
 mod calls;
+mod scalar;
 mod sequence;
 mod solver;
 use crate::{Diagnostic, Program, ir::*};
@@ -99,7 +100,10 @@ impl Program {
 fn sort(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
-        Ty::I64 => "(_ BitVec 64)",
+        Ty::I8 | Ty::U8 => "(_ BitVec 8)",
+        Ty::I16 | Ty::U16 => "(_ BitVec 16)",
+        Ty::I32 | Ty::U32 => "(_ BitVec 32)",
+        Ty::I64 | Ty::U64 => "(_ BitVec 64)",
         Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))",
         Ty::Unit => unreachable!("unit has no proof term"),
     }
@@ -345,18 +349,16 @@ impl<'a> Proof<'a> {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
-            Kind::Int(n) => Ok(format!("#x{n:016x}")),
+            Kind::Int(n) => Ok(scalar::literal(expr.ty, *n)),
+            Kind::Cast(inner) => {
+                let value = self.expr(state, inner)?;
+                Ok(self.cast(state, expr, inner.ty, value))
+            }
             Kind::Local(i) | Kind::Borrow(i) => Ok(state.locals[*i].clone()),
             Kind::Result => Ok(state.result.clone()),
             Kind::Neg(inner) => {
                 let a = self.expr(state, inner)?;
-                self.arithmetic(
-                    state,
-                    expr.pos,
-                    "integer overflow",
-                    &format!("(distinct {a} #x8000000000000000)"),
-                );
-                Ok(self.bind(Ty::I64, format!("(bvneg {a})")))
+                Ok(self.negate(state, expr, &a))
             }
             Kind::Binary(op, left, right) => {
                 use Op::*;
@@ -379,64 +381,7 @@ impl<'a> Proof<'a> {
                 } else {
                     self.expr(state, right)?
                 };
-                let operation = match op {
-                    Add => "bvadd",
-                    Sub => "bvsub",
-                    Mul => "bvmul",
-                    Div => "bvsdiv",
-                    Rem => "bvsrem",
-                    BitAnd => "bvand",
-                    BitOr => "bvor",
-                    BitXor => "bvxor",
-                    Shl => "bvshl",
-                    Shr => "bvashr",
-                    Lt => "bvslt",
-                    Gt => "bvsgt",
-                    Le => "bvsle",
-                    Ge => "bvsge",
-                    Eq => "=",
-                    Ne => "distinct",
-                    And => "and",
-                    Or => "or",
-                };
-                let value = self.bind(expr.ty, format!("({operation} {a} {b})"));
-                match op {
-                    Add | Sub | Mul => {
-                        let width = if *op == Mul { 64 } else { 1 };
-                        let wide = |v: &str| format!("((_ sign_extend {width}) {v})");
-                        let fits = format!(
-                            "(= {} ({operation} {} {}))",
-                            wide(&value),
-                            wide(&a),
-                            wide(&b)
-                        );
-                        self.arithmetic(state, expr.pos, "integer overflow", &fits);
-                    }
-                    Shl | Shr => self.arithmetic(
-                        state,
-                        expr.pos,
-                        "shift count out of range",
-                        &format!("(bvult {b} #x0000000000000040)"),
-                    ),
-                    Div | Rem => {
-                        self.arithmetic(
-                            state,
-                            expr.pos,
-                            "division by zero",
-                            &format!("(distinct {b} #x0000000000000000)"),
-                        );
-                        self.arithmetic(
-                            state,
-                            expr.pos,
-                            "integer overflow",
-                            &format!(
-                                "(not (and (= {a} #x8000000000000000) (= {b} #xffffffffffffffff)))"
-                            ),
-                        );
-                    }
-                    _ => {}
-                }
-                Ok(value)
+                Ok(self.binary(state, expr, *op, left.ty, &a, &b))
             }
             Kind::Call(id, args) => {
                 let f = &self.program.functions[*id];

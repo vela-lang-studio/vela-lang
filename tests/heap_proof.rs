@@ -534,3 +534,38 @@ fn copying_utf8_bytes_to_a_vector_produces_replayable_sequence_obligations() {
     program.run(&mut &b""[..], &mut output).unwrap();
     assert_eq!(output, b"42\n");
 }
+
+#[test]
+fn a_returned_vector_contract_transfers_length_and_contents_to_its_owner() {
+    let source = include_str!("../examples/verified/returned.vela");
+    let program = vela::compile(source).unwrap();
+    program.verify_total().unwrap();
+    let mut out = Vec::new();
+    program.run(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+    let bad = source.replace("values, value", "values, 0");
+    let error = vela::compile(&bad).unwrap().verify().unwrap_err();
+    assert!(
+        error.message.contains("postcondition") && error.message.contains("singleton"),
+        "{error:?}"
+    );
+    let unsafe_read = source.replace("ensures vec::len(&result) == 1;", "");
+    let error = vela::compile(&unsafe_read).unwrap().verify().unwrap_err();
+    assert!(
+        error.message.contains("vector index out of bounds"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_result_borrow_is_shared_only_and_requires_a_returned_owner() {
+    for source in [
+        "fn f()->i64 ensures vec::len(&result)==1; { return 1; }",
+        "fn f()->Vec<i64> ensures vec::len(&mut result)==0; {return vec::new();}",
+        "fn f()->Vec<i64> requires vec::len(&result)==0; {return vec::new();}",
+        "fn f()->Vec<i64> ensures vec::pop(&result)==0; {return vec::new();}",
+    ] {
+        let error = vela::compile(source).unwrap_err();
+        assert!(error.offset.is_some(), "{source}: {error:?}");
+    }
+}

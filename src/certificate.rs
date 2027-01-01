@@ -44,6 +44,12 @@ fn build(
             "certified parameters must be i64",
         ));
     }
+    if let Some(measure) = &function.body.decreases {
+        return Err(Diagnostic::new(
+            measure.pos,
+            "unsupported decreases clause in a certified object",
+        ));
+    }
     let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires, function.params)?;
     let term = reflect_block(body, 256, function.params)?;
@@ -143,7 +149,7 @@ fn reflect(expr: &Expr, params: usize) -> Result<String, Diagnostic> {
             ["rdi", "rsi", "rdx", "rcx", "r8", "r9"][*id]
         )),
         Kind::Result => Ok(".result".into()),
-        Kind::Int(n) => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
         Kind::Neg(v) => Ok(format!(
             ".bin (.arith .sub) (.lit 0) ({})",

@@ -4,7 +4,9 @@ use crate::{Diagnostic, Program, ir::*};
 fn value_type(ty: Ty) -> ValType {
     match ty {
         Ty::Bool => I32,
-        Ty::I64 | Ty::Str => I64,
+        Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
+            I64
+        }
         Ty::Vector | Ty::Shared | Ty::Exclusive => vector::VECTOR_TYPE,
         Ty::Unit => unreachable!("unit has no Wasm value"),
     }
@@ -60,7 +62,7 @@ impl Usage {
                 self.expr(left);
                 self.expr(right);
             }
-            Kind::Neg(arg) | Kind::Not(arg) => self.expr(arg),
+            Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => self.expr(arg),
             _ => {}
         }
     }
@@ -111,8 +113,8 @@ impl Program {
                 .ty()
                 .function(params.iter().map(|p| value_type(p.ty)), result);
             if self.exported.contains(&id)
-                && matches!(f.ret, Ty::Unit | Ty::I64 | Ty::Bool)
-                && params.iter().all(|p| matches!(p.ty, Ty::I64 | Ty::Bool))
+                && (f.ret.is_integer() || matches!(f.ret, Ty::Unit | Ty::Bool))
+                && params.iter().all(|p| p.ty.is_integer() || p.ty == Ty::Bool)
             {
                 exports.export(&f.name, wasm::ExportKind::Func, imports.len() + id as u32);
             }
