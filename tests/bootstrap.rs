@@ -219,6 +219,8 @@ fn check_programs(session: Session) {
     record_calls(&session);
     record_updates(&session);
     record_contracts(&session);
+    record_diagnostics(&session);
+    record_limits(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -432,6 +434,98 @@ fn record_contracts(session: &Session) {
         }",
         b"",
         b"42\n",
+    );
+}
+
+fn record_diagnostics(session: &Session) {
+    for (body, reason) in [
+        ("let q=Pair{x:1};", "missing field 'y'"),
+        ("let q=Pair{};", "missing field 'x'"),
+        (
+            "let q=Pair{x:1,x:2,y:u8(0)};",
+            "duplicate field initializer",
+        ),
+        ("let q=Pair{x:1,y:0};", "field type mismatch"),
+        ("let n=p.x.z;", "expected a struct before field access"),
+        ("let n=p.z;", "unknown field 'Pair.z'"),
+        ("p.z=1;", "unknown field 'Pair.z'"),
+        ("let q=Pair{x:1,z:u8(0)};", "unknown field 'Pair.z'"),
+        ("let n=mem::offset_of(Pair,z);", "unknown field 'Pair.z'"),
+        ("p.y=u8(1);", "immutable local"),
+        (
+            "let n=mem::size_of(Vec<i64>);",
+            "expected a type with the requested layout",
+        ),
+        (
+            "let n=mem::offset_of(u8,z);",
+            "expected a type with the requested layout",
+        ),
+        ("assert p==p;", "invalid comparison"),
+        ("let n=u64(p);", "expected integer"),
+        ("let n=&p;", "expected vector to borrow"),
+    ] {
+        let src =
+            format!("struct Pair{{x:i64,y:u8}} fn f(p:Pair){{{body}return;}} fn main(){{return;}}");
+        session.reject_at_seed_offset(&src, reason);
+    }
+    let types = "struct Bytes{count:u32} struct Pages{count:u32}
+        struct Request{size:Bytes} fn accept(n:i64, size:Bytes, ok:bool){return;}";
+    for body in [
+        "fn f(x:Pages)->Bytes{return x;}",
+        "fn f(x:Pages){let y:Bytes=x;return;}",
+        "fn f(x:Pages){accept(0,(x),false);return;}",
+        "fn f(x:Pages)->Request{return Request{size:x};}",
+        "fn f(x:Pages,y:Bytes){let mut z=y;z=x;return;}",
+        "fn f(x:Pages,y:Request){let mut z=y;z.size=x;return;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("{types} {body} fn main(){{return;}}"),
+            "expected Bytes, found Pages",
+        );
+    }
+}
+
+fn record_limits(session: &Session) {
+    // Thirteen doublings of an eight-byte item reach the 65,536-byte limit.
+    let mut types = String::from("struct R0{value:i64}\n");
+    let mut values = String::from("let r0=R0{value:41};\n");
+    for i in 1..=13 {
+        let prev = i - 1;
+        types += &format!("struct R{i}{{left:R{prev},right:R{prev}}}\n");
+        values += &format!("let r{i}=R{i}{{left:r{prev},right:r{prev}}};\n");
+    }
+    let last = ".right".repeat(13) + ".value";
+    let first = ".left".repeat(13) + ".value";
+    let src = format!(
+        "{types}
+        fn change(x:R13)->R13
+            ensures result{last}==old(x){last}+1;
+            ensures result{first}==x{first};
+        {{
+            let mut y=x;
+            y{last}=y{last}+1;
+            return y;
+        }}
+        fn main()->i64 {{
+            {values}
+            assert mem::size_of(R13)==65536;
+            let after=change(r13);
+            assert r13{last}==41;
+            return after{last};
+        }}"
+    );
+    session.expect(&src, b"", b"42\n");
+    session.reject_at_seed_offset(
+        &format!("{types} struct Overflow{{a:R13,b:u8}} fn main(){{return;}}"),
+        "struct layout exceeds 65536 bytes",
+    );
+    let mut deep = String::from("struct R0{x:i8}");
+    for i in 1..=64 {
+        deep += &format!("struct R{i}{{x:R{}}}", i - 1);
+    }
+    session.reject_at_seed_offset(
+        &(deep + "fn main(){return;}"),
+        "struct nesting limit exceeded",
     );
 }
 

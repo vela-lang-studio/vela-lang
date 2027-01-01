@@ -1,8 +1,13 @@
 // The shared front end checks one source file and calls the selected emitter.
-fn error(pos: i64, message: str, detail: str) {
+fn error_prefix(pos: i64) {
     io::print("\n#error byte ");
     io::print(pos);
     io::print(" ");
+    return;
+}
+
+fn error(pos: i64, message: str, detail: str) {
+    error_prefix(pos);
     io::print(message);
     io::println(detail);
     assert false;
@@ -294,7 +299,15 @@ fn field_index(s: &Vec<i64>, types: &Vec<i64>, ty: i64, name: i64) -> i64 {
 fn member(s: &Vec<i64>, types: &Vec<i64>, ty: i64, name: i64) -> i64 {
     check(ty >= 16, name, "expected a struct before field access");
     let i = field_index(s, types, ty, name);
-    check(i >= 0, name, "unknown field");
+    if i < 0 {
+        error_prefix(name);
+        io::print("unknown field '");
+        write_name(s, vec::get(types, ty + 4));
+        io::print(".");
+        write_name(s, name);
+        io::println("'");
+        assert false;
+    }
     return i;
 }
 
@@ -351,6 +364,31 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     check(ty != 0, cursor(state), "expected type");
     step(s, state);
     return ty;
+}
+
+fn write_name(s: &Vec<i64>, name: i64) {
+    let mut i = name;
+    let stop = end(s, name);
+    while i < stop {
+        io::write(byte(s, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
+    if actual == wanted || actual == 6 && wanted == 5 { return; }
+    if actual >= 16 && wanted >= 16 {
+        error_prefix(pos);
+        io::print("expected ");
+        write_name(s, vec::get(types, wanted + 4));
+        io::print(", found ");
+        write_name(s, vec::get(types, actual + 4));
+        io::println("");
+        assert false;
+    }
+    error(pos, reason, "");
+    return;
 }
 
 fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool) {
@@ -690,6 +728,8 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         }
     }
     let mut first_pos = name;
+    let mut bad_arg = -1;
+    let mut bad_pos = name;
     let first = next_temp(state);
     let mut args = vec::new();
     if !eat(s, state, ")") {
@@ -700,6 +740,15 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
                 first_pos = vec::get(state, 4);
                 // A text parameter cannot carry a vector loan into the index.
                 if sequence == 3 && is_borrow(type_of(arg)) { release_loans(state, first); }
+            }
+            let index = vec::len(&args);
+            if f >= 0 && bad_arg < 0 && index < vec::get(functions, f + 3) {
+                let wanted = vec::get(functions, f + 5 + 2 * index);
+                let actual = type_of(arg);
+                if actual != wanted && !(actual == 6 && wanted == 5) {
+                    bad_arg = index;
+                    bad_pos = vec::get(state, 4);
+                }
             }
             vec::push(&mut args, arg);
             if emitting(mode) && type_of(arg) < 16 { save_operand(out); }
@@ -716,12 +765,10 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     }
     check(f >= 0, name, "unknown function");
     check(vec::len(&args) == vec::get(functions, f + 3), name, "wrong argument count");
-    let mut i = 0;
-    while i < vec::len(&args) {
-        let actual = type_of(vec::get(&args, i));
-        let wanted = vec::get(functions, f + 5 + i * 2);
-        check(actual == wanted || actual == 6 && wanted == 5, name, "argument type mismatch");
-        i = i + 1;
+    if bad_arg >= 0 {
+        let actual = type_of(vec::get(&args, bad_arg));
+        let wanted = vec::get(functions, f + 5 + 2 * bad_arg);
+        require_type(s, functions, actual, wanted, bad_pos, "argument type mismatch");
     }
     let id = fresh(state, vec::get(functions, f + 1));
     emit_call(out, functions, f, &args, id);
@@ -1048,12 +1095,20 @@ fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         initialized = initialized + 1;
         expect(s, state, ":");
         let item = expression(out, s, functions, state, 1);
-        check(type_of(item) == vec::get(functions, field + 1), vec::get(state, 4), "field type mismatch");
+        require_type(s, functions, type_of(item), vec::get(functions, field + 1), vec::get(state, 4), "field type mismatch");
         if emit { init_field(out, functions, id, field, item); }
         more = eat(s, state, ",");
     }
     expect(s, state, "}");
-    check(initialized == count, name, "missing field");
+    if initialized != count {
+        let mut i = 0;
+        while vec::get(&seen, i) != 0 { i = i + 1; }
+        error_prefix(name);
+        io::print("missing field '");
+        write_name(s, vec::get(functions, ty + 6 + i * 3));
+        io::println("'");
+        assert false;
+    }
     return id;
 }
 
@@ -1344,7 +1399,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     if eat(s, state, "return") {
         if ret != 0 {
             let id = value(out, s, functions, state);
-            check(type_of(id) == ret, vec::get(state, 4), "return type mismatch");
+            require_type(s, functions, type_of(id), ret, vec::get(state, 4), "return type mismatch");
             emit_return_value(out, functions, id);
         }
         let start = locals_start(state);
@@ -1365,7 +1420,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let initial = vec::get(state, 4);
         check(id != 0, initial, "cannot bind empty value");
         check(!is_borrow(type_of(id)), initial, "cannot store a borrow");
-        check(ty == 0 || ty == type_of(id), initial, "binding type mismatch");
+        if ty != 0 { require_type(s, functions, type_of(id), ty, initial, "binding type mismatch"); }
         let i = vec::len(state);
         bind(s, functions, state, name, type_of(id), mutable);
         emit_assign(out, state, i, id, true);
@@ -1387,7 +1442,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let id = value(out, s, functions, state);
         check(vec::get(state, i + 2) == 1, name, "immutable local");
         expect(s, state, ";");
-        check(type_of(id) == target, vec::get(state, 4), "assignment type mismatch");
+        require_type(s, functions, type_of(id), target, vec::get(state, 4), "assignment type mismatch");
         if vec::len(&fields) > 0 {
             emit_update(out, functions, state, i, &fields, id);
             return false;
@@ -1669,12 +1724,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if matches(s, name, "vec") { io::print("vec_"); }
         if matches(s, name, "text") { io::print("text_"); }
         // Only builtin names checked by the front end reach this branch.
-        let mut i = member;
-        let stop = end(s, member);
-        while i < stop {
-            io::write(byte(s, i));
-            i = i + 1;
-        }
+        write_name(s, member);
     }
     io::print("(");
     write_arguments(args);
