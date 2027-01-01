@@ -84,22 +84,18 @@ impl Options {
         flag: &str,
         flags: &mut impl Iterator<Item = &'a str>,
     ) -> Result<(), String> {
-        let mut value = || {
-            flags
-                .next()
-                .filter(|s| !s.starts_with('-'))
-                .ok_or_else(|| format!("missing value for {flag}"))
-        };
         match flag {
-            "-o" if self.output.is_none() => self.output = Some(PathBuf::from(value()?)),
-            "--link" => self.links.push(PathBuf::from(value()?)),
+            "-o" if self.output.is_none() => {
+                self.output = Some(PathBuf::from(super::value(flag, flags)?))
+            }
+            "--link" => self.links.push(PathBuf::from(super::value(flag, flags)?)),
             "--verified" if !self.verified => self.verified = true,
             "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
             "--release" if self.target.is_none() => {
                 self.target = Some(Target::Native(NativeTarget::Executable))
             }
             "--emit" | "--target" if self.target.is_none() => {
-                self.target = Some(match value()? {
+                self.target = Some(match super::value(flag, flags)? {
                     "wasm" => Target::Wasm,
                     "obj" if flag == "--emit" => Target::Native(NativeTarget::Object),
                     "freestanding" if flag == "--emit" => {

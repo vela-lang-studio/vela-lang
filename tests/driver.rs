@@ -412,3 +412,17 @@ fn verified_builds_discharge_ir_obligations_even_on_cache_hits() {
     );
     assert_eq!(fs::read(&artifact).unwrap(), previous);
 }
+
+#[test]
+fn a_missing_smt_output_path_cannot_consume_a_lock_option() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    let lock = dir.join("demo/Vela.lock");
+    fs::remove_file(&lock).unwrap();
+    let out = vela(dir, &["verify", "demo", "--emit-smt", "--locked"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--emit-smt"));
+    assert!(!lock.exists());
+    assert!(!dir.join("--locked").exists());
+}
