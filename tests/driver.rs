@@ -426,3 +426,29 @@ fn a_missing_smt_output_path_cannot_consume_a_lock_option() {
     assert!(!lock.exists());
     assert!(!dir.join("--locked").exists());
 }
+
+#[test]
+fn invalid_link_modes_fail_before_creating_project_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    let lock = dir.join("demo/Vela.lock");
+    fs::remove_file(&lock).unwrap();
+    for args in [
+        &["build", "demo", "--link", "host.c"][..],
+        &["build", "demo", "--release", "--link", "host.c"],
+        &[
+            "build",
+            "demo",
+            "--release",
+            "--allow-ffi",
+            "--link",
+            "host.c",
+            "--verified",
+        ],
+    ] {
+        let out = vela(dir, args);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!lock.exists(), "{args:?}");
+    }
+}

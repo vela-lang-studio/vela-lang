@@ -55,6 +55,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unexpected argument '{flag}'\n{USAGE}")),
         }
     }
+    build.validate()?;
     let input = Input::open(path.unwrap_or("."), mode)?;
     if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {

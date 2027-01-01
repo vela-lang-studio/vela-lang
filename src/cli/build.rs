@@ -111,6 +111,21 @@ impl Options {
         Ok(())
     }
 
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.links.is_empty() {
+            if self.target != Some(Target::Native(NativeTarget::Executable)) {
+                return Err("--link requires --release".into());
+            }
+            if self.verified {
+                return Err("verified builds cannot link external code".into());
+            }
+            if !self.allow_ffi {
+                return Err("link inputs require --allow-ffi".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn run(&self, input: &Input<'_>) -> Result<(), String> {
         let target = self.target.unwrap_or(Target::Development);
         let (extension, key) = match target {
@@ -122,14 +137,8 @@ impl Options {
             Target::C => (".c", None),
             Target::Header => (".h", None),
         };
-        if !self.links.is_empty() && target != Target::Native(NativeTarget::Executable) {
-            return Err("--link requires --release".into());
-        }
         let report = |err| input.render(err);
         let verified = if self.verified {
-            if !self.links.is_empty() {
-                return Err("verified builds cannot link external code".into());
-            }
             let program = input.compile()?;
             let proof = program.verify().map_err(report)?;
             eprintln!(
@@ -142,10 +151,7 @@ impl Options {
         };
         let emit = |out: &Path| {
             let program = verified.map_or_else(|| input.compile(), Ok)?;
-            if (program.has_c_imports() || !self.links.is_empty())
-                && !self.allow_ffi
-                && target != Target::Header
-            {
+            if program.has_c_imports() && !self.allow_ffi && target != Target::Header {
                 return Err("C imports and link inputs require --allow-ffi".into());
             }
             let bytes = match target {
