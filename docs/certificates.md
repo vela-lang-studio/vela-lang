@@ -36,7 +36,9 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 3. 在所有前置成立时，证明对任意候选返回值，后置条件的求值同样安全。
 4. 给出实际返回值，证明函数体安全地产生该值，且后置条件全部为真。示例用 `BitVec.le_toInt` 和已知上界配合 `omega` 证明加一后的数学整数仍在范围内，再用 `signFits` 将位向量转换回该整数。
 
-`--proof` 接受单个证明项，不能在文件中声明函数、替换待证命题或自行提供机器码。[证明模型末尾](../proof/Compiler.lean)列出了允许的策略。编译器把原文封入独立的字符串，由 Lean 解析并按固定的 `Meets subject` 检查，拒绝额外命令、空洞和不支持的策略。生成文件末尾是固定的 `Vela.object_correct`。编译器要求 Lean 成功退出并按 [Lean 的复核方法](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)核对 `#print axioms`，只允许 `propext`、`Classical.choice`、`Quot.sound`，不允许 `sorryAx` 或新增公理。为便于内核归约较长的机器码，最终定理局部使用 `maxRecDepth 8192`。超过 Lean 的计算或递归预算时，当前证书拒绝发布。
+另一个[两数取大示例](../proof/examples/maximum.vela)先判断 `x >= y`，成立就提前返回 `x`，否则返回 `y`。[它的证明](../proof/examples/maximum.lean)同时证明结果不小于两个输入、结果就是其中一个输入，并处理短路条件的安全性。在上面的命令里把 `src` 和 `term` 分别指向这两个文件即可检查。匹配的 C 调用和反向比较的拒绝测试见[证书测试](../tests/certificate.rs)。
+
+`--proof` 接受单个证明项，不能在文件中声明函数、替换待证命题或自行提供机器码。[证明模型末尾](../proof/Compiler.lean)列出了允许的策略。编译器把原文封入独立的字符串，由 Lean 解析并按固定的 `Meets subject` 检查，拒绝额外命令、空洞和不支持的策略。生成文件末尾是固定的 `Vela.object_correct`。编译器要求 Lean 成功退出、错误流为空，并按 [Lean 的复核方法](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)核对 `#print axioms`，只允许 `propext`、`Classical.choice`、`Quot.sound`，不允许 `sorryAx` 或新增公理。为便于内核归约较长的机器码，最终定理局部使用 `maxRecDepth 8192`。证书路径最多嵌套 256 个语句节点，连续断言和提前返回也占用该预算。超出语句预算或 Lean 的计算、递归预算时，当前证书拒绝发布。
 
 ## 证明怎样绑定实际产物
 

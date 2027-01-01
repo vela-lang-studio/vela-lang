@@ -481,3 +481,92 @@ fn assertions_require_a_proof_on_each_reached_path() {
     let err = certify(&bad, None).unwrap_err();
     assert!(err.message.contains("assert"), "{err:?}");
 }
+
+#[test]
+fn a_hand_proof_establishes_both_branches_return_the_maximum() {
+    let source = fs::read_to_string("proof/examples/maximum.vela").unwrap();
+    let term = fs::read_to_string("proof/examples/maximum.lean").unwrap();
+    let cert = certify(&source, Some(&term)).unwrap();
+    let dir = Build::new();
+    let output = dir
+        .link(
+            &cert.object,
+            r#"
+        #include <stdint.h>
+        int64_t maximum(int64_t,int64_t);
+        int main(void) {
+            if (maximum(INT64_MIN, INT64_MAX) != INT64_MAX) return 1;
+            if (maximum(42, -1) != 42) return 2;
+            if (maximum(7,7) != 7) return 3;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(output.success());
+    let changed = source.replace("x >= y", "x <= y");
+    let err = certify(&changed, Some(&term)).unwrap_err();
+    assert!(err.message.contains("Lean certificate rejected"), "{err:?}");
+}
+
+#[test]
+fn long_statement_sequences_are_rejected_before_recursive_lowering() {
+    let source = format!(
+        "pub extern \"C\" fn identity(x:i64) -> i64 {{ {} return x; }}",
+        "assert true; ".repeat(260)
+    );
+    let err = certify(&source, None).unwrap_err();
+    assert!(
+        err.message.contains("certificate statement depth"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn missing_failed_or_inconclusive_lean_never_issues_a_certificate() {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(expected) = std::env::var("VELA_EXPECT_CERT_ERROR") {
+        let source = r#"pub extern "C" fn identity(x:i64) -> i64 { return x; }"#;
+        let err = certify(source, Some("by sorry")).expect_err("certificate was accepted");
+        assert!(err.message.contains(&expected), "{err:?}");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let lean = tmp.path().join("lean");
+    for (body, expected) in [
+        ("", "cannot check Lean certificate"),
+        ("echo unknown", "Lean certificate rejected"),
+        (
+            r#"echo "'Vela.object_correct' depends on axioms: [sorryAx]""#,
+            "Lean certificate rejected",
+        ),
+        (
+            r#"echo "'Vela.object_correct' depends on axioms: [propext]"; exit 1"#,
+            "Lean certificate rejected",
+        ),
+        (
+            r#"echo "'Vela.object_correct' depends on axioms: [propext]"; echo "timeout" >&2"#,
+            "Lean certificate rejected",
+        ),
+    ] {
+        if !body.is_empty() {
+            fs::write(&lean, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&lean, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "missing_failed_or_inconclusive_lean_never_issues_a_certificate",
+            ])
+            .env("VELA_EXPECT_CERT_ERROR", expected)
+            .env("PATH", tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+    }
+}
