@@ -174,8 +174,7 @@ impl<'a> Emitter<'a> {
         if let Kind::Binary(op, left, right) = &expr.kind
             && let Some(cc) = comparison(*op, left.ty)
         {
-            self.expr(left)?;
-            self.right_operand(right)?;
+            self.operands(left, right)?;
             self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
             return Ok(0x80 | (cc ^ 1));
         }
@@ -395,8 +394,8 @@ impl<'a> Emitter<'a> {
                 self.bytes.extend([0x83, 0xf0, 0x01]); // xor eax, 1
             }
             Kind::Binary(op, left, right) => {
-                self.expr(left)?;
                 if matches!(op, Op::And | Op::Or) {
+                    self.expr(left)?;
                     self.bytes.extend([0x48, 0x85, 0xc0]);
                     let end = self.branch(&[0x0f, if *op == Op::And { 0x84 } else { 0x85 }]);
                     self.expr(right)?;
@@ -406,9 +405,10 @@ impl<'a> Emitter<'a> {
                     && let Kind::Int(d) = right.kind
                     && d > 0
                 {
+                    self.expr(left)?;
                     self.positive_divisor(*op, d);
                 } else {
-                    self.right_operand(right)?;
+                    self.operands(left, right)?;
                     self.binary(*op, left.ty, expr.pos);
                 }
             }
@@ -445,8 +445,21 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn right_operand(&mut self, right: &Expr) -> Result<(), Diagnostic> {
-        // Scalar leaves can go straight to rcx without disturbing the left value in rax.
+    fn operands(&mut self, left: &Expr, right: &Expr) -> Result<(), Diagnostic> {
+        let scalar = |expr: &Expr| {
+            matches!(
+                expr.kind,
+                Kind::Int(_) | Kind::Bool(_) | Kind::Local(_) | Kind::Result
+            )
+        };
+        // A scalar leaf has no effects or traps and cannot be modified through
+        // a call borrow. All other operands must still run left to right.
+        if scalar(left) && !scalar(right) {
+            self.expr(right)?;
+            self.bytes.extend([0x48, 0x89, 0xc1]); // mov rcx, rax
+            return self.expr(left);
+        }
+        self.expr(left)?;
         match right.kind {
             Kind::Int(n) => self.immediate(1, n),
             Kind::Bool(b) => self.immediate(1, i64::from(b)),

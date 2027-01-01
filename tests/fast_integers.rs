@@ -5,6 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use vela::compile;
 
+static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn compare(source: &str, input: &[u8]) -> usize {
     let program = compile(source).unwrap_or_else(|e| panic!("{}", e.render("input", source)));
     let mut expected = Vec::new();
@@ -15,7 +17,6 @@ fn compare(source: &str, input: &[u8]) -> usize {
     let stdin = dir.path().join("input");
     fs::write(&stdin, input).unwrap();
     let output = {
-        static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _lock = START.lock().unwrap();
         fs::write(&executable, &bytes).unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
@@ -236,10 +237,25 @@ fn reading_a_local_vectors_length_is_compact_even_after_growth_and_move() {
             b"",
         )
     };
-    let growth = size("vec::len(&ys)") - size("1600");
-    assert!(
-        growth <= 8,
-        "reading the length added {growth} bytes over the literal"
+    assert!(size("vec::len(&ys)") <= size("1600") + 8);
+}
+
+#[test]
+fn mutating_two_vectors_in_a_call_preserves_both_lengths_and_the_result() {
+    compare(
+        "fn modify(x:&mut Vec<i64>, y:&mut Vec<i64>)->i64 {
+             vec::push(x,10); vec::push(y,20); vec::push(y,22); return 42;
+         }
+         fn main()->i64 {
+             let mut a=vec::new(); let mut b=vec::new();
+             assert modify(&mut a,&mut b)==42;
+             assert vec::len(&a)==1 && vec::len(&b)==2;
+             a=b;
+             b=vec::new();
+             assert vec::len(&a)==2 && vec::len(&b)==0;
+             return vec::pop(&mut a) + vec::pop(&mut a);
+         }",
+        b"",
     );
 }
 
@@ -264,6 +280,101 @@ fn vector_append_and_pop_preserve_effects_and_bounds_across_growth() {
         let mut x=vec::new();
         vec::push(&mut x,io::read()+9223372036854775807);
         return;
+    }",
+        &[1],
+    );
+}
+
+#[test]
+fn cached_arithmetic_relocates_branches_and_traps_after_a_dependency_edit() {
+    use vela::project::{LockMode, resolve};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (name, deps) in [("app", "lib={path='../lib'}"), ("lib", "")] {
+        fs::create_dir_all(root.join(name).join("src")).unwrap();
+        fs::write(
+            root.join(name).join("Vela.toml"),
+            format!("[package]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}"),
+        )
+        .unwrap();
+    }
+    let source = "fn main()->i64 {
+        let mut xs=vec::new();
+        let d=lib::divisor();
+        vec::push(&mut xs,100%11);
+        let x=vec::pop(&mut xs);
+        if d<0 { return vec::pop(&mut xs); }
+        return x+42/d;
+    }";
+    fs::write(root.join("app/src/main.vela"), source).unwrap();
+    let exe = root.join("app/.vela/app");
+    let _lock = START.lock().unwrap();
+    for (index, body) in ["2", "0+0", "-1", "4294967296"].iter().enumerate() {
+        let dep = format!("pub fn divisor()->i64 {{return {body};}}");
+        fs::write(root.join("lib/src/lib.vela"), &dep).unwrap();
+        let build = Command::new(env!("CARGO_BIN_EXE_vela"))
+            .current_dir(root)
+            .env("VELA_CACHE_DIR", root.join("cache"))
+            .args(["build", "app"])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let counts = if index == 0 {
+            "compiled=2 reused=0"
+        } else {
+            "compiled=1 reused=1"
+        };
+        assert!(
+            String::from_utf8_lossy(&build.stderr).contains(counts),
+            "{build:?}"
+        );
+        let project = resolve(&root.join("app/Vela.toml"), LockMode::Locked).unwrap();
+        let clean = project.compile().unwrap().emit_elf().unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), clean);
+        let out = Command::new(&exe).output().unwrap();
+        if index == 0 || index == 3 {
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                out.stdout,
+                if index == 0 {
+                    b"22\n".as_slice()
+                } else {
+                    b"1\n"
+                }
+            );
+        } else {
+            let (token, message) = if index == 1 {
+                ("/", "division by zero")
+            } else {
+                ("vec::pop", "cannot pop an empty vector")
+            };
+            let offset = dep.len() + 1 + source.rfind(token).unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            assert_eq!(
+                out.stderr,
+                format!("error at byte {offset}: {message}\n").as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_scalar_next_to_a_call_needs_no_extra_stack_pair() {
+    let size = |expr: &str| {
+        compare(
+            &format!("fn main()->i64{{let n=io::read();return {expr};}}"),
+            &[43, 1],
+        )
+    };
+    assert!(size("n - io::read()") <= size("io::read() - n") + 3);
+    compare(
+        "fn read(x:i64)->i64{io::write(x); return io::read();}
+        fn main()->i64 {return read(65) - read(66);}",
+        &[43, 1],
+    );
+    compare(
+        "fn main()->i64 {
+        let n=io::read(); return (n + 9223372036854775807) - (1 / 0);
     }",
         &[1],
     );
