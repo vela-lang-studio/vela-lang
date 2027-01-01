@@ -322,3 +322,25 @@ fn every_packed_store_roundtrips_arbitrary_bits_and_preserves_unrelated_bytes() 
         }
     }
 }
+
+#[test]
+fn proving_a_fixed_window_needs_no_shifts_as_wide_as_the_page() {
+    let src = "struct Page { head:u32, body:[u8;32], tail:u16 }
+        fn edit(p:Page,value:u16)->u16 ensures result==value; {
+            let mut q=p;
+            bytes::store_u16_le(&mut q.body[30..],value);
+            assert q.body[0]==p.body[0] && q.body[29]==p.body[29];
+            assert q.head==p.head && q.tail==p.tail;
+            return bytes::load_u16_le(&q.body[30..32]);
+        }";
+    let proof = compile(src).unwrap().verify_total().unwrap();
+    assert!(!proof.smt2.contains("(_ zero_extend 192)"));
+    let shifted = src.replace("body[30..32]", "body[29..31]");
+    let err = compile(&shifted).unwrap().verify_total().unwrap_err();
+    assert!(err.message.contains("postcondition"), "{err:?}");
+    for bad in ["31..30", "30..33", "30..4294967328"] {
+        let src = src.replace("30..32", bad);
+        let err = compile(&src).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("slice out of bounds"), "{err:?}");
+    }
+}

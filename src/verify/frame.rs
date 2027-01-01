@@ -1,15 +1,15 @@
 //! A write range limits the effects of one exclusive parameter for the whole call.
 use super::{
-    Diagnostic, Expr, Function, Kind, Proof, State, Ty, View, calls, records, scalar::literal,
+    Diagnostic, Expr, Function, Kind, Proof, State, Ty, arrays::Source, calls, scalar::literal,
     sequence::length,
 };
 
-pub(super) struct Output<'a> {
+pub(super) struct Output {
     param: usize,
     slot: usize,
     ty: Ty,
     // Keep the already evaluated lower bound. It may have had effects.
-    source: Option<(&'a View, String)>,
+    source: Option<Source>,
 }
 
 #[derive(Clone)]
@@ -79,12 +79,12 @@ impl Proof<'_> {
         }
     }
 
-    pub(super) fn arguments<'a>(
+    pub(super) fn arguments(
         &mut self,
         state: &mut State,
         f: &Function,
-        args: &'a [Expr],
-    ) -> Result<(Vec<String>, Vec<Output<'a>>), Diagnostic> {
+        args: &[Expr],
+    ) -> Result<(Vec<String>, Vec<Output>), Diagnostic> {
         let mut locals = Vec::with_capacity(args.len());
         let mut outputs = Vec::new();
         for (param, arg) in args.iter().enumerate() {
@@ -93,9 +93,9 @@ impl Proof<'_> {
                 continue;
             };
             let source = if let Kind::View(view) = &arg.kind {
-                let (data, start) = self.view(state, view, arg.pos)?;
+                let (data, source) = self.view(state, view, arg.pos)?;
                 locals.push(data);
-                Some((view.as_ref(), start))
+                Some(source)
             } else {
                 locals.push(self.expr(state, arg)?);
                 None
@@ -134,7 +134,7 @@ impl Proof<'_> {
         &mut self,
         caller: &mut State,
         callee: &mut State,
-        outputs: Vec<Output<'_>>,
+        outputs: Vec<Output>,
         pos: usize,
     ) {
         let zero = literal(Ty::I64, 0);
@@ -145,7 +145,7 @@ impl Proof<'_> {
             source,
         } in outputs
         {
-            let start = source.as_ref().map_or(&zero, |(_, lo)| lo);
+            let start = source.as_ref().map_or(&zero, |s| &s.start);
             let region = Self::forwarded(callee, param, ty, start);
             if let Some(outer) = caller.range(slot) {
                 let valid = region
@@ -154,37 +154,19 @@ impl Proof<'_> {
                     .unwrap_or_else(|| "false".into());
                 self.prove(callee, pos, "call outside modifies range", &valid);
             }
-            let Some((view, start)) = source else {
+            let Some(Source { start, packed }) = source else {
                 caller.locals[slot] = callee.locals[param].clone();
                 continue;
             };
             let result = &callee.locals[param];
             let len = length(result, ty);
             let original = caller.locals[slot].clone();
-            if let Ty::Array(a) = view.base.ty {
-                let (_, root, fields) = view.place();
-                let mut offset = 0;
-                let mut container = root;
-                for index in fields {
-                    let field = &self.program.record(container).fields[index];
-                    offset += field.offset;
-                    container = field.ty;
-                }
-                let old = records::extract(&original, offset, a.size());
+            if let Some(packed) = packed {
                 let range = region.expect("slice has fixed extent");
-                let new = self.changed_region(a, &old, &range.start, &range.end);
-                // The caller sees a packed array while the callee's ensures sees a slice.
-                let read = Self::read_at(a, &new, &format!("(bvadd {start} i)"));
-                callee.locals[param] = self.sequence(&len, a.element(), read);
-                caller.locals[slot] = if let Ty::Record(id) = root {
-                    let bytes = self.program.records[id].size;
-                    self.bind(
-                        root,
-                        records::replace(bytes, offset, a.size(), original, new),
-                    )
-                } else {
-                    new
-                };
+                let (value, read) =
+                    self.write_packed(packed, original, &start, &range.start, &range.end);
+                caller.locals[slot] = value;
+                callee.locals[param] = self.sequence(&len, ty.sequence_element(), read);
             } else {
                 let relative = format!("(bvsub i {start})");
                 caller.locals[slot] = self.sequence(
