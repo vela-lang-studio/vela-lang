@@ -534,10 +534,10 @@ fn call(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, mem
     return id;
 }
 
-// State starts with cursor, temporary counter, expression budget and predicate mode.
+// State starts with cursor, temporary counter, expression budget, predicate mode and root offset.
 // Each local stores its declaration offset, type, mutability, move and loan state.
 fn locals_start() -> i64 {
-    return 4;
+    return 5;
 }
 
 fn local_size() -> i64 {
@@ -723,10 +723,15 @@ fn expression(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64
     let remaining = vec::get(state, 2);
     check(remaining > 0, cursor(state), "expression complexity limit exceeded");
     vec::set(state, 2, remaining - 1);
+    let mut root = cursor(state);
     let mut left = primary(s, functions, state);
+    if matches(s, root, "(") {
+        root = vec::get(state, 4);
+    }
     let mut pos = cursor(state);
     let mut level = precedence(s, pos);
     while level >= min {
+        root = pos;
         step(s, state);
         if level <= 2 {
             check(left % 10 == 2, pos, "expected boolean");
@@ -763,6 +768,7 @@ fn expression(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64
         pos = cursor(state);
         level = precedence(s, pos);
     }
+    vec::set(state, 4, root);
     return left;
 }
 
@@ -920,7 +926,7 @@ fn predicate(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, mode: i64
     check(condition % 10 == 2, pos, "expected boolean");
     io::print("if(!");
     temp(condition);
-    trap(pos, reason);
+    trap(vec::get(state, 4), reason);
     expect(s, state, ";");
     vec::set(state, 3, 0);
     return;
@@ -1076,6 +1082,7 @@ fn block(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64) -> 
 fn function(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     let mut state = vec::new();
     vec::push(&mut state, vec::get(functions, f + 2));
+    vec::push(&mut state, 0);
     vec::push(&mut state, 0);
     vec::push(&mut state, 0);
     vec::push(&mut state, 0);
