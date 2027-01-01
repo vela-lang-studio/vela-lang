@@ -73,6 +73,7 @@ pub fn edit_dependency(
     let lock_path = root.join("Vela.lock");
     let previous = Lock::read(&lock_path, LockMode::Default)?;
     let original = read_text(&manifest)?;
+    resolve::Manifest::parse(&manifest, &original)?;
     let mut doc = original
         .parse::<DocumentMut>()
         .map_err(|e| format!("{}: {e}", manifest.display()))?;

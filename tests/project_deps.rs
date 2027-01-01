@@ -384,3 +384,83 @@ fn malformed_edits_fail_before_writing_the_manifest_or_a_first_lock() {
     ok(root, &["add", "lib", "--path", "src#lib"]);
     rejected(root, &["add", "lib@1"], "already exists");
 }
+
+#[test]
+fn an_addition_exhausts_new_candidates_before_relaxing_an_existing_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    library(&root.join("vendor/units/1.0.0"), "units", "1.0.0", "");
+    ok(root, &["add", "units@1"]);
+    library(&root.join("vendor/units/1.9.0"), "units", "1.9.0", "");
+    library(
+        &root.join("vendor/zoom/1.2.0"),
+        "zoom",
+        "1.2.0",
+        "units='1.9'",
+    );
+    library(
+        &root.join("vendor/zoom/1.1.0"),
+        "zoom",
+        "1.1.0",
+        "units='1'",
+    );
+    ok(root, &["add", "zoom@1"]);
+    assert_eq!(
+        ok(root, &["tree", "--locked"]),
+        "units 1.0.0\nzoom 1.1.0 -> units\napp 0.1.0 -> units, zoom\n"
+    );
+    ok(root, &["remove", "zoom"]);
+    ok(root, &["add", "zoom@=1.2.0"]);
+    assert_eq!(
+        ok(root, &["tree", "--locked"]),
+        "units 1.9.0\nzoom 1.2.0 -> units\napp 0.1.0 -> units, zoom\n"
+    );
+}
+
+#[test]
+fn a_fixed_pin_conflict_does_not_force_opening_unrelated_versions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    library(&root.join("vendor/units/1.0.0"), "units", "1.0.0", "");
+    ok(root, &["add", "units@1"]);
+    library(&root.join("vendor/units/1.9.0"), "units", "1.9.0", "");
+    library(
+        &root.join("vendor/zoom/1.2.0"),
+        "zoom",
+        "1.2.0",
+        "units='1.9'",
+    );
+    library(
+        &root.join("vendor/zoom/1.1.0"),
+        "zoom",
+        "1.1.0",
+        "units='1'",
+    );
+    library(&root.join("vendor/extra/1.2.0"), "extra", "1.2.0", "");
+    fs::create_dir(root.join("vendor/extra/1.0.0")).unwrap();
+    library(
+        &root.join("bundle"),
+        "bundle",
+        "1.1.0",
+        "extra='1'\nzoom='1'",
+    );
+    ok(root, &["add", "bundle", "--path", "bundle"]);
+    let tree = ok(root, &["tree", "--locked"]);
+    assert!(tree.contains("units 1.0.0\nzoom 1.1.0 -> units"), "{tree}");
+    assert!(tree.contains("extra 1.2.0"), "{tree}");
+}
+
+#[test]
+fn removing_a_key_cannot_hide_an_invalid_original_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    fs::write(
+        root.join("Vela.toml"),
+        "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nold={path='old', typo=42}\n",
+    )
+    .unwrap();
+    rejected(root, &["remove", "old"], "Vela.toml");
+}

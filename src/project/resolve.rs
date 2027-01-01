@@ -8,10 +8,21 @@ use super::{LockMode, Package, Project, digest, read_text, reject_link, validate
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(super) struct Manifest {
     package: Identity,
     #[serde(default)]
     dependencies: BTreeMap<String, Dependency>,
+}
+
+impl Manifest {
+    pub fn parse(path: &Path, text: &str) -> Result<Self, String> {
+        let manifest: Self =
+            toml::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+        for name in std::iter::once(&manifest.package.name).chain(manifest.dependencies.keys()) {
+            validate_name(name).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(manifest)
+    }
 }
 
 #[derive(Deserialize)]
@@ -96,11 +107,7 @@ fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<
             "checksum mismatch for {source}, restore its contents or update"
         ));
     }
-    let manifest: Manifest =
-        toml::from_str(&raw).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-    for name in std::iter::once(&manifest.package.name).chain(manifest.dependencies.keys()) {
-        validate_name(name).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-    }
+    let manifest = Manifest::parse(&manifest_path, &raw)?;
     Ok(Node {
         dir,
         manifest,
@@ -153,10 +160,17 @@ struct Choices<'a> {
     root_manifest: &'a str,
     previous: Option<&'a Lock>,
     mode: LockMode,
+    keep_pins: bool,
     picks: Vec<Choice>,
 }
 
 impl Choices<'_> {
+    // Only a different ancestor can remove an unsatisfiable request.
+    fn retry_ancestor(&mut self, parents: &[String]) {
+        let keep = self.picks.iter().rposition(|p| parents.contains(&p.name));
+        self.picks.truncate(keep.map_or(0, |i| i + 1));
+    }
+
     fn choose(
         &mut self,
         root: &Path,
@@ -166,6 +180,16 @@ impl Choices<'_> {
     ) -> Result<Version, Failure> {
         let parent = parents.last().expect("the requesting package is active");
         let request = format!("{parent} requires {name} {req}");
+        let previous = self.previous.and_then(|lock| {
+            lock.package
+                .iter()
+                .find(|p| p.name == name && p.source.starts_with("vendor:"))
+        });
+        let locked = previous.filter(|p| req.matches(&p.version));
+        if self.keep_pins && previous.is_some() && locked.is_none() {
+            self.retry_ancestor(parents);
+            return Err(Failure::Conflict(format!("pin does not satisfy {request}")));
+        }
         if let Some(choice) = self.picks.iter().find(|p| p.name == name) {
             let selected = choice.versions.last().unwrap();
             if !req.matches(selected) {
@@ -178,14 +202,6 @@ impl Choices<'_> {
         }
         reject_link(&root.join("vendor"))?;
         reject_link(&root.join("vendor").join(name))?;
-        let locked = self
-            .previous
-            .and_then(|lock| {
-                lock.package
-                    .iter()
-                    .find(|p| p.name == name && p.source.starts_with("vendor:"))
-            })
-            .filter(|p| req.matches(&p.version));
         let versions = if self.mode == LockMode::Locked {
             let package = locked.ok_or_else(|| format!("Vela.lock does not satisfy {request}"))?;
             vec![package.version.clone()]
@@ -205,15 +221,15 @@ impl Choices<'_> {
                         )
                     })?;
                 let preferred = available.remove(index);
+                if self.keep_pins {
+                    available.clear();
+                }
                 available.push(preferred);
             }
             available
         };
         let Some(selected) = versions.last().cloned() else {
-            // Changing a sibling cannot create a matching version. Only a different
-            // ancestor can remove this requirement from the graph.
-            let keep = self.picks.iter().rposition(|p| parents.contains(&p.name));
-            self.picks.truncate(keep.map_or(0, |i| i + 1));
+            self.retry_ancestor(parents);
             return Err(Failure::Conflict(format!(
                 "{request}, no compatible vendor version"
             )));
@@ -248,6 +264,8 @@ fn select(
         root_manifest,
         previous,
         mode,
+        keep_pins: mode == LockMode::Default
+            && previous.is_some_and(|lock| lock.package.iter().any(|p| p.checksum.is_some())),
         picks: Vec::new(),
     };
     // An older candidate may remove or replace any of its transitive dependencies.
@@ -255,6 +273,8 @@ fn select(
         match attempt(root, &mut choices) {
             Ok(nodes) => return Ok(nodes),
             Err(Failure::Conflict(_)) if choices.retry() => continue,
+            // Only relax existing pins after trying every compatible new choice.
+            Err(Failure::Conflict(_)) if choices.keep_pins => choices.keep_pins = false,
             Err(Failure::Conflict(e) | Failure::Invalid(e)) => return Err(e),
         }
     }
