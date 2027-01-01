@@ -432,3 +432,35 @@ fn local_and_argument_addresses_cross_signed_byte_displacements() {
     );
     compare(&source, b"");
 }
+
+#[test]
+fn entry_values_and_caller_slots_survive_recursive_record_returns() {
+    compare(
+        "struct Pair { a:i64, b:u64 }
+        fn dive(x:i64)->Pair
+            requires x >= 0;
+            ensures result.a == old(x);
+            ensures result.b == old(u64(x)) + u64(42);
+        {
+            let a = x+1;
+            let b = x*2;
+            let active = x!=0;
+            let c = u64(x);
+            if !active { return Pair { a:0, b:u64(42) }; }
+            assert dive(x-1).a == x-1;
+            assert a==x+1 && b==x*2 && active==true && c==u64(x);
+            return Pair { b:c+u64(42), a:b-x };
+        }
+        fn preserve(t:i64)->i64
+            ensures result == old(t);
+            ensures old(t*2) == result*2;
+            ensures old(t>0) == (result>0);
+            ensures old(t/5) == result/5;
+        { return dive(t).a; }
+        fn main()->i64 {
+            let a=1; let b=2; let c=3; let d=4;
+            return a+preserve(32)+b+c+d;
+        }",
+        &[],
+    );
+}
