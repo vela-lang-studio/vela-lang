@@ -226,10 +226,6 @@ fn is_borrow(ty: i64) -> bool {
     return ty == 5 || ty == 6;
 }
 
-fn is_scalar(ty: i64) -> bool {
-    return is_integer(ty) || ty == 2;
-}
-
 fn reserved(s: &Vec<i64>, p: i64) -> bool {
     if matches(s, p, "fn") || matches(s, p, "return") || matches(s, p, "if") ||
         matches(s, p, "else") || matches(s, p, "let") || matches(s, p, "mut") ||
@@ -399,22 +395,37 @@ fn fresh(state: &mut Vec<i64>, ty: i64) -> i64 {
     return base + ty;
 }
 
-fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>) -> i64 {
+// The only calls allowed in contracts read a sequence and optionally an i64 index.
+// Return the expected sequence type, or zero for every other call.
+fn observation_input(s: &Vec<i64>, name: i64, member: i64) -> i64 {
+    if member < 0 { return 0; }
+    if matches(s, name, "vec") && (matches(s, member, "len") || matches(s, member, "get")) { return 5; }
+    if matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte")) { return 3; }
+    return 0;
+}
+
+fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
+    sequence: i64, first_pos: i64, last_pos: i64) -> i64 {
     let n = vec::len(args);
+    if sequence != 0 {
+        let mut count = 2;
+        if matches(s, member, "len") { count = 1; }
+        check(n == count, name, "invalid arguments");
+        let actual = type_of(vec::get(args, 0));
+        if sequence == 5 {
+            check(is_borrow(actual), first_pos, "expected vector borrow");
+        } else {
+            check(actual == sequence, first_pos, "expected text");
+        }
+        check(n == 1 || type_of(vec::get(args, 1)) == 14, last_pos, "invalid arguments");
+        return 14;
+    }
     if matches(s, name, "vec") {
         if matches(s, member, "new") {
             check(n == 0, name, "invalid arguments");
             return 4;
         }
         check(n >= 1 && is_borrow(type_of(vec::get(args, 0))), name, "expected vector borrow");
-        if matches(s, member, "len") {
-            check(n == 1, name, "invalid arguments");
-            return 14;
-        }
-        if matches(s, member, "get") {
-            check(n == 2 && type_of(vec::get(args, 1)) == 14, name, "invalid arguments");
-            return 14;
-        }
         check(type_of(vec::get(args, 0)) == 6, name, "expected exclusive borrow");
         if matches(s, member, "pop") {
             check(n == 1, name, "invalid arguments");
@@ -428,17 +439,6 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>) -> i64 {
         if matches(s, member, "push") {
             check(n == 2 && type_of(vec::get(args, 1)) == 14, name, "invalid arguments");
             return 0;
-        }
-    }
-    if matches(s, name, "text") {
-        if matches(s, member, "len") {
-            check(n == 1 && type_of(vec::get(args, 0)) == 3, name, "invalid arguments");
-            return 14;
-        }
-        if matches(s, member, "byte") {
-            check(n == 2 && type_of(vec::get(args, 0)) == 3 && type_of(vec::get(args, 1)) == 14,
-                name, "invalid arguments");
-            return 14;
         }
     }
     if matches(s, name, "io") {
@@ -463,13 +463,20 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>) -> i64 {
 }
 
 fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, member: i64) -> i64 {
-    check(vec::get(state, 3) == 0, name, "calls are not allowed in contracts");
+    let sequence = observation_input(s, name, member);
+    check(vec::get(state, 3) == 0 || sequence != 0, name, "calls are not allowed in contracts");
+    let mut first_pos = name;
     let first = next_temp(state);
     let mut args = vec::new();
     if !eat(s, state, ")") {
         let mut more = true;
         while more {
             let arg = expression(out, s, functions, state, 1);
+            if vec::len(&args) == 0 {
+                first_pos = vec::get(state, 4);
+                // A text parameter cannot carry a vector loan into the index.
+                if sequence == 3 && is_borrow(type_of(arg)) { release_loans(state, first); }
+            }
             vec::push(&mut args, arg);
             save_operand(out);
             more = eat(s, state, ",");
@@ -478,7 +485,8 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     }
     release_loans(state, first);
     if member >= 0 {
-        let id = fresh(state, builtin_type(s, name, member, &args));
+        let ty = builtin_type(s, name, member, &args, sequence, first_pos, vec::get(state, 4));
+        let id = fresh(state, ty);
         emit_builtin(out, s, name, member, &args, id);
         return id;
     }
@@ -499,6 +507,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
 
 // State starts with cursor, temporary counter, expression budget, predicate mode,
 // root offset, end of the name index and newest borrowed local.
+// Mode 0 is ordinary code, 1 is a pure contract, 2 + return type is a postcondition.
 fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
     let next = next_function(functions, f);
     let mut stop = vec::len(s);
@@ -532,10 +541,10 @@ fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
     return 7 + hash;
 }
 
-// Each local stores name, type, mutability, move state, loan, and links to
-// the previous bucket entry and the previous active loan.
+// Local slots: name, type, mutability, moved, loan, previous bucket and loan,
+// first use of a loop input, definitely written in this iteration.
 fn local_size() -> i64 {
-    return 7;
+    return 9;
 }
 
 fn local(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
@@ -566,6 +575,8 @@ fn bind(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
     vec::push(state, 0);
     vec::push(state, previous);
     vec::push(state, -1);
+    vec::push(state, -1);
+    vec::push(state, 1);
     return;
 }
 
@@ -582,20 +593,27 @@ fn release_loans(state: &mut Vec<i64>, first: i64) {
     return;
 }
 
-fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64, borrow: i64) -> i64 {
+fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> i64 {
     let i = local(s, state, name);
     check(i >= 0, name, "unknown local");
     let original = vec::get(state, i + 1);
-    check(vec::get(state, 3) == 0 || is_scalar(original), name, "expected scalar in contract");
+    let mode = vec::get(state, 3);
     let mut ty = original;
     if borrow != 0 {
-        check(original == 4 || is_borrow(original), name, "expected vector to borrow");
-        check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, name, "expected mutable vector");
+        check(original == 4 || is_borrow(original), pos, "expected vector to borrow");
+        check(mode <= 1 || original != 4, pos, "postconditions cannot borrow owned vector parameters");
+        check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
         ty = borrow;
     }
-    check(vec::get(state, i + 3) == 0, name, "use of moved vector");
+    // Pure expressions have no consumer for an owner. Let the enclosing type
+    // check reject the value after parsing all arguments, without moving it.
+    if mode != 0 && ty == 4 { return fresh(state, ty); }
+    check(vec::get(state, i + 3) == 0, pos, "use of moved vector");
     let loan = vec::get(state, i + 4);
-    check(loan == 0 || loan > 0 && ty == 5, name, "conflicting borrow");
+    check(loan == 0 || loan > 0 && ty == 5, pos, "conflicting borrow");
+    if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
+        vec::set(state, i + 7, pos);
+    }
     let id = fresh(state, ty);
     if ty == 4 {
         vec::set(state, i + 3, 1);
@@ -741,18 +759,25 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     let pos = cursor(state);
     let mode = vec::get(state, 3);
     if mode > 1 && eat(s, state, "result") {
-        check(is_scalar(mode - 1), pos, "expected scalar in contract");
-        let id = fresh(state, mode - 1);
-        emit_result(out, id);
+        let ret = mode - 2;
+        check(ret != 0, pos, "unit function has no result");
+        let id = fresh(state, ret);
+        if ret != 4 { emit_result(out, id); }
         return id;
     }
     if eat(s, state, "&") {
+        if mode > 1 && eat(s, state, "result") {
+            check(mode - 2 == 4, pos, "expected a returned vector to borrow");
+            let id = fresh(state, 5);
+            emit_result(out, id);
+            return id;
+        }
         let mut borrow = 5;
         if eat(s, state, "mut") {
             borrow = 6;
         }
         let name = ident(s, state);
-        return read_local(out, s, state, name, borrow);
+        return read_local(out, s, state, name, pos, borrow);
     }
     if byte(s, pos) == 34 {
         return literal(out, s, state);
@@ -827,39 +852,76 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     if eat(s, state, "(") {
         return call(out, s, functions, state, name, -1);
     }
-    return read_local(out, s, state, name, 0);
+    return read_local(out, s, state, name, name, 0);
 }
 
-fn moves(state: &Vec<i64>) -> Vec<i64> {
+fn path(state: &Vec<i64>) -> Vec<i64> {
     let mut saved = vec::new();
     let mut i = locals_start(state);
     while i < vec::len(state) {
         vec::push(&mut saved, vec::get(state, i + 3));
+        vec::push(&mut saved, vec::get(state, i + 8));
         i = i + local_size();
     }
     return saved;
 }
 
-fn restore_moves(state: &mut Vec<i64>, saved: &Vec<i64>, join: bool) {
+// At a join either branch can move an owner, but both must write to replace it.
+fn restore_path(state: &mut Vec<i64>, saved: &Vec<i64>, join: bool) {
+    let mut i = locals_start(state);
     let mut j = 0;
     while j < vec::len(saved) {
         let moved = vec::get(saved, j);
-        if !join || moved == 1 {
-            let slot = locals_start(state) + local_size() * j + 3;
-            vec::set(state, slot, moved);
-        }
-        j = j + 1;
+        let written = vec::get(saved, j + 1);
+        if !join || moved == 1 { vec::set(state, i + 3, moved); }
+        if !join || written == 0 { vec::set(state, i + 8, written); }
+        i = i + local_size();
+        j = j + 2;
     }
+    return;
+}
+
+fn start_loop_inputs(state: &mut Vec<i64>) -> Vec<i64> {
+    let mut outer = vec::new();
+    let mut i = locals_start(state);
+    while i < vec::len(state) {
+        vec::push(&mut outer, vec::get(state, i + 7));
+        vec::push(&mut outer, vec::get(state, i + 8));
+        vec::set(state, i + 7, -1);
+        vec::set(state, i + 8, 0);
+        i = i + local_size();
+    }
+    return outer;
+}
+
+fn check_loop_inputs(state: &mut Vec<i64>, outer: &Vec<i64>, exit: &Vec<i64>, complete: bool) {
+    let mut first = -1;
+    let mut i = locals_start(state);
+    let mut j = 0;
+    while j < vec::len(outer) {
+        let pos = vec::get(state, i + 7);
+        if !complete && vec::get(state, i + 3) == 1 && pos >= 0 && (first < 0 || pos < first) {
+            first = pos;
+        }
+        // A loop can run zero times. Its reads count in the outer loop, its writes do not.
+        if complete || vec::get(exit, j) == 1 { vec::set(state, i + 3, vec::get(exit, j)); }
+        let written = vec::get(outer, j + 1);
+        if written == 1 || vec::get(outer, j) >= 0 { vec::set(state, i + 7, vec::get(outer, j)); }
+        vec::set(state, i + 8, written);
+        i = i + local_size();
+        j = j + 2;
+    }
+    check(first < 0, first, "vector may have moved on a previous iteration");
     return;
 }
 
 // Predicates are assertions, preconditions, postconditions and loop invariants.
 fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, mode: i64, kind: i64) {
-    let pos = cursor(state);
     vec::set(state, 3, mode);
     let condition = value(out, s, functions, state);
+    let pos = vec::get(state, 4);
     check(type_of(condition) == 2, pos, "expected boolean");
-    emit_predicate(out, condition, vec::get(state, 4), kind);
+    emit_predicate(out, condition, pos, kind);
     expect(s, state, ";");
     vec::set(state, 3, 0);
     return;
@@ -867,12 +929,11 @@ fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
 
 fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
     if eat(s, state, "decreases") {
-        let pos = cursor(state);
         // Check the expression with the ordinary parser but never execute it.
         vec::set(state, 3, 1);
         let resume = begin_measure(out);
         let rank = value(out, s, functions, state);
-        check(type_of(rank) == 14, pos, "expected integer");
+        check(type_of(rank) == 14, vec::get(state, 4), "expected integer");
         expect(s, state, ";");
         end_measure(out, resume);
         vec::set(state, 3, 0);
@@ -909,12 +970,12 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     }
     if eat(s, state, "if") {
         let condition = value(out, s, functions, state);
-        check(type_of(condition) == 2, pos, "expected boolean");
+        check(type_of(condition) == 2, vec::get(state, 4), "expected boolean");
         let mut done = begin_if(out, condition);
-        let before = moves(state);
+        let before = path(state);
         let yes = block(out, s, functions, state, ret);
-        let after_yes = moves(state);
-        restore_moves(state, &before, false);
+        let after_yes = path(state);
+        restore_path(state, &before, false);
         let mut no = false;
         if eat(s, state, "else") {
             done = begin_else(out, done);
@@ -922,36 +983,26 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         }
         end_if(out, done);
         if !yes {
-            restore_moves(state, &after_yes, !no);
+            restore_path(state, &after_yes, !no);
         }
         return yes && no;
     }
     if eat(s, state, "while") {
         let head = begin_loop(out);
-        let incoming = moves(state);
+        let outer = start_loop_inputs(state);
         let condition = loop_test(out, s, functions, state);
-        check(type_of(condition) == 2, pos, "expected boolean");
+        check(type_of(condition) == 2, vec::get(state, 4), "expected boolean");
         let done = emit_loop_test(out, condition);
-        let exit = moves(state);
+        let exit = path(state);
         let complete = block(out, s, functions, state, ret);
-        // shortcut: require every back edge to preserve live owners until write-before-read analysis exists.
-        if !complete {
-            let mut j = 0;
-            while j < vec::len(&incoming) {
-                let i = locals_start(state) + j * local_size();
-                check(vec::get(&incoming, j) == 1 || vec::get(state, i + 3) == 0,
-                    pos, "vector may have moved on a previous iteration");
-                j = j + 1;
-            }
-        }
-        restore_moves(state, &exit, false);
+        check_loop_inputs(state, &outer, &exit, complete);
         end_loop(out, head, done);
         return false;
     }
     if eat(s, state, "return") {
         if ret != 0 {
             let id = value(out, s, functions, state);
-            check(type_of(id) == ret, pos, "return type mismatch");
+            check(type_of(id) == ret, vec::get(state, 4), "return type mismatch");
             emit_return_value(out, id);
         }
         let start = locals_start(state);
@@ -969,9 +1020,10 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         }
         expect(s, state, "=");
         let id = value(out, s, functions, state);
-        check(id != 0, name, "cannot bind empty value");
-        check(!is_borrow(type_of(id)), name, "cannot store a borrow");
-        check(ty == 0 || ty == type_of(id), name, "binding type mismatch");
+        let initial = vec::get(state, 4);
+        check(id != 0, initial, "cannot bind empty value");
+        check(!is_borrow(type_of(id)), initial, "cannot store a borrow");
+        check(ty == 0 || ty == type_of(id), initial, "binding type mismatch");
         let i = vec::len(state);
         bind(s, state, name, type_of(id), mutable);
         emit_assign(out, state, i, id, true);
@@ -985,10 +1037,11 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         check(vec::get(state, i + 2) == 1, name, "immutable local");
         expect(s, state, "=");
         let id = value(out, s, functions, state);
-        check(type_of(id) == vec::get(state, i + 1), name, "assignment type mismatch");
+        check(type_of(id) == vec::get(state, i + 1), vec::get(state, 4), "assignment type mismatch");
         if type_of(id) == 4 {
             emit_drop(out, state, i);
             vec::set(state, i + 3, 0);
+            vec::set(state, i + 8, 1);
         }
         emit_assign(out, state, i, id, false);
         expect(s, state, ";");
@@ -1058,7 +1111,7 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     begin_postconditions(out);
     vec::set(&mut state, 0, post);
     while eat(s, &mut state, "ensures") {
-        predicate(out, s, functions, &mut state, 1 + ret, 2);
+        predicate(out, s, functions, &mut state, 2 + ret, 2);
     }
     end_function(out, ret);
     return;
@@ -1418,6 +1471,7 @@ fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
 
 fn emit_result(out: &mut Vec<i64>, id: i64) {
     declare(id);
+    if type_of(id) == 5 { io::print("&"); }
     io::println("returned;");
     return;
 }

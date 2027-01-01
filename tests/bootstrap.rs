@@ -81,13 +81,15 @@ impl Session {
             .unwrap()
     }
 
-    fn program(&self, source: &str, input: &[u8]) -> Output {
+    fn compile_program(&self, source: &str) -> vela::Program {
         let artifact = self.run("stage2", source.as_bytes());
         assert!(artifact.status.success(), "{artifact:?}");
         self.install(&artifact.stdout, "program");
+        vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)))
+    }
+
+    fn compare(&self, source: &str, program: &vela::Program, input: &[u8]) -> Output {
         let output = self.run("program", input);
-        let program =
-            vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)));
         let mut expected = Vec::new();
         let seed = program.run(&mut &input[..], &mut expected);
         assert_eq!(
@@ -111,6 +113,10 @@ impl Session {
         output
     }
 
+    fn program(&self, source: &str, input: &[u8]) -> Output {
+        self.compare(source, &self.compile_program(source), input)
+    }
+
     fn expect(&self, source: &str, input: &[u8], bytes: &[u8]) {
         let output = self.program(source, input);
         assert!(output.status.success(), "{source}\n{output:?}");
@@ -129,6 +135,11 @@ impl Session {
     fn reject(&self, source: &str, reason: &str) {
         assert!(vela::compile(source).is_err(), "seed accepted {source}");
         self.reject_bytes(source.as_bytes(), reason);
+    }
+
+    fn reject_at_seed_offset(&self, source: &str, reason: &str) {
+        let pos = vela::compile(source).unwrap_err().offset.unwrap();
+        self.reject_bytes(source.as_bytes(), &format!("#error byte {pos} {reason}"));
     }
 
     fn reject_bytes(&self, source: &[u8], reason: &str) {
@@ -187,6 +198,11 @@ fn check_programs(session: Session) {
     fixed_width_arithmetic(&session);
     scalar_expressions(&session);
     contracts(&session);
+    sequence_contracts(&session);
+    sequence_inputs(&session);
+    returned_vector_contracts(&session);
+    sequence_diagnostics(&session);
+    loop_ownership(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
 }
@@ -209,16 +225,7 @@ fn operand_diagnostics(session: &Session) {
         "-(true == false)",
     ] {
         let source = format!("fn main() {{ let n = {expr}; return; }}");
-        let pos = vela::compile(&source).unwrap_err().offset.unwrap();
-        let out = session.run("stage2", source.as_bytes());
-        assert_eq!(out.status.code(), Some(1));
-        let text = String::from_utf8_lossy(&out.stdout);
-        let expected = format!("#error byte {pos} ");
-        assert!(
-            text.lines().any(|line| line.starts_with(&expected)),
-            "{expr} expected {expected}, got {}",
-            text.lines().last().unwrap_or_default()
-        );
+        session.reject_at_seed_offset(&source, "");
     }
 }
 
@@ -484,7 +491,10 @@ fn contracts(session: &Session) {
         fn main()->i64 {return test(true);}",
         "postcondition failed",
     );
-    session.reject("fn main() ensures result; {return;}", "expected identifier");
+    session.reject_at_seed_offset(
+        "fn main() ensures result; {return;}",
+        "unit function has no result",
+    );
     session.reject(
         "fn main() ensures ok; {let ok=true; return;}",
         "unknown local",
@@ -500,6 +510,304 @@ fn contracts(session: &Session) {
         "calls are not allowed",
     );
     session.reject("fn main() requires 1; {return;}", "expected boolean");
+}
+
+fn sequence_contracts(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/drain.vela"),
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        include_str!("../examples/verified/text_bytes.vela"),
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        r#"fn label()->str
+            ensures text::len(result) == 4;
+            ensures text::byte(result, 1) == 169;
+            ensures text::byte(result, 2) == 0;
+        {return "é\0*";}
+        fn main()->i64 {return text::byte(label(), 3);}"#,
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn put(xs:&mut Vec<i64>, n:i64)
+            requires vec::len(xs) == 0;
+            ensures vec::len(xs) == 1;
+            ensures vec::get(&xs, vec::len(&xs) - 1) == n;
+            decreases vec::get(xs, -1);
+        {vec::push(xs, n); return;}
+        fn take(xs:Vec<i64>)->i64
+            requires vec::len(&xs) > 0 && vec::get(&xs, 0) == 42;
+        {let moved=xs; return vec::get(&moved, 0);}
+        fn main()->i64 {
+            let mut xs=vec::new(); put(&mut xs, 42); return take(xs);
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn sequence_inputs(session: &Session) {
+    let source = r#"fn build(s:str, n:i64, k:i64, edit:i64)->Vec<i64>
+        requires n >= 0 && n <= text::len(s);
+        ensures vec::len(&result) == n;
+        ensures k < 0 || text::byte(s,k) == vec::get(&result,k);
+        decreases text::byte(s,-1);
+    {
+        let mut xs=vec::new();
+        while vec::len(&xs) < n
+            invariant vec::len(&xs) == 0 || vec::get(&xs,0) == text::byte(s,0);
+            decreases n-vec::len(&xs);
+        {
+            let i=vec::len(&xs);
+            vec::push(&mut xs, text::byte(s,i));
+            if edit == 2 {vec::set(&mut xs,0,999);}
+        }
+        if edit == 1 && n > 0 {vec::set(&mut xs,n-1,999);}
+        return xs;
+    }
+    fn main()->i64 {
+        let mut xs=build("*é\0字", io::read()-1, io::read()-1, io::read());
+        if vec::len(&xs) == 0 {return 0;}
+        return vec::pop(&mut xs);
+    }"#;
+    let program = session.compile_program(source);
+    let bytes = "*é\0字".as_bytes();
+    for n in -1..=9 {
+        for k in -1..=9 {
+            for edit in 0..=2 {
+                let input = [(n + 1) as u8, (k + 1) as u8, edit];
+                let output = session.compare(source, &program, &input);
+                let reason = if !(0..=bytes.len() as i32).contains(&n) {
+                    "precondition failed"
+                } else if edit == 2 && n > 0 {
+                    "loop invariant failed"
+                } else if k >= bytes.len() as i32 {
+                    "text index out of bounds"
+                } else if k >= n {
+                    "vector index out of bounds"
+                } else if edit == 1 && k >= 0 && k == n - 1 {
+                    "postcondition failed"
+                } else {
+                    let value = if n == 0 {
+                        0
+                    } else if edit == 1 {
+                        999
+                    } else {
+                        i32::from(bytes[n as usize - 1])
+                    };
+                    assert!(output.status.success(), "{input:?} {output:?}");
+                    assert_eq!(output.stdout, format!("{value}\n").as_bytes(), "{input:?}");
+                    continue;
+                };
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(reason),
+                    "{input:?} {output:?}"
+                );
+            }
+        }
+    }
+}
+
+fn returned_vector_contracts(session: &Session) {
+    let example = include_str!("../examples/verified/returned.vela");
+    session.expect(example, b"", b"42\n");
+    session.trap(
+        &example.replace("value);", "value + 1);"),
+        "postcondition failed",
+    );
+    session.trap(
+        &example.replace("&result, 0", "&result, 1"),
+        "vector index out of bounds",
+    );
+    session.expect(
+        "fn choose(xs:Vec<i64>, keep:bool)->Vec<i64>
+            ensures !keep || vec::get(&result, vec::len(&result)-1) == 42;
+            ensures keep || vec::len(&result) == 0;
+        {if keep {return xs;} return vec::new();}
+        fn main()->i64 {
+            let mut xs=choose(vec::new(), false);
+            vec::push(&mut xs, 42);
+            let mut ys=choose(xs, true);
+            return vec::pop(&mut ys);
+        }",
+        b"",
+        b"42\n",
+    );
+    for (clause, reason) in [
+        ("requires vec::len(&result)==0;", "expected identifier"),
+        ("ensures vec::len(&mut result)==0;", "expected identifier"),
+        ("ensures vec::len(result)==0;", "expected vector borrow"),
+        ("ensures vec::pop(&result)==0;", "calls are not allowed"),
+        (
+            "ensures vec::len(&xs)==0;",
+            "postconditions cannot borrow owned",
+        ),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:Vec<i64>)->Vec<i64> {clause} {{return xs;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    session.reject_at_seed_offset(
+        "fn main()->i64 ensures vec::len(&result) == 1; {return 1;}",
+        "expected a returned vector to borrow",
+    );
+}
+
+fn sequence_diagnostics(session: &Session) {
+    for keyword in ["if", "while"] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let xs=vec::new(); {keyword} vec::len(&xs) {{}} return;}}"),
+            "expected boolean",
+        );
+    }
+    for (source, reason) in [
+        ("fn main()->i64 { return u8(7); }", "return type mismatch"),
+        (
+            "fn main(){ let a:i64 = (true || false); return; }",
+            "binding type mismatch",
+        ),
+        (
+            "fn main(){ let mut n=0; n=u8(1); return; }",
+            "assignment type mismatch",
+        ),
+        (
+            "fn main(){ let a=main(); return; }",
+            "cannot bind empty value",
+        ),
+        (
+            "fn main(){ let xs=vec::new(); let a=&xs; return; }",
+            "cannot store a borrow",
+        ),
+    ] {
+        session.reject_at_seed_offset(source, reason);
+    }
+    for owner in ["xs", "result"] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn f(xs:Vec<i64>)->Vec<i64>
+                ensures vec::get({owner}, io::read()) == 0;
+            {{return xs;}} fn main(){{return;}}"
+            ),
+            "calls are not allowed in contracts",
+        );
+    }
+    for (clause, reason) in [
+        ("requires (vec::len(xs) + 1);", "expected boolean"),
+        ("decreases vec::len(xs) == 0;", "expected integer"),
+        (
+            "requires vec::get(xs, (u8(1) + u8(2))) == 1;",
+            "invalid arguments",
+        ),
+        ("requires vec::get(xs) == 1;", "invalid arguments"),
+        (
+            "requires text::byte(\"a\", false) == 1;",
+            "invalid arguments",
+        ),
+        ("ensures text::len((xs)) == 0;", "expected text"),
+        (
+            "ensures text::byte(&xs, vec::len(xs)) == 0;",
+            "expected text",
+        ),
+        ("requires vec::len(42) == 0;", "expected vector borrow"),
+        (
+            "requires vec::get(&mut xs, vec::len(&xs)) == 42;",
+            "conflicting borrow",
+        ),
+        (
+            "ensures vec::get(xs, vec::len(xs)) == 42;",
+            "conflicting borrow",
+        ),
+        (
+            "decreases vec::get(&mut xs, vec::len(&xs));",
+            "conflicting borrow",
+        ),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:&mut Vec<i64>) {clause} {{return;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    for clause in [
+        "requires vec::pop(xs) == 1;",
+        "ensures vec::get(xs, io::read()) == 1;",
+        "decreases vec::len(vec::new());",
+        "requires true || user();",
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn user()->bool {{return true;}}
+            fn f(xs:&mut Vec<i64>) {clause} {{return;}} fn main(){{return;}}"
+            ),
+            "calls are not allowed in contracts",
+        );
+    }
+    session.reject_at_seed_offset(
+        "fn consume(xs:Vec<i64>) ensures vec::len(&xs) == 0; {return;}
+        fn main(){return;}",
+        "postconditions cannot borrow owned vector parameters",
+    );
+}
+
+fn loop_ownership(session: &Session) {
+    session.expect(
+        "fn main()->i64 {
+            let mut xs=vec::new();
+            let mut n=0;
+            while n<2 invariant n<=2; {
+                if n==0 {xs=vec::new();} else {xs=vec::new();}
+                vec::push(&mut xs, 21);
+                let moved=xs;
+                n=n+vec::len(&moved);
+            }
+            return n*21;
+        }",
+        b"",
+        b"42\n",
+    );
+    for body in [
+        "while vec::len(&xs)==0 invariant vec::len(&xs)==0; {let moved=xs;}",
+        "while true decreases vec::len(&xs); {let moved=xs;}",
+        "while true {if true {xs=vec::new();} let moved=xs;}",
+        "while true {while false invariant vec::len(&xs)==0; {} let moved=xs;}",
+        "while true {while false {xs=vec::new();} let moved=xs;}",
+        "while true {if true {let n=vec::len(&xs); return;} let moved=xs;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let mut xs=vec::new(); {body} return;}}"),
+            "vector may have moved on a previous iteration",
+        );
+    }
+    for body in [
+        "let moved=xs; while false invariant vec::len(&xs)==0; {}",
+        "let moved=xs; while false decreases vec::len(&xs); {}",
+        "while false {xs=vec::new();let moved=xs;} let n=vec::len(&xs);",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn main(){{let mut xs=vec::new(); {body} return;}}"),
+            "use of moved vector",
+        );
+    }
+    session.expect(
+        "fn main()->i64 {
+            let mut xs=vec::new();
+            let mut n=0;
+            while n<2 {
+                if n<0 {return 0;} else {xs=vec::new();}
+                while false invariant vec::len(&xs)==0; {}
+                let moved=xs;
+                n=n+1;
+            }
+            return n*21;
+        }",
+        b"",
+        b"42\n",
+    );
 }
 
 fn vectors_and_borrows(session: &Session) {
