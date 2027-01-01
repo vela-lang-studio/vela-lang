@@ -114,3 +114,49 @@ example : Vela.text.length < 2000 := by decide
         String::from_utf8_lossy(&lean.stdout)
     );
 }
+
+#[test]
+fn early_returns_cleanup_nested_scopes_and_bypass_unsafe_suffixes() {
+    let source = r#"pub extern "C" fn ratio(x:i64,d:i64) -> i64
+        ensures d != 0 || result == 42;
+    {
+        let mut value = 0;
+        if d == 0 {
+            let answer = 42;
+            return answer;
+        } else {
+            let special = d == -1;
+            if special {
+                let least = -9223372036854775808;
+                if x == least { return 9223372036854775807; }
+                value = -x;
+            } else {
+                let normal = x / d;
+                value = normal;
+            }
+        }
+        assert d != 0;
+        return value;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t ratio(int64_t, int64_t);
+        int main(void) {
+            int64_t samples[] = {INT64_MIN, INT64_MAX, -1, 0, 1, -7, 31};
+            for (int i = 0; i < 7; ++i)
+                for (int j = 0; j < 7; ++j) {
+                    int64_t x = samples[i], d = samples[j];
+                    int64_t want = d == 0 ? 42 : (x == INT64_MIN && d == -1 ? INT64_MAX : x / d);
+                    if (ratio(x,d) != want) return 1;
+                }
+            return 0;
+        }
+    "#,
+    );
+    let bad = source.replace("return answer;", "value = answer;");
+    let err = certify(&bad, None).unwrap_err();
+    assert!(err.message.contains("assert"), "{err:?}");
+}
