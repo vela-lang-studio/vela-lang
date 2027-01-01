@@ -188,6 +188,10 @@ fn check_programs(session: Session) {
 }
 
 fn functions_and_control_flow(session: &Session) {
+    session.reject(
+        "fn struct() { return; } fn main() { return; }",
+        "expected identifier",
+    );
     for name in ["i8", "u8", "i16", "u16", "i32", "u32", "u64"] {
         session.reject(
             &format!("fn {name}(x:i64)->i64 {{return x;}} fn main()->i64 {{return {name}(256);}}"),

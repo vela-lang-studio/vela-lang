@@ -195,7 +195,7 @@ fn reserved(s: &Vec<i64>, p: i64) -> bool {
     if matches(s, p, "fn") || matches(s, p, "return") || matches(s, p, "if") ||
         matches(s, p, "else") || matches(s, p, "let") || matches(s, p, "mut") ||
         matches(s, p, "while") || matches(s, p, "assert") || matches(s, p, "pub") ||
-        matches(s, p, "extern") {
+        matches(s, p, "extern") || matches(s, p, "struct") {
         return true;
     }
     if matches(s, p, "i8") || matches(s, p, "u8") || matches(s, p, "i16") ||
