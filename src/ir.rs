@@ -170,6 +170,7 @@ pub enum Builtin {
     VecGet,
     VecSet,
     VecPush,
+    VecPop,
     Print,
     TextLen,
     TextByte,
@@ -179,7 +180,7 @@ pub enum Builtin {
 }
 
 impl Builtin {
-    pub fn lookup(module: &str, name: &str) -> Option<(Self, &'static [Ty], Ty)> {
+    pub fn lookup(module: &str, name: &str, args: &[Expr]) -> Option<(Self, &'static [Ty], Ty)> {
         use Builtin::*;
         use Ty::*;
         Some(match (module, name) {
@@ -188,12 +189,20 @@ impl Builtin {
             ("vec", "get") => (VecGet, &[Shared, I64], I64),
             ("vec", "set") => (VecSet, &[Exclusive, I64, I64], Unit),
             ("vec", "push") => (VecPush, &[Exclusive, I64], Unit),
-            ("io", "print") => (Print, &[Str], Unit),
+            ("vec", "pop") => (VecPop, &[Exclusive], I64),
+            ("io", "print" | "println") => {
+                let ty = if args.first().is_some_and(|expr| expr.ty == Str) {
+                    &[Str]
+                } else {
+                    &[I64]
+                };
+                (if name == "print" { Print } else { Println }, ty, Unit)
+            }
             ("text", "len") => (TextLen, &[Str], I64),
             ("text", "byte") => (TextByte, &[Str, I64], I64),
             ("io", "read") => (Read, &[], I64),
             ("io", "write") => (Write, &[I64], Unit),
-            ("io", "println") => (Println, &[I64], Unit),
+
             _ => return None,
         })
     }

@@ -281,9 +281,10 @@ impl<'s> Parser<'s> {
                 }
             }
             if module {
-                let (builtin, params, ty) = Builtin::lookup(text, name).ok_or_else(|| {
-                    Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
-                })?;
+                let (builtin, params, ty) =
+                    Builtin::lookup(text, name, &args).ok_or_else(|| {
+                        Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
+                    })?;
                 if args.len() != params.len() {
                     return Err(Diagnostic::new(
                         pos,

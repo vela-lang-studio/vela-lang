@@ -177,6 +177,13 @@ impl Frame<'_, '_, '_> {
                         let vec = self.eval(&args[0])?;
                         return Ok(Value::Number(vec.vector().borrow().len() as i64));
                     }
+                    Builtin::VecPop => {
+                        let vec = self.eval(&args[0])?;
+                        let item = vec.vector().borrow_mut().pop().ok_or_else(|| {
+                            Diagnostic::new(expr.pos, "cannot pop an empty vector")
+                        })?;
+                        return Ok(Value::Number(item));
+                    }
                     Builtin::VecPush => {
                         let vec = self.eval(&args[0])?;
                         let item = self.eval(&args[1])?.number();
@@ -184,22 +191,32 @@ impl Frame<'_, '_, '_> {
                     }
                     Builtin::VecGet | Builtin::VecSet => {
                         let vec = self.eval(&args[0])?;
-                        let index = self.eval(&args[1])?.number() as usize;
+                        let index = self.eval(&args[1])?.number();
                         let bounds = || Diagnostic::new(expr.pos, "vector index out of bounds");
                         if *builtin == Builtin::VecGet {
                             return Ok(Value::Number(
-                                *vec.vector().borrow().get(index).ok_or_else(bounds)?,
+                                *vec.vector()
+                                    .borrow()
+                                    .get(usize::try_from(index).map_err(|_| bounds())?)
+                                    .ok_or_else(bounds)?,
                             ));
                         }
                         let item = self.eval(&args[2])?.number();
                         *vec.vector()
                             .borrow_mut()
-                            .get_mut(index)
+                            .get_mut(usize::try_from(index).map_err(|_| bounds())?)
                             .ok_or_else(bounds)? = item;
                     }
-                    Builtin::Print => {
+                    Builtin::Print | Builtin::Println => {
                         let value = self.eval(&args[0])?;
-                        self.io.output.write_all(value.text()).map_err(io_error)?;
+                        if args[0].ty == Ty::Str {
+                            self.io.output.write_all(value.text()).map_err(io_error)?;
+                        } else {
+                            write!(self.io.output, "{}", value.number()).map_err(io_error)?;
+                        }
+                        if *builtin == Builtin::Println {
+                            self.io.output.write_all(b"\n").map_err(io_error)?;
+                        }
                     }
                     Builtin::TextLen => {
                         return Ok(Value::Number(self.eval(&args[0])?.text().len() as i64));
@@ -209,7 +226,7 @@ impl Frame<'_, '_, '_> {
                         let index = self.eval(&args[1])?.number();
                         let byte = text
                             .text()
-                            .get(index as usize)
+                            .get(usize::try_from(index).unwrap_or(usize::MAX))
                             .ok_or_else(|| Diagnostic::new(expr.pos, "text index out of bounds"))?;
                         return Ok(Value::Number(i64::from(*byte)));
                     }
@@ -227,10 +244,6 @@ impl Frame<'_, '_, '_> {
                         let byte = u8::try_from(self.eval(&args[0])?.number())
                             .map_err(|_| Diagnostic::new(expr.pos, "byte out of range"))?;
                         self.io.output.write_all(&[byte]).map_err(io_error)?;
-                    }
-                    Builtin::Println => {
-                        let value = self.eval(&args[0])?;
-                        writeln!(self.io.output, "{}", value.number()).map_err(io_error)?;
                     }
                 }
                 Some(0)

@@ -79,3 +79,25 @@ fn vector_access_can_be_shared_or_exclusive_for_one_call() {
         assert!(execute(&source, b"").unwrap_err().contains("out of bounds"));
     }
 }
+
+#[test]
+fn stack_operations_and_print_use_the_original_types() {
+    let source = r#"
+        fn main() {
+            let mut xs = vec::new();
+            vec::push(&mut xs, 7);
+            vec::push(&mut xs, -42);
+            io::print(vec::pop(&mut xs));
+            io::println("!");
+            io::println(vec::len(&xs));
+            return;
+        }
+    "#;
+    assert_eq!(execute(source, b"").unwrap(), b"-42!\n1\n");
+    let err = execute(
+        "fn main()->i64 { let mut xs=vec::new(); return vec::pop(&mut xs); }",
+        b"",
+    )
+    .unwrap_err();
+    assert!(err.contains("empty vector"), "{err}");
+}
