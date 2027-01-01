@@ -348,15 +348,22 @@ impl<'a> Emitter<'a> {
                 }
                 Stmt::Assign(id, value) => self.assign(*id, value)?,
                 Stmt::While(cond, invariants, body) => {
-                    let head = self.bytes.len();
+                    // Enter at the test, then take only one branch per iteration.
+                    let enter = self.branch(&[0xe9]);
+                    let start = self.bytes.len();
+                    self.block(body)?;
+                    self.patch(enter, self.bytes.len());
                     for inv in invariants {
                         self.check(inv, rt::INVARIANT)?;
                     }
-                    let end = self.test(cond)?;
-                    self.block(body)?;
-                    let back = self.branch(&[0xe9]);
-                    self.patch(back, head);
-                    self.patch(end, self.bytes.len());
+                    let repeat = self.false_branch(cond)? ^ 1;
+                    let distance = start as i64 - self.bytes.len() as i64 - 2;
+                    if let Ok(short) = i8::try_from(distance) {
+                        self.bytes.extend([repeat - 0x10, short as u8]);
+                    } else {
+                        let back = self.branch(&[0x0f, repeat]);
+                        self.patch(back, start);
+                    }
                 }
             }
         }

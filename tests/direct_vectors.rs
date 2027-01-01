@@ -111,3 +111,39 @@ fn local_accumulation_retains_overflow_positions_and_right_operand_effects() {
         &[],
     );
 }
+
+#[test]
+fn compact_loops_check_invariants_then_conditions_before_every_iteration() {
+    let source = "fn step()->bool {io::write(65);return io::read()!=0;}
+        fn main()->i64 {
+            let mut i=0;
+            while step() invariant i<2; {io::write(66);i=i+1;}
+            return i;
+        }";
+    for input in [&[0][..], &[1, 0], &[1, 1, 0]] {
+        compare(source, input);
+    }
+    let base = compare("fn main(){return;}", &[]);
+    let empty = compare("fn main(){while false {} return;}", &[]);
+    assert!(
+        empty - base <= 15,
+        "empty loop added {} bytes",
+        empty - base
+    );
+    for count in [2, 4, 6, 8, 10, 16] {
+        let statements = "sum=sum+1;".repeat(count);
+        let loop_body = format!(
+            "fn main()->i64 {{
+            let mut n=io::read(); let mut sum=0;
+            while n>0 {{
+                if n==3 {{return sum;}}
+                {statements}
+                n=n-1;
+            }}
+            return sum;
+        }}"
+        );
+        compare(&loop_body, &[2]);
+        compare(&loop_body, &[4]);
+    }
+}
