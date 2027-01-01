@@ -1,0 +1,107 @@
+//! Calls within one strongly connected component need an induction argument.
+use super::{Block, Diagnostic, Expr, Function, Kind, Stmt};
+
+pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usize>, Diagnostic> {
+    let mut calls = vec![vec![]; functions.len()];
+    let mut callers = vec![vec![]; functions.len()];
+    for (id, f) in functions.iter().enumerate() {
+        block(&f.body, &mut calls[id]);
+        for &callee in &calls[id] {
+            callers[callee].push(id);
+        }
+    }
+
+    // Iterative Kosaraju keeps long chains of calls off the host stack.
+    let mut order = Vec::new();
+    let mut seen = vec![false; functions.len()];
+    for root in 0..functions.len() {
+        let mut stack = vec![(root, false)];
+        while let Some((id, leaving)) = stack.pop() {
+            if leaving {
+                order.push(id);
+            } else if !seen[id] {
+                seen[id] = true;
+                stack.push((id, true));
+                stack.extend(calls[id].iter().map(|&next| (next, false)));
+            }
+        }
+    }
+    let mut group = vec![usize::MAX; functions.len()];
+    for root in order.into_iter().rev() {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if group[id] == usize::MAX {
+                group[id] = root;
+                stack.extend(&callers[id]);
+            }
+        }
+    }
+
+    for (id, f) in functions.iter().enumerate() {
+        if calls[id].iter().any(|&next| group[id] == group[next]) {
+            if !total {
+                return Err(Diagnostic::new(
+                    f.pos,
+                    format!("unsupported recursion in {}", f.name),
+                ));
+            }
+            if f.body.decreases.is_none() {
+                return Err(Diagnostic::new(
+                    f.pos,
+                    format!(
+                        "missing decreases clause on recursive function '{}'",
+                        f.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(group)
+}
+
+fn block(body: &Block, calls: &mut Vec<usize>) {
+    for stmt in &body.stmts {
+        let expr = match stmt {
+            Stmt::Eval(e)
+            | Stmt::Assert(e)
+            | Stmt::Return(e)
+            | Stmt::Let(_, e)
+            | Stmt::Assign(_, e) => e,
+            Stmt::If(test, yes, no) => {
+                block(yes, calls);
+                block(no, calls);
+                test
+            }
+            Stmt::While(test, _, body) => {
+                block(body, calls);
+                test
+            }
+        };
+        expression(expr, calls);
+    }
+}
+
+fn expression(expr: &Expr, calls: &mut Vec<usize>) {
+    match &expr.kind {
+        Kind::Call(_, args) | Kind::Builtin(_, args) => {
+            if let Kind::Call(id, _) = expr.kind {
+                calls.push(id);
+            }
+            for arg in args {
+                expression(arg, calls);
+            }
+        }
+        Kind::Neg(arg) | Kind::Not(arg) => expression(arg, calls),
+        Kind::Binary(_, left, right) => {
+            expression(left, calls);
+            expression(right, calls);
+        }
+        Kind::Int(_)
+        | Kind::Bool(_)
+        | Kind::Local(_)
+        | Kind::Unit
+        | Kind::Str(_)
+        | Kind::Result
+        | Kind::Borrow(_) => {}
+    }
+}

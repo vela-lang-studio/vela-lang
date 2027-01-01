@@ -33,6 +33,8 @@ impl Ty {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub returns: bool,
+    // Only function and loop bodies may carry a verification-only measure.
+    pub decreases: Option<Box<Expr>>,
 }
 
 impl Block {
