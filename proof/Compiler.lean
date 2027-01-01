@@ -113,15 +113,21 @@ def Op.eval (x y : Word) : Op → Option Word
   | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
 
 inductive Expr where
+  | trap
   | arg (reg : Arg)
   | result
   | lit (value : Word)
   | bin (op : Op) (left right : Expr)
+  | choose (cond yes no : Expr)
 
 def eval (a : Inputs) (result : Word) : Expr → Option Word
+  | .trap => none
   | .arg r => some (a r)
   | .result => some result
   | .lit n => some n
+  | .choose c yes no => do
+    let v ← eval a result c
+    if v.toInt = 0 then eval a result no else eval a result yes
   | .bin op l r => do
     let x ← eval a result l
     let y ← eval a result r
@@ -138,7 +144,22 @@ inductive Inst where
   | cmp | one | cmov (cc : CC)
   | jno | ud2
   | saveResult | readResult | test | jnz
+  | jz (bytes : Nat) | jump (bytes : Nat)
   | ret
+
+def Inst.width : Inst → Nat
+  | .push | .pop | .ret | .pushCX | .popCX | .pushDX | .popDX => 1
+  | .jb | .jno | .jnz | .ud2 | .cqo => 2
+  | .loadArg _ | .saveRight | .saveResult | .readResult | .setCX | .logic _
+  | .cmp | .test | .alu .add | .alu .sub | .shift _ | .idiv => 3
+  | .alu .mul | .cmpCount | .cmov _ => 4
+  | .jump _ => 5
+  | .one | .jz _ => 6
+  | .movabs _ => 10
+
+def span : List Inst → Nat
+  | [] => 0
+  | i :: rest => i.width + span rest
 
 def Op.code : Op → List Inst
   | .div .quot => [.pushDX, .cqo, .idiv, .popDX]
@@ -148,62 +169,82 @@ def Op.code : Op → List Inst
   | .arith op => [.alu op, .jno, .ud2]
   | .cmp cc => [.cmp, .movabs 0, .one, .cmov cc]
 
+def branch (yes no : List Inst) : List Inst :=
+  let first := yes ++ [.jump (span no)]
+  .test :: .jz (span first) :: (first ++ no)
+
 def lower : Expr → List Inst
+  | .trap => [.ud2]
   | .arg r => [.loadArg r]
   | .result => [.readResult]
   | .lit n => [.movabs n]
+  | .choose c yes no => lower c ++ branch (lower yes) (lower no)
   | .bin op l r =>
     lower l ++ [.push] ++ lower r ++ (.saveRight :: .pop :: op.code)
 
 def littleEndian (bytes : List Nat) : Word :=
   BitVec.ofNat 64 (bytes.foldr (fun b n => b + 256 * n) 0)
 
-def decode : List Nat → Option (List Inst)
-  | [] => some []
-  | 72 :: 184 :: a :: b :: c :: d :: e :: f :: g :: h :: t =>
-    (.movabs (littleEndian [a,b,c,d,e,f,g,h]) :: ·) <$> decode t
-  | 72 :: 137 :: 248 :: t => (.loadArg .rdi :: ·) <$> decode t
-  | 72 :: 137 :: 240 :: t => (.loadArg .rsi :: ·) <$> decode t
-  | 72 :: 137 :: 208 :: t => (.loadArg .rdx :: ·) <$> decode t
-  | 72 :: 137 :: 200 :: t => (.loadArg .rcx :: ·) <$> decode t
-  | 76 :: 137 :: 192 :: t => (.loadArg .r8 :: ·) <$> decode t
-  | 76 :: 137 :: 200 :: t => (.loadArg .r9 :: ·) <$> decode t
-  | 80 :: t => (.push :: ·) <$> decode t
-  | 88 :: t => (.pop :: ·) <$> decode t
-  | 73 :: 137 :: 195 :: t => (.saveRight :: ·) <$> decode t
-  | 76 :: 1 :: 216 :: t => (.alu .add :: ·) <$> decode t
-  | 76 :: 41 :: 216 :: t => (.alu .sub :: ·) <$> decode t
-  | 73 :: 15 :: 175 :: 195 :: t => (.alu .mul :: ·) <$> decode t
-  | 82 :: t => (.pushDX :: ·) <$> decode t
-  | 72 :: 153 :: t => (.cqo :: ·) <$> decode t
-  | 73 :: 247 :: 251 :: t => (.idiv :: ·) <$> decode t
-  | 90 :: t => (.popDX :: ·) <$> decode t
-  | 73 :: 131 :: 251 :: 64 :: t => (.cmpCount :: ·) <$> decode t
-  | 114 :: 2 :: t => (.jb :: ·) <$> decode t
-  | 81 :: t => (.pushCX :: ·) <$> decode t
-  | 76 :: 137 :: 217 :: t => (.setCX :: ·) <$> decode t
-  | 72 :: 211 :: 224 :: t => (.shift .left :: ·) <$> decode t
-  | 72 :: 211 :: 248 :: t => (.shift .right :: ·) <$> decode t
-  | 89 :: t => (.popCX :: ·) <$> decode t
-  | 76 :: 33 :: 216 :: t => (.logic .band :: ·) <$> decode t
-  | 76 :: 9 :: 216 :: t => (.logic .bor :: ·) <$> decode t
-  | 76 :: 49 :: 216 :: t => (.logic .bxor :: ·) <$> decode t
-  | 76 :: 57 :: 216 :: t => (.cmp :: ·) <$> decode t
-  | 65 :: 187 :: 1 :: 0 :: 0 :: 0 :: t => (.one :: ·) <$> decode t
-  | 73 :: 15 :: 68 :: 195 :: t => (.cmov .eq :: ·) <$> decode t
-  | 73 :: 15 :: 69 :: 195 :: t => (.cmov .ne :: ·) <$> decode t
-  | 73 :: 15 :: 76 :: 195 :: t => (.cmov .lt :: ·) <$> decode t
-  | 73 :: 15 :: 78 :: 195 :: t => (.cmov .le :: ·) <$> decode t
-  | 73 :: 15 :: 79 :: 195 :: t => (.cmov .gt :: ·) <$> decode t
-  | 73 :: 15 :: 77 :: 195 :: t => (.cmov .ge :: ·) <$> decode t
-  | 73 :: 137 :: 194 :: t => (.saveResult :: ·) <$> decode t
-  | 76 :: 137 :: 208 :: t => (.readResult :: ·) <$> decode t
-  | 72 :: 133 :: 192 :: t => (.test :: ·) <$> decode t
-  | 117 :: 2 :: t => (.jnz :: ·) <$> decode t
-  | 113 :: 2 :: t => (.jno :: ·) <$> decode t
-  | 15 :: 11 :: t => (.ud2 :: ·) <$> decode t
-  | 195 :: t => (.ret :: ·) <$> decode t
+abbrev Decoded (bytes : List Nat) := {code : List Inst // span code = bytes.length}
+
+def prepend (bytes tail : List Nat) (i : Inst) (exact : bytes.length = tail.length + i.width)
+    (rest : Option (Decoded tail)) : Option (Decoded bytes) :=
+  rest.map fun next => ⟨i :: next.val, by
+    rw [span, next.property, exact, Nat.add_comm]⟩
+
+def displacement (a b c d : Nat) : Nat := a + 256 * (b + 256 * (c + 256 * d))
+
+def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
+  | [] => some ⟨[], rfl⟩
+  | 72 :: 184 :: a :: b :: c :: d :: e :: f :: g :: h :: t => prepend _ t (.movabs (littleEndian [a,b,c,d,e,f,g,h])) rfl (decodeSized t)
+  | 72 :: 137 :: 248 :: t => prepend _ t (.loadArg .rdi) rfl (decodeSized t)
+  | 72 :: 137 :: 240 :: t => prepend _ t (.loadArg .rsi) rfl (decodeSized t)
+  | 72 :: 137 :: 208 :: t => prepend _ t (.loadArg .rdx) rfl (decodeSized t)
+  | 72 :: 137 :: 200 :: t => prepend _ t (.loadArg .rcx) rfl (decodeSized t)
+  | 76 :: 137 :: 192 :: t => prepend _ t (.loadArg .r8) rfl (decodeSized t)
+  | 76 :: 137 :: 200 :: t => prepend _ t (.loadArg .r9) rfl (decodeSized t)
+  | 80 :: t => prepend _ t .push rfl (decodeSized t)
+  | 88 :: t => prepend _ t .pop rfl (decodeSized t)
+  | 73 :: 137 :: 195 :: t => prepend _ t .saveRight rfl (decodeSized t)
+  | 76 :: 1 :: 216 :: t => prepend _ t (.alu .add) rfl (decodeSized t)
+  | 76 :: 41 :: 216 :: t => prepend _ t (.alu .sub) rfl (decodeSized t)
+  | 73 :: 15 :: 175 :: 195 :: t => prepend _ t (.alu .mul) rfl (decodeSized t)
+  | 82 :: t => prepend _ t .pushDX rfl (decodeSized t)
+  | 72 :: 153 :: t => prepend _ t .cqo rfl (decodeSized t)
+  | 73 :: 247 :: 251 :: t => prepend _ t .idiv rfl (decodeSized t)
+  | 90 :: t => prepend _ t .popDX rfl (decodeSized t)
+  | 73 :: 131 :: 251 :: 64 :: t => prepend _ t .cmpCount rfl (decodeSized t)
+  | 114 :: 2 :: t => prepend _ t .jb rfl (decodeSized t)
+  | 81 :: t => prepend _ t .pushCX rfl (decodeSized t)
+  | 76 :: 137 :: 217 :: t => prepend _ t .setCX rfl (decodeSized t)
+  | 72 :: 211 :: 224 :: t => prepend _ t (.shift .left) rfl (decodeSized t)
+  | 72 :: 211 :: 248 :: t => prepend _ t (.shift .right) rfl (decodeSized t)
+  | 89 :: t => prepend _ t .popCX rfl (decodeSized t)
+  | 76 :: 33 :: 216 :: t => prepend _ t (.logic .band) rfl (decodeSized t)
+  | 76 :: 9 :: 216 :: t => prepend _ t (.logic .bor) rfl (decodeSized t)
+  | 76 :: 49 :: 216 :: t => prepend _ t (.logic .bxor) rfl (decodeSized t)
+  | 76 :: 57 :: 216 :: t => prepend _ t .cmp rfl (decodeSized t)
+  | 65 :: 187 :: 1 :: 0 :: 0 :: 0 :: t => prepend _ t .one rfl (decodeSized t)
+  | 73 :: 15 :: 68 :: 195 :: t => prepend _ t (.cmov .eq) rfl (decodeSized t)
+  | 73 :: 15 :: 69 :: 195 :: t => prepend _ t (.cmov .ne) rfl (decodeSized t)
+  | 73 :: 15 :: 76 :: 195 :: t => prepend _ t (.cmov .lt) rfl (decodeSized t)
+  | 73 :: 15 :: 78 :: 195 :: t => prepend _ t (.cmov .le) rfl (decodeSized t)
+  | 73 :: 15 :: 79 :: 195 :: t => prepend _ t (.cmov .gt) rfl (decodeSized t)
+  | 73 :: 15 :: 77 :: 195 :: t => prepend _ t (.cmov .ge) rfl (decodeSized t)
+  | 73 :: 137 :: 194 :: t => prepend _ t .saveResult rfl (decodeSized t)
+  | 76 :: 137 :: 208 :: t => prepend _ t .readResult rfl (decodeSized t)
+  | 72 :: 133 :: 192 :: t => prepend _ t .test rfl (decodeSized t)
+  | 15 :: 132 :: a :: b :: c :: d :: t =>
+    if d < 128 then prepend _ t (.jz (displacement a b c d)) rfl (decodeSized t) else none
+  | 233 :: a :: b :: c :: d :: t =>
+    if d < 128 then prepend _ t (.jump (displacement a b c d)) rfl (decodeSized t) else none
+  | 117 :: 2 :: t => prepend _ t .jnz rfl (decodeSized t)
+  | 113 :: 2 :: t => prepend _ t .jno rfl (decodeSized t)
+  | 15 :: 11 :: t => prepend _ t .ud2 rfl (decodeSized t)
+  | 195 :: t => prepend _ t .ret rfl (decodeSized t)
   | _ => none
+
+def decode (text : List Nat) : Option (List Inst) := (decodeSized text).map Subtype.val
 
 structure CPU where
   args : Inputs
@@ -212,7 +253,7 @@ structure CPU where
   r11 : Word
   flags : Flags
   stack : List Word
-  skip : Bool
+  skip : Nat
 
 inductive Stop where
   | invalid
@@ -305,7 +346,7 @@ def perform (s : CPU) : Inst → Except Stop CPU
       | [] => .error .invalid
       | v :: rest => .ok {s with args := setDX s.args v, stack := rest}
     | .cmpCount => .ok {s with flags := countFlags s.r11}
-    | .jb => .ok {s with skip := s.flags.carry}
+    | .jb => .ok {s with skip := if s.flags.carry then 2 else 0}
     | .pushCX => .ok {s with stack := s.args .rcx :: s.stack}
     | .setCX => .ok {s with args := setCX s.args s.r11}
     | .shift op => .ok {s with rax := op.machine s.rax (s.args .rcx).toNat}
@@ -326,8 +367,10 @@ def perform (s : CPU) : Inst → Except Stop CPU
     | .saveResult => .ok {s with r10 := s.rax}
     | .readResult => .ok {s with rax := s.r10}
     | .test => .ok {s with flags := flagsAfter s.rax s.rax.toInt}
-    | .jnz => .ok {s with skip := !s.flags.zero}
-    | .jno => .ok {s with skip := !s.flags.overflow}
+    | .jnz => .ok {s with skip := if s.flags.zero then 0 else 2}
+    | .jno => .ok {s with skip := if s.flags.overflow then 0 else 2}
+    | .jz n => .ok {s with skip := if s.flags.zero then n else 0}
+    | .jump n => .ok {s with skip := n}
     | .ud2 => .error .trap
     | .ret =>
       match s.stack with
@@ -335,12 +378,9 @@ def perform (s : CPU) : Inst → Except Stop CPU
       | ra :: rest => .error (.returned s.rax ra rest)
 
 def step (s : CPU) (i : Inst) : Except Stop CPU :=
-  if s.skip then
-    -- The only supported jump skips the two bytes of the immediately following UD2.
-    match i with
-    | .ud2 => .ok {s with skip := false}
-    | _ => .error .invalid
-  else perform s i
+  if s.skip = 0 then perform s i
+  else if i.width ≤ s.skip then .ok {s with skip := s.skip - i.width}
+  else .error .invalid
 
 def run : List Inst → CPU → Except Stop CPU
   | [], s => .ok s
@@ -374,6 +414,18 @@ theorem sequence (i j : List Inst) (s : CPU) :
     | ok t => exact ih t
     | error => rfl
 
+theorem skipping (code : List Inst) (s : CPU) :
+    run code {s with skip := span code} = .ok {s with skip := 0} := by
+  induction code with
+  | nil => rfl
+  | cons i rest ih =>
+    have pos : 0 < i.width := by
+      cases i <;> simp [Inst.width]
+      split <;> decide
+    have nz : i.width + span rest ≠ 0 := by omega
+    simp only [span, run, step, if_neg nz, if_pos (Nat.le_add_right _ _),
+      Nat.add_sub_cancel_left, ih]
+
 theorem wrapped (op : Bin) (x y : Word) :
     BitVec.ofInt 64 (op.math x.toInt y.toInt) = op.machine x y := by
   have h : (BitVec.ofInt 64 (op.math x.toInt y.toInt)).toInt = (op.machine x y).toInt := by
@@ -395,9 +447,9 @@ theorem signFits (z : Int) :
 def Computed (s : CPU) (value : Option Word) (out : Except Stop CPU) : Prop :=
   match value with
   | none => out = .error .trap
-  | some v => ∃ scratch flags, out = .ok {s with rax := v, r11 := scratch, flags := flags, skip := false}
+  | some v => ∃ scratch flags, out = .ok {s with rax := v, r11 := scratch, flags := flags, skip := 0}
 
-theorem arithmetic (op : Bin) (s : CPU) (ready : s.skip = false) :
+theorem arithmetic (op : Bin) (s : CPU) (ready : s.skip = 0) :
     Computed s (checked (op.math s.rax.toInt s.r11.toInt)) (run [.alu op, .jno, .ud2] s) := by
   have same := signFits (op.math s.rax.toInt s.r11.toInt)
   rw [wrapped] at same
@@ -407,10 +459,10 @@ theorem arithmetic (op : Bin) (s : CPU) (ready : s.skip = false) :
     have fits := same.mpr h
     rw [wrapped]
     exact ⟨s.r11, flagsAfter (op.machine s.rax s.r11) (op.math s.rax.toInt s.r11.toInt),
-        by simp [run, step, perform, ready, flagsAfter, fits]⟩
+        by simp [run, step, perform, ready, Inst.width, flagsAfter, fits]⟩
   · rename_i h
     have over := mt same.mp h
-    simp [Computed, run, step, perform, ready, flagsAfter, over]
+    simp [Computed, run, step, perform, ready, Inst.width, flagsAfter, over]
 
 theorem shiftCorrect (op : Shift) (x : Word) (n : Nat) (valid : n < 64) :
     op.machine x n = op.eval x n := by
@@ -421,7 +473,7 @@ theorem shiftCorrect (op : Shift) (x : Word) (n : Nat) (valid : n < 64) :
   | right =>
     simp [Shift.machine, Shift.eval, Nat.mod_eq_of_lt valid, BitVec.sshiftRight_eq]
 
-theorem operation (op : Op) (s : CPU) (ready : s.skip = false) :
+theorem operation (op : Op) (s : CPU) (ready : s.skip = 0) :
     Computed s (op.eval s.rax s.r11) (run op.code s) := by
   cases op with
   | arith op => exact arithmetic op s ready
@@ -436,23 +488,23 @@ theorem operation (op : Op) (s : CPU) (ready : s.skip = false) :
       have bad := Or.inr (a := s.r11.toInt = 0) over
       cases op <;> simp only [Op.eval, Division.eval, Op.code, Computed, run, step,
         perform, divide, ready, dx, signExtend, if_neg nz, if_pos bad, checked, if_neg trap,
-        Bool.false_eq_true, if_false]
+        if_true]
     · have ok := fits.mpr over
       have good : ¬ (s.r11.toInt = 0 ∨ (s.rax.toInt = -2^63 ∧ s.r11.toInt = -1)) :=
         fun h => h.elim nz over
       cases op <;> simp only [Op.eval, Division.eval, Op.code, Computed, run, step,
         perform, divide, ready, dx, signExtend, if_neg nz, if_neg good, checked, if_pos ok,
-        restoreDX, Bool.false_eq_true, if_false] <;> exact ⟨s.r11, s.flags, rfl⟩
+        restoreDX, if_true] <;> exact ⟨s.r11, s.flags, rfl⟩
   | shift op =>
     rw [Op.eval]
     split
     · rename_i valid
       have rcx : setCX s.args s.r11 .rcx = s.r11 := rfl
       exact ⟨s.r11, countFlags s.r11, by
-        simp [Op.code, run, step, perform, ready, countFlags, valid, rcx, restoreCX,
+        simp [Op.code, run, step, perform, ready, Inst.width, countFlags, valid, rcx, restoreCX,
           shiftCorrect op _ _ valid]⟩
     · rename_i bad
-      simp [Op.code, Computed, run, step, perform, ready, countFlags, bad]
+      simp [Op.code, Computed, run, step, perform, ready, Inst.width, countFlags, bad]
   | logic op =>
     let result := op.machine s.rax s.r11
     have bits : result.toNat = op.eval s.rax.toNat s.r11.toNat := by
@@ -463,15 +515,50 @@ theorem operation (op : Op) (s : CPU) (ready : s.skip = false) :
     exact ⟨1, flagsAfter (s.rax-s.r11) (s.rax.toInt-s.r11.toInt),
       by simp [Op.code, run, step, perform, ready, compareCorrect]⟩
 
-theorem expression (body : Expr) (s : CPU) (ready : s.skip = false) :
+theorem pastElse (yes no : List Inst) (s : CPU) (result : Option Word)
+    (done : Computed s result (run yes s)) :
+    Computed s result (run ((yes ++ [.jump (span no)]) ++ no) s) := by
+  cases result with
+  | none =>
+    simp [Computed] at done
+    simp only [Computed, sequence, done]
+  | some value =>
+    obtain ⟨tmp, fl, h⟩ := done
+    refine ⟨tmp, fl, ?_⟩
+    simp only [sequence, h, run, step, if_true, perform]
+    exact skipping no {s with rax := value, r11 := tmp, flags := fl}
+
+theorem expression (body : Expr) (s : CPU) (ready : s.skip = 0) :
     Computed s (eval s.args s.r10 body) (run (lower body) s) := by
   induction body generalizing s with
+  | trap => simp [Computed, eval, lower, run, step, ready, perform]
   | result =>
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
   | arg r =>
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
   | lit n =>
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
+  | choose c yes no ihc ihy ihn =>
+    have cond := ihc s ready
+    rw [eval, lower, sequence]
+    cases ev : eval s.args s.r10 c with
+    | none =>
+      simp [Computed, ev] at cond
+      simp [cond, Computed]
+    | some v =>
+      simp only [Computed, ev] at cond
+      obtain ⟨tmp, fl, h⟩ := cond
+      let next := {s with rax := v, r11 := tmp, flags := flagsAfter v v.toInt, skip := 0}
+      have zero : (flagsAfter v v.toInt).zero = decide (v.toInt = 0) := rfl
+      simp only [h, Option.bind_eq_bind, Option.bind, branch, run, step, if_true, perform, zero]
+      by_cases hz : v.toInt = 0
+      · simp only [if_pos hz, decide_eq_true hz, if_true]
+        have skip := skipping (lower yes ++ [.jump (span (lower no))]) next
+        simp only [next] at skip
+        rw [sequence, skip]
+        exact ihn next rfl
+      · simp only [if_neg hz, decide_eq_false hz, Bool.false_eq_true, if_false]
+        exact pastElse _ _ next _ (ihy next rfl)
   | bin op l r ihl ihr =>
     have left := ihl s ready
     rw [eval, lower]
@@ -483,7 +570,7 @@ theorem expression (body : Expr) (s : CPU) (ready : s.skip = false) :
     | some x =>
       simp only [Computed, el] at left
       obtain ⟨tmp, fl, hLeft⟩ := left
-      let pushed : CPU := {s with rax := x, r11 := tmp, flags := fl, skip := false,
+      let pushed : CPU := {s with rax := x, r11 := tmp, flags := fl, skip := 0,
                                     stack := x :: s.stack}
       have right := ihr pushed rfl
       change Computed pushed (eval s.args s.r10 r) _ at right
@@ -495,10 +582,10 @@ theorem expression (body : Expr) (s : CPU) (ready : s.skip = false) :
       | some y =>
         simp only [Computed, er] at right
         obtain ⟨tmp', fl', hRight⟩ := right
-        simp only [hLeft, run, step, Bool.false_eq_true, if_false, perform, Option.bind_eq_bind,
+        simp only [hLeft, run, step, if_true, perform, Option.bind_eq_bind,
           Option.bind_some, List.singleton_append, sequence]
         rw [hRight]
-        exact operation op {s with rax := x, r11 := y, flags := fl', skip := false} rfl
+        exact operation op {s with rax := x, r11 := y, flags := fl', skip := 0} rfl
 
 
 structure Function where
@@ -533,10 +620,10 @@ def compile (f : Function) : List Inst :=
 
 def Tested (s : CPU) (v : Option Bool) (out : Except Stop CPU) : Prop :=
   if v = some true then
-    ∃ x tmp flags, out = .ok {s with rax := x, r11 := tmp, flags := flags, skip := false}
+    ∃ x tmp flags, out = .ok {s with rax := x, r11 := tmp, flags := flags, skip := 0}
   else out = .error .trap
 
-theorem predicates (cs : List Expr) (s : CPU) (ready : s.skip = false) :
+theorem predicates (cs : List Expr) (s : CPU) (ready : s.skip = 0) :
     Tested s (conditions s.args s.r10 cs) (run (tests cs) s) := by
   induction cs generalizing s with
   | nil =>
@@ -553,14 +640,14 @@ theorem predicates (cs : List Expr) (s : CPU) (ready : s.skip = false) :
       simp only [Computed, ev] at correct
       obtain ⟨tmp, fl, done⟩ := correct
       by_cases hz : v.toInt = 0
-      · simp [done, run, step, perform, flagsAfter, hz, Tested]
-      · let next := {s with rax := v, r11 := tmp, flags := flagsAfter v v.toInt, skip := false}
+      · simp [done, run, step, perform, Inst.width, flagsAfter, hz, Tested]
+      · let next := {s with rax := v, r11 := tmp, flags := flagsAfter v v.toInt, skip := 0}
         have h := ih next rfl
-        simpa [done, run, step, perform, flagsAfter, hz, Tested, next] using h
+        simpa [done, run, step, perform, Inst.width, flagsAfter, hz, Tested, next] using h
 
 
 theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
-    (stack : List Word) (ready : s.skip = false) (frame : s.stack = ra :: stack) :
+    (stack : List Word) (ready : s.skip = 0) (frame : s.stack = ra :: stack) :
     run (finish post) s =
       .error (if conditions s.args s.rax post = some true
               then .returned s.rax ra stack else .trap) := by
@@ -570,7 +657,7 @@ theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
     let saved := {s with r10 := s.rax}
     have checks := predicates (c :: cs) saved ready
     simp only [Tested] at checks
-    simp only [finish, run, step, ready, Bool.false_eq_true, if_false, perform, sequence]
+    simp only [finish, run, step, ready, if_true, perform, sequence]
     split at checks
     · rename_i passed
       obtain ⟨x, tmp, fl, success⟩ := checks
@@ -582,20 +669,20 @@ theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
 
 def Preserves (f : Function) (text : List Nat) : Prop :=
   ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
-    execute text {initial with args := a, stack := ra :: stack, skip := false} =
+    execute text {initial with args := a, stack := ra :: stack, skip := 0} =
       observation (meaning f a initial.r10) ra stack
 
 theorem translation (f : Function) (text : List Nat)
     (decoding : decode text = some (compile f)) : Preserves f text := by
   intro a initial ra stack
-  let s := {initial with args := a, stack := ra :: stack, skip := false}
+  let s := {initial with args := a, stack := ra :: stack, skip := 0}
   have checks := predicates f.pre s rfl
   simp only [Tested] at checks
   simp only [execute, decoding, compile, sequence, meaning]
   split at checks
   · rename_i passed
     obtain ⟨x, tmp, fl, start⟩ := checks
-    let next := {s with rax := x, r11 := tmp, flags := fl, skip := false}
+    let next := {s with rax := x, r11 := tmp, flags := fl, skip := 0}
     have e := expression f.body next rfl
     simp only [s] at passed start
     simp only [start, passed, if_true]
@@ -629,7 +716,7 @@ def Certified (f : Function) (text : List Nat) : Prop :=
   Preserves f text ∧ Meets f ∧
   ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
     conditions a initial.r10 f.pre = some true →
-    ∃ v, execute text {initial with args := a, stack := ra :: stack, skip := false} =
+    ∃ v, execute text {initial with args := a, stack := ra :: stack, skip := 0} =
            .returned v ra stack ∧ conditions a v f.post = some true
 
 theorem link {f : Function} {text : List Nat} (code : Preserves f text)

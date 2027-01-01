@@ -33,15 +33,13 @@ fn build(
     if function.abi != Abi::ExportC || function.ret != Ty::I64 || function.params > 6 {
         return Err(unsupported());
     }
-    let [Stmt::Return(body)] = &function.body.stmts[..] else {
-        return Err(unsupported());
-    };
+    let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires)?;
-    let term = reflect(body)?;
+    let term = reflect_block(body)?;
     let post = reflect_predicates(&function.ensures)?;
     let mut code = Vec::new();
     encode_predicates(&function.requires, &mut code)?;
-    encode(body, &mut code)?;
+    encode_block(body, &mut code)?;
     if !function.ensures.is_empty() {
         code.extend([0x49, 0x89, 0xc2]); // mov r10, rax
         encode_predicates(&function.ensures, &mut code)?;
@@ -65,12 +63,14 @@ fn build(
             r#"
 theorem user_contract : Meets subject := inputProof r{delimiter}"{term}"{delimiter}
 
+set_option maxRecDepth 8192 in
 theorem object_correct : Certified subject text :=
   link (translation subject text (by rfl)) user_contract"#
         )
     } else {
         program.verify()?;
-        "theorem object_correct : Preserves subject text := translation subject text (by rfl)"
+        "set_option maxRecDepth 8192 in
+theorem object_correct : Preserves subject text := translation subject text (by rfl)"
             .to_owned()
     };
     let lean = format!(
@@ -114,6 +114,34 @@ fn check_lean(source: &str) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+fn otherwise<'a>(block: &'a Block, rest: &'a [Stmt]) -> Result<&'a [Stmt], Diagnostic> {
+    if block.stmts.is_empty() {
+        Ok(rest)
+    } else if rest.is_empty() {
+        Ok(&block.stmts)
+    } else {
+        Err(Diagnostic::tool("unsupported certified fallthrough"))
+    }
+}
+
+fn reflect_block(body: &[Stmt]) -> Result<String, Diagnostic> {
+    match body {
+        [Stmt::Return(v)] => reflect(v),
+        [Stmt::Assert(c), rest @ ..] => Ok(format!(
+            ".choose ({}) ({}) .trap",
+            reflect(c)?,
+            reflect_block(rest)?
+        )),
+        [Stmt::If(c, yes, no), rest @ ..] => Ok(format!(
+            ".choose ({}) ({}) ({})",
+            reflect(c)?,
+            reflect_block(&yes.stmts)?,
+            reflect_block(otherwise(no, rest)?)?
+        )),
+        _ => Err(Diagnostic::tool("unsupported certified function body")),
+    }
+}
+
 fn reflect_predicates(list: &[Expr]) -> Result<String, Diagnostic> {
     Ok(list
         .iter()
@@ -133,6 +161,16 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
         Kind::Neg(v) => Ok(format!(".bin (.arith .sub) (.lit 0) ({})", reflect(v)?)),
         Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v)?)),
+        Kind::Binary(Op::And, a, b) => Ok(format!(
+            ".choose ({}) ({}) (.lit 0)",
+            reflect(a)?,
+            reflect(b)?
+        )),
+        Kind::Binary(Op::Or, a, b) => Ok(format!(
+            ".choose ({}) (.lit 1) ({})",
+            reflect(a)?,
+            reflect(b)?
+        )),
         Kind::Binary(op, a, b) => {
             let name = match op {
                 Op::Add => "arith .add",
@@ -166,6 +204,28 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
     }
 }
 
+fn encode_block(body: &[Stmt], bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
+    match body {
+        [Stmt::Return(v)] => encode(v, bytes),
+        [Stmt::Assert(c), rest @ ..] => select(
+            c,
+            |out| encode_block(rest, out),
+            |out| {
+                out.extend([0x0f, 0x0b]);
+                Ok(())
+            },
+            bytes,
+        ),
+        [Stmt::If(c, yes, no), rest @ ..] => select(
+            c,
+            |out| encode_block(&yes.stmts, out),
+            |out| encode_block(otherwise(no, rest)?, out),
+            bytes,
+        ),
+        _ => Err(Diagnostic::tool("unsupported certified function body")),
+    }
+}
+
 fn encode_predicates(list: &[Expr], bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
     for e in list {
         encode(e, bytes)?;
@@ -191,6 +251,24 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
             immediate(0, bytes);
             binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v, bytes)?;
         }
+        Kind::Binary(Op::And, a, b) => select(
+            a,
+            |out| encode(b, out),
+            |out| {
+                immediate(0, out);
+                Ok(())
+            },
+            bytes,
+        )?,
+        Kind::Binary(Op::Or, a, b) => select(
+            a,
+            |out| {
+                immediate(1, out);
+                Ok(())
+            },
+            |out| encode(b, out),
+            bytes,
+        )?,
         Kind::Binary(op, a, b) => {
             encode(a, bytes)?;
             binary(*op, b, bytes)?;
@@ -203,6 +281,29 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
         }
     }
     Ok(())
+}
+
+fn select(
+    condition: &Expr,
+    yes: impl FnOnce(&mut Vec<u8>) -> Result<(), Diagnostic>,
+    no: impl FnOnce(&mut Vec<u8>) -> Result<(), Diagnostic>,
+    bytes: &mut Vec<u8>,
+) -> Result<(), Diagnostic> {
+    fn patch(bytes: &mut [u8], next: usize) -> Result<(), Diagnostic> {
+        let displacement = i32::try_from(bytes.len() - next)
+            .map_err(|_| Diagnostic::tool("certified branch too large"))?;
+        bytes[next - 4..next].copy_from_slice(&displacement.to_le_bytes());
+        Ok(())
+    }
+    encode(condition, bytes)?;
+    bytes.extend([0x48, 0x85, 0xc0, 0x0f, 0x84, 0, 0, 0, 0]); // test rax, rax; jz else
+    let first = bytes.len();
+    yes(bytes)?;
+    bytes.extend([0xe9, 0, 0, 0, 0]); // jmp end
+    let second = bytes.len();
+    patch(bytes, first)?;
+    no(bytes)?;
+    patch(bytes, second)
 }
 
 fn immediate(n: i64, bytes: &mut Vec<u8>) {
