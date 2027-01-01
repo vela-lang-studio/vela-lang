@@ -1,0 +1,9 @@
+pub struct Header { bytes: [u8; 9] }
+
+pub extern "C" fn v_header_word(h: Header, at: i64) -> u16
+    requires 0 <= at && at <= h.bytes.len() - 2;
+    ensures u8(result >> 8) == h.bytes[at];
+    ensures u8(result & u16(0xff)) == h.bytes[at + 1];
+{
+    return bytes::load_u16_be(&h.bytes[at..]);
+}

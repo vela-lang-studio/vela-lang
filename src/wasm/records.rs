@@ -1,13 +1,13 @@
 //! Wasm GC records are immutable. Copies can share a reference until an update.
-use super::{Body, Expr, I, Record, Ty, module::value_type, wasm};
+use super::{Body, Expr, I, Record, Ty, module::TypeIds, wasm};
 use crate::Diagnostic;
 
 pub(super) fn declare(
     types: &mut wasm::TypeSection,
     records: &[Record],
     live: Vec<bool>,
-) -> Result<Vec<Option<u32>>, Diagnostic> {
-    let mut ids = vec![None; records.len()];
+    ids: &mut TypeIds,
+) -> Result<(), Diagnostic> {
     for (id, record) in records.iter().enumerate() {
         if !live[id] {
             continue;
@@ -18,15 +18,15 @@ pub(super) fn declare(
                 record.name
             )));
         }
-        ids[id] = Some(types.len());
+        ids.records[id] = Some(types.len());
         types
             .ty()
             .struct_(record.fields.iter().map(|field| wasm::FieldType {
-                element_type: wasm::StorageType::Val(value_type(field.ty, &ids)),
+                element_type: wasm::StorageType::Val(ids.value(field.ty)),
                 mutable: false,
             }));
     }
-    Ok(ids)
+    Ok(())
 }
 
 impl Body<'_> {
@@ -34,14 +34,7 @@ impl Body<'_> {
         let Ty::Record(id) = ty else {
             unreachable!("expected struct")
         };
-        self.record_ids[id].expect("live struct")
-    }
-
-    fn spill(&mut self, ty: Ty) -> u32 {
-        let slot = self.params + self.locals.len() as u32;
-        self.locals.push(value_type(ty, self.record_ids));
-        self.emit(I::LocalSet(slot));
-        slot
+        self.ids.records[id].expect("live struct")
     }
 
     pub(super) fn get_field(&mut self, ty: Ty, index: usize) {

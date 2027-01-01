@@ -433,10 +433,20 @@ impl<'a> Emitter<'a> {
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
+            Kind::View(view) => self.view(view, expr.pos)?,
+            Kind::Length(base) if matches!(base.ty, Ty::Slice(_)) => {
+                self.expr(base)?;
+                self.bytes.extend([0x48, 0x8b, 0x40, 8]); // mov rax,[rax + 8]
+            }
             Kind::Length(base) => {
                 self.expr(base)?;
                 self.bytes.push(0xb8);
                 self.bytes.extend(base.ty.array().count.to_le_bytes());
+            }
+            Kind::Index(base, index) if matches!(base.ty, Ty::Slice(_)) => {
+                self.expr(base)?;
+                self.slice_address(index, expr.pos, expr.ty)?;
+                self.load_at(expr.ty, 0);
             }
             Kind::Index(base, index) => {
                 self.expr(base)?;

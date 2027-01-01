@@ -155,7 +155,7 @@ impl State<'_> {
                 }
                 if expr.ty == Ty::Vector {
                     self.path.moved.insert(*id);
-                } else if expr.ty.is_borrow() {
+                } else if expr.ty.is_vector_borrow() {
                     self.loans.push((*id, expr.ty));
                 }
             }
@@ -169,6 +169,11 @@ impl State<'_> {
             Kind::Record(fields) => {
                 for (_, field) in fields {
                     self.expr(field)?;
+                }
+            }
+            Kind::View(view) => {
+                for operand in view.operands() {
+                    self.expr(operand)?;
                 }
             }
             Kind::Length(v) | Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => {

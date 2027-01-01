@@ -6,11 +6,20 @@ use std::{cell::RefCell, rc::Rc};
 enum Value {
     Number(i64),
     Record(Rc<[Value]>),
+    Slice(Rc<[Value]>, usize, usize),
     Vector(Rc<RefCell<Vec<i64>>>),
     Text(std::sync::Arc<str>),
 }
 
 impl Value {
+    fn elements(&self) -> &[Value] {
+        match self {
+            Self::Record(data) => data,
+            Self::Slice(data, lo, hi) => &data[*lo..*hi],
+            _ => unreachable!("type-checked array or slice"),
+        }
+    }
+
     fn number(&self) -> i64 {
         let Self::Number(n) = self else {
             unreachable!("type-checked number")
@@ -112,9 +121,9 @@ impl Frame<'_, '_, '_> {
         value
     }
 
-    fn array_index(&mut self, index: &Expr, pos: usize, array: Array) -> Result<usize, Diagnostic> {
+    fn array_index(&mut self, index: &Expr, pos: usize, len: usize) -> Result<usize, Diagnostic> {
         let i = self.eval(index)?.number();
-        if i as u64 >= u64::from(array.count) {
+        if i as u64 >= len as u64 {
             return Err(Diagnostic::new(pos, "array index out of bounds"));
         }
         Ok(i as usize)
@@ -130,7 +139,7 @@ impl Frame<'_, '_, '_> {
                     let element = path
                         .element
                         .as_ref()
-                        .map(|e| self.array_index(&e.index, e.pos, e.array))
+                        .map(|e| self.array_index(&e.index, e.pos, e.array.count as usize))
                         .transpose()?;
                     let new = self.eval(value)?;
                     let mut place = &mut self.locals[*id];
@@ -197,15 +206,40 @@ impl Frame<'_, '_, '_> {
                 result.resize(expr.ty.array().count as usize, result[0].clone());
                 return Ok(Value::Record(result.into()));
             }
+            Kind::View(view) => {
+                let base = self.eval(&view.base)?;
+                let len = base.elements().len();
+                let begin = if let Some(lo) = &view.start {
+                    self.eval(lo)?.number() as u64
+                } else {
+                    0
+                };
+                let end = if let Some(hi) = &view.end {
+                    self.eval(hi)?.number() as u64
+                } else {
+                    len as u64
+                };
+                if begin > end || end > len as u64 {
+                    return Err(Diagnostic::new(expr.pos, "slice out of bounds"));
+                }
+                let (data, offset) = match base {
+                    Value::Record(data) => (data, 0),
+                    Value::Slice(data, lo, _) => (data, lo),
+                    _ => unreachable!("type-checked array or slice"),
+                };
+                return Ok(Value::Slice(
+                    data,
+                    offset + begin as usize,
+                    offset + end as usize,
+                ));
+            }
             Kind::Length(base) => {
-                self.eval(base)?;
-                return Ok(Value::Number(i64::from(base.ty.array().count)));
+                return Ok(Value::Number(self.eval(base)?.elements().len() as i64));
             }
             Kind::Index(base, index) => {
-                let Value::Record(items) = self.eval(base)? else {
-                    unreachable!("type-checked array")
-                };
-                let i = self.array_index(index, expr.pos, base.ty.array())?;
+                let value = self.eval(base)?;
+                let items = value.elements();
+                let i = self.array_index(index, expr.pos, items.len())?;
                 return Ok(items[i].clone());
             }
             Kind::Record(fields) => {
