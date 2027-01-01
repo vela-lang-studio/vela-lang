@@ -184,7 +184,11 @@ fn begin_postconditions(out: &mut Vec<i64>) {
 }
 
 fn emit_result(out: &mut Vec<i64>, id: i64) {
-    machine(out, "488b45f8"); // mov rax, [rbp-8]
+    if type_of(id) == 5 {
+        machine(out, "488d45f8"); // lea rax, [rbp-8]
+    } else {
+        machine(out, "488b45f8"); // mov rax, [rbp-8]
+    }
     return;
 }
 

@@ -756,6 +756,12 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         return id;
     }
     if eat(s, state, "&") {
+        if mode > 1 && eat(s, state, "result") {
+            check(mode - 2 == 4, pos, "expected a returned vector to borrow");
+            let id = fresh(state, 5);
+            emit_result(out, id);
+            return id;
+        }
         let mut borrow = 5;
         if eat(s, state, "mut") {
             borrow = 6;
@@ -1426,6 +1432,7 @@ fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
 
 fn emit_result(out: &mut Vec<i64>, id: i64) {
     declare(id);
+    if type_of(id) == 5 { io::print("&"); }
     io::println("returned;");
     return;
 }

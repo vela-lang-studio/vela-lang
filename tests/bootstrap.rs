@@ -193,6 +193,7 @@ fn check_programs(session: Session) {
     scalar_expressions(&session);
     contracts(&session);
     sequence_contracts(&session);
+    returned_vector_contracts(&session);
     sequence_diagnostics(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
@@ -557,6 +558,52 @@ fn sequence_contracts(session: &Session) {
             return;
         }",
         "loop invariant failed",
+    );
+}
+
+fn returned_vector_contracts(session: &Session) {
+    let example = include_str!("../examples/verified/returned.vela");
+    session.expect(example, b"", b"42\n");
+    session.trap(
+        &example.replace("value);", "value + 1);"),
+        "postcondition failed",
+    );
+    session.trap(
+        &example.replace("&result, 0", "&result, 1"),
+        "vector index out of bounds",
+    );
+    session.expect(
+        "fn choose(xs:Vec<i64>, keep:bool)->Vec<i64>
+            ensures !keep || vec::get(&result, vec::len(&result)-1) == 42;
+            ensures keep || vec::len(&result) == 0;
+        {if keep {return xs;} return vec::new();}
+        fn main()->i64 {
+            let mut xs=choose(vec::new(), false);
+            vec::push(&mut xs, 42);
+            let mut ys=choose(xs, true);
+            return vec::pop(&mut ys);
+        }",
+        b"",
+        b"42\n",
+    );
+    for (clause, reason) in [
+        ("requires vec::len(&result)==0;", "expected identifier"),
+        ("ensures vec::len(&mut result)==0;", "expected identifier"),
+        ("ensures vec::len(result)==0;", "expected vector borrow"),
+        ("ensures vec::pop(&result)==0;", "calls are not allowed"),
+        (
+            "ensures vec::len(&xs)==0;",
+            "postconditions cannot borrow owned",
+        ),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:Vec<i64>)->Vec<i64> {clause} {{return xs;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    session.reject_at_seed_offset(
+        "fn main()->i64 ensures vec::len(&result) == 1; {return 1;}",
+        "expected a returned vector to borrow",
     );
 }
 
