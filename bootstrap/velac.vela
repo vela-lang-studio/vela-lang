@@ -100,13 +100,8 @@ fn end(s: &Vec<i64>, at: i64) -> i64 {
         }
         return i + 1;
     }
-    if letter(b) {
+    if letter(b) || digit(b) {
         while letter(byte(s, i)) || digit(byte(s, i)) {
-            i = i + 1;
-        }
-    }
-    if digit(b) {
-        while digit(byte(s, i)) {
             i = i + 1;
         }
     }
@@ -154,22 +149,45 @@ fn expect(s: &Vec<i64>, state: &mut Vec<i64>, token: str) {
     return;
 }
 
+fn digit_value(ch: i64) -> i64 {
+    if digit(ch) { return ch - 48; }
+    if ch >= 65 && ch <= 70 { return ch - 55; }
+    if ch >= 97 && ch <= 102 { return ch - 87; }
+    return 16;
+}
+
 fn number(s: &Vec<i64>, state: &mut Vec<i64>, negative: bool) -> i64 {
-    let mut i = cursor(state);
-    check(digit(byte(s, i)), i, "expected integer");
+    let pos = cursor(state);
+    let stop = end(s, pos);
+    let mut i = pos;
+    let mut base = 10;
+    if byte(s, i) == 48 {
+        let prefix = byte(s, i + 1);
+        if prefix == 120 { base = 16; }
+        if prefix == 98 { base = 2; }
+        if base != 10 { i = i + 2; }
+    }
+    let mut limit = -9223372036854775807;
+    if negative { limit = -9223372036854775808; }
     let mut n = 0;
-    while digit(byte(s, i)) {
-        let d = byte(s, i) - 48;
-        check(n > -922337203685477580 || n == -922337203685477580 &&
-            (d <= 7 || negative && d == 8), i, "integer out of range");
-        n = n * 10 - d;
+    let mut needs_digit = true;
+    while i < stop {
+        let ch = byte(s, i);
+        if ch == 95 {
+            check(!needs_digit, pos, "invalid integer literal");
+            needs_digit = true;
+        } else {
+            let d = digit_value(ch);
+            check(d < base, pos, "invalid integer literal");
+            check(n >= (limit + d) / base, pos, "integer out of range");
+            n = n * base - d;
+            needs_digit = false;
+        }
         i = i + 1;
     }
-    check(!letter(byte(s, i)), cursor(state), "invalid integer literal");
+    check(!needs_digit, pos, "invalid integer literal");
     step(s, state);
-    if negative {
-        return n;
-    }
+    if negative { return n; }
     return -n;
 }
 

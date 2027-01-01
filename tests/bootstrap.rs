@@ -221,6 +221,17 @@ fn functions_and_control_flow(session: &Session) {
 }
 
 fn scalar_expressions(session: &Session) {
+    session.expect("fn main()->i64 { assert -0x8000_0000_0000_0000 == -9223372036854775808; return 0b10_1010 + 0x2_A - 4_2; }", b"", b"42\n");
+    for bad in ["0x", "0b12", "12_", "1__0", "0x_ff", "1a"] {
+        session.reject(
+            &format!("fn main()->i64 {{return {bad};}}"),
+            "invalid integer literal",
+        );
+    }
+    session.reject(
+        "fn main()->i64 { return 0x8000_0000_0000_0000; }",
+        "integer out of range",
+    );
     session.reject(
         &format!(
             "fn main()->i64 {{return {}1{};}}",
