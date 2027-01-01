@@ -15,6 +15,11 @@ const LIBRARIES: &[Source] = &[
         path: "std/mem.vela",
         text: include_str!("../std/mem.vela"),
     },
+    Source {
+        name: "bytes",
+        path: "std/bytes.vela",
+        text: include_str!("../std/bytes.vela"),
+    },
 ];
 
 pub(super) fn reserved(name: &str) -> bool {
