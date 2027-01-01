@@ -32,14 +32,22 @@ namespace Locals
     if id = key then some (x.1, v)
     else (previous.write id v x.1).map fun y => (y, x.2)
 
-abbrev Stores := List (Nat × Expr)
+-- A branch has a single continuation regardless of the selected arm.
+inductive Stores where
+  | done
+  | write (id : Nat) (value : Expr) (next : Stores)
+  | choose (test : Expr) (yes no next : Stores)
 
 @[simp] def change (l : Locals) (a : Inputs) (old : Word) : Stores → l.Values → Option l.Values
-  | [], x => some x
-  | (id, e) :: rest, x => do
+  | .done, x => some x
+  | .write id e rest, x => do
     let v ← eval a old e (l.view x)
     let y ← l.write id v x
     l.change a old rest y
+  | .choose c yes no next, x => do
+    let v ← eval a old c (l.view x)
+    (if v.toInt = 0 then l.change a old no x else l.change a old yes x).bind
+      (l.change a old next)
 
 def count : Locals → Nat
   | .first _ _ => 1
@@ -133,11 +141,13 @@ def load : Locals → List Inst
   | .more previous _ e => previous.load ++ lower e previous.slots ++ [.push]
 
 def stores (l : Locals) : Stores → List Inst
-  | [] => []
-  | (id, e) :: rest => lower e l.slots ++
+  | .done => []
+  | .write id e rest => lower e l.slots ++
     (match l.slots id with
      | none => [.ud2]
      | some p => .writeStack (8 * p) :: l.stores rest)
+  | .choose c yes no next =>
+    lower c l.slots ++ branch (l.stores yes) (l.stores no) ++ l.stores next
 
 def Established (l : Locals) (s : CPU) (tail : List Word) :
     Option l.Values → Except Stop CPU → Prop
@@ -182,13 +192,26 @@ theorem loadCorrect (l : Locals) (s : CPU) (ready : s.skip = 0) :
         obtain ⟨tmp', fl', done⟩ := next
         exact ⟨v, tmp', fl', by rw [done]; rfl⟩
 
+theorem Established.past {l : Locals} {s tail result yes}
+    (h : l.Established s tail result (run yes s)) (no : List Inst) :
+    l.Established s tail result (run ((yes ++ [.jump (span no)]) ++ no) s) := by
+  rw [sequence, sequence]
+  cases result with
+  | none =>
+    simp only [Established] at h
+    simp only [h, Established]
+  | some y =>
+    obtain ⟨r, tmp, fl, done⟩ := h
+    refine ⟨r, tmp, fl, ?_⟩
+    simp only [done, run, step, if_true, perform]
+    exact skipping no {s with rax := r, r11 := tmp, flags := fl, stack := l.cells y ++ tail}
+
 theorem storesCorrect (l : Locals) (writes : Stores) (s : CPU) (tail : List Word)
     (x : l.Values) (ready : s.skip = 0) (stack : s.stack = l.cells x ++ tail) :
     l.Established s tail (l.change s.args s.r10 writes x) (run (l.stores writes) s) := by
   induction writes generalizing x s with
-  | nil => exact ⟨s.rax, s.r11, s.flags, by rw [← stack, ← ready]; rfl⟩
-  | cons pair rest ih =>
-    obtain ⟨id, e⟩ := pair
+  | done => exact ⟨s.rax, s.r11, s.flags, by rw [← stack, ← ready]; rfl⟩
+  | write id e rest ih =>
     have rhs := executeRhs ready stack (l.layout x) e
     rw [change, stores, sequence]
     cases ev : eval s.args s.r10 e (l.view x) with
@@ -213,6 +236,45 @@ theorem storesCorrect (l : Locals) (writes : Stores) (s : CPU) (tail : List Word
         let t := {s with rax := v, r11 := tmp, flags := fl, skip := 0,
                            stack := (l.cells x).set p v ++ tail}
         exact ih t y rfl (by simp [t, kept])
+  | choose c yes no next ihy ihn ihnext =>
+    have rhs := executeRhs ready stack (l.layout x) c
+    rw [change, stores, sequence, sequence]
+    cases ev : eval s.args s.r10 c (l.view x) with
+    | none =>
+      simp only [ev, Computed] at rhs
+      simp only [rhs, Option.bind_eq_bind, Option.bind, Established]
+    | some v =>
+      simp only [ev, Computed] at rhs
+      obtain ⟨tmp, fl, done⟩ := rhs
+      let before := {s with rax := v, r11 := tmp, flags := fl, skip := 0}
+      let after := {before with flags := flagsAfter v v.toInt}
+      let arm := if v.toInt = 0 then l.change s.args s.r10 no x else l.change s.args s.r10 yes x
+      have chosen : l.Established s tail arm
+          (run (branch (l.stores yes) (l.stores no)) before) := by
+        have zero : (flagsAfter v v.toInt).zero = decide (v.toInt = 0) := rfl
+        simp only [arm, before, branch, run, step, if_true, perform, zero]
+        by_cases hz : v.toInt = 0
+        · simp only [if_pos hz, decide_eq_true hz, if_true]
+          have skip := skipping (l.stores yes ++ [.jump (span (l.stores no))]) after
+          simp only [after, before] at skip
+          rw [sequence, skip]
+          exact ihn after x rfl stack
+        · simp only [if_neg hz, decide_eq_false hz, Bool.false_eq_true, if_false]
+          exact (ihy after x rfl stack).past _
+      simp only [done, Option.bind_eq_bind, Option.bind]
+      cases changed : arm with
+      | none =>
+        simp only [changed, Established] at chosen
+        simp only [arm, before] at changed chosen
+        simp only [changed, chosen, Established]
+      | some y =>
+        simp only [changed, Established] at chosen
+        obtain ⟨r, tmp', fl', selected⟩ := chosen
+        simp only [arm, before] at changed selected
+        simp only [changed, selected]
+        let joined := {s with rax := r, r11 := tmp', flags := fl', skip := 0,
+                              stack := l.cells y ++ tail}
+        exact ihnext joined y rfl rfl
 
 def release (n : Nat) : List Inst := List.replicate n .popRight
 
@@ -235,9 +297,11 @@ def initNodes : Locals → Nat
   | .first _ e => e.nodes
   | .more previous _ e => previous.initNodes + e.nodes
 
-def storeNodes : Stores → Nat
-  | [] => 0
-  | (_, e) :: rest => e.nodes + storeNodes rest
+def storeBound : Stores → Nat
+  | .done => 0
+  | .write _ e rest => 8 + 28 * e.nodes + storeBound rest
+  | .choose c yes no next =>
+    14 + 28 * c.nodes + storeBound yes + storeBound no + storeBound next
 
 theorem reserves (l : Locals) : l.count ≤ pushes l.load := by
   induction l with
@@ -258,14 +322,17 @@ theorem loadBytes (l : Locals) : span l.load ≤ l.count + 28 * l.initNodes := b
     omega
 
 theorem storeBytes (l : Locals) (writes : Stores) :
-    span (l.stores writes) ≤ 8 * writes.length + 28 * storeNodes writes := by
+    span (l.stores writes) ≤ storeBound writes := by
   induction writes with
-  | nil => simp [stores, span, storeNodes]
-  | cons pair rest ih =>
-    obtain ⟨id, e⟩ := pair
+  | done => simp [stores, span, storeBound]
+  | write id e rest ih =>
     have h := spanExpression e l.slots
     cases hit : l.slots id <;>
-      simp only [stores, hit, spanAppend, span, Inst.width, List.length_cons, storeNodes] <;> omega
+      simp only [stores, hit, spanAppend, span, Inst.width, storeBound] <;> omega
+  | choose c yes no next ihy ihn iht =>
+    have test := spanExpression c l.slots
+    simp only [stores, storeBound, spanAppend, spanBranch]
+    omega
 
 theorem releaseBytes (n : Nat) : span (release n) = 2 * n := by
   induction n with
@@ -621,9 +688,9 @@ theorem stackBound (f : Function) (text : List Nat) (decoding : Encoded f text) 
 
 -- The ghost measure and the number of visits do not affect code size.
 def Function.codeBound (f : Function) : Nat :=
-  21 + 3 * f.locals.count + 8 * f.changes.length +
+  21 + 3 * f.locals.count + Locals.storeBound f.changes +
     28 * (conditionNodes f.pre + f.locals.initNodes + conditionNodes f.invariants +
-      f.test.nodes + Locals.storeNodes f.changes + f.result.nodes + conditionNodes f.post)
+      f.test.nodes + f.result.nodes + conditionNodes f.post)
 
 theorem byteBound (f : Function) (text : List Nat) (decoding : Encoded f text) :
     text.length ≤ f.codeBound := by

@@ -9,7 +9,6 @@ const PROOF: &str = include_str!("../proof/examples/advance_by.lean");
 #[test]
 fn a_hand_proof_covers_the_actual_two_word_frame_and_a_finite_return() {
     let cert = certify(SOURCE, Some(PROOF)).unwrap();
-    let directory = tempfile::tempdir().unwrap();
     let replay = cert.lean
         + r#"
 open Vela
@@ -72,6 +71,54 @@ example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
 set_option maxRecDepth 8192 in
 example : subject.stackWords = 16 := by decide
 "#;
+    check_replay(replay);
+}
+
+const QUOTA: &str = include_str!("../proof/examples/quota_grant.vela");
+const QUOTA_PROOF: &str = include_str!("../proof/examples/quota_grant.lean");
+
+#[test]
+fn a_conditional_contract_implies_the_exact_minimum_and_machine_return_bound() {
+    let cert = certify(QUOTA, Some(QUOTA_PROOF)).unwrap();
+    let replay = cert.lean
+        + r#"
+open Vela
+example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
+    (pre : conditions a s.r10 subject.pre = some true) :
+    ∃ v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0}
+        ((a .rdi).toInt.toNat + 1) = some (.returned v ra stack) ∧
+      v.toInt = min (a .rdi).toInt (a .rsi).toInt := by
+  obtain ⟨x, rank, v, init, visit, returned, post⟩ :=
+    Loop.returnWithin object_correct.1 object_correct.2.1 a s ra stack pre
+  obtain ⟨granted, pending⟩ := x
+  simp [subject, eval] at init
+  obtain ⟨_, rest⟩ := init
+  have measure := visit.2
+  simp [subject, Loop.single, update, eval] at measure
+  have steps : (a .rdi).toInt.toNat = rank := by simp [rest, measure]
+  rw [steps]
+  refine ⟨v, returned, ?_⟩
+  have zero (p : Prop) [Decidable p] :
+      (if p then 1#64 else 0#64).toInt = 0 ↔ ¬ p := by
+    split <;> rename_i h <;> simp [h]
+  simp [subject, conditions, eval, Op.eval, CC.eval, zero] at post
+  split at post
+  · simp at post
+  split at post
+  · simp at post
+  by_cases eq : v.toInt = (a .rdi).toInt
+  · omega
+  · simp [eq, zero] at post
+    omega
+
+set_option maxRecDepth 8192 in
+example : subject.stackWords = 19 := by decide
+"#;
+    check_replay(replay);
+}
+
+fn check_replay(replay: String) {
+    let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("Replay.lean"), replay).unwrap();
     let checked = Command::new("lean")
         .current_dir(directory.path())
@@ -133,4 +180,69 @@ fn an_unsupported_statement_or_oversized_sequence_cannot_be_silently_dropped() {
             assert!(error.message.contains(reason), "{error:?}");
         }
     }
+}
+
+#[test]
+fn conditional_failures_cannot_be_hidden_by_an_unchanged_other_arm() {
+    for (source, reason) in [
+        (
+            QUOTA.replace("pending = 0;", "pending = pending;"),
+            "loop decrease",
+        ),
+        (
+            QUOTA.replace("granted + 1", "granted + 2"),
+            "integer overflow",
+        ),
+    ] {
+        let automatic = certify(&source, None).unwrap_err();
+        assert!(automatic.message.contains(reason), "{automatic:?}");
+        let manual = certify(&source, Some(QUOTA_PROOF)).unwrap_err();
+        assert!(
+            manual.message.contains("Lean certificate rejected"),
+            "{manual:?}"
+        );
+    }
+}
+
+#[test]
+fn both_arms_share_the_statement_limit_and_reject_unmodeled_control_flow() {
+    let too_large = QUOTA
+        .replace("granted = granted + 1;", &"granted = granted;".repeat(126))
+        .replace("pending = 0;", &"pending = pending;".repeat(125));
+    for (source, reason) in [
+        (too_large, "certificate statement depth exceeds 256"),
+        (
+            QUOTA.replace("pending = 0;", "return granted;"),
+            "unsupported certified loop body",
+        ),
+        (
+            QUOTA.replace("pending = 0;", "let zero = 0; pending = zero;"),
+            "unsupported certified loop body",
+        ),
+    ] {
+        for proof in [None, Some(QUOTA_PROOF)] {
+            let error = certify(&source, proof).unwrap_err();
+            assert!(error.message.contains(reason), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn both_branches_can_reach_the_shared_statement_limit() {
+    let source = format!(
+        r#"pub extern "C" fn consume(n: i64) -> i64
+        requires n>=0;
+        ensures result==0;
+    {{
+        let mut left=n;
+        while left>0 invariant left>=0; decreases left; {{
+            if left<10 {{ {} }} else {{ {} }}
+            left=left-1;
+        }}
+        return left;
+    }}"#,
+        "left=left;".repeat(125),
+        "left=left;".repeat(126)
+    );
+    certify(&source, None).unwrap();
 }
