@@ -43,7 +43,7 @@ cargo test --locked
 python3 scripts/check-certificates.py target/release/vela
 ```
 
-脚本用[手写证明](proof/examples/successor.lean)验证一个导出函数，重放 Lean 定理，再将 C 调用者与对象链接，比较证明、对象和可执行文件中的指令字节。另有[比较两个参数的例子](proof/examples/maximum.vela)。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的独立单函数后端。普通构建与一般 C 代码不在这项证明内。
+脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)和[局部变量交换](proof/examples/swap.lean)三份手写证明，独立重放 Lean 定理，将 C 调用者与三个目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的独立单函数后端。普通构建与一般 C 代码不在这项证明内。
 
 ## 复现自举
 
