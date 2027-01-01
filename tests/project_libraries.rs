@@ -17,6 +17,24 @@ fn ok(dir: &Path, args: &[&str]) -> Output {
     out
 }
 
+fn rejected(dir: &Path, args: &[&str], reason: &str) {
+    let out = vela(dir, args);
+    assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(reason),
+        "{args:?}: {out:?}"
+    );
+}
+
+fn init_calc(root: &Path) {
+    ok(root, &["init", "--lib", "units"]);
+    ok(root, &["init", "--lib", "calc"]);
+    ok(
+        root,
+        &["add", "units", "--path", "../units", "--project", "calc"],
+    );
+}
+
 #[test]
 fn a_new_locked_library_is_ready_to_use_as_a_path_dependency() {
     let temp = tempfile::tempdir().unwrap();
@@ -70,15 +88,6 @@ fn an_existing_library_can_manage_and_verify_its_own_locked_graph() {
     assert_eq!(fs::read(lib.join("Vela.lock")).unwrap(), original);
 }
 
-fn rejected(dir: &Path, args: &[&str], reason: &str) {
-    let out = vela(dir, args);
-    assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains(reason),
-        "{args:?}: {out:?}"
-    );
-}
-
 #[test]
 fn changing_an_application_to_a_library_never_reuses_its_cached_entry() {
     let temp = tempfile::tempdir().unwrap();
@@ -102,12 +111,7 @@ fn changing_an_application_to_a_library_never_reuses_its_cached_entry() {
 fn commands_requiring_main_reject_a_library_before_opening_outputs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    ok(root, &["init", "--lib", "units"]);
-    ok(root, &["init", "--lib", "calc"]);
-    ok(
-        root,
-        &["add", "units", "--path", "../units", "--project", "calc"],
-    );
+    init_calc(root);
     for args in [
         &["run", "calc", "--locked"][..],
         &["run", "calc", "--jit"],
@@ -130,12 +134,7 @@ fn commands_requiring_main_reject_a_library_before_opening_outputs() {
 fn a_c_caller_can_link_a_verified_library_including_its_dependency() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    ok(root, &["init", "--lib", "units"]);
-    ok(root, &["init", "--lib", "calc"]);
-    ok(
-        root,
-        &["add", "units", "--path", "../units", "--project", "calc"],
-    );
+    init_calc(root);
     fs::write(
         root.join("calc/src/lib.vela"),
         r#"pub extern "C" fn calc_answer() -> i64 ensures result == 42; { return units::answer(); }"#,
@@ -175,12 +174,7 @@ fn a_c_caller_can_link_a_verified_library_including_its_dependency() {
 fn wasm_exports_only_public_scalar_functions_of_the_root_library() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    ok(root, &["init", "--lib", "units"]);
-    ok(root, &["init", "--lib", "calc"]);
-    ok(
-        root,
-        &["add", "units", "--path", "../units", "--project", "calc"],
-    );
+    init_calc(root);
     fs::write(
         root.join("calc/src/lib.vela"),
         "pub fn at_most(x: i64) -> i64 { return math::min(helper(), x); }
@@ -216,12 +210,7 @@ fn missing_program_entries_are_diagnosed_at_the_library_root() {
     use vela::project::{LockMode, resolve};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    ok(root, &["init", "--lib", "units"]);
-    ok(root, &["init", "--lib", "calc"]);
-    ok(
-        root,
-        &["add", "units", "--path", "../units", "--project", "calc"],
-    );
+    init_calc(root);
     let project = resolve(&root.join("calc/Vela.toml"), LockMode::Locked).unwrap();
     let program = project.compile().unwrap();
     for (target, reason) in [

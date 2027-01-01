@@ -87,19 +87,7 @@ fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<
     } else {
         read_text(&manifest_path)?
     };
-    let src = dir.join("src");
-    reject_link(&src)?;
-    let file = if dir == root && super::entry_exists(&src.join("main.vela"))? {
-        "main.vela"
-    } else if dir != root || super::entry_exists(&src.join("lib.vela"))? {
-        "lib.vela"
-    } else {
-        return Err(format!(
-            "{}: expected src/main.vela or src/lib.vela",
-            dir.display()
-        ));
-    };
-    let path = src.join(file);
+    let path = super::package_entry(root, &dir)?;
     let text = read_text(&path)?;
     let content = digest([raw.as_bytes(), text.as_bytes()]);
     if choices.mode != LockMode::Update

@@ -60,11 +60,14 @@ fn lock_directory(root: &Path, mode: LockMode) -> Result<fs::File, String> {
     Ok(dir)
 }
 
+const APPLICATION: &str = "src/main.vela";
+const LIBRARY: &str = "src/lib.vela";
+
 pub fn init(root: &Path, name: &str) -> Result<(), String> {
     init_package(
         root,
         name,
-        "main.vela",
+        APPLICATION,
         "fn main() -> i64 {\n    return 42;\n}\n",
     )
 }
@@ -73,7 +76,7 @@ pub fn init_library(root: &Path, name: &str) -> Result<(), String> {
     init_package(
         root,
         name,
-        "lib.vela",
+        LIBRARY,
         "pub fn answer() -> i64\n    ensures result == 42;\n{\n    return 42;\n}\n",
     )
 }
@@ -87,11 +90,31 @@ fn entry_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn init_package(root: &Path, name: &str, file: &str, source: &str) -> Result<(), String> {
+fn package_entry(root: &Path, dir: &Path) -> Result<PathBuf, String> {
+    reject_link(&dir.join("src"))?;
+    let library = dir.join(LIBRARY);
+    if dir != root {
+        return Ok(library);
+    }
+    // A project with both entries still builds its application as before.
+    let app = root.join(APPLICATION);
+    if entry_exists(&app)? {
+        Ok(app)
+    } else if entry_exists(&library)? {
+        Ok(library)
+    } else {
+        Err(format!(
+            "{}: expected {APPLICATION} or {LIBRARY}",
+            root.display()
+        ))
+    }
+}
+
+fn init_package(root: &Path, name: &str, entry: &str, source: &str) -> Result<(), String> {
     validate_name(name)?;
     reject_linked_components(root)?;
     reject_link(&root.join("src"))?;
-    for file in ["Vela.toml", "Vela.lock", "src/main.vela", "src/lib.vela"] {
+    for file in ["Vela.toml", "Vela.lock", APPLICATION, LIBRARY] {
         let path = root.join(file);
         if entry_exists(&path)? {
             return Err(format!("{} already exists", path.display()));
@@ -101,7 +124,7 @@ fn init_package(root: &Path, name: &str, file: &str, source: &str) -> Result<(),
     fs::create_dir_all(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
     create(&root.join("Vela.toml"), &manifest)?;
-    create(&src.join(file), source)
+    create(&root.join(entry), source)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +212,7 @@ pub struct Package {
 
 impl Package {
     pub fn is_library(&self) -> bool {
-        self.path.ends_with("lib.vela")
+        self.path.ends_with(LIBRARY)
     }
 }
 
