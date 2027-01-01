@@ -1,6 +1,6 @@
 use semver::{Version, VersionReq};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::lock::{Lock, LockedPackage};
@@ -151,6 +151,8 @@ struct Choice {
     name: String,
     first_request: String,
     versions: Vec<Version>,
+    // The original request and rejected alternatives may depend on earlier choices.
+    causes: BTreeSet<String>,
 }
 
 struct Choices<'a> {
@@ -159,16 +161,16 @@ struct Choices<'a> {
     mode: LockMode,
     keep_pins: bool,
     picks: Vec<Choice>,
+    conflict: Option<BTreeSet<String>>,
 }
 
 impl Choices<'_> {
-    // Only the selected package or an ancestor can change a conflicting request.
     fn retry_request(&mut self, parents: &[String], selected: Option<&str>) {
-        let keep = self
-            .picks
-            .iter()
-            .rposition(|p| parents.contains(&p.name) || Some(p.name.as_str()) == selected);
-        self.picks.truncate(keep.map_or(0, |i| i + 1));
+        let mut causes: BTreeSet<_> = parents.iter().cloned().collect();
+        if let Some(name) = selected {
+            causes.insert(name.to_owned());
+        }
+        self.conflict = Some(causes);
     }
 
     fn choose(
@@ -239,18 +241,30 @@ impl Choices<'_> {
         self.picks.push(Choice {
             name: name.into(),
             first_request: request,
+            causes: parents.iter().cloned().collect(),
             versions,
         });
         Ok(selected)
     }
 
     fn retry(&mut self) -> bool {
-        while let Some(last) = self.picks.last_mut() {
-            last.versions.pop();
-            if !last.versions.is_empty() {
+        // A version conflict can be resolved only by a choice influencing a
+        // request. For other graph errors conservatively revisit all choices.
+        let mut causes = self
+            .conflict
+            .take()
+            .unwrap_or_else(|| self.picks.iter().map(|p| p.name.clone()).collect());
+        while let Some(mut pick) = self.picks.pop() {
+            if !causes.remove(&pick.name) {
+                continue;
+            }
+            causes.append(&mut pick.causes);
+            pick.versions.pop();
+            if !pick.versions.is_empty() {
+                pick.causes = causes;
+                self.picks.push(pick);
                 return true;
             }
-            self.picks.pop();
         }
         false
     }
@@ -269,6 +283,7 @@ fn select(
         keep_pins: mode == LockMode::Default
             && previous.is_some_and(|lock| lock.package.iter().any(|p| p.checksum.is_some())),
         picks: Vec::new(),
+        conflict: None,
     };
     // An older candidate may remove or replace any of its transitive dependencies.
     loop {

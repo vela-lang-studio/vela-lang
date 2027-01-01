@@ -547,3 +547,33 @@ fn relaxing_one_pin_does_not_probe_an_unrelated_unlocked_version() {
         "extra 1.0.0\nunits 1.9.0\nzoom 1.2.0 -> units\napp 0.1.0 -> extra, units, zoom\n"
     );
 }
+
+#[test]
+fn a_required_upgrade_skips_intervening_siblings_in_either_choice_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    for name in ["zulu", "middle"] {
+        library(
+            &root.join("vendor").join(name).join("1.0.0"),
+            name,
+            "1.0.0",
+            "",
+        );
+        ok(root, &["add", &format!("{name}@1")]);
+    }
+    fs::create_dir(root.join("vendor/middle/1.9.0")).unwrap();
+    library(&root.join("vendor/zulu/1.9.0"), "zulu", "1.9.0", "");
+    library(
+        &root.join("vendor/alpha/1.0.0"),
+        "alpha",
+        "1.0.0",
+        "zulu='1.9'",
+    );
+    ok(root, &["add", "alpha@1"]);
+    let tree = ok(root, &["tree", "--locked"]);
+    assert!(
+        tree.contains("middle 1.0.0") && tree.contains("zulu 1.9.0"),
+        "{tree}"
+    );
+}
