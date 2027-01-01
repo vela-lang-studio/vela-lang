@@ -691,6 +691,7 @@ fn language_keywords_types_and_builtin_names_cannot_shadow_packages() {
         "vec",
         "text",
         "math",
+        "mem",
         "std",
         "i64",
         "bool",
@@ -700,6 +701,7 @@ fn language_keywords_types_and_builtin_names_cannot_shadow_packages() {
         "ensures",
         "result",
         "invariant",
+        "decreases",
         "assert",
     ] {
         let temp = tempdir().unwrap();
