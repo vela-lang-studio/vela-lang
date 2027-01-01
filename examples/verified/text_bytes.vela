@@ -1,0 +1,24 @@
+fn first_byte(s: str) -> i64
+    requires text::len(s) > 0;
+    ensures result == text::byte(s, 0);
+{
+    let mut bytes = vec::new();
+    while vec::len(&bytes) < text::len(s)
+        invariant vec::len(&bytes) <= text::len(s);
+        invariant vec::len(&bytes) == 0 || vec::get(&bytes, 0) == text::byte(s, 0);
+        decreases text::len(s) - vec::len(&bytes);
+    {
+        let i = vec::len(&bytes);
+        let byte = text::byte(s, i);
+        assert 0 <= byte && byte <= 255;
+        vec::push(&mut bytes, byte);
+        assert vec::get(&bytes, i) == byte;
+    }
+    return vec::get(&bytes, 0);
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    return first_byte("*é\0字");
+}
