@@ -9,6 +9,7 @@ extern int64_t advance_by(int64_t, int64_t);
 extern int64_t quota_grant(int64_t, int64_t);
 extern int64_t tail_room(int64_t, int64_t);
 extern int64_t remaining(int64_t, int64_t);
+extern int64_t framed_size(int64_t, int64_t);
 
 int main(void) {
     const int64_t values[] = {INT64_MIN, -1, 0, 41, INT64_MAX - 1, INT64_MAX};
@@ -48,5 +49,9 @@ int main(void) {
         for (int64_t request = 0; request < 256; ++request)
             if (remaining(available, request) != (available > request ? available - request : 0))
                 return 20;
+    for (int64_t payload = 0; payload <= 65535; ++payload)
+        for (int64_t options = 0; options <= 1020; ++options)
+            if (framed_size(payload, options) != payload + 2 * (options + 4))
+                return 21;
     return 0;
 }
