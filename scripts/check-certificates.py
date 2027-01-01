@@ -58,7 +58,7 @@ def main(vela, tmp):
     cases = {
         name: certify(vela, examples, tmp, name)
         for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
-                     "advance_by", "quota_grant", "tail_room")
+                     "advance_by", "quota_grant", "tail_room", "remaining")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -109,6 +109,10 @@ def main(vela, tmp):
         ("tail_room", "e8 5f 00 00 00", 1, 1),  # call the caller's RET
         ("tail_room", "41 59 41 58 59 5a", 1, 1),  # restore r8 twice
         ("tail_room", "4c 29 d8 71 02 0f 0b 49 89 c2", 1, 0x28),  # ADD in helper
+        ("remaining", "e8 0a 01 00 00", 1, 3),  # point to caller RET
+        ("remaining", "49 89 c2 50 48 89 f8", 6, 0x08),  # use request instead of available
+        ("remaining", "48 8b 84 24 08 00 00 00", 4, 8),  # use operand instead of grant
+        ("remaining", "4c 29 d8 71 02 0f 0b 41 5b", 1, 0x28),  # add after the call
     ]:
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
@@ -133,7 +137,7 @@ def main(vela, tmp):
         if checked.returncode <= 0 or "rfl" not in checked.stdout:
             raise SystemExit(f"expected Lean to reject a changed instruction: {checked}")
     print("changed code, stale source, proof hole, wrong stack reads and writes, "
-          "branches, CALL target, argument registers, restore and helper code rejected")
+          "branches, CALL target, argument registers, helper and resumed caller code rejected")
 
 
 if __name__ == "__main__":

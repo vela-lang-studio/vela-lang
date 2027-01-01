@@ -8,6 +8,7 @@ extern int64_t batch_remainder(int64_t, int64_t);
 extern int64_t advance_by(int64_t, int64_t);
 extern int64_t quota_grant(int64_t, int64_t);
 extern int64_t tail_room(int64_t, int64_t);
+extern int64_t remaining(int64_t, int64_t);
 
 int main(void) {
     const int64_t values[] = {INT64_MIN, -1, 0, 41, INT64_MAX - 1, INT64_MAX};
@@ -40,5 +41,12 @@ int main(void) {
     for (int64_t capacity = 1; capacity <= 256; ++capacity)
         for (int64_t used = 0; used < capacity; ++used)
             if (tail_room(used, capacity) != capacity - (used + 1)) return 16;
+    if (remaining(INT64_MAX, INT64_MAX - 1) != 1) return 17;
+    if (remaining(0, INT64_MAX) != 0) return 18;
+    if (remaining(INT64_MAX, 0) != INT64_MAX) return 19;
+    for (int64_t available = 0; available < 256; ++available)
+        for (int64_t request = 0; request < 256; ++request)
+            if (remaining(available, request) != (available > request ? available - request : 0))
+                return 20;
     return 0;
 }
