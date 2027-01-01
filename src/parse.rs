@@ -42,7 +42,6 @@ pub(super) fn is_identifier(name: &str) -> bool {
         "let",
         "mut",
         "while",
-        "i64",
         "bool",
         "str",
         "Vec",
@@ -59,6 +58,7 @@ pub(super) fn is_identifier(name: &str) -> bool {
         Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
     ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         && !KEYWORDS.contains(&name)
+        && Ty::integer(name).is_none()
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {
@@ -257,8 +257,9 @@ impl<'s> Parser<'s, '_> {
                 self.expect(">")?;
             }
             Ok(ty)
-        } else if self.eat("i64") {
-            Ok(Ty::I64)
+        } else if let Some(ty) = Ty::integer(self.peek().text) {
+            self.at += 1;
+            Ok(ty)
         } else if self.eat("str") {
             Ok(Ty::Str)
         } else if self.eat("bool") {
@@ -533,6 +534,22 @@ impl<'s> Parser<'s, '_> {
             Expr {
                 kind: Kind::Int(value),
                 ty: Ty::I64,
+                pos,
+            }
+        } else if let Some(ty) = Ty::integer(first.text) {
+            self.at += 1;
+            self.expect("(")?;
+            let inner = self.expr(0)?;
+            if !inner.ty.is_integer() {
+                return Err(Diagnostic::new(
+                    inner.pos,
+                    format!("expected integer, found {}", inner.ty.name()),
+                ));
+            }
+            self.expect(")")?;
+            Expr {
+                kind: Kind::Cast(Box::new(inner)),
+                ty,
                 pos,
             }
         } else if self.eat("-") || self.eat("!") || self.eat("~") {

@@ -29,6 +29,10 @@ impl Body<'_> {
             if param.ty == Ty::Bool {
                 self.seq(&[I::LocalGet(index as u32), I::I32Const(1), I::I32GtU]);
                 self.trap_if(f.pos, "invalid boolean");
+            } else if param.ty.is_integer() && param.ty.bits() < 64 {
+                self.emit(I::LocalGet(index as u32));
+                self.check_width(param.ty, f.pos);
+                self.emit(I::Drop);
             }
         }
         for condition in &f.requires {
@@ -75,6 +79,29 @@ impl Body<'_> {
             I::Unreachable,
             I::End,
         ]);
+    }
+
+    fn extend(&mut self, ty: Ty) {
+        use I::*;
+        match ty {
+            Ty::I8 => self.emit(I64Extend8S),
+            Ty::I16 => self.emit(I64Extend16S),
+            Ty::I32 => self.emit(I64Extend32S),
+            Ty::U8 | Ty::U16 | Ty::U32 => self.seq(&[I64Const(ty.max() as i64), I64And]),
+            Ty::I64 => {}
+            _ => unreachable!("expected integer type"),
+        }
+    }
+
+    fn check_width(&mut self, ty: Ty, pos: usize) {
+        use I::*;
+        if ty.bits() < 64 {
+            self.emit(LocalTee(self.temp));
+            self.extend(ty);
+            self.seq(&[LocalGet(self.temp), I64Ne]);
+            self.trap_if(pos, "integer overflow");
+            self.emit(LocalGet(self.temp));
+        }
     }
 
     fn check_division_overflow(&mut self, dividend: u32, divisor: u32, pos: usize) {
@@ -203,6 +230,10 @@ impl Body<'_> {
                     self.expr(arg)?;
                 }
                 self.builtin(*builtin, args, expr.pos);
+            }
+            Kind::Cast(inner) => {
+                self.expr(inner)?;
+                self.check_width(expr.ty, expr.pos);
             }
             Kind::Int(n) => self.emit(I::I64Const(*n)),
             Kind::Bool(b) => self.emit(I::I32Const(i32::from(*b))),

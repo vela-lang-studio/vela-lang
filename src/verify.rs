@@ -99,7 +99,7 @@ fn sort(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
         Ty::I64 => "(_ BitVec 64)",
-        Ty::Unit | Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => {
+        _ => {
             unreachable!("expected a scalar proof term")
         }
     }
@@ -316,6 +316,10 @@ impl<'a> Proof<'a> {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
+            Kind::Cast(_) => Err(Diagnostic::new(
+                expr.pos,
+                "unsupported integer conversion in verification",
+            )),
             Kind::Int(n) => Ok(format!("#x{n:016x}")),
             Kind::Local(i) => Ok(state.locals[*i].clone()),
             Kind::Result => Ok(state.result.clone()),

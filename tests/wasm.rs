@@ -542,3 +542,20 @@ fn engine_resource_failures_do_not_blame_source_byte_zero() {
     assert!(error.message.contains("stack"), "{error:?}");
     assert_eq!(error.offset, None);
 }
+
+#[test]
+fn exported_narrow_parameters_and_conversions_guard_full_wasm_values() {
+    in_engine(
+        "fn widen(x:i8)->i16 { return i16(x); }
+         fn narrow(x:u32)->u16 { return u16(x); }
+         fn byte(x:i64)->u8 { return u8(x); }",
+        "assert.equal(api.widen(-128n), -128n);
+         assert.equal(api.narrow(65535n), 65535n);
+         assert.equal(api.byte(255n), 255n);
+         for (const x of [-129n, 128n, 1n<<32n])
+             assert.throws(() => api.widen(x), WebAssembly.RuntimeError);
+         for (const x of [-1n, 65536n, 1n<<32n])
+             assert.throws(() => api.narrow(x), WebAssembly.RuntimeError);
+         assert.throws(() => api.byte(-1n), WebAssembly.RuntimeError);",
+    );
+}

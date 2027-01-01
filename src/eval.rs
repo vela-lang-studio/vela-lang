@@ -258,6 +258,12 @@ impl Frame<'_, '_, '_> {
                 }
                 Some(0)
             }
+            Kind::Cast(inner) => {
+                let n = self.eval(inner)?.number();
+                (expr.ty.min()..=expr.ty.max())
+                    .contains(&i128::from(n))
+                    .then_some(n)
+            }
             Kind::Int(value) => Some(*value),
             Kind::Bool(value) => Some(i64::from(*value)),
             Kind::Not(inner) => Some(i64::from(self.eval(inner)?.number() == 0)),

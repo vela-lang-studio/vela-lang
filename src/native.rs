@@ -13,6 +13,12 @@ pub enum NativeTarget {
 fn c_type(ty: Ty) -> &'static str {
     match ty {
         Ty::Unit => "void",
+        Ty::I8 => "int8_t",
+        Ty::U8 => "uint8_t",
+        Ty::I16 => "int16_t",
+        Ty::U16 => "uint16_t",
+        Ty::I32 => "int32_t",
+        Ty::U32 => "uint32_t",
         Ty::I64 => "int64_t",
         Ty::Bool => "_Bool",
         Ty::Vector => "vela_rt_vec",
@@ -326,6 +332,11 @@ impl Emitter<'_> {
                 format!("&vela_rt_v{id}")
             }
             Kind::Borrow(id) => format!("vela_rt_v{id}"),
+            Kind::Cast(inner) => {
+                let input = self.expr(inner)?;
+                // Addition with zero checks representability in the destination type.
+                self.checked("add", &input, "0", expr.ty, expr.pos)
+            }
             Kind::Int(i64::MIN) => "INT64_MIN".into(),
             Kind::Int(n) => format!("INT64_C({n})"),
             Kind::Bool(b) => u8::from(*b).to_string(),
@@ -340,7 +351,7 @@ impl Emitter<'_> {
             }
             Kind::Neg(inner) => {
                 let input = self.expr(inner)?;
-                self.checked("sub", "INT64_C(0)", &input, expr.pos)
+                self.checked("sub", "INT64_C(0)", &input, expr.ty, expr.pos)
             }
             Kind::Not(inner) => {
                 let input = self.expr(inner)?;
@@ -396,7 +407,7 @@ impl Emitter<'_> {
             return Ok(self.call(operation, &[a, b, pos.to_string()], Ty::I64));
         }
         if matches!(op, Op::Add | Op::Sub | Op::Mul) {
-            return Ok(self.checked(operation, &a, &b, pos));
+            return Ok(self.checked(operation, &a, &b, left.ty, pos));
         }
         let value = self.temp();
         if matches!(op, Op::Div | Op::Rem) {
@@ -425,9 +436,9 @@ impl Emitter<'_> {
         Ok(value)
     }
 
-    fn checked(&mut self, op: &str, a: &str, b: &str, pos: usize) -> String {
+    fn checked(&mut self, op: &str, a: &str, b: &str, ty: Ty, pos: usize) -> String {
         let value = self.temp();
-        self.line(format_args!("int64_t {value};"));
+        self.line(format_args!("{} {value};", c_type(ty)));
         self.line(format_args!("if (__builtin_{op}_overflow({a}, {b}, &{value})) vela_rt_fail({pos}, \"integer overflow\");"));
         value
     }

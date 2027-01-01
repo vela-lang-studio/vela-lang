@@ -968,3 +968,24 @@ fn division_and_remainder_keep_sign_and_width_around_u32_limits() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"42\n");
 }
+
+#[test]
+fn converting_to_an_integer_checks_the_original_value_before_narrowing() {
+    let source = "fn main()->i64 {
+        let byte = u8(io::read());
+        return i64(i8(i64(byte) - 128));
+    }";
+    let result = run_with_input(source, &[255]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"127\n");
+    let result = run_with_input(source, &[]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        result.stderr,
+        format!(
+            "vela: byte {}: integer overflow\n",
+            source.find("u8").unwrap()
+        )
+        .as_bytes()
+    );
+}

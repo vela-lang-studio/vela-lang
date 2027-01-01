@@ -7,11 +7,63 @@ pub enum Ty {
     Exclusive,
     Str,
     Unit,
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
     I64,
     Bool,
 }
 
 impl Ty {
+    pub fn integer(name: &str) -> Option<Self> {
+        Some(match name {
+            "i8" => Self::I8,
+            "u8" => Self::U8,
+            "i16" => Self::I16,
+            "u16" => Self::U16,
+            "i32" => Self::I32,
+            "u32" => Self::U32,
+            "i64" => Self::I64,
+            _ => return None,
+        })
+    }
+
+    pub fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::U8 | Self::I16 | Self::U16 | Self::I32 | Self::U32 | Self::I64
+        )
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 => 64,
+            _ => unreachable!("expected integer type"),
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
+    }
+
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            -(1 << (self.bits() - 1))
+        } else {
+            0
+        }
+    }
+
+    pub fn max(self) -> i128 {
+        (1 << (self.bits() - u32::from(self.signed()))) - 1
+    }
+
     pub fn is_borrow(self) -> bool {
         matches!(self, Self::Shared | Self::Exclusive)
     }
@@ -23,6 +75,12 @@ impl Ty {
             Self::Exclusive => "&mut Vec<i64>",
             Self::Str => "str",
             Self::Unit => "()",
+            Self::I8 => "i8",
+            Self::U8 => "u8",
+            Self::I16 => "i16",
+            Self::U16 => "u16",
+            Self::I32 => "i32",
+            Self::U32 => "u32",
             Self::I64 => "i64",
             Self::Bool => "bool",
         }
@@ -87,6 +145,7 @@ pub enum Kind {
     Builtin(Builtin, Vec<Expr>),
     Int(i64),
     Bool(bool),
+    Cast(Box<Expr>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Binary(Op, Box<Expr>, Box<Expr>),

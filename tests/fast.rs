@@ -274,3 +274,30 @@ fn native_io_errors_report_the_failing_byte_offset() {
         );
     }
 }
+
+#[test]
+fn narrowing_checks_the_result_of_sign_or_zero_extension() {
+    for (ty, lo, hi) in [
+        ("i8", -128, 127),
+        ("u8", 0, 255),
+        ("i16", -32768, 32767),
+        ("u16", 0, 65535),
+        ("i32", -2147483648, 2147483647),
+        ("u32", 0, 4294967295i64),
+    ] {
+        for n in [lo, hi, lo - 1, hi + 1] {
+            let source = format!("fn main()->i64 {{ return i64({ty}({n})); }}");
+            if (lo..=hi).contains(&n) {
+                result(&source, b"", format!("{n}\n").as_bytes());
+            } else {
+                let output = execute(&source, b"");
+                assert_eq!(output.status.code(), Some(1), "{source}");
+                let pos = source.find(ty).unwrap();
+                assert_eq!(
+                    output.stderr,
+                    format!("error at byte {pos}: integer overflow\n").as_bytes()
+                );
+            }
+        }
+    }
+}

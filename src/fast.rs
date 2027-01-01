@@ -231,6 +231,10 @@ impl Emitter<'_> {
                 self.literals.push((site, text.clone()));
             }
             Kind::Builtin(builtin, args) => self.builtin(*builtin, args, expr.pos)?,
+            Kind::Cast(inner) => {
+                self.expr(inner)?;
+                self.check_width(expr.ty, expr.pos);
+            }
             Kind::Int(value) => {
                 self.bytes.extend([0x48, 0xb8]); // movabs rax, value
                 self.bytes.extend(value.to_le_bytes());
@@ -332,6 +336,28 @@ impl Emitter<'_> {
             }
         }
         Ok(())
+    }
+
+    fn extend(&mut self, ty: Ty) {
+        self.bytes.extend_from_slice(match ty {
+            Ty::I8 => &[0x48, 0x0f, 0xbe, 0xc0],  // movsx rax, al
+            Ty::I16 => &[0x48, 0x0f, 0xbf, 0xc0], // movsx rax, ax
+            Ty::I32 => &[0x48, 0x63, 0xc0],       // movsxd rax, eax
+            Ty::U8 => &[0x0f, 0xb6, 0xc0],        // movzx eax, al
+            Ty::U16 => &[0x0f, 0xb7, 0xc0],       // movzx eax, ax
+            Ty::U32 => &[0x89, 0xc0],             // mov eax, eax
+            Ty::I64 => &[],
+            _ => unreachable!("expected integer type"),
+        });
+    }
+
+    fn check_width(&mut self, ty: Ty, pos: usize) {
+        if ty.bits() < 64 {
+            self.bytes.extend([0x48, 0x89, 0xc1]); // mov rcx, rax
+            self.extend(ty);
+            self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
+            self.trap(0x85, pos, rt::OVERFLOW);
+        }
     }
 
     fn binary(&mut self, op: Op, pos: usize) {
