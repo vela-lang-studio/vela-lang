@@ -56,7 +56,7 @@ impl State<'_> {
                         self.path.written.retain(|id| yes_out.written.contains(id));
                     }
                 }
-                Stmt::While(test, _, body) => self.loop_body(test, body)?,
+                Stmt::While(test, invariants, body) => self.loop_body(test, invariants, body)?,
             }
         }
         for id in block.owned_vectors() {
@@ -74,10 +74,18 @@ impl State<'_> {
         }
     }
 
-    fn loop_body(&mut self, test: &Expr, body: &Block) -> Result<(), Diagnostic> {
+    fn loop_body(
+        &mut self,
+        test: &Expr,
+        invariants: &[Expr],
+        body: &Block,
+    ) -> Result<(), Diagnostic> {
         // A vector used before a definite write must still be available on every back edge.
         let outer = self.loop_inputs.replace(HashMap::new());
         let outer_writes = std::mem::take(&mut self.path.written);
+        for spec in invariants.iter().chain(body.decreases.as_deref()) {
+            self.expr(spec)?;
+        }
         self.expr(test)?;
         let exit = self.path.moved.clone();
         self.block(body)?;

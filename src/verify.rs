@@ -1,5 +1,6 @@
 //! Symbolic verification over the same typed blocks as the interpreter.
 mod calls;
+mod sequence;
 mod solver;
 use crate::{Diagnostic, Program, ir::*};
 use std::fmt::Write;
@@ -61,8 +62,11 @@ impl Program {
                 .iter()
                 .map(|local| local.ty)
                 .chain([function.ret]);
-            for ty in types {
-                if !matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit) {
+            for (index, ty) in types.enumerate() {
+                if !matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit)
+                    && !(ty == Ty::Vector
+                        && (function.params..function.locals.len()).contains(&index))
+                {
                     return Err(Diagnostic::new(
                         function.pos,
                         format!(
@@ -81,7 +85,7 @@ impl Program {
             current: 0,
             next: 0,
             component: calls::components(&self.functions, total)?,
-            script: "(set-logic QF_BV)\n(set-option :produce-models true)\n".into(),
+            script: "(set-logic QF_AUFBV)\n(set-option :produce-models true)\n".into(),
             goals: vec![],
         };
         if total {
@@ -99,7 +103,8 @@ fn sort(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
         Ty::I64 => "(_ BitVec 64)",
-        Ty::Unit | Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => {
+        Ty::Vector => "(Array (_ BitVec 64) (_ BitVec 64))",
+        Ty::Unit | Ty::Shared | Ty::Exclusive | Ty::Str => {
             unreachable!("expected a scalar proof term")
         }
     }
@@ -117,6 +122,14 @@ impl<'a> Proof<'a> {
         }
         let name = self.name();
         writeln!(self.script, "(declare-const {name} {})", sort(ty)).unwrap();
+        if ty == Ty::Vector {
+            let len = sequence::LENGTH;
+            writeln!(
+                self.script,
+                "(assert (bvsge (select {name} {len}) #x0000000000000000))"
+            )
+            .unwrap();
+        }
         name
     }
 
@@ -202,12 +215,7 @@ impl<'a> Proof<'a> {
                     self.block(&mut a, yes)?;
                     self.assume(state, &format!("(not {cond})"));
                     self.block(state, no)?;
-                    for (id, b) in state.locals.iter_mut().enumerate() {
-                        let x = &a.locals[id];
-                        if !x.is_empty() && !b.is_empty() && x != b {
-                            *b = self.bind(f.locals[id].ty, format!("(ite {cond} {x} {b})"));
-                        }
-                    }
+                    self.merge_locals(state, &a, &cond);
                     state.path = self.bind(Ty::Bool, format!("(or {} {})", a.path, state.path));
                 }
                 Stmt::While(test, invariants, body) => {
@@ -223,7 +231,7 @@ impl<'a> Proof<'a> {
                         self.measure(state, expr)?;
                     }
                     // An arbitrary iteration may start with any values for the written locals.
-                    self.freshen_writes(state, body);
+                    self.freshen_writes(state, test, body);
                     self.invariants(state, invariants, None)?;
                     let rank = if let Some(expr) = measure {
                         // Definedness and nonnegativity hold initially and on every back edge.
@@ -259,20 +267,27 @@ impl<'a> Proof<'a> {
         Ok(())
     }
 
-    fn freshen_writes(&mut self, state: &mut State, block: &Block) {
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Assign(id, value) if !state.locals[*id].is_empty() => {
-                    state.locals[*id] = self.fresh(value.ty);
-                }
-                Stmt::If(_, yes, no) => {
-                    self.freshen_writes(state, yes);
-                    self.freshen_writes(state, no);
-                }
-                Stmt::While(_, _, body) => self.freshen_writes(state, body),
-                _ => {}
+    fn merge_locals(&mut self, state: &mut State, taken: &State, cond: &str) {
+        let f = &self.program.functions[self.current];
+        for (id, b) in state.locals.iter_mut().enumerate() {
+            let x = &taken.locals[id];
+            if !x.is_empty() && !b.is_empty() && x != b {
+                *b = self.bind(f.locals[id].ty, format!("(ite {cond} {x} {b})"));
             }
         }
+    }
+
+    fn freshen_writes(&mut self, state: &mut State, test: &Expr, body: &Block) {
+        let f = &self.program.functions[self.current];
+        let mut freshen = |effect| {
+            if let calls::Effect::Write(id) = effect
+                && !state.locals[id].is_empty()
+            {
+                state.locals[id] = self.fresh(f.locals[id].ty);
+            }
+        };
+        calls::expression(test, &mut freshen);
+        calls::block(body, &mut freshen);
     }
 
     fn measure(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
@@ -306,7 +321,8 @@ impl<'a> Proof<'a> {
 
     fn expr(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
         match &expr.kind {
-            Kind::Builtin(_, _) | Kind::Str(_) | Kind::Borrow(_) => Err(Diagnostic::new(
+            Kind::Builtin(op, args) => self.builtin(state, *op, args, expr.pos),
+            Kind::Str(_) => Err(Diagnostic::new(
                 expr.pos,
                 "unsupported operation in scalar verification",
             )),
@@ -317,7 +333,7 @@ impl<'a> Proof<'a> {
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
             Kind::Int(n) => Ok(format!("#x{n:016x}")),
-            Kind::Local(i) => Ok(state.locals[*i].clone()),
+            Kind::Local(i) | Kind::Borrow(i) => Ok(state.locals[*i].clone()),
             Kind::Result => Ok(state.result.clone()),
             Kind::Neg(inner) => {
                 let a = self.expr(state, inner)?;
@@ -333,16 +349,19 @@ impl<'a> Proof<'a> {
                 use Op::*;
                 let a = self.expr(state, left)?;
                 let b = if matches!(op, And | Or) {
-                    let original = state.path.clone();
+                    let mut taken = state.clone();
                     let test = if *op == And {
                         a.clone()
                     } else {
                         format!("(not {a})")
                     };
-                    self.assume(state, &test);
-                    let rhs = self.expr(state, right)?;
-                    state.path =
-                        self.bind(Ty::Bool, format!("(ite {test} {} {original})", state.path));
+                    self.assume(&mut taken, &test);
+                    let rhs = self.expr(&mut taken, right)?;
+                    self.merge_locals(state, &taken, &test);
+                    state.path = self.bind(
+                        Ty::Bool,
+                        format!("(ite {test} {} {})", taken.path, state.path),
+                    );
                     rhs
                 } else {
                     self.expr(state, right)?

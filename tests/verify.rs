@@ -339,7 +339,7 @@ fn unsupported_programs_never_receive_a_scalar_proof() {
     for src in [
         "fn main() { io::println(1); return; }",
         "fn main() { if false { io::write(1); } return; }",
-        "fn main() { let xs = vec::new(); return; }",
+        "fn main() { let xs = vec::new(); io::print(vec::len(&xs)); return; }",
         "fn len(x: &Vec<i64>)->i64 { return vec::len(x); }",
         "fn main() { let unused = value(); return; } fn value()->str {return \"hello\";}",
         "fn main() { return; } fn uncalled(x:str) {return;}",

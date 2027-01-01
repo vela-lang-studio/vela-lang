@@ -400,7 +400,9 @@ impl<'s> Parser<'s, '_> {
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            if self.mode != Mode::Code {
+            let observation =
+                self.mode == Mode::Spec && module && matches!((text, name), ("vec", "len" | "get"));
+            if self.mode != Mode::Code && !observation {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
             let mut args = Vec::new();

@@ -1,11 +1,20 @@
-//! Calls within one strongly connected component need an induction argument.
-use super::{Block, Diagnostic, Expr, Function, Kind, Stmt};
+//! Find recursion and loop-carried writes, including effects in subexpressions.
+use super::{Block, Builtin, Diagnostic, Expr, Function, Kind, Stmt};
+
+pub(super) enum Effect {
+    Call(usize),
+    Write(usize),
+}
 
 pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usize>, Diagnostic> {
     let mut calls = vec![vec![]; functions.len()];
     let mut callers = vec![vec![]; functions.len()];
     for (id, f) in functions.iter().enumerate() {
-        block(&f.body, &mut calls[id]);
+        block(&f.body, &mut |effect| {
+            if let Effect::Call(next) = effect {
+                calls[id].push(next);
+            }
+        });
         for &callee in &calls[id] {
             callers[callee].push(id);
         }
@@ -59,42 +68,48 @@ pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usiz
     Ok(group)
 }
 
-fn block(body: &Block, calls: &mut Vec<usize>) {
+pub(super) fn block(body: &Block, visit: &mut impl FnMut(Effect)) {
     for stmt in &body.stmts {
         let expr = match stmt {
-            Stmt::Eval(e)
-            | Stmt::Assert(e)
-            | Stmt::Return(e)
-            | Stmt::Let(_, e)
-            | Stmt::Assign(_, e) => e,
+            Stmt::Eval(e) | Stmt::Assert(e) | Stmt::Return(e) | Stmt::Let(_, e) => e,
+            Stmt::Assign(id, e) => {
+                visit(Effect::Write(*id));
+                e
+            }
             Stmt::If(test, yes, no) => {
-                block(yes, calls);
-                block(no, calls);
+                block(yes, visit);
+                block(no, visit);
                 test
             }
             Stmt::While(test, _, body) => {
-                block(body, calls);
+                block(body, visit);
                 test
             }
         };
-        expression(expr, calls);
+        expression(expr, visit);
     }
 }
 
-fn expression(expr: &Expr, calls: &mut Vec<usize>) {
+pub(super) fn expression(expr: &Expr, visit: &mut impl FnMut(Effect)) {
     match &expr.kind {
         Kind::Call(_, args) | Kind::Builtin(_, args) => {
-            if let Kind::Call(id, _) = expr.kind {
-                calls.push(id);
+            match expr.kind {
+                Kind::Call(id, _) => visit(Effect::Call(id)),
+                Kind::Builtin(Builtin::VecPop | Builtin::VecPush | Builtin::VecSet, _) => {
+                    if let Kind::Borrow(id) = args[0].kind {
+                        visit(Effect::Write(id));
+                    }
+                }
+                _ => {}
             }
             for arg in args {
-                expression(arg, calls);
+                expression(arg, visit);
             }
         }
-        Kind::Neg(arg) | Kind::Not(arg) => expression(arg, calls),
+        Kind::Neg(arg) | Kind::Not(arg) => expression(arg, visit),
         Kind::Binary(_, left, right) => {
-            expression(left, calls);
-            expression(right, calls);
+            expression(left, visit);
+            expression(right, visit);
         }
         Kind::Int(_)
         | Kind::Bool(_)
