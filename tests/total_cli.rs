@@ -96,3 +96,44 @@ fn a_total_build_cannot_reuse_a_partially_verified_artifact_for_a_stalled_loop()
     );
     assert_eq!(fs::read(previous).unwrap(), b"previous");
 }
+
+#[test]
+fn total_builds_run_the_verified_example_and_distinguish_unsupported_modes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("count.vela"),
+        include_str!("../examples/verified/termination.vela"),
+    )
+    .unwrap();
+    let out = vela(
+        dir,
+        &[
+            "build",
+            "count.vela",
+            "--verified",
+            "--total",
+            "--release",
+            "-o",
+            "program",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("total correctness"),
+        "{out:?}"
+    );
+    let result = Command::new(dir.join("program")).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    let rejected = vela(
+        dir,
+        &["build", "count.vela", "--total", "--emit", "certified-obj"],
+    );
+    assert!(!rejected.status.success());
+    let err = String::from_utf8(rejected.stderr).unwrap();
+    assert!(
+        err.contains("--total") && err.contains("certified-obj"),
+        "{err}"
+    );
+}
