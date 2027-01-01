@@ -379,3 +379,33 @@ fn a_scalar_next_to_a_call_needs_no_extra_stack_pair() {
         &[1],
     );
 }
+
+#[test]
+fn checked_small_constants_stay_compact_without_sign_extending_large_values() {
+    let size = |expr: &str| {
+        compare(
+            &format!("fn main()->i64{{let x=io::read(); return {expr};}}"),
+            &[120],
+        )
+    };
+    let base = size("x");
+    for expr in ["x+1", "x-127", "x*-128"] {
+        assert!(size(expr) <= base + 15, "{expr}");
+    }
+    for expr in [
+        "x+2147483648",
+        "x-4294967295",
+        "x*4294967296",
+        "x+-2147483648",
+        "x * -2147483649",
+    ] {
+        size(expr);
+    }
+    compare(
+        "fn main(){
+        assert u64(1) + u64(18446744073709551615) == u64(0);
+        return;
+    }",
+        b"",
+    );
+}

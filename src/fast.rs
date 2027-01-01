@@ -407,6 +407,13 @@ impl<'a> Emitter<'a> {
                 {
                     self.expr(left)?;
                     self.positive_divisor(*op, d);
+                } else if let Kind::Int(value) = right.kind
+                    && let Ok(n) = i32::try_from(value)
+                    && (matches!(op, Op::Add | Op::Sub) || (*op == Op::Mul && left.ty.signed()))
+                {
+                    self.expr(left)?;
+                    self.arithmetic_immediate(*op, n);
+                    self.check_arithmetic(left.ty, expr.pos);
                 } else {
                     self.operands(left, right)?;
                     self.binary(*op, left.ty, expr.pos);
@@ -442,6 +449,22 @@ impl<'a> Emitter<'a> {
         } else {
             self.bytes.extend([0x48, 0xb8 | reg]);
             self.bytes.extend(value.to_le_bytes());
+        }
+    }
+
+    fn arithmetic_immediate(&mut self, op: Op, n: i32) {
+        // Both operand encodings sign-extend to 64 bits and set overflow flags.
+        let (opcode, modrm) = match op {
+            Op::Add => (0x81, 0xc0),
+            Op::Sub => (0x81, 0xe8),
+            Op::Mul => (0x69, 0xc0), // imul rax, rax, n
+            _ => unreachable!(),
+        };
+        if let Ok(short) = i8::try_from(n) {
+            self.bytes.extend([0x48, opcode | 2, modrm, short as u8]);
+        } else {
+            self.bytes.extend([0x48, opcode, modrm]);
+            self.bytes.extend(n.to_le_bytes());
         }
     }
 

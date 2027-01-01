@@ -24,8 +24,7 @@ impl Emitter<'_> {
         if op == Op::Rem {
             // q*d is between the dividend and zero. The subtraction also fits.
             if let Ok(small) = i32::try_from(d) {
-                self.bytes.extend([0x48, 0x69, 0xc0]); // imul rax, rax, imm32
-                self.bytes.extend(small.to_le_bytes());
+                self.arithmetic_immediate(Op::Mul, small);
             } else {
                 self.immediate(2, d);
                 self.bytes.extend([0x48, 0x0f, 0xaf, 0xc2]); // imul rax, rdx

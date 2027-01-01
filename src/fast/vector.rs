@@ -1,4 +1,4 @@
-//! Local owners store a nullable pointer to [length, mapped bytes, elements...].
+//! Local owners store a nullable pointer to a mapping with a two-word header.
 use super::{Builtin, Diagnostic, Emitter, Expr, Kind, Ty, rt};
 
 impl Emitter<'_> {
