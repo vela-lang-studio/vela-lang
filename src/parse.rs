@@ -846,10 +846,10 @@ impl<'s> Parser<'s, '_> {
         let name = self.ident()?;
         let param = self.local(name)?;
         let f = &self.functions[self.current];
-        if f.locals[param].ty != Ty::Exclusive {
+        if !f.locals[param].ty.is_exclusive() {
             return Err(Diagnostic::new(
                 name.pos,
-                "modifies needs an exclusive vector parameter",
+                "modifies needs an exclusive vector parameter or slice",
             ));
         }
         if f.modifies.iter().any(|w| w.param == param) {

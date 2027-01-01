@@ -102,15 +102,6 @@ impl Program {
             goals: vec![],
         };
         for (i, f) in self.functions.iter().enumerate() {
-            if f.locals
-                .iter()
-                .any(|l| matches!(l.ty, Ty::Slice(_)) && l.ty.is_exclusive())
-            {
-                return Err(Diagnostic::new(
-                    f.pos,
-                    "unsupported exclusive slice in verification",
-                ));
-            }
             proof.current = i;
             proof.function(f)?;
         }
@@ -253,7 +244,7 @@ impl<'a> Proof<'a> {
     fn freshen_outputs(&mut self, state: &mut State, f: &Function) {
         state.result = self.fresh(f.ret);
         for (id, param) in f.locals[..f.params].iter().enumerate() {
-            if param.ty == Ty::Exclusive {
+            if param.ty.is_exclusive() {
                 self.freshen(state, id, param.ty);
             }
         }
@@ -268,6 +259,10 @@ impl<'a> Proof<'a> {
                 }
                 Stmt::Let(i, expr) | Stmt::Assign(i, expr) => {
                     state.locals[*i] = self.expr(state, expr)?;
+                }
+                Stmt::Update(i, Ty::Slice(_), path, value) => {
+                    let e = path.element.as_ref().expect("slice store");
+                    self.slice_set(state, *i, e, value)?;
                 }
                 Stmt::Update(i, ty, path, value) => {
                     let original = state.locals[*i].clone();
@@ -370,8 +365,9 @@ impl<'a> Proof<'a> {
             if !x.is_empty() && !b.is_empty() && x != b {
                 let ty = f.locals[id].ty;
                 *b = if ty == Ty::Vector || ty.is_borrow() {
-                    self.vector(
+                    self.sequence(
                         &format!("(ite {cond} {x}_len {b}_len)"),
+                        ty.sequence_element(),
                         format!("(ite {cond} ({x} i) ({b} i))"),
                     )
                 } else {
@@ -443,7 +439,7 @@ impl<'a> Proof<'a> {
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
             Kind::Array(elements) => self.array(state, expr.ty, elements),
-            Kind::View(view) => self.view(state, view, expr.pos),
+            Kind::View(view) => Ok(self.view(state, view, expr.pos)?.0),
             Kind::Length(base) => {
                 let data = self.expr(state, base)?;
                 if matches!(base.ty, Ty::Slice(_)) {
@@ -502,10 +498,7 @@ impl<'a> Proof<'a> {
             }
             Kind::Call(id, args) => {
                 let f = &self.program.functions[*id];
-                let mut locals = Vec::with_capacity(args.len());
-                for arg in args {
-                    locals.push(self.expr(state, arg)?);
-                }
+                let (locals, outputs) = self.arguments(state, f, args)?;
                 let mut call = State {
                     ranges: Vec::new(),
                     assume_defined: false,
@@ -538,10 +531,7 @@ impl<'a> Proof<'a> {
                     );
                 }
                 self.freshen_outputs(&mut call, f);
-                calls::updates(f, args, |i, slot| {
-                    self.check_forwarding(state, slot, &call, i, expr.pos);
-                    state.locals[slot] = call.locals[i].clone();
-                })?;
+                self.write_back(state, &mut call, outputs, expr.pos);
                 for cond in &f.ensures {
                     let post = self.expr(&mut call, cond)?;
                     self.assume(&mut call, &post);

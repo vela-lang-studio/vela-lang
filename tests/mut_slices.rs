@@ -151,3 +151,60 @@ fn by_value_arguments_and_element_reads_are_captured_before_sibling_writes() {
     }";
     check(src, b"42\n");
 }
+
+#[test]
+fn a_write_contract_covers_the_shifted_subrange_and_retains_its_neighbors() {
+    let src = "fn replace(a:&mut [u16],i:i64,value:u16)
+        requires 0<=i && i<a.len();
+        modifies a[i..i+1];
+        ensures a[i]==value;
+        ensures a.len()==old(a.len());
+    { a[i]=value;return; }
+    fn forward(xs:&mut [u16], i:i64)
+        requires 1<=i && i<xs.len()-1;
+        modifies xs[i..i+1];
+        ensures xs[i]==u16(42);
+        ensures xs[i-1]==old(xs[i-1]) && xs[i+1]==old(xs[i+1]);
+    { replace(&mut xs[1..],i-1,u16(42));return; }
+    struct Payload { prefix:u64, data:[u16;6], tail:u8 }
+    struct Message { flags:i32, payload:Payload, suffix:u32 }
+    fn work(msg:Message,i:i64,other:i64)->Message
+        requires 2<=i && i<4;
+        requires 0<=other && other<6 && other!=i;
+        ensures result.payload.data[i]==u16(42);
+        ensures result.payload.data[other]==msg.payload.data[other];
+        ensures result.payload.prefix==msg.payload.prefix;
+        ensures result.payload.tail==msg.payload.tail;
+        ensures result.flags==msg.flags && result.suffix==msg.suffix;
+    {
+        let mut h=msg;
+        forward(&mut h.payload.data[1..5],i-1);
+        return h;
+    }";
+    compile(src).unwrap().verify_total().unwrap();
+    for (bad, why) in [
+        (src.replace("a[i]=value;", "a[i]=a[i];"), "postcondition"),
+        (
+            src.replace("modifies a[i..i+1]", "modifies a[i..i]"),
+            "write outside modifies",
+        ),
+        (
+            src.replace("xs[1..],i-1", "xs[1..],i"),
+            "call outside modifies",
+        ),
+        (
+            src.replace("requires 1<=i", "requires 0<=i"),
+            "array index out of bounds",
+        ),
+        (
+            src.replace(
+                "result.payload.data[i]==u16(42)",
+                "result.payload.data[i]==msg.payload.data[i]",
+            ),
+            "postcondition",
+        ),
+    ] {
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains(why), "{why}: {err:?}");
+    }
+}

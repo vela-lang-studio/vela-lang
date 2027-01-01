@@ -66,7 +66,7 @@ impl Proof<'_> {
         state: &mut State,
         view: &super::View,
         pos: usize,
-    ) -> Result<String, Diagnostic> {
+    ) -> Result<(String, String), Diagnostic> {
         let data = self.expr(state, &view.base)?;
         let len = match view.base.ty {
             Ty::Array(a) => literal(Ty::I64, i64::from(a.count)),
@@ -92,13 +92,14 @@ impl Proof<'_> {
         }
         let index = format!("(bvadd {begin} i)");
         let read = if let Ty::Array(a) = view.base.ty {
-            let shift = Self::element_shift(a, &index);
-            let last = a.element().bits() - 1;
-            format!("((_ extract {last} 0) (bvlshr {data} {shift}))")
+            Self::read_at(a, &data, &index)
         } else {
             format!("({data} {index})")
         };
-        Ok(self.sequence(&format!("(bvsub {end} {begin})"), view.item(), read))
+        Ok((
+            self.sequence(&format!("(bvsub {end} {begin})"), view.item(), read),
+            begin,
+        ))
     }
 
     pub(super) fn array_set(
@@ -108,22 +109,23 @@ impl Proof<'_> {
         e: &super::Element,
         value: &Expr,
     ) -> Result<String, Diagnostic> {
-        let location = self.location(state, e.container.array(), e.pos, &e.index)?;
+        let a = e.container.array();
+        let location = self.location(state, a, e.pos, &e.index)?;
         let value = self.expr(state, value)?;
         let shift = match location {
             Location::Offset(offset) => {
                 return Ok(super::records::replace(
-                    e.container.array().size(),
+                    a.size(),
                     offset,
-                    e.container.array().align(),
+                    a.align(),
                     data,
                     value,
                 ));
             }
             Location::Shift(shift) => shift,
         };
-        let bits = e.container.array().element().bits();
-        let pad = e.container.array().size() * 8 - bits;
+        let bits = a.element().bits();
+        let pad = a.size() * 8 - bits;
         let mask = format!("((_ zero_extend {pad}) (bvnot (_ bv0 {bits})))");
         let part = format!("((_ zero_extend {pad}) {value})");
         Ok(format!(
@@ -142,11 +144,61 @@ impl Proof<'_> {
         let a = base.ty.array();
         let term = match self.location(state, a, pos, index)? {
             Location::Offset(offset) => super::records::extract(&data, offset, a.align()),
-            Location::Shift(shift) => {
-                let last = a.element().bits() - 1;
-                format!("((_ extract {last} 0) (bvlshr {data} {shift}))")
-            }
+            Location::Shift(shift) => Self::shifted(a, &data, &shift),
         };
         Ok(self.bind(a.element(), term))
+    }
+
+    fn shifted(a: Array, data: &str, shift: &str) -> String {
+        let last = a.element().bits() - 1;
+        format!("((_ extract {last} 0) (bvlshr {data} {shift}))")
+    }
+
+    pub(super) fn read_at(a: Array, data: &str, index: &str) -> String {
+        Self::shifted(a, data, &Self::element_shift(a, index))
+    }
+
+    // Mask the only interval a callee can change. The postcondition will
+    // observe this same array, without introducing a constraint per element.
+    pub(super) fn changed_region(
+        &mut self,
+        a: Array,
+        data: &str,
+        start: &str,
+        end: &str,
+    ) -> String {
+        let width = a.size() * 8;
+        let after = |index: &str| {
+            let shift = Self::element_shift(a, index);
+            format!("(bvshl (bvnot (_ bv0 {width})) {shift})")
+        };
+        let ty = Ty::Array(a);
+        let mask = self.bind(ty, format!("(bvxor {} {})", after(start), after(end)));
+        let unknown = self.fresh(ty);
+        self.bind(
+            ty,
+            format!("(bvor (bvand {unknown} {mask}) (bvand {data} (bvnot {mask})))"),
+        )
+    }
+
+    pub(super) fn slice_set(
+        &mut self,
+        state: &mut State,
+        slot: usize,
+        e: &super::Element,
+        value: &Expr,
+    ) -> Result<(), Diagnostic> {
+        let index = self.expr(state, &e.index)?;
+        let data = state.locals[slot].clone();
+        let len = super::sequence::length(&data, e.container);
+        self.index(state, e.pos, "array index out of bounds", &index, &len);
+        self.check_write(state, slot, e.pos, Some(&index));
+        let result = self.expr(state, value)?;
+        state.locals[slot] = self.sequence(
+            &len,
+            value.ty,
+            format!("(ite (= i {index}) {result} ({data} i))"),
+        );
+        Ok(())
     }
 }
