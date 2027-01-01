@@ -539,7 +539,7 @@ impl<'s> Parser<'s, '_> {
             let function = &self.functions[id];
             check_arity(function.params)?;
             for (arg, param) in args.iter().zip(&function.locals) {
-                arg.require(param.ty)?;
+                self.require(arg, param.ty)?;
             }
             Ok(Expr {
                 kind: Kind::Call(id, args),
@@ -796,7 +796,7 @@ impl<'s> Parser<'s, '_> {
                     return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
                 }
                 if let Some(ty) = annotation {
-                    value.require(ty)?;
+                    self.require(&value, ty)?;
                 }
                 self.expect(";")?;
                 let locals = &mut self.functions[self.current].locals;
@@ -819,7 +819,7 @@ impl<'s> Parser<'s, '_> {
                     }
                 } else {
                     let value = self.expression()?;
-                    value.require(ret)?;
+                    self.require(&value, ret)?;
                     value
                 };
                 self.expect(";")?;
@@ -831,7 +831,7 @@ impl<'s> Parser<'s, '_> {
                 .is_some_and(|t| matches!(t.text, "(" | "::"))
             {
                 let value = self.expression()?;
-                value.require(Ty::Unit)?;
+                self.require(&value, Ty::Unit)?;
                 self.expect(";")?;
                 Stmt::Eval(value)
             } else {
@@ -853,7 +853,7 @@ impl<'s> Parser<'s, '_> {
                 }
                 self.expect(";")?;
                 let value = if let Some((path, expected)) = field {
-                    value.require(expected)?;
+                    self.require(&value, expected)?;
                     let base = Expr {
                         kind: Kind::Local(id),
                         ty,
@@ -865,7 +865,7 @@ impl<'s> Parser<'s, '_> {
                         pos: name.pos,
                     }
                 } else {
-                    value.require(ty)?;
+                    self.require(&value, ty)?;
                     value
                 };
                 Stmt::Assign(id, value)

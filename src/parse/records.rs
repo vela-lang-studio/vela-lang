@@ -96,6 +96,25 @@ impl<'s> Parser<'s, '_> {
         Ok(id)
     }
 
+    pub(super) fn require(&self, expr: &Expr, expected: Ty) -> Result<(), Diagnostic> {
+        if let (Ty::Record(want), Ty::Record(got)) = (expected, expr.ty)
+            && want != got
+        {
+            let name = |id: usize| {
+                let name = &self.records[id].name;
+                self.imports
+                    .iter()
+                    .find(|(_, ns)| ns.records.get(name.as_str()) == Some(&id))
+                    .map_or_else(|| name.clone(), |(package, _)| format!("{package}::{name}"))
+            };
+            return Err(Diagnostic::new(
+                expr.pos,
+                format!("expected {}, found {}", name(want), name(got)),
+            ));
+        }
+        expr.require(expected)
+    }
+
     pub(super) fn member(&self, ty: Ty, field: Token) -> Result<(usize, Ty), Diagnostic> {
         let Ty::Record(id) = ty else {
             return Err(Diagnostic::new(
@@ -141,7 +160,7 @@ impl<'s> Parser<'s, '_> {
             seen[index] = true;
             self.expect(":")?;
             let value = self.expr(0)?;
-            value.require(expected)?;
+            self.require(&value, expected)?;
             fields.push((index, value));
             if !self.eat(",") {
                 self.expect("}")?;

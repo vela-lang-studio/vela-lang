@@ -148,3 +148,87 @@ fn nested_counterexamples_report_the_exact_path_and_signed_leaf_value() {
     assert!(err.message.contains("p.after.amount=-3"), "{err:?}");
     assert!(err.message.contains("p.before.tag=255"), "{err:?}");
 }
+
+#[test]
+fn types_with_the_same_fields_are_distinct_and_diagnosed_by_name() {
+    let prefix = "struct Bytes{count:u32} struct Pages{count:u32} struct Request{size:Bytes}
+        fn accept(size:Bytes){ return; }";
+    for body in [
+        "fn f(x:Pages)->Bytes{return x;}",
+        "fn f(x:Pages){let y:Bytes=x; return;}",
+        "fn f(x:Pages){accept(x); return;}",
+        "fn f(x:Pages)->Request{return Request{size:x};}",
+        "fn f(x:Pages,z:Bytes){let mut y=z;y=x;return;}",
+    ] {
+        let err = compile(&format!("{prefix} {body}")).unwrap_err();
+        assert!(
+            err.message.contains("expected Bytes, found Pages"),
+            "{body} => {err:?}"
+        );
+    }
+}
+
+#[test]
+fn records_reject_partial_initialization_invalid_layout_and_aliases() {
+    let prefix = "struct Pair { x: i64, y:u8 } ";
+    for (body, reason) in [
+        ("struct Empty{}", "empty struct"),
+        ("struct Pair{one:u32}", "duplicate struct"),
+        ("struct Bad{a:u32, a:u8}", "duplicate field"),
+        ("struct Bad{owned:Vec<i64>}", "integer or struct"),
+        ("struct Bad{borrow:&Vec<i64>}", "integer or struct"),
+        ("struct Bad{ptr:str}", "integer or struct"),
+        ("pub struct Bad{v:Pair}", "private struct"),
+        ("fn bad(){let p=Pair{x:1};return;}", "missing field 'y'"),
+        (
+            "fn bad(){let p=Pair{x:1,x:2,y:u8(2)};return;}",
+            "duplicate field",
+        ),
+        ("fn bad(){let p=Pair{x:1,z:u8(2)};return;}", "unknown field"),
+        ("fn bad(){let p=Pair{x:1,y:2};return;}", "expected u8"),
+        ("fn bad(p:Pair){p.y=u8(3);return;}", "immutable"),
+        ("fn bad(p:Pair){let x=p.z;return;}", "unknown field"),
+        ("fn bad(p:Pair){let x=p.x.z;return;}", "expected a struct"),
+        (
+            "fn bad(){let x=mem::offset_of(Pair,missing);return;}",
+            "unknown field",
+        ),
+        (
+            "fn bad(){let x=mem::size_of(Vec<i64>);return;}",
+            "requested layout",
+        ),
+        (
+            "fn bad(){let x=mem::align_of(str);return;}",
+            "requested layout",
+        ),
+        (
+            "fn bad(){let x=mem::offset_of(u32,z);return;}",
+            "requested layout",
+        ),
+        ("fn bad(){let x=Pair{x:1,y:u8(2)} return;}", "expected ';'"),
+        ("extern \"C\" fn outside(x:Pair);", "public struct"),
+        (
+            "pub struct Bad{switch:u32} extern \"C\" fn outside(b:Bad);",
+            "reserved C symbol",
+        ),
+    ] {
+        let err = compile(&format!("{prefix} {body}")).unwrap_err();
+        assert!(err.message.contains(reason), "{body}: {err:?}");
+    }
+}
+
+#[test]
+fn record_depth_and_layout_growth_are_checked_before_creating_a_frame() {
+    for (fields, limit, diagnostic) in [
+        ("x:Prev", 64, "nesting limit"),
+        ("x:Prev,y:Prev", 14, "65536 bytes"),
+    ] {
+        let mut src = "struct R0 { x:i64 }".to_string();
+        for i in 1..=limit {
+            let fields = fields.replace("Prev", &format!("R{}", i - 1));
+            src += &format!(" struct R{i} {{ {fields} }}");
+        }
+        let err = compile(&src).unwrap_err();
+        assert!(err.message.contains(diagnostic), "{err:?}");
+    }
+}
