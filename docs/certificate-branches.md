@@ -68,6 +68,8 @@ pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
 
 另用 `left = n`、`tag = seed` 两个局部，在 `left > 0` 的循环体里重复 `if seed > left { tag = tag ^ left; } else { tag = tag ^ seed; }`，最后统一执行 `left = left - 1;`。该样本要求 `n >= 0`，维持 `left >= 0`，以 `left` 为度量并返回 `tag`。实测 1、8、16 个连续分支分别生成 332、1,116、2,012 字节，每多一条分支增加 112 字节。
 
+在这些语义上还可以证明[实际执行的指令数](certificate-steps.md)。只统计走过的分支与真实回跳，完整合法调用至多执行 `208 + 125 × requested` 条模型指令。
+
 ## 复核
 
 在仓库根目录运行，需要 Lean 4.19.0、Z3、GNU `objdump`、Python 3 和 C 编译器。手证路径无需 Z3。
