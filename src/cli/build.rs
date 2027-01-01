@@ -47,26 +47,25 @@ fn publish(out: &Path, emit: impl FnOnce(&Path) -> Result<(), String>) -> Result
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn elf(input: &Input<'_>, out: &Path) -> Result<(), String> {
+fn elf(input: &Input<'_>, program: &vela::Program, out: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let bytes = input
-        .compile()?
-        .emit_elf()
-        .map_err(|err| input.render(err))?;
+    let bytes = program.emit_elf().map_err(|err| input.render(err))?;
     fs::write(out, bytes)
         .and_then(|_| fs::set_permissions(out, fs::Permissions::from_mode(0o755)))
         .map_err(|e| e.to_string())
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-fn elf(_: &Input<'_>, _: &Path) -> Result<(), String> {
+fn elf(_: &Input<'_>, _: &vela::Program, _: &Path) -> Result<(), String> {
     Err("the development backend requires Linux x86-64".into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Development,
-    Release,
+    Native(NativeTarget),
+    Header,
+    C,
     Wasm,
 }
 
@@ -94,10 +93,18 @@ impl Options {
             "-o" if self.output.is_none() => self.output = Some(PathBuf::from(value()?)),
             "--link" => self.links.push(PathBuf::from(value()?)),
             "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
-            "--release" if self.target.is_none() => self.target = Some(Target::Release),
+            "--release" if self.target.is_none() => {
+                self.target = Some(Target::Native(NativeTarget::Executable))
+            }
             "--emit" | "--target" if self.target.is_none() => {
                 self.target = Some(match value()? {
                     "wasm" => Target::Wasm,
+                    "obj" if flag == "--emit" => Target::Native(NativeTarget::Object),
+                    "freestanding" if flag == "--emit" => {
+                        Target::Native(NativeTarget::Freestanding)
+                    }
+                    "header" if flag == "--emit" => Target::Header,
+                    "c" if flag == "--emit" => Target::C,
                     name => return Err(format!("unknown target '{name}'")),
                 })
             }
@@ -111,28 +118,39 @@ impl Options {
         let (extension, key) = match target {
             Target::Development => ("", Some("native")),
             Target::Wasm => (".wasm", Some("wasm")),
-            Target::Release => ("", None),
+            Target::Native(NativeTarget::Executable) => ("", None),
+            Target::Native(NativeTarget::Object) => (".o", None),
+            Target::Native(NativeTarget::Freestanding) => (".bare.o", None),
+            Target::C => (".c", None),
+            Target::Header => (".h", None),
         };
-        if !self.links.is_empty() && target != Target::Release {
+        if !self.links.is_empty() && target != Target::Native(NativeTarget::Executable) {
             return Err("--link requires --release".into());
         }
-        let emit = |out: &Path| match target {
-            Target::Release => {
-                let p = input.compile()?;
-                if (p.has_c_imports() || !self.links.is_empty()) && !self.allow_ffi {
-                    return Err("C imports and link inputs require --allow-ffi".into());
+        let emit = |out: &Path| {
+            let program = input.compile()?;
+            let report = |err| input.render(err);
+            if (program.has_c_imports() || !self.links.is_empty())
+                && !self.allow_ffi
+                && target != Target::Header
+            {
+                return Err("C imports and link inputs require --allow-ffi".into());
+            }
+            let bytes = match target {
+                Target::Native(native) => {
+                    return program
+                        .build_native(native, out, &self.links)
+                        .map_err(report);
                 }
-                p.build_native(NativeTarget::Executable, out, &self.links)
-                    .map_err(|err| input.render(err))
-            }
-            Target::Development => elf(input, out),
-            Target::Wasm => {
-                let bytes = input
-                    .compile()?
-                    .emit_wasm()
-                    .map_err(|err| input.render(err))?;
-                fs::write(out, bytes).map_err(|e| e.to_string())
-            }
+                Target::Development => return elf(input, &program, out),
+                Target::Wasm => program.emit_wasm().map_err(report)?,
+                Target::Header => program.c_header().into_bytes(),
+                Target::C => program
+                    .emit_c(NativeTarget::Executable)
+                    .map_err(report)?
+                    .into_bytes(),
+            };
+            fs::write(out, bytes).map_err(|e| e.to_string())
         };
         let path = match &self.output {
             Some(path) => path.clone(),

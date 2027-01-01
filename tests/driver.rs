@@ -315,3 +315,64 @@ fn release_builds_and_c_linkage_require_explicit_trust() {
             .success()
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn c_callers_and_independent_entries_link_the_emitted_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("add.vela"),
+        include_str!("../examples/ffi/math.vela"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        include_str!("../examples/ffi/caller.c"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("entry.s"),
+        include_str!("../examples/ffi/entry_x86_64_linux.s"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("demo.vela"),
+        include_str!("../examples/count.vela"),
+    )
+    .unwrap();
+    for (mode, name) in [
+        ("header", "vela_math.h"),
+        ("obj", "add.o"),
+        ("freestanding", "bare.o"),
+    ] {
+        ok(dir, &["build", "add.vela", "--emit", mode, "-o", name]);
+    }
+    ok(dir, &["build", "demo.vela", "--emit", "c", "-o", "demo.c"]);
+    for (args, exe) in [
+        (vec!["caller.c", "add.o", "-o", "call"], "call"),
+        (
+            vec!["-nostdlib", "-static", "entry.s", "bare.o", "-o", "bare"],
+            "bare",
+        ),
+        (vec!["demo.c", "-o", "demo"], "demo"),
+    ] {
+        let linked = Command::new("cc")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(linked.status.success(), "{linked:?}");
+        let out = Command::new(dir.join(exe)).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        if exe != "bare" {
+            assert_eq!(out.stdout, b"42\n");
+        }
+    }
+    let nm = Command::new("nm")
+        .arg("-u")
+        .arg(dir.join("bare.o"))
+        .output()
+        .unwrap();
+    assert!(nm.status.success() && nm.stdout.is_empty());
+}
