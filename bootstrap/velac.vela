@@ -1225,7 +1225,7 @@ fn value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec
 }
 
 fn array_index(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ty: i64, base: i64, pos: i64) -> i64 {
-    check(is_array(ty) || base != 0 && is_slice(ty), pos, "expected a fixed array before indexing");
+    check(is_indexed(ty), pos, "expected a fixed array or slice before indexing");
     let index = expression(out, s, functions, state, 1);
     require_kind(type_of(index), 14, vec::get(state, 4));
     expect(s, state, "]");
@@ -1649,7 +1649,7 @@ fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &
         let name = ident(s, state);
         let param = local(s, state, name);
         check(param >= 0, name, "unknown local");
-        check(vec::get(state, param + 1) == 6, name, "modifies needs an exclusive vector parameter");
+        check(is_exclusive(vec::get(state, param + 1)), name, "modifies needs an exclusive vector parameter or slice");
         let index = (param - locals_start(state)) / local_size();
         while vec::len(&seen) <= index { vec::push(&mut seen, 0); }
         check(vec::get(&seen, index) == 0, name, "duplicate modifies range for parameter");
@@ -1795,15 +1795,18 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         }
         let mut index = 0;
         if eat(s, state, "[") {
-            check(!is_slice(target), bracket, "cannot write to a shared slice");
+            if is_slice(target) {
+                check(is_exclusive(target), bracket, "cannot write to a shared slice");
+                emit_local(out, state, i, guard);
+            }
             vec::set(state, 2, 128);
-            index = array_index(out, s, functions, state, target, 0, bracket);
+            index = array_index(out, s, functions, state, target, guard, bracket);
             target = element_type(target);
             save_operand(out);
         }
         expect(s, state, "=");
         let id = value(out, s, functions, state);
-        check(vec::get(state, i + 2) == 1, name, "immutable local");
+        check(vec::get(state, i + 2) == 1 || index != 0 && is_slice(type_of(guard)), name, "immutable local");
         expect(s, state, ";");
         if index != 0 {
             require_kind(type_of(id), target, vec::get(state, 4));

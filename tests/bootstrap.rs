@@ -246,6 +246,9 @@ fn check_programs(session: Session) {
     exclusive_forwarding(&session);
     exclusive_conflicts(&session);
     exclusive_diagnostics(&session);
+    slice_writes(&session);
+    slice_ranges(&session);
+    slice_snapshots(&session);
     array_layout(&session);
     array_types(&session);
     array_lengths(&session);
@@ -430,11 +433,31 @@ fn slice_widths(session: &Session) {
             {{
                 return read_{ty}(&x[..1],&x[1..],1);
             }}
+            fn set_{ty}(a:&mut [{ty}],i:i64,v:{ty})
+                requires 0<=i && i<a.len();
+                ensures a[i]==v && a.len()==old(a.len());
+                ensures a[0]==old(a[0]);
+            {{
+                a[i]=v;
+                return;
+            }}
+            fn patch_{ty}(a:&mut [{ty}]){{
+                set_{ty}(&mut a[1..a.len()],1,{ty}({edge}));
+                return;
+            }}
             fn run_{ty}(){{
                 let a=[{ty}(0),{ty}(1),{ty}(2),{ty}({edge}),{ty}(4)];
                 let p=P_{ty}{{tag:u8(3),m:M_{ty}{{tag:u8(8),a:a,tail:u8(7)}}}};
                 assert forward_{ty}(&p.m.a[1..4])=={ty}({edge});
                 assert read_{ty}(&a[1..2],&p.m.a,4)=={ty}(4);
+                let mut q=p;
+                q.m.a[3]={ty}(3);
+                let before=q;
+                patch_{ty}(&mut q.m.a[1..4]);
+                assert q.m.a[3]=={ty}({edge}) && before.m.a[3]=={ty}(3);
+                assert q.m.a[0]=={ty}(0) && q.m.a[1]=={ty}(1);
+                assert q.m.a[2]=={ty}(2) && q.m.a[4]=={ty}(4);
+                assert q.tag==u8(3) && q.m.tag==u8(8) && q.m.tail==u8(7);
                 return;
             }}"
         );
@@ -620,6 +643,125 @@ fn exclusive_diagnostics(session: &Session) {
     ] {
         session.reject_at_seed_offset(&format!("{source} fn main(){{return;}}"), reason);
     }
+}
+
+fn slice_writes(session: &Session) {
+    let src = "fn mark(c:i64,n:i64)->i64 {io::write(c);return n;}
+        fn set(s:&mut [i64], i:i64) {
+            s[mark(65,i)]=mark(66,s[0]+s.len());
+            return;
+        }
+        fn main()->i64 {
+            let mut a=[0,40,2,3];
+            let mut i=io::read()-1;
+            if i==3 {i=4294967296;}
+            if i==4 {i=9223372036854775807;}
+            set(&mut a[1..3],i);
+            assert a[0]==0 && a[3]==3;
+            return a[1+i];
+        }";
+    let program = session.compile_program(src);
+    for i in 0..=5 {
+        let out = session.compare(src, &program, &[i]);
+        if i == 1 || i == 2 {
+            assert_eq!(out.stdout, b"AB42\n");
+        } else {
+            assert_eq!(out.stdout, b"A");
+            assert!(!out.status.success());
+        }
+    }
+    for (bad, reason) in [
+        ("s[false]=0;", "expected i64, found bool"),
+        ("s[0]=u8(1);", "expected i64, found u8"),
+        ("s[0]=probe(s);", "conflicting borrow"),
+        ("s[probe(&mut s)]=0;", "conflicting borrow"),
+        ("s[0]=s[probe(s)];", "conflicting borrow"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn probe(s:&mut [i64])->i64 {{return s.len();}}
+                fn f(s:&mut [i64]){{ {bad} return; }} fn main(){{return;}}"
+            ),
+            reason,
+        );
+    }
+}
+
+fn slice_ranges(session: &Session) {
+    let source = "struct Frame { head:i64, data:[u16;5], tail:u8 }
+        fn replace(s:&mut [u16], i:i64, v:u16)
+            requires 0<=i && i<s.len();
+            modifies s[i..i+1];
+            ensures s[i]==v;
+            ensures s.len()==old(s.len());
+        { s[i]=v;return; }
+        fn update(s:&mut [u16], i:i64)
+            requires 1<=i && i<s.len()-1;
+            modifies s[i..i+1];
+            ensures s[i]==u16(42);
+            ensures s[i-1]==old(s[i-1]) && s[i+1]==old(s[i+1]);
+        { replace(&mut s[1..], i-1, u16(42));return; }
+        fn main()->i64 {
+            let mut f=Frame{head:7,data:[u16(11);5],tail:u8(12)};
+            update(&mut f.data[1..4],1);
+            assert f.head==7 && f.tail==u8(12);
+            return i64(f.data[2]);
+        }";
+    let clause = "modifies s[i..i+1];";
+    session.expect(source, b"", b"42\n");
+    session.expect_erased(source, clause);
+    let erased = "modifies s[i/0..i64((&s[..])[s.len()])];";
+    let unchecked = source.replace(clause, erased);
+    session.expect(&unchecked, b"", b"42\n");
+    session.expect_erased(&unchecked, erased);
+    for (invalid, reason) in [
+        ("modifies s[true..1];", "expected integer"),
+        ("modifies s[0..io::read()];", "calls are not allowed"),
+        ("modifies s[old(s.len())..1];", "old is only allowed"),
+        ("modifies s[0..result];", "result is unavailable"),
+        (
+            "modifies s[0..1]; modifies s[1..2];",
+            "duplicate modifies range for parameter",
+        ),
+    ] {
+        session.reject_at_seed_offset(&source.replace(clause, invalid), reason);
+    }
+    session.reject_at_seed_offset(
+        "fn f(s:&[i64]) modifies s[0..1]; {return;} fn main(){return;}",
+        "modifies needs an exclusive vector parameter or slice",
+    );
+}
+
+fn slice_snapshots(session: &Session) {
+    let source = "struct Row { tag:i64, data:[i64;3] }
+        fn mark(s:&mut [i64])->i64 {
+            s[0]=99;
+            return 10;
+        }
+        fn pair(old:Row,y:i64)->i64 { return old.data[0]+y; }
+        fn add(old:[i64;3],y:i64)->i64 { return old[0]+y; }
+        fn read(s:&mut [i64])->i64 {
+            return s[0]+mark(s);
+        }
+        fn main()->i64 {
+            let mut p=Row{tag:7,data:[32,1,0]};
+            assert pair(p,mark(&mut p.data))==42;
+            assert p.data[0]==99;
+            p.data[0]=32;
+            assert add(p.data,mark(&mut p.data))==42;
+            let mut a=[32,0,0];
+            assert add(a,mark(&mut a))==42;
+            a[0]=32;
+            assert a[0]+mark(&mut a)==42;
+            a[0]=32;
+            assert read(&mut a)==42;
+            a[0]=0;
+            let mut b=[0,1];
+            b[a[0]]=mark(&mut a);
+            assert b[0]==10 && b[1]==1;
+            return 42;
+        }";
+    session.expect(source, b"", b"42\n");
 }
 
 fn array_layout(session: &Session) {

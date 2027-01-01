@@ -497,6 +497,15 @@ fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, f
     let size = layout_size(types, type_of(id));
     if index != 0 {
         vec::push(out, 0x59); // pop rcx, preserving the right-hand side in rax
+        if is_slice(vec::get(state, i + 1)) {
+            vec::push(out, 0x5a); // pop rdx, the start of the window
+            discard_slots(out, 1);
+            if size == 1 { machine(out, "88040a"); } // mov [rdx+rcx], al
+            if size == 2 { machine(out, "6689044a"); }
+            if size == 4 { machine(out, "89048a"); }
+            if size == 8 { machine(out, "488904ca"); }
+            return;
+        }
         if size == 1 { machine(out, "88840d"); } // mov [rbp+rcx+offset], al
         if size == 2 { machine(out, "6689844d"); }
         if size == 4 { machine(out, "89848d"); }
