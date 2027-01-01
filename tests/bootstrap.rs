@@ -219,6 +219,7 @@ fn check_programs(session: Session) {
     record_calls(&session);
     record_updates(&session);
     record_contracts(&session);
+    record_inputs(&session);
     record_diagnostics(&session);
     record_limits(&session);
     sequence_inputs(&session);
@@ -435,6 +436,68 @@ fn record_contracts(session: &Session) {
         b"",
         b"42\n",
     );
+}
+
+fn record_inputs(session: &Session) {
+    // Extract and reinsert a five-byte value between two one-byte siblings.
+    let source = "struct Five{a:i8,b:u8,c:i8,d:u8,e:u8}
+    struct Row{tag:u8,data:Five,tail:u8}
+    struct Snapshot{v:i64}
+    fn adjust(x:Row,xs:&mut Vec<i64>,n:i64,k:i64,want:i64)->Row
+        requires n<128;
+        modifies xs[0..Snapshot{v:1/0}.v];
+        ensures result.data.a==old(x).data.a+i8(n);
+        ensures result.tail==u8(old(Snapshot{v:vec::get(xs,k)}).v);
+        ensures result.data.e==u8(want);
+    {
+        io::write(65);
+        let mut copy=x;
+        let mut middle=x.data;
+        middle.a=middle.a+i8(n);
+        middle.e=middle.e+middle.b;
+        copy.data=middle;
+        vec::set(xs,0,0);
+        return copy;
+    }
+    fn main()->i64 {
+        let b=Five{c:i8(-128),a:i8(io::read()),b:u8(1),d:u8(255),e:u8(8)};
+        let input=Row{data:b,tail:u8(7),tag:u8(3)};
+        let mut xs=vec::new();
+        vec::push(&mut xs,7);
+        let out=adjust(input,&mut xs,io::read(),io::read(),io::read());
+        assert input.data.e==u8(8) && out.tag==u8(3);
+        assert out.data.c==i8(-128) && out.data.d==u8(255);
+        return i64(out.data.a)+2;
+    }";
+    let program = session.compile_program(source);
+    for raw in [0, 40, 126, 127] {
+        for n in [0, 1, 95, 127, 128] {
+            for k in [0, 1] {
+                for want in [9, 10] {
+                    let input = [raw, n, k, want];
+                    let out = session.compare(source, &program, &input);
+                    let sum = u16::from(raw) + u16::from(n);
+                    let (reason, stdout) = if n >= 128 {
+                        ("precondition failed", String::new())
+                    } else if k != 0 {
+                        ("vector index out of bounds", String::new())
+                    } else if sum > 127 {
+                        ("integer overflow", String::from("A"))
+                    } else if want != 9 {
+                        ("postcondition failed", String::from("A"))
+                    } else {
+                        ("", format!("A{}\n", sum + 2))
+                    };
+                    assert_eq!(out.stdout, stdout.as_bytes(), "{input:?}");
+                    assert_eq!(out.status.success(), reason.is_empty(), "{input:?}");
+                    assert!(
+                        String::from_utf8_lossy(&out.stderr).contains(reason),
+                        "{out:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn record_diagnostics(session: &Session) {
