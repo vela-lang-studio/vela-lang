@@ -7,6 +7,14 @@ example : (subject.layout continuation prologue).resume = 333 ∧
     prologue.depth = 2 ∧ objectStackWords = 17 ∧ subject.stackWords continuation = 15 ∧
     text.length = 776 ∧ subject.codeBound continuation prologue = 2049 := by decide
 
+set_option maxRecDepth 16384 in
+theorem cannotOmitPrefix : ¬ Calls.Valid subject text continuation := by
+  intro valid
+  have same := congrArg Calls.Image.offset (Prod.mk.inj valid).2
+  have different : (Calls.read (subject.layout continuation) text).offset ≠
+      (Calls.expected subject continuation).offset := by decide
+  exact different same
+
 theorem cannotSkipAssertion : ¬Calls.Meets subject continuation
     (prologue ++ [.check (.bin (.cmp .lt) (.var 2) (.lit 4))]) := by
   intro cert
@@ -42,6 +50,7 @@ theorem cannotForgetLocal : ¬Calls.Meets subject
   exact Bool.false_ne_true (Option.some.inj (bad.symm.trans post))
 
 end Vela
+#print axioms Vela.cannotOmitPrefix
 #print axioms Vela.cannotSkipAssertion
 #print axioms Vela.cannotOverflowPrefix
 #print axioms Vela.cannotPassStaleValue
