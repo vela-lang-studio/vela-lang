@@ -328,27 +328,20 @@ impl<'a> Proof<'a> {
             }
             Kind::Local(i) => Ok(state.locals[*i].clone()),
             Kind::Result => Ok(state.result.clone()),
-            Kind::Neg(_) if expr.ty != Ty::I64 => {
-                Err(Diagnostic::new(expr.pos, "unsupported integer operation"))
-            }
             Kind::Neg(inner) => {
                 let a = self.expr(state, inner)?;
+                let min = integer::literal(expr.ty, expr.ty.min() as i64);
+                let compare = if expr.ty.signed() { "distinct" } else { "=" };
                 self.arithmetic(
                     state,
                     expr.pos,
                     "integer overflow",
-                    &format!("(distinct {a} #x8000000000000000)"),
+                    &format!("({compare} {a} {min})"),
                 );
-                Ok(self.bind(Ty::I64, format!("(bvneg {a})")))
+                Ok(self.bind(expr.ty, format!("(bvneg {a})")))
             }
             Kind::Binary(op, left, right) => {
                 use Op::*;
-                if left.ty != Ty::I64
-                    && left.ty != Ty::Bool
-                    && !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor)
-                {
-                    return Err(Diagnostic::new(expr.pos, "unsupported integer operation"));
-                }
                 let a = self.expr(state, left)?;
                 let b = if matches!(op, And | Or) {
                     let original = state.path.clone();
@@ -369,13 +362,16 @@ impl<'a> Proof<'a> {
                     Add => "bvadd",
                     Sub => "bvsub",
                     Mul => "bvmul",
-                    Div => "bvsdiv",
-                    Rem => "bvsrem",
+                    Div if left.ty.signed() => "bvsdiv",
+                    Rem if left.ty.signed() => "bvsrem",
+                    Div => "bvudiv",
+                    Rem => "bvurem",
                     BitAnd => "bvand",
                     BitOr => "bvor",
                     BitXor => "bvxor",
                     Shl => "bvshl",
-                    Shr => "bvashr",
+                    Shr if left.ty.signed() => "bvashr",
+                    Shr => "bvlshr",
                     Lt if left.ty.signed() => "bvslt",
                     Gt if left.ty.signed() => "bvsgt",
                     Le if left.ty.signed() => "bvsle",
@@ -389,11 +385,21 @@ impl<'a> Proof<'a> {
                     And => "and",
                     Or => "or",
                 };
-                let value = self.bind(expr.ty, format!("({operation} {a} {b})"));
+                let rhs = if matches!(op, Shl | Shr) && left.ty.bits() < 64 {
+                    format!("((_ extract {} 0) {b})", left.ty.bits() - 1)
+                } else {
+                    b.clone()
+                };
+                // The zero and overflow obligations below apply even to equal operands.
+                let value = if matches!(op, Div | Rem) && a == b {
+                    integer::literal(left.ty, i64::from(*op == Div))
+                } else {
+                    self.bind(expr.ty, format!("({operation} {a} {rhs})"))
+                };
                 match op {
                     Add | Sub | Mul => {
-                        let width = if *op == Mul { 64 } else { 1 };
-                        let wide = |v: &str| format!("((_ sign_extend {width}) {v})");
+                        let extra = if *op == Mul { left.ty.bits() } else { 1 };
+                        let wide = |v: &str| integer::extend(left.ty, v, left.ty.bits() + extra);
                         let fits = format!(
                             "(= {} ({operation} {} {}))",
                             wide(&value),
@@ -406,23 +412,26 @@ impl<'a> Proof<'a> {
                         state,
                         expr.pos,
                         "shift count out of range",
-                        &format!("(bvult {b} #x0000000000000040)"),
+                        &format!("(bvult {b} #x{:016x})", left.ty.bits()),
                     ),
                     Div | Rem => {
+                        let zero = integer::literal(left.ty, 0);
                         self.arithmetic(
                             state,
                             expr.pos,
                             "division by zero",
-                            &format!("(distinct {b} #x0000000000000000)"),
+                            &format!("(distinct {b} {zero})"),
                         );
-                        self.arithmetic(
-                            state,
-                            expr.pos,
-                            "integer overflow",
-                            &format!(
-                                "(not (and (= {a} #x8000000000000000) (= {b} #xffffffffffffffff)))"
-                            ),
-                        );
+                        if left.ty.signed() {
+                            let min = integer::literal(left.ty, left.ty.min() as i64);
+                            let negative_one = integer::literal(left.ty, -1);
+                            self.arithmetic(
+                                state,
+                                expr.pos,
+                                "integer overflow",
+                                &format!("(not (and (= {a} {min}) (= {b} {negative_one})))"),
+                            );
+                        }
                     }
                     _ => {}
                 }

@@ -6,7 +6,7 @@ pub(super) fn literal(ty: Ty, value: i64) -> String {
     format!("#x{word:0width$x}", width = ty.bits() as usize / 4)
 }
 
-fn extend(ty: Ty, value: &str, width: u32) -> String {
+pub(super) fn extend(ty: Ty, value: &str, width: u32) -> String {
     let kind = if ty.signed() {
         "sign_extend"
     } else {
