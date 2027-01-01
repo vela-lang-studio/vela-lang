@@ -123,6 +123,20 @@ impl Session {
         assert_eq!(output.stdout, bytes, "{source}");
     }
 
+    fn expect_erased(&self, source: &str, clause: &str) {
+        // Keep source offsets fixed for diagnostics and generated names.
+        assert!(source.contains(clause));
+        let blank = source.replace(clause, &" ".repeat(clause.len()));
+        let plain = self.run("stage2", blank.as_bytes());
+        let claimed = self.run("stage2", source.as_bytes());
+        assert!(plain.status.success() && claimed.status.success());
+        assert_eq!(plain.stdout.len(), claimed.stdout.len());
+        assert!(
+            plain.stdout == claimed.stdout,
+            "{clause} changed emitted code"
+        );
+    }
+
     fn trap(&self, source: &str, reason: &str) {
         let output = self.program(source, b"");
         assert_eq!(output.status.code(), Some(1), "{source}\n{output:?}");
@@ -469,6 +483,8 @@ fn record_inputs(session: &Session) {
         assert out.data.c==i8(-128) && out.data.d==u8(255);
         return i64(out.data.a)+2;
     }";
+    let range = "modifies xs[0..Snapshot{v:1/0}.v];";
+    session.expect_erased(source, range);
     let program = session.compile_program(source);
     for raw in [0, 40, 126, 127] {
         for n in [0, 1, 95, 127, 128] {
@@ -501,6 +517,32 @@ fn record_inputs(session: &Session) {
 }
 
 fn record_diagnostics(session: &Session) {
+    for (contract, reason) in [
+        ("requires Box{n:io::read()}.n==0;", "calls are not allowed"),
+        (
+            "ensures old(Box{n:result.n}).n==0;",
+            "result is unavailable at entry",
+        ),
+        (
+            "ensures old(Box{n:old(1)}).n==0;",
+            "old is only allowed in a postcondition",
+        ),
+        (
+            "ensures old(Box{n:vec::pop(xs)}).n==0;",
+            "calls are not allowed",
+        ),
+        (
+            "modifies xs[0..Box{n:vec::get(xs,vec::len(xs))}.n];",
+            "conflicting borrow",
+        ),
+        ("decreases Box{n:io::read()}.n;", "calls are not allowed"),
+    ] {
+        let src = format!(
+            "struct Box{{n:i64}} fn f(xs:&mut Vec<i64>)->Box {contract}
+            {{return Box{{n:0}};}} fn main(){{return;}}"
+        );
+        session.reject_at_seed_offset(&src, reason);
+    }
     session.reject_at_seed_offset(
         "struct Start{x:i64} fn f(xs:&mut Vec<i64>)
             modifies xs[Start{x:0}.x..1; {return;} fn main(){return;}",
@@ -1179,12 +1221,7 @@ fn write_ranges(session: &Session) {
         }}"
     );
     session.expect(&source, b"", b"42\n");
-    // Keep source offsets fixed for diagnostics and generated names.
-    let blank = source.replace(clauses, &" ".repeat(clauses.len()));
-    let plain = session.run("stage2", blank.as_bytes());
-    let ranged = session.run("stage2", source.as_bytes());
-    assert!(plain.status.success() && ranged.status.success());
-    assert!(plain.stdout == ranged.stdout, "range changed emitted code");
+    session.expect_erased(&source, clauses);
 }
 
 fn range_ownership(session: &Session) {
@@ -2053,15 +2090,7 @@ fn proof_measures_leave_no_instructions_or_literals(session: &Session) {
     }}"
     );
     session.expect(&src, b"", b"42\n");
-    let blank = src.replace(&measure, &" ".repeat(measure.len()));
-    let plain = session.run("stage2", blank.as_bytes());
-    let claimed = session.run("stage2", src.as_bytes());
-    assert!(plain.status.success() && claimed.status.success());
-    assert_eq!(plain.stdout.len(), claimed.stdout.len());
-    assert!(
-        plain.stdout == claimed.stdout,
-        "measure changed emitted code"
-    );
+    session.expect_erased(&src, &measure);
     session.reject_at_seed_offset(
         "fn f(x:&mut Vec<i64>) {while false decreases vec::get(x,vec::len(x)); {return;} return;} fn main(){return;}",
         "conflicting borrow",
