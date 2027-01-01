@@ -3,27 +3,8 @@
 use std::{fs, process::Command};
 use vela::certify;
 
-const SOURCE: &str = r#"
-fn grant(request:i64, available:i64) -> i64
-    requires 0 <= request;
-    requires 0 <= available;
-    ensures 0 <= result;
-    ensures result <= available;
-{
-    if request < available { return request; }
-    return available;
-}
-
-pub extern "C" fn remaining(available:i64, request:i64) -> i64
-    requires 0 <= available;
-    requires 0 <= request;
-    ensures 0 <= result;
-    ensures result <= available;
-{
-    let taken = grant(request, available);
-    return available - taken;
-}
-"#;
+const SOURCE: &str = include_str!("../proof/examples/remaining.vela");
+const PROOF: &str = include_str!("../proof/examples/remaining.lean");
 
 #[test]
 fn returned_value_and_original_first_argument_are_both_available_to_the_caller() {
@@ -53,4 +34,32 @@ fn returned_value_and_original_first_argument_are_both_available_to_the_caller()
     assert!(output.status.success(), "{output:?}");
     let run = Command::new(dir.path().join("run")).status().unwrap();
     assert!(run.success(), "{run}");
+}
+
+#[test]
+fn the_manual_contract_covers_the_computation_after_the_call() {
+    let cert = certify(SOURCE, Some(PROOF)).unwrap();
+    assert!(cert.lean.contains("Calls.Meets subject continuation"));
+    assert!(
+        cert.lean
+            .contains("Calls.Certified subject text continuation")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let checks = fs::read_to_string("proof/examples/remaining_scope.lean").unwrap();
+    fs::write(dir.path().join("Checks.lean"), cert.lean + &checks).unwrap();
+    let checked = Command::new("lean")
+        .current_dir(dir.path())
+        .args(["-DwarningAsError=true", "Checks.lean"])
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&checked.stdout);
+    assert!(checked.status.success(), "{report}");
+    for name in [
+        "cannotIgnoreGrant",
+        "cannotTrapAfterGrant",
+        "cannotUseWeakGrant",
+    ] {
+        assert!(report.contains(&format!("'Vela.{name}'")), "{report}");
+    }
+    assert!(!report.contains("sorryAx"), "{report}");
 }
