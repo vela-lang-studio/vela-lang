@@ -3,29 +3,8 @@
 use std::{fs, process::Command};
 use vela::certify;
 
-const SOURCE: &str = r#"
-fn packet_size(payload:i64, header:i64) -> i64
-    requires 0 <= payload;
-    requires payload <= 65535;
-    requires 0 <= header;
-    requires header <= 1024;
-    ensures result == payload + header;
-{ return payload + header; }
-
-pub extern "C" fn framed_size(payload:i64, options:i64) -> i64
-    requires 0 <= payload;
-    requires payload <= 65535;
-    requires 0 <= options;
-    requires options <= 1020;
-    ensures result == payload + (options + 4) + (options + 4);
-{
-    let mut header = options;
-    header = header + 4;
-    assert header <= 1024;
-    let size = packet_size(payload, header);
-    return size + header;
-}
-"#;
+const SOURCE: &str = include_str!("../proof/examples/framed_size.vela");
+const PROOF: &str = include_str!("../proof/examples/framed_size.lean");
 
 fn run_c(object: &[u8], caller: &str) {
     let dir = tempfile::tempdir().unwrap();
@@ -57,4 +36,45 @@ fn a_checked_prefix_passes_its_updated_local_and_retains_it_across_the_call() {
         }
         "#,
     );
+}
+
+#[test]
+fn manual_proof_covers_the_prefix_actuals_and_live_local_on_return() {
+    let cert = certify(SOURCE, Some(PROOF)).unwrap();
+    assert!(
+        cert.lean
+            .contains("Calls.Meets subject continuation prologue")
+    );
+    assert!(
+        cert.lean
+            .contains("Calls.Certified subject text continuation prologue")
+    );
+    assert!(
+        cert.lean
+            .contains("def objectStackWords : Nat := subject.stackWords continuation prologue")
+    );
+    let checks = include_str!("../proof/examples/framed_size_scope.lean");
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Checks.lean"),
+        format!("{}\n{checks}", cert.lean),
+    )
+    .unwrap();
+    let replay = Command::new("lean")
+        .current_dir(dir.path())
+        .args(["-DwarningAsError=true", "Checks.lean"])
+        .output()
+        .unwrap();
+    let report = String::from_utf8(replay.stdout).unwrap();
+    assert!(replay.status.success(), "{report}");
+    assert!(!report.contains("sorryAx"), "{report}");
+    for name in [
+        "cannotSkipAssertion",
+        "cannotOverflowPrefix",
+        "cannotPassStaleValue",
+        "cannotForgetLocal",
+    ] {
+        let expected = format!("'Vela.{name}' depends on axioms: [propext]");
+        assert!(report.lines().any(|line| line == expected), "{report}");
+    }
 }
