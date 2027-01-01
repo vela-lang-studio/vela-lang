@@ -270,3 +270,24 @@ fn clearing_a_payload_preserves_a_network_header_and_an_end_marker() {
     let err = compile(&damaged).unwrap().verify_total().unwrap_err();
     assert!(err.message.contains("assertion"), "{err:?}");
 }
+
+#[test]
+fn a_recursive_call_can_only_narrow_its_parent_range() {
+    let src = "fn clear(xs:&mut Vec<i64>, i:i64)
+        requires 0 <= i && i <= vec::len(xs);
+        modifies xs[i..vec::len(xs)];
+        decreases vec::len(xs) - i;
+    {
+        if i < vec::len(xs) {
+            vec::set(xs, i, 0);
+            clear(xs, i + 1);
+        }
+        return;
+    }";
+    compile(src).unwrap().verify_total().unwrap();
+
+    let wider = src.replace("xs[i..vec", "xs[i & 1..vec");
+    let err = compile(&wider).unwrap().verify_total().unwrap_err();
+    assert!(err.message.contains("call outside modifies"), "{err:?}");
+    assert_eq!(err.offset, wider.rfind("clear"));
+}
