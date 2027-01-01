@@ -31,6 +31,7 @@ fn build(
     let first = program.exported.start;
     let (function, helper) = match &program.functions[program.exported.clone()] {
         [f] if f.abi == Abi::ExportC => (f, None),
+        [f] => return Err(Diagnostic::new(f.pos, "unsupported certified function")),
         [f, h] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first + 1, h))),
         [h, f] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first, h))),
         _ => return Err(Diagnostic::tool("unsupported certified function set")),

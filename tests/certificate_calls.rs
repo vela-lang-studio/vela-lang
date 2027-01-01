@@ -222,3 +222,11 @@ fn the_helper_obeys_the_same_signature_and_statement_limits() {
         assert!(err.message.contains(expected), "{err:?}");
     }
 }
+
+#[test]
+fn a_single_function_missing_the_c_entry_point_keeps_its_source_location() {
+    let source = "fn local(x:i64) -> i64 { return x; }";
+    let err = certify(source, None).unwrap_err();
+    assert_eq!(err.offset, source.find("local"));
+    assert_eq!(err.message, "unsupported certified function");
+}
