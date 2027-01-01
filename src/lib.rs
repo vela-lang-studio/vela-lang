@@ -3,6 +3,7 @@ mod eval;
 mod ir;
 mod ownership;
 mod parse;
+pub mod project;
 mod verify;
 use ir::*;
 pub use verify::Verification;
