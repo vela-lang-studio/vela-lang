@@ -1104,3 +1104,17 @@ fn unsigned_literals_and_results_keep_their_full_range_across_c_calls() {
         b"9223372036854775807\n"
     );
 }
+
+#[test]
+fn a_returned_owner_is_still_live_when_its_contract_reads_the_vector() {
+    let src = include_str!("../examples/verified/returned.vela");
+    let out = run_native(src);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
+    let bad = run_native(&src.replace("values, value", "values, 0"));
+    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("postcondition failed"),
+        "{bad:?}"
+    );
+}

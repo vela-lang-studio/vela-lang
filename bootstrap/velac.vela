@@ -198,6 +198,11 @@ fn reserved(s: &Vec<i64>, p: i64) -> bool {
         matches(s, p, "extern") {
         return true;
     }
+    if matches(s, p, "i8") || matches(s, p, "u8") || matches(s, p, "i16") ||
+        matches(s, p, "u16") || matches(s, p, "i32") || matches(s, p, "u32") ||
+        matches(s, p, "u64") {
+        return true;
+    }
     return matches(s, p, "i64") || matches(s, p, "bool") || matches(s, p, "str") ||
         matches(s, p, "Vec") || matches(s, p, "true") || matches(s, p, "false") ||
         matches(s, p, "requires") || matches(s, p, "ensures") ||

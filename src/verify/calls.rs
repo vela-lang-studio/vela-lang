@@ -1,11 +1,20 @@
-//! Calls within one strongly connected component need an induction argument.
-use super::{Block, Diagnostic, Expr, Function, Kind, Stmt};
+//! Find recursion and loop-carried writes, including effects in subexpressions.
+use super::{Block, Builtin, Diagnostic, Expr, Function, Kind, Stmt, Ty};
+
+pub(super) enum Effect {
+    Call(usize),
+    Write(usize),
+}
 
 pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usize>, Diagnostic> {
     let mut calls = vec![vec![]; functions.len()];
     let mut callers = vec![vec![]; functions.len()];
     for (id, f) in functions.iter().enumerate() {
-        block(&f.body, &mut calls[id]);
+        block(functions, &f.body, &mut |effect| {
+            if let Effect::Call(next) = effect {
+                calls[id].push(next);
+            }
+        })?;
         for &callee in &calls[id] {
             callers[callee].push(id);
         }
@@ -59,42 +68,80 @@ pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usiz
     Ok(group)
 }
 
-fn block(body: &Block, calls: &mut Vec<usize>) {
-    for stmt in &body.stmts {
-        let expr = match stmt {
-            Stmt::Eval(e)
-            | Stmt::Assert(e)
-            | Stmt::Return(e)
-            | Stmt::Let(_, e)
-            | Stmt::Assign(_, e) => e,
-            Stmt::If(test, yes, no) => {
-                block(yes, calls);
-                block(no, calls);
-                test
-            }
-            Stmt::While(test, _, body) => {
-                block(body, calls);
-                test
-            }
-        };
-        expression(expr, calls);
+pub(super) fn borrow_slot(arg: &Expr) -> Result<usize, Diagnostic> {
+    if let Kind::Borrow(id) = arg.kind {
+        Ok(id)
+    } else {
+        Err(Diagnostic::new(arg.pos, "unsupported vector borrow"))
     }
 }
 
-fn expression(expr: &Expr, calls: &mut Vec<usize>) {
-    match &expr.kind {
-        Kind::Call(_, args) | Kind::Builtin(_, args) => {
-            if let Kind::Call(id, _) = expr.kind {
-                calls.push(id);
-            }
-            for arg in args {
-                expression(arg, calls);
-            }
+// Use the formal mode: an exclusive argument may be passed to a read-only parameter.
+pub(super) fn updates(
+    f: &Function,
+    args: &[Expr],
+    mut visit: impl FnMut(usize, usize),
+) -> Result<(), Diagnostic> {
+    for (i, arg) in args.iter().enumerate() {
+        if f.locals[i].ty == Ty::Exclusive {
+            visit(i, borrow_slot(arg)?);
         }
-        Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => expression(arg, calls),
+    }
+    Ok(())
+}
+
+pub(super) fn block(
+    functions: &[Function],
+    body: &Block,
+    visit: &mut impl FnMut(Effect),
+) -> Result<(), Diagnostic> {
+    for stmt in &body.stmts {
+        let expr = match stmt {
+            Stmt::Eval(e) | Stmt::Assert(e) | Stmt::Return(e) | Stmt::Let(_, e) => e,
+            Stmt::Assign(id, e) => {
+                visit(Effect::Write(*id));
+                e
+            }
+            Stmt::If(test, yes, no) => {
+                block(functions, yes, visit)?;
+                block(functions, no, visit)?;
+                test
+            }
+            Stmt::While(test, _, body) => {
+                block(functions, body, visit)?;
+                test
+            }
+        };
+        expression(functions, expr, visit)?;
+    }
+    Ok(())
+}
+
+pub(super) fn expression(
+    functions: &[Function],
+    expr: &Expr,
+    visit: &mut impl FnMut(Effect),
+) -> Result<(), Diagnostic> {
+    let args = match &expr.kind {
+        Kind::Call(id, args) => {
+            visit(Effect::Call(*id));
+            updates(&functions[*id], args, |_, slot| visit(Effect::Write(slot)))?;
+            args
+        }
+        Kind::Builtin(op, args) => {
+            use Builtin::*;
+            match op {
+                VecPop | VecPush | VecSet => visit(Effect::Write(borrow_slot(&args[0])?)),
+                VecNew | VecLen | VecGet | TextLen | TextByte | Read | Write | Print | Println => {}
+            }
+            args
+        }
+        Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+            return expression(functions, arg, visit);
+        }
         Kind::Binary(_, left, right) => {
-            expression(left, calls);
-            expression(right, calls);
+            expression(functions, left, visit)?;
+            return expression(functions, right, visit);
         }
         Kind::Int(_)
         | Kind::Bool(_)
@@ -102,6 +149,10 @@ fn expression(expr: &Expr, calls: &mut Vec<usize>) {
         | Kind::Unit
         | Kind::Str(_)
         | Kind::Result
-        | Kind::Borrow(_) => {}
+        | Kind::Borrow(_) => return Ok(()),
+    };
+    for arg in args {
+        expression(functions, arg, visit)?;
     }
+    Ok(())
 }
