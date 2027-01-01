@@ -2,10 +2,11 @@ use crate::{Diagnostic, ir::*};
 use std::collections::{HashMap, HashSet};
 
 pub fn check(function: &Function) -> Result<(), Diagnostic> {
-    if function
-        .locals
-        .iter()
-        .any(|local| local.ty == Ty::Vector || local.ty.is_borrow())
+    if function.uses_aggregates
+        || function
+            .locals
+            .iter()
+            .any(|local| local.ty == Ty::Vector || local.ty.is_borrow())
     {
         let mut state = State {
             function,
@@ -34,11 +35,16 @@ struct Path {
     written: HashSet<usize>,
 }
 
+struct Loan {
+    owner: usize,
+    exclusive: bool,
+}
+
 struct State<'f> {
     function: &'f Function,
     path: Path,
     loop_inputs: Option<HashMap<usize, usize>>,
-    loans: Vec<(usize, Ty)>,
+    loans: Vec<Loan>,
 }
 
 impl State<'_> {
@@ -53,11 +59,15 @@ impl State<'_> {
                         self.path.written.insert(*id);
                     }
                 }
-                Stmt::Update(_, _, path, value) => {
+                Stmt::Update(id, _, path, value) => {
+                    // Reads of the prior value are permitted until the final store.
+                    let base = self.loans.len();
+                    self.borrow(*id, value.pos, false)?;
                     if let Some(e) = &path.element {
                         self.expr(&e.index)?;
                     }
                     self.expr(value)?;
+                    self.loans.truncate(base);
                 }
                 Stmt::If(test, yes, no) => {
                     self.expr(test)?;
@@ -131,6 +141,44 @@ impl State<'_> {
         Ok(())
     }
 
+    fn access(&self, id: usize, pos: usize, exclusive: bool) -> Result<(), Diagnostic> {
+        if self
+            .loans
+            .iter()
+            .any(|loan| loan.owner == id && (exclusive || loan.exclusive))
+        {
+            return Err(Diagnostic::new(
+                pos,
+                format!("conflicting borrow of '{}'", self.function.locals[id].name),
+            ));
+        }
+        Ok(())
+    }
+
+    fn borrow(&mut self, id: usize, pos: usize, exclusive: bool) -> Result<(), Diagnostic> {
+        self.access(id, pos, exclusive)?;
+        self.loans.push(Loan {
+            owner: id,
+            exclusive,
+        });
+        Ok(())
+    }
+
+    fn read(&mut self, value: &Expr, index: Option<&Expr>) -> Result<(), Diagnostic> {
+        let base = self.loans.len();
+        match value.owner() {
+            Some(id) if !matches!(value.kind, Kind::View(_)) => {
+                self.borrow(id, value.pos, false)?
+            }
+            _ => self.expr(value)?,
+        }
+        if let Some(index) = index {
+            self.expr(index)?;
+        }
+        self.loans.truncate(base);
+        Ok(())
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Local(id) | Kind::Borrow(id) => {
@@ -140,23 +188,16 @@ impl State<'_> {
                         format!("use of moved vector '{}'", self.function.locals[*id].name),
                     ));
                 }
-                if self
-                    .loans
-                    .iter()
-                    .any(|(root, ty)| root == id && (*ty != Ty::Shared || expr.ty != Ty::Shared))
-                {
-                    return Err(Diagnostic::new(
-                        expr.pos,
-                        format!("conflicting borrow of '{}'", self.function.locals[*id].name),
-                    ));
-                }
                 if self.function.locals[*id].ty == Ty::Vector {
                     self.record_use(*id, expr.pos);
                 }
-                if expr.ty == Ty::Vector {
-                    self.path.moved.insert(*id);
-                } else if expr.ty.is_vector_borrow() {
-                    self.loans.push((*id, expr.ty));
+                if expr.ty.is_borrow() {
+                    self.borrow(*id, expr.pos, expr.ty.is_exclusive())?;
+                } else {
+                    self.access(*id, expr.pos, expr.ty == Ty::Vector)?;
+                    if expr.ty == Ty::Vector {
+                        self.path.moved.insert(*id);
+                    }
                 }
             }
             Kind::Call(_, args) | Kind::Builtin(_, args) | Kind::Array(args) => {
@@ -172,14 +213,20 @@ impl State<'_> {
                 }
             }
             Kind::View(view) => {
-                for operand in view.operands() {
-                    self.expr(operand)?;
+                let id = view.base.owner().expect("a view starts at a binding");
+                // Bound expressions can inspect the source but must not mutate it.
+                let base = self.loans.len();
+                self.borrow(id, expr.pos, false)?;
+                for bound in view.start.iter().chain(&view.end) {
+                    self.expr(bound)?;
                 }
+                self.loans.truncate(base);
+                self.borrow(id, expr.pos, expr.ty.is_exclusive())?;
             }
-            Kind::Length(v) | Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => {
-                self.expr(v)?
-            }
-            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
+            Kind::Length(v) => self.read(v, None)?,
+            Kind::Index(v, index) => self.read(v, Some(index))?,
+            Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
+            Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;
             }

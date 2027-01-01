@@ -147,20 +147,35 @@ impl Emitter<'_> {
         Ok(result)
     }
 
-    pub(super) fn view(&mut self, view: &super::View, pos: usize) -> Result<String, Diagnostic> {
+    // A projection reads the inline field directly. Only an array used as a
+    // value needs the by-value wrapper and a copy of its elements.
+    pub(super) fn array_items(&mut self, base: &Expr) -> Result<String, Diagnostic> {
+        if let super::Kind::Field(record, index) = &base.kind {
+            let field = self.program.record(record.ty).c_field(*index);
+            Ok(format!("{}.{field}", self.expr(record)?))
+        } else {
+            Ok(format!("{}.items", self.expr(base)?))
+        }
+    }
+
+    pub(super) fn view(
+        &mut self,
+        view: &super::View,
+        result_ty: Ty,
+        pos: usize,
+    ) -> Result<String, Diagnostic> {
         let ty = c_type(self.program, view.item());
+        let qual = if result_ty.is_exclusive() {
+            ""
+        } else {
+            "const "
+        };
         let (data, len) = if let Ty::Array(a) = view.base.ty {
-            let data = if let super::Kind::Field(record, index) = &view.base.kind {
-                let field = self.program.record(record.ty).c_field(*index);
-                format!("{}.{field}", self.expr(record)?)
-            } else {
-                format!("{}.items", self.expr(&view.base)?)
-            };
-            (data, a.count.to_string())
+            (self.array_items(&view.base)?, a.count.to_string())
         } else {
             let base = self.expr(&view.base)?;
             (
-                format!("((const {ty} *){base}.data)"),
+                format!("(({qual}{ty} *){base}.data)"),
                 format!("{base}.len"),
             )
         };
@@ -179,9 +194,25 @@ impl Emitter<'_> {
         }
         let result = self.temp();
         self.line(format_args!(
-            "struct vela_rt_slice {result} = {{ {data} + ({lo}), ({hi}) - ({lo}) }};"
+            "{} {result} = {{ {data} + ({lo}), ({hi}) - ({lo}) }};",
+            c_type(self.program, result_ty)
         ));
         Ok(result)
+    }
+
+    pub(super) fn slice_slot(
+        &mut self,
+        base: &str,
+        index: &Expr,
+        pos: usize,
+        ty: Ty,
+        write: bool,
+    ) -> Result<String, Diagnostic> {
+        let i = self.expr(index)?;
+        self.line(format_args!("if ((uint64_t)({i}) >= (uint64_t)({base}).len) vela_rt_fail({pos}, \"array index out of bounds\");"));
+        let qual = if write { "" } else { "const " };
+        let ty = c_type(self.program, ty);
+        Ok(format!("(({qual}{ty} *)({base}).data)[{i}]"))
     }
 
     pub(super) fn array_index(

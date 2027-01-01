@@ -222,8 +222,15 @@ impl Body<'_> {
                 }
                 Stmt::Update(id, ty, path, value) => {
                     self.emit(I::LocalGet(*id as u32));
-                    self.update(*ty, &path.indices, path.element.as_deref(), value)?;
-                    self.emit(I::LocalSet(*id as u32));
+                    if matches!(ty, Ty::Slice(_)) {
+                        let e = path.element.as_ref().expect("slice store");
+                        self.slice_index(*ty, &e.index, e.pos)?;
+                        self.expr(value)?;
+                        self.emit(I::ArraySet(vector::BUFFER));
+                    } else {
+                        self.update(*ty, &path.indices, path.element.as_deref(), value)?;
+                        self.emit(I::LocalSet(*id as u32));
+                    }
                 }
                 Stmt::Eval(value) => self.expr(value)?,
                 Stmt::If(cond, yes, no) => {
@@ -294,7 +301,7 @@ impl Body<'_> {
                     });
                 }
             }
-            Kind::View(view) => self.view(view, expr.pos)?,
+            Kind::View(view) => self.view(view, expr.ty.is_exclusive(), expr.pos)?,
             Kind::Length(base) => {
                 self.expr(base)?;
                 if matches!(base.ty, Ty::Slice(_)) {

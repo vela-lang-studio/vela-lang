@@ -592,3 +592,27 @@ fn slice_element_types_invalidate_callers_even_when_descriptor_sizes_match() {
         assert_eq!(fs::read(&output).unwrap(), old);
     }
 }
+
+#[test]
+fn a_change_to_exclusive_access_invalidates_callers_with_shared_views() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let shared = "pub fn pass(data:&[u8]) {assert data.len()>0;return;}";
+    let exclusive = "pub fn pass(data:&mut [u8]) {bytes::store_u16_be(data,u16(42));return;}";
+    let deps = "lib={path='../lib'}";
+    let app = "fn main()->i64 {let mut a=[u8(1);3];lib::pass(&a[1..]);return i64(a[2]);}";
+    package(root, "lib", "", shared);
+    package(root, "app", deps, app);
+    assert_eq!(build(root, 2, 0).stdout, b"1\n");
+    package(root, "lib", "", exclusive);
+    let out = command(root).output().unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("expected &mut [u8], found &[u8]"),
+        "{out:?}"
+    );
+    package(root, "app", deps, &app.replace("&a", "&mut a"));
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    package(root, "lib", "", &exclusive.replace("_be", "_le"));
+    assert_eq!(build(root, 1, 1).stdout, b"0\n");
+}

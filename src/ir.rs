@@ -10,7 +10,7 @@ pub enum Ty {
     Unit,
     Int(Integer),
     Array(Array),
-    Slice(Integer),
+    Slice(Slice),
     Bool,
 }
 
@@ -24,6 +24,12 @@ pub enum Integer {
     U32,
     I64,
     U64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Slice {
+    pub item: Integer,
+    pub exclusive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -120,6 +126,25 @@ impl Ty {
         (self == Ty::U64 && source.signed()) || (source == Ty::U64 && self.signed())
     }
 
+    pub fn is_exclusive(self) -> bool {
+        matches!(
+            self,
+            Self::Exclusive
+                | Self::Slice(Slice {
+                    exclusive: true,
+                    ..
+                })
+        )
+    }
+
+    pub fn sequence_element(self) -> Self {
+        match self {
+            Self::Slice(s) => Self::Int(s.item),
+            Self::Vector | Self::Shared | Self::Exclusive | Self::Str => Self::I64,
+            _ => unreachable!("expected a logical sequence"),
+        }
+    }
+
     pub fn is_borrow(self) -> bool {
         self.is_vector_borrow() || matches!(self, Self::Slice(_))
     }
@@ -154,7 +179,10 @@ impl Ty {
 impl std::fmt::Display for Ty {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Ty::Slice(item) => write!(out, "&[{}]", Ty::Int(*item).name()),
+            Ty::Slice(s) => {
+                let mode = if s.exclusive { "mut " } else { "" };
+                write!(out, "&{mode}[{}]", Ty::Int(s.item).name())
+            }
             Ty::Array(a) => write!(out, "[{}; {}]", a.element().name(), a.count),
             ty => out.write_str(ty.name()),
         }
@@ -193,7 +221,7 @@ pub struct FieldPath {
 
 #[derive(Debug)]
 pub struct Element {
-    pub array: Array,
+    pub container: Ty,
     pub index: Expr,
     pub pos: usize,
 }
@@ -244,6 +272,72 @@ pub struct Expr {
 }
 
 impl Expr {
+    // Array places consist of a binding followed by zero or more field selections.
+    pub fn owner(&self) -> Option<usize> {
+        match &self.kind {
+            Kind::Local(id) | Kind::Borrow(id) => Some(*id),
+            Kind::Field(base, _) => base.owner(),
+            Kind::View(view) => view.base.owner(),
+            _ => None,
+        }
+    }
+
+    // Direct ELF passes aggregates by address and C does not sequence arguments.
+    // Preserve this value only if a subsequent expression can write the same owner.
+    pub fn snapshot_argument(&self, later: &[Expr]) -> bool {
+        if !self.ty.is_aggregate() || later.is_empty() {
+            return false;
+        }
+        let Some(owner) = self.owner() else {
+            return false;
+        };
+        later.iter().any(|arg| {
+            let mut writes = false;
+            arg.walk(&mut |e| {
+                writes |= e.ty.is_exclusive() && e.owner() == Some(owner);
+            });
+            writes
+        })
+    }
+
+    // Visit possible effects, including short-circuit operands and view bounds.
+    pub fn walk(&self, visit: &mut impl FnMut(&Expr)) {
+        visit(self);
+        match &self.kind {
+            Kind::Call(_, args) | Kind::Builtin(_, args) | Kind::Array(args) => {
+                for arg in args {
+                    arg.walk(visit);
+                }
+            }
+            Kind::Record(fields) => {
+                for (_, value) in fields {
+                    value.walk(visit);
+                }
+            }
+            Kind::View(view) => {
+                for operand in view.operands() {
+                    operand.walk(visit);
+                }
+            }
+            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
+                left.walk(visit);
+                right.walk(visit);
+            }
+            Kind::Length(arg)
+            | Kind::Field(arg, _)
+            | Kind::Cast(arg)
+            | Kind::Neg(arg)
+            | Kind::Not(arg) => arg.walk(visit),
+            Kind::Int(_)
+            | Kind::Bool(_)
+            | Kind::Local(_)
+            | Kind::Unit
+            | Kind::Str(_)
+            | Kind::Result
+            | Kind::Borrow(_) => {}
+        }
+    }
+
     pub fn require(&self, ty: Ty) -> Result<(), Diagnostic> {
         if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
             return Err(Diagnostic::new(
@@ -263,6 +357,17 @@ pub struct View {
 }
 
 impl View {
+    pub fn place(&self) -> (usize, Ty, Vec<usize>) {
+        let mut fields = Vec::new();
+        let mut e = &self.base;
+        while let Kind::Field(base, field) = &e.kind {
+            fields.push(*field);
+            e = base;
+        }
+        fields.reverse();
+        (e.owner().expect("slice owner"), e.ty, fields)
+    }
+
     pub fn operands(&self) -> impl Iterator<Item = &Expr> {
         std::iter::once(&self.base)
             .chain(&self.start)
@@ -272,7 +377,7 @@ impl View {
     pub fn item(&self) -> Ty {
         match self.base.ty {
             Ty::Array(a) => a.element(),
-            Ty::Slice(item) => Ty::Int(item),
+            Ty::Slice(s) => Ty::Int(s.item),
             _ => unreachable!("type-checked slice"),
         }
     }
