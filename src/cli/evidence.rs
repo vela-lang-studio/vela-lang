@@ -28,7 +28,7 @@ impl Evidence {
 
     pub fn validate(&self, certified: bool, path: &str) -> Result<(), String> {
         if !certified && (self.proof.is_some() || self.lean.is_some()) {
-            return Err("proof options require --emit certified-obj".into());
+            return Err("proof options require --emit certified-obj or verify --object".into());
         }
         let input = Path::new(path);
         if certified && (input.is_dir() || input.file_name() == Some("Vela.toml".as_ref())) {
@@ -42,6 +42,27 @@ impl Evidence {
             .as_ref()
             .map(|path| fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display())))
             .transpose()
+    }
+
+    pub fn verify(&self, input: &Input<'_>, object: &str) -> Result<(), String> {
+        let Input::File { source, .. } = input else {
+            return Err("certified objects require one Vela source file".into());
+        };
+        let proof = self.proof()?;
+        let bytes = fs::read(object).map_err(|e| format!("{object}: {e}"))?;
+        let checked = vela::check_certificate(source, &bytes, proof.as_deref())
+            .map_err(|e| input.render(e))?;
+        let scope = if proof.is_some() {
+            "Lean contract and code"
+        } else {
+            "SMT contract and Lean code"
+        };
+        writeln!(
+            std::io::stdout().lock(),
+            "verified {} in AMD64 object ({scope})",
+            checked.symbol
+        )
+        .map_err(|err| err.to_string())
     }
 
     pub fn build(&self, input: &Input<'_>, out: &Path) -> Result<(), String> {

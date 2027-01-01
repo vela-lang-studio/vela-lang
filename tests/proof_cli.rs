@@ -63,3 +63,39 @@ fn a_hand_proof_binds_a_c_callable_object_and_replays_independently() {
     assert!(link.status.success(), "{link:?}");
     assert!(Command::new(dir.join("call")).status().unwrap().success());
 }
+
+#[test]
+fn object_verification_checks_the_source_and_the_entire_supplied_object() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    successor(dir);
+    let args = [
+        "verify", "inc.vela", "--object", "inc.o", "--proof", "inc.lean",
+    ];
+    let cert = vela::certify(include_str!("../proof/examples/successor.vela"), None).unwrap();
+    fs::write(dir.join("inc.o"), &cert.object).unwrap();
+    let out = vela(dir, &args);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("successor"));
+    let mut altered = cert.object.clone();
+    altered[64] ^= 1;
+    fs::write(dir.join("inc.o"), altered).unwrap();
+    let out = vela(dir, &args);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("mismatch"),
+        "{out:?}"
+    );
+    fs::write(dir.join("inc.o"), cert.object).unwrap();
+    fs::write(
+        dir.join("inc.vela"),
+        include_str!("../proof/examples/successor.vela").replace("+ 1", "+ 2"),
+    )
+    .unwrap();
+    let out = vela(dir, &args);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("mismatch"),
+        "{out:?}"
+    );
+}
