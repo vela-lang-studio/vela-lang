@@ -58,24 +58,17 @@ impl Emitter<'_> {
             self.bytes.extend([0x74, 3, 0x48, 0x8b, 0x00]); // jz empty / mov rax, [rax]
             return Ok(());
         }
-        let unmapped = self.branch(&[0x0f, 0x84]);
+        let unmapped = self.short_jump(0x74); // jz grow/empty
         self.bytes.extend([0x48, 0x8b, 0x08]); // mov rcx, [rax]
-        let slow;
-        if op == VecPush {
+        let fast = if op == VecPush {
             self.bytes.extend([0x48, 0x8d, 0x14, 0xcd, 16, 0, 0, 0]); // lea rdx, [8*rcx+16]
             self.bytes.extend([0x48, 0x3b, 0x50, 8]); // cmp rdx, [rax+8]
-            slow = self.branch(&[0x0f, 0x83]);
-            self.bytes.extend([0x48, 0x89, 0x34, 0x10]); // mov [rax+rdx], rsi
-            self.bytes.extend([0x48, 0xff, 0xc1, 0x48, 0x89, 0x08]); // inc rcx / mov [rax], rcx
+            self.short_jump(0x72) // jb append
         } else {
-            self.bytes.extend([0x48, 0x85, 0xc9]); // test rcx, rcx
-            slow = self.branch(&[0x0f, 0x84]);
-            self.bytes.extend([0x48, 0xff, 0xc9, 0x48, 0x89, 0x08]); // dec rcx / mov [rax], rcx
-            self.bytes.extend([0x48, 0x8b, 0x44, 0xc8, 16]); // mov rax, [rax+8*rcx+16]
-        }
-        let done = self.branch(&[0xe9]);
-        self.patch(unmapped, self.bytes.len());
-        self.patch(slow, self.bytes.len());
+            self.bytes.extend([0x48, 0x83, 0xe9, 1]); // sub rcx, 1
+            self.short_jump(0x73) // no borrow: a last element exists
+        };
+        self.finish_jump(unmapped);
         self.frame(if indirect { 0x8b } else { 0x8d }, id, 7); // rdi = &owner
         self.bytes.push(0xb9);
         self.source_position(pos);
@@ -84,7 +77,26 @@ impl Emitter<'_> {
         } else {
             rt::VEC_PUSH
         });
-        self.patch(done, self.bytes.len());
+        let done = self.short_jump(0xeb); // jmp end
+        self.finish_jump(fast);
+        if op == VecPush {
+            self.bytes.extend([0x48, 0x89, 0x34, 0x10]); // mov [rax+rdx], rsi
+            self.bytes.extend([0x48, 0xff, 0xc1, 0x48, 0x89, 0x08]); // inc rcx / mov [rax], rcx
+        } else {
+            self.bytes.extend([0x48, 0x89, 0x08]); // mov [rax], rcx
+            self.bytes.extend([0x48, 0x8b, 0x44, 0xc8, 16]); // mov rax, [rax+8*rcx+16]
+        }
+        self.finish_jump(done);
         Ok(())
+    }
+
+    // Only skip fixed sequences of instructions, never a user expression.
+    fn short_jump(&mut self, opcode: u8) -> usize {
+        self.bytes.extend([opcode, 0]);
+        self.bytes.len()
+    }
+
+    fn finish_jump(&mut self, end: usize) {
+        self.bytes[end - 1] = i8::try_from(self.bytes.len() - end).unwrap() as u8;
     }
 }

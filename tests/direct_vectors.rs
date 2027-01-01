@@ -219,3 +219,21 @@ fn indirect_vector_access_survives_growth_reborrowing_and_moves() {
         &[],
     );
 }
+
+#[test]
+fn borrowed_push_and_pop_keep_growing_and_empty_paths_compact() {
+    let size = |body: &str| {
+        compare(
+            &format!(
+                "fn drain(v:&mut Vec<i64>)->i64 {{
+            {body}
+            return vec::len(v);
+        }}
+        fn main()->i64 {{let mut v=vec::new();return drain(&mut v);}}"
+            ),
+            &[42],
+        )
+    };
+    let extra = size("vec::push(v,io::read());let n=vec::pop(v);") - size("");
+    assert!(extra <= 123, "push and pop added {extra} bytes");
+}
