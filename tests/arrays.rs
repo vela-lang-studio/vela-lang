@@ -57,3 +57,34 @@ fn c_headers_expose_native_arrays_and_reject_stale_element_types_or_lengths() {
         }
     }
 }
+
+#[test]
+fn fixed_array_shape_is_part_of_the_type() {
+    for (from, to) in [("u8; 2", "u8; 3"), ("u8; 2", "i8; 2"), ("u32; 2", "u64; 1")] {
+        let bad = format!("fn copy(a:[{from}])->[{to}]{{ return a; }}");
+        let err = compile(&bad).unwrap_err();
+        assert_eq!(err.message, format!("expected [{to}], found [{from}]"));
+    }
+    for ty in [
+        "[u8;0]",
+        "[u16;32769]",
+        "[i64;0x7fff_ffff_ffff_ffff]",
+        "[u8;-1]",
+        "[u16;n]",
+        "[bool;4]",
+        "[Vec<i64>;4]",
+        "[[u8;2];2]",
+    ] {
+        let src = format!("fn f(a:{ty}) {{ return; }}");
+        assert!(compile(&src).is_err(), "{src}");
+    }
+    for ty in ["[u8;65_536]", "[i16;0x8000]", "[i64;0b10000000000000]"] {
+        compile(&format!("fn f(a:{ty})->{ty} {{ return a; }}")).unwrap();
+    }
+    for src in [
+        r#"extern "C" fn f(a:[u8;6]);"#,
+        r#"extern "C" fn f()->[u8;6];"#,
+    ] {
+        assert!(compile(src).unwrap_err().message.contains("C ABI"));
+    }
+}

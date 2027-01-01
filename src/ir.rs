@@ -130,6 +130,15 @@ impl Ty {
     }
 }
 
+impl std::fmt::Display for Ty {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ty::Array(a) => write!(out, "[{}; {}]", a.element().name(), a.count),
+            ty => out.write_str(ty.name()),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Record {
     pub package: Option<String>,
@@ -208,7 +217,7 @@ impl Expr {
         if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
             return Err(Diagnostic::new(
                 self.pos,
-                format!("expected {}, found {}", ty.name(), self.ty.name()),
+                format!("expected {ty}, found {}", self.ty),
             ));
         }
         Ok(())
