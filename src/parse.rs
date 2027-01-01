@@ -1065,8 +1065,8 @@ pub(super) fn bind<'s, T>(
             // import slot and contribute the full parameter list to the key once.
             let mut seen = HashSet::new();
             let targets: Vec<_> = tokens
-                .windows(3)
-                .filter(|w| w[1].text == "::")
+                .windows(4)
+                .filter(|w| w[1].text == "::" && w[3].text == "(")
                 .filter_map(|w| imports.get(w[0].text)?.functions.get(w[2].text))
                 .filter(|binding| binding.public)
                 .map(|binding| binding.id)

@@ -33,6 +33,8 @@ impl Project {
                 imports.push(0);
                 for &target in targets {
                     let f = &functions[target];
+                    imports.extend_from_slice(f.name.as_bytes());
+                    imports.push(0);
                     for ty in f.locals[..f.params].iter().map(|p| p.ty).chain([f.ret]) {
                         append_type(&mut imports, ty);
                     }
