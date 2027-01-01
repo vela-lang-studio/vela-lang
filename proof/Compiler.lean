@@ -74,9 +74,36 @@ theorem compareCorrect (x y : Word) (c : CC) :
   cases c <;> simp only [CC.holds, CC.eval, h.1, h.2, eq] <;>
     apply Bool.eq_iff_iff.mpr <;> simp <;> omega
 
+def Bin.machine (x y : Word) : Bin → Word
+  | .add => x + y
+  | .sub => x - y
+  | .mul => x * y
+
+def Bin.flags (x y : Word) (op : Bin) : Flags :=
+  let f := flagsAfter (op.machine x y) (op.math x.toInt y.toInt)
+  {f with carry := match op with
+    | .add => decide (2^64 ≤ x.toNat + y.toNat)
+    | .sub => decide (x.toNat < y.toNat)
+    | .mul => f.overflow}
+
+def Bin.unsigned (x y : Nat) : Bin → Option Word
+  | .add => if x+y < 2^64 then some (BitVec.ofNat 64 (x+y)) else none
+  | .sub => if y ≤ x then some (BitVec.ofNat 64 (x-y)) else none
+  | .mul => if x*y < 2^64 then some (BitVec.ofNat 64 (x*y)) else none
+
+def productHigh (x y : Word) : Word := BitVec.ofNat 64 (x.toNat * y.toNat / 2^64)
+
+-- MUL defines CF and OF from the high word. Other flags go unread.
+def Bin.unsignedFlags (x y : Word) (op : Bin) : Flags :=
+  match op with
+  | .mul =>
+    let high := decide (productHigh x y ≠ 0)
+    ⟨high, false, false, high⟩
+  | _ => op.flags x y
+
 -- CMP sets both the signed condition flags and CF for an unsigned borrow.
 def subtractFlags (x y : Word) : Flags :=
-  {flagsAfter (x-y) (x.toInt-y.toInt) with carry := decide (x.toNat < y.toNat)}
+  Bin.flags x y .sub
 
 theorem signedComparison (x y : Word) (c : CC) :
     c.holds (subtractFlags x y) = c.eval x.toInt y.toInt := by
@@ -107,7 +134,8 @@ theorem unsignedComparison (x y : Word) (c : UCC) :
     c.holds (subtractFlags x y) = c.eval x.toNat y.toNat := by
   have eq : (subtractFlags x y).zero = decide (x.toNat = y.toNat) := by
     apply Bool.eq_iff_iff.mpr
-    simp only [subtractFlags, (compareFlags x y).1, decide_eq_true_eq, sameBits]
+    change (flagsAfter (x-y) (x.toInt-y.toInt)).zero = true ↔ _
+    simp only [(compareFlags x y).1, decide_eq_true_eq, sameBits]
   have cf : (subtractFlags x y).carry = decide (x.toNat < y.toNat) := rfl
   cases c <;> simp only [UCC.holds, UCC.eval, eq, cf] <;>
     apply Bool.eq_iff_iff.mpr <;> simp <;> omega
@@ -139,6 +167,7 @@ def Division.eval (x y : Int) (op : Division) : Option Word :=
 
 inductive Op where
   | arith (op : Bin)
+  | unsigned (op : Bin)
   | shift (op : Shift)
   | div (op : Division)
   | logic (op : Logic)
@@ -150,6 +179,7 @@ def Op.eval (x y : Word) : Op → Option Word
   | .shift op => if y.toNat < 64 then some (op.eval x y.toNat) else none
   | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
   | .arith op => checked (op.math x.toInt y.toInt)
+  | .unsigned op => op.unsigned x.toNat y.toNat
   | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
   | .ucmp cc => some (if cc.eval x.toNat y.toNat then 1 else 0)
 
@@ -190,21 +220,21 @@ inductive Inst where
   | loadArg (reg : Arg)
   | movabs (value : Word)
   | push | pop | saveRight
-  | pushDX | cqo | idiv | popDX
+  | pushDX | cqo | idiv | mul | popDX
   | cmpCount | jb | pushCX | setCX | shift (op : Shift) | popCX
   | alu (op : Bin)
   | logic (op : Logic)
   | cmp | one | cmov (cc : CC) | cmovu (cc : UCC)
-  | jno | ud2
+  | jno | jae | ud2
   | saveResult | readResult | test | jnz
   | jz (bytes : Nat) | jump (bytes : Nat)
   | ret
 
 def Inst.width : Inst → Nat
   | .push | .pop | .ret | .pushCX | .popCX | .pushDX | .popDX => 1
-  | .popRight | .jb | .jno | .jnz | .ud2 | .cqo => 2
+  | .popRight | .jb | .jno | .jae | .jnz | .ud2 | .cqo => 2
   | .loadArg _ | .saveRight | .saveResult | .readResult | .setCX | .logic _
-  | .cmp | .test | .testRight | .alu .add | .alu .sub | .shift _ | .idiv => 3
+  | .cmp | .test | .testRight | .alu .add | .alu .sub | .shift _ | .idiv | .mul => 3
   | .alu .mul | .cmpCount | .cmov _ | .cmovu _ => 4
   | .jump _ | .dropStack => 5
   | .one | .zeroRight | .jz _ | .jnzFar _ => 6
@@ -215,12 +245,17 @@ def span : List Inst → Nat
   | [] => 0
   | i :: rest => i.width + span rest
 
+def Bin.unsignedCode : Bin → List Inst
+  | .mul => [.pushDX, .mul, .popDX]
+  | op => [.alu op]
+
 def Op.code : Op → List Inst
   | .div .quot => [.pushDX, .cqo, .idiv, .popDX]
   | .div .rem => [.pushDX, .cqo, .idiv, .loadArg .rdx, .popDX]
   | .shift op => [.cmpCount, .jb, .ud2, .pushCX, .setCX, .shift op, .popCX]
   | .logic op => [.logic op]
   | .arith op => [.alu op, .jno, .ud2]
+  | .unsigned op => op.unsignedCode ++ [.jae, .ud2]
   | .cmp cc => [.cmp, .movabs 0, .one, .cmov cc]
   | .ucmp cc => [.cmp, .movabs 0, .one, .cmovu cc]
 
@@ -280,6 +315,7 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 73 :: 15 :: 175 :: 195 :: t => prepend _ t (.alu .mul) rfl (decodeSized t)
   | 82 :: t => prepend _ t .pushDX rfl (decodeSized t)
   | 72 :: 153 :: t => prepend _ t .cqo rfl (decodeSized t)
+  | 73 :: 247 :: 227 :: t => prepend _ t .mul rfl (decodeSized t)
   | 73 :: 247 :: 251 :: t => prepend _ t .idiv rfl (decodeSized t)
   | 90 :: t => prepend _ t .popDX rfl (decodeSized t)
   | 73 :: 131 :: 251 :: 64 :: t => prepend _ t .cmpCount rfl (decodeSized t)
@@ -313,6 +349,7 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 233 :: a :: b :: c :: d :: t =>
     if d < 128 then prepend _ t (.jump (displacement a b c d)) rfl (decodeSized t) else none
   | 117 :: 2 :: t => prepend _ t .jnz rfl (decodeSized t)
+  | 115 :: 2 :: t => prepend _ t .jae rfl (decodeSized t)
   | 113 :: 2 :: t => prepend _ t .jno rfl (decodeSized t)
   | 15 :: 11 :: t => prepend _ t .ud2 rfl (decodeSized t)
   | 195 :: t => prepend _ t .ret rfl (decodeSized t)
@@ -334,11 +371,6 @@ inductive Stop where
   | invalid
   | trap
   | returned (value returnAddress : Word) (stack : List Word)
-
-def Bin.machine (x y : Word) : Bin → Word
-  | .add => x + y
-  | .sub => x - y
-  | .mul => x * y
 
 def Logic.machine (x y : Word) : Logic → Word
   | .band => x &&& y
@@ -437,6 +469,8 @@ def perform (s : CPU) : Inst → Except Stop CPU
     | .pushDX => .ok {s with stack := s.args .rdx :: s.stack}
     | .cqo => .ok {s with args := setDX s.args (high s.rax)}
     | .idiv => divide s
+    | .mul => .ok {s with rax := s.rax * s.r11, args := setDX s.args (productHigh s.rax s.r11),
+                          flags := Bin.unsignedFlags s.rax s.r11 .mul}
     | .popDX =>
       match s.stack with
       | [] => .error .invalid
@@ -454,9 +488,7 @@ def perform (s : CPU) : Inst → Except Stop CPU
       let result := op.machine s.rax s.r11
       .ok {s with rax := result, flags := flagsAfter result result.toInt}
     | .alu op =>
-      let result := op.machine s.rax s.r11
-      let full := op.math s.rax.toInt s.r11.toInt
-      .ok {s with rax := result, flags := flagsAfter result full}
+      .ok {s with rax := op.machine s.rax s.r11, flags := op.flags s.rax s.r11}
     | .cmp => .ok {s with flags := subtractFlags s.rax s.r11}
     | .one => .ok {s with r11 := 1}
     | .cmov c => .ok {s with rax := if c.holds s.flags then s.r11 else s.rax}
@@ -465,6 +497,7 @@ def perform (s : CPU) : Inst → Except Stop CPU
     | .readResult => .ok {s with rax := s.r10}
     | .test => .ok {s with flags := flagsAfter s.rax s.rax.toInt}
     | .jnz => .ok {s with skip := if s.flags.zero then 0 else 2}
+    | .jae => .ok {s with skip := if s.flags.carry then 0 else 2}
     | .jno => .ok {s with skip := if s.flags.overflow then 0 else 2}
     | .jz n => .ok {s with skip := if s.flags.zero then n else 0}
     | .jump n => .ok {s with skip := n}
@@ -559,11 +592,70 @@ theorem arithmetic (op : Bin) (s : CPU) (ready : s.skip = 0) :
   · rename_i h
     have fits := same.mpr h
     rw [wrapped]
-    exact ⟨s.r11, flagsAfter (op.machine s.rax s.r11) (op.math s.rax.toInt s.r11.toInt),
-        by simp [run, step, perform, ready, Inst.width, flagsAfter, fits]⟩
+    exact ⟨s.r11, op.flags s.rax s.r11,
+        by simp [run, step, perform, ready, Inst.width, Bin.flags, flagsAfter, fits]⟩
   · rename_i h
     have over := mt same.mp h
-    simp [Computed, run, step, perform, ready, Inst.width, flagsAfter, over]
+    simp [Computed, run, step, perform, ready, Inst.width, Bin.flags, flagsAfter, over]
+
+theorem productFits (x y : Word) : productHigh x y = 0 ↔ x.toNat * y.toNat < 2^64 := by
+  have fits : x.toNat * y.toNat / 2^64 < 2^64 :=
+    (Nat.div_lt_iff_lt_mul (by decide)).mpr (Nat.mul_lt_mul_of_lt_of_lt x.isLt y.isLt)
+  have value : (productHigh x y).toNat = x.toNat * y.toNat / 2^64 := Nat.mod_eq_of_lt fits
+  constructor
+  · intro h
+    rw [h] at value
+    have div : x.toNat * y.toNat / 2^64 < 1 := by rw [← value]; decide
+    simpa using (Nat.div_lt_iff_lt_mul (by decide)).mp div
+  · intro h
+    apply BitVec.eq_of_toNat_eq
+    rw [value, Nat.div_eq_of_lt h]
+    rfl
+
+theorem unsignedResult (op : Bin) (x y : Word) :
+    op.unsigned x.toNat y.toNat =
+      if (op.unsignedFlags x y).carry then none else some (op.machine x y) := by
+  cases op with
+  | add =>
+    have same : BitVec.ofNat 64 (x.toNat + y.toNat) = x+y := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_add, BitVec.toNat_ofNat]
+    simp only [Bin.unsigned, Bin.unsignedFlags, Bin.flags, Bin.machine, same, decide_eq_true_eq]
+    split <;> split <;> first | rfl | omega
+  | sub =>
+    simp only [Bin.unsigned, Bin.unsignedFlags, Bin.flags, Bin.machine, decide_eq_true_eq]
+    split
+    · rename_i h
+      rw [if_neg (Nat.not_lt.mpr h)]
+      congr 1
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_sub_of_le h, BitVec.toNat_ofNat, Nat.mod_eq_of_lt
+        (Nat.lt_of_le_of_lt (Nat.sub_le _ _) x.isLt)]
+    · rename_i h
+      rw [if_pos (Nat.lt_of_not_ge h)]
+  | mul =>
+    have same : BitVec.ofNat 64 (x.toNat * y.toNat) = x*y := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_mul, BitVec.toNat_ofNat]
+    simp only [Bin.unsigned, Bin.unsignedFlags, Bin.machine, same, decide_eq_true_eq,
+      ne_eq, productFits, ite_not]
+
+theorem unsignedArithmetic (op : Bin) (s : CPU) (ready : s.skip = 0) :
+    Computed s (op.unsigned s.rax.toNat s.r11.toNat)
+      (run (op.unsignedCode ++ [.jae, .ud2]) s) := by
+  have restore (v : Word) : setDX (setDX s.args v) (s.args .rdx) = s.args := by
+    funext r
+    cases r <;> rfl
+  have done : run op.unsignedCode s = .ok {s with
+      rax := op.machine s.rax s.r11, flags := op.unsignedFlags s.rax s.r11} := by
+    cases op <;> simp [Bin.unsignedCode, Bin.machine, Bin.unsignedFlags, run, step, perform, ready,
+      restore]
+  rw [sequence, done, unsignedResult]
+  cases carry : (op.unsignedFlags s.rax s.r11).carry with
+  | true => simp [Computed, run, step, perform, ready, carry]
+  | false =>
+    exact ⟨s.r11, op.unsignedFlags s.rax s.r11, by
+      simp [run, step, perform, ready, carry, Inst.width]⟩
 
 theorem shiftCorrect (op : Shift) (x : Word) (n : Nat) (valid : n < 64) :
     op.machine x n = op.eval x n := by
@@ -584,6 +676,7 @@ theorem operation (op : Op) (s : CPU) (ready : s.skip = 0) :
     Computed s (op.eval s.rax s.r11) (run op.code s) := by
   cases op with
   | arith op => exact arithmetic op s ready
+  | unsigned op => exact unsignedArithmetic op s ready
   | div op =>
     have dx : ∀ a v, setDX a v .rdx = v := by intros; rfl
     by_cases nz : s.r11.toInt = 0

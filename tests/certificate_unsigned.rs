@@ -161,3 +161,45 @@ fn unsigned_shifts_zero_fill_and_check_the_entire_signed_count() {
         );
     }
 }
+
+const WINDOW: &str = include_str!("../proof/examples/window_end.vela");
+
+#[test]
+fn checked_unsigned_arithmetic_crosses_the_sign_bit_and_restores_rdx() {
+    let cert = certify(WINDOW, None).unwrap();
+    run_c(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        uint64_t window_end(uint64_t, uint64_t, uint64_t);
+        int main(void) {
+            const uint64_t top = UINT64_C(1)<<63;
+            if (window_end(1, INT64_MAX, 1) != UINT64_MAX-1) return 1;
+            if (window_end(top, 0, 1) != INT64_MAX) return 2;
+            if (window_end(UINT64_MAX, 0, top) != INT64_MAX) return 3;
+            if (window_end(0, top / 2, 0) != top) return 4;
+            if (window_end(top-1, 1, 1) != top) return 5;
+            return 0;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn unsigned_add_subtract_multiply_and_negate_are_checked_instead_of_wrapping() {
+    for expression in ["x + u64(1)", "x - u64(1)", "x * u64(2)", "-x"] {
+        let source = format!(r#"pub extern "C" fn op(x:u64)->u64 {{ return {expression}; }}"#);
+        let error = certify(&source, None).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("integer overflow obligation counterexample in op("),
+            "{expression}: {error:?}"
+        );
+    }
+    let zero = r#"pub extern "C" fn neg(x:u64)->u64 requires x == u64(0); { return -x; }"#;
+    run_c(
+        &certify(zero, None).unwrap().object,
+        "#include <stdint.h>\nuint64_t neg(uint64_t); int main(void){ return neg(0) != 0; }",
+    );
+}

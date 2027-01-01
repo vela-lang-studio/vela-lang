@@ -429,8 +429,12 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
         Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
         Kind::Int(n) if expr.ty == Ty::U64 => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
-        Kind::Neg(v) if expr.ty == Ty::I64 => {
-            Ok(format!(".bin (.arith .sub) (.lit 0) ({})", reflect(v, f)?))
+        Kind::Neg(v) => {
+            let arithmetic = if v.ty == Ty::U64 { "unsigned" } else { "arith" };
+            Ok(format!(
+                ".bin (.{arithmetic} .sub) (.lit 0) ({})",
+                reflect(v, f)?
+            ))
         }
         Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v, f)?)),
         Kind::Binary(Op::And, a, b) => Ok(format!(
@@ -453,6 +457,9 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::Eq => "cmp .eq",
                 Op::Ne => "cmp .ne",
                 Op::Shl => "shift .left",
+                Op::Add if a.ty == Ty::U64 => "unsigned .add",
+                Op::Sub if a.ty == Ty::U64 => "unsigned .sub",
+                Op::Mul if a.ty == Ty::U64 => "unsigned .mul",
                 Op::Shr if a.ty == Ty::U64 => "shift .logical",
                 Op::Lt if a.ty == Ty::U64 => "ucmp .lt",
                 Op::Le if a.ty == Ty::U64 => "ucmp .le",

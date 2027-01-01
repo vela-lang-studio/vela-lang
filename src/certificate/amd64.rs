@@ -255,9 +255,9 @@ impl Emitter {
             Kind::Result => self.bytes.extend([0x4c, 0x89, 0xd0]),
             Kind::Int(n) if matches!(expr.ty, Ty::I64 | Ty::U64) => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),
-            Kind::Neg(v) | Kind::Not(v) if matches!(v.ty, Ty::I64 | Ty::Bool) => {
+            Kind::Neg(v) | Kind::Not(v) => {
                 self.immediate(0);
-                self.binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v.ty, v)?;
+                self.binary(if v.ty == Ty::Bool { Op::Eq } else { Op::Sub }, v.ty, v)?;
             }
             Kind::Binary(Op::And, a, b) => self.select(
                 a,
@@ -369,10 +369,14 @@ impl Emitter {
             }
             Op::Add => self.bytes.extend([0x4c, 0x01, 0xd8]),
             Op::Sub => self.bytes.extend([0x4c, 0x29, 0xd8]),
+            Op::Mul if lhs == Ty::U64 => {
+                self.bytes.extend([0x52, 0x49, 0xf7, 0xe3, 0x5a]); // push rdx; mul r11; pop rdx
+            }
             Op::Mul => self.bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
             _ => return Err(Diagnostic::new(b.pos, "unsupported certified operation")),
         }
-        self.bytes.extend([0x71, 0x02, 0x0f, 0x0b]); // jno +2; ud2
+        let skip_trap = if lhs == Ty::U64 { 0x73 } else { 0x71 }; // jae or jno
+        self.bytes.extend([skip_trap, 2, 0x0f, 0x0b]);
         Ok(())
     }
 }
