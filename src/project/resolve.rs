@@ -89,7 +89,11 @@ fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<
     };
     let src = dir.join("src");
     reject_link(&src)?;
-    let file = if dir == root { "main.vela" } else { "lib.vela" };
+    let file = if dir == root && super::entry_exists(&src.join("main.vela"))? {
+        "main.vela"
+    } else {
+        "lib.vela"
+    };
     let path = src.join(file);
     let text = read_text(&path)?;
     let content = digest([raw.as_bytes(), text.as_bytes()]);
@@ -450,8 +454,10 @@ pub(super) fn plan(
         let Identity { name, version } = manifest.package;
         let dependencies: Vec<_> = manifest.dependencies.into_keys().collect();
         let children = dependencies.iter().map(|dep| fingerprints[dep].as_bytes());
+        // Renaming unchanged source between main.vela and lib.vela changes entry rules.
+        let entry = path.file_name().unwrap().as_encoded_bytes();
         let fingerprint = digest(
-            [content.as_bytes(), source.as_bytes()]
+            [content.as_bytes(), source.as_bytes(), entry]
                 .into_iter()
                 .chain(children),
         );

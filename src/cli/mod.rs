@@ -6,7 +6,7 @@ use input::Input;
 use std::{io, io::Write, path::Path};
 use vela::project::LockMode;
 
-const USAGE: &str = "usage: vela init [dir] [--name NAME]
+const USAGE: &str = "usage: vela init [dir] [--name NAME] [--lib]
        vela add NAME --path DIR [--version REQ] [--project PATH] [--offline]
        vela add (NAME@REQ | NAME --version REQ) [--project PATH] [--offline]
        vela remove NAME [--project PATH] [--offline]

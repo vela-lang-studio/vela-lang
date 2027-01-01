@@ -41,10 +41,12 @@ impl<'a> Input<'a> {
 
 pub fn init(args: &[String]) -> Result<(), String> {
     let (mut name, mut dir) = (None, None);
+    let mut library = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
             "--name" if name.is_none() => name = Some(super::value(arg, &mut args)?),
+            "--lib" if !library => library = true,
             path if !path.starts_with('-') && dir.is_none() => dir = Some(Path::new(path)),
             _ => return Err(USAGE.into()),
         }
@@ -56,7 +58,12 @@ pub fn init(args: &[String]) -> Result<(), String> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .replace('-', "_");
-    project::init(root, name.unwrap_or(&fallback))?;
+    let name = name.unwrap_or(&fallback);
+    if library {
+        project::init_library(root, name)?;
+    } else {
+        project::init(root, name)?;
+    }
     project::resolve(&root.join("Vela.toml"), LockMode::Default)?;
     Ok(())
 }

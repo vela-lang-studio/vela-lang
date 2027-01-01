@@ -3,6 +3,7 @@ use super::{Diagnostic, Function, HashMap, HashSet, Program, Record, definitions
 
 pub(crate) struct Module<'s> {
     pub package: Option<(&'s str, &'s str)>,
+    pub library: bool,
     pub dependencies: &'s [String],
     pub source: &'s str,
     pub base: usize,
@@ -72,8 +73,7 @@ pub(crate) fn bind<'s, T>(
     let mut loaded = HashMap::new();
     let modules: Vec<_> = modules.into_iter().collect();
     let std_base = modules.last().map_or(0, |m| m.base + m.source.len() + 1);
-    let mut modules = modules.into_iter().peekable();
-    while let Some(module) = modules.next() {
+    for module in modules {
         let mut imports = HashMap::new();
         for name in module.dependencies {
             let namespace = namespaces.get(name.as_str()).ok_or_else(|| {
@@ -138,7 +138,7 @@ pub(crate) fn bind<'s, T>(
             ));
         }
         main = ids.functions.get("main").map(|binding| binding.id);
-        if modules.peek().is_some()
+        if module.library
             && let Some(id) = main
         {
             return Err(Diagnostic::new(
@@ -146,7 +146,7 @@ pub(crate) fn bind<'s, T>(
                 "a library cannot define main",
             ));
         }
-        if modules.peek().is_none() && module.package.is_some() && main.is_none() {
+        if !module.library && module.package.is_some() && main.is_none() {
             return Err(Diagnostic::new(module.base, "missing main function"));
         }
         if ids.functions.is_empty() && ids.records.is_empty() {

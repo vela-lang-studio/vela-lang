@@ -89,6 +89,7 @@ impl Program {
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
     compile_modules([parse::Module {
         package: None,
+        library: false,
         dependencies: &[],
         source,
         base: 0,
