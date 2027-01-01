@@ -20,6 +20,8 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 
 也可运行 `python3 scripts/check-certificates.py target/debug/vela`。脚本用 GNU `objdump` 按符号取出目标文件和链接后可执行文件中 `successor` 的指令字节，逐一核对 Lean 中的 `text`。实测三者的 121 字节相同。[C 调用者](../proof/examples/caller.c)覆盖最小整数、负一、零、41 和最大整数减一。脚本还分别篡改指令、改写源程序、用 `by sorry` 替换证明，核对每种失败的退出状态和诊断。
 
+导出证书时，`--emit-lean` 必须使用新文件。对象和证书不能指向同一路径或替换输入。对象通过同目录临时文件发布，若最后的重命名失败，将撤回本次创建的证书。进程被强制终止或文件系统故障仍可能打断两个文件的发布，使用前可用 `verify --object` 重新核对。`--verified` 用于普通构建。`certified-obj` 自带契约检查，拒绝叠加 `--verified` 或 `--allow-ffi`。
+
 ## 两种证明路径
 
 | 使用方式 | 功能契约和算术安全 | 独立 Lean 文件中的结论 |
