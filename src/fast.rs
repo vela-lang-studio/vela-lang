@@ -1,5 +1,8 @@
 //! Direct, position-independent Linux x86-64 code generation for development builds.
 mod elf;
+mod fragment;
+
+pub(crate) use fragment::Module;
 
 mod rt {
     include!(concat!(env!("OUT_DIR"), "/symbols.rs"));
@@ -10,12 +13,17 @@ use crate::{Diagnostic, Program, ir::*};
 
 impl Program {
     pub fn emit_elf(&self) -> Result<Vec<u8>, Diagnostic> {
+        self.link(&mut [])
+    }
+
+    pub(crate) fn link(&self, modules: &mut [Module]) -> Result<Vec<u8>, Diagnostic> {
         self.require_vela_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
             bytes: vec![0; elf::PREFIX],
             function,
             calls: Vec::new(),
+            relocations: None,
             literals: Vec::new(),
             returns: Vec::new(),
         };
@@ -28,11 +36,18 @@ impl Program {
         code.bytes
             .extend([0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]); // exit(0)
         let mut starts = Vec::with_capacity(self.functions.len());
-        for function in &self.functions {
-            starts.push(code.bytes.len());
-            code.function = function;
-            code.emit_function()?;
+        for module in modules {
+            code.functions(
+                &self.functions[starts.len()..module.range.start],
+                &mut starts,
+            )?;
+            module.emit(
+                &mut code,
+                &self.functions[module.range.clone()],
+                &mut starts,
+            )?;
         }
+        code.functions(&self.functions[starts.len()..], &mut starts)?;
         for (site, id) in std::mem::take(&mut code.calls) {
             code.patch(site, starts[id]);
         }
@@ -51,9 +66,23 @@ struct Emitter<'a> {
     literals: Vec<(usize, std::sync::Arc<str>)>,
     returns: Vec<usize>,
     bytes: Vec<u8>,
+    relocations: Option<fragment::Relocations>,
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
+    fn functions(
+        &mut self,
+        functions: &'a [Function],
+        starts: &mut Vec<usize>,
+    ) -> Result<(), Diagnostic> {
+        for function in functions {
+            starts.push(self.bytes.len());
+            self.function = function;
+            self.emit_function()?;
+        }
+        Ok(())
+    }
+
     fn branch(&mut self, opcode: &[u8]) -> usize {
         self.bytes.extend_from_slice(opcode);
         let site = self.bytes.len();
@@ -68,12 +97,26 @@ impl Emitter<'_> {
 
     fn runtime(&mut self, offset: usize) {
         let site = self.branch(&[0xe8]);
+        self.runtime_at(site, offset);
+    }
+
+    fn runtime_at(&mut self, site: usize, offset: usize) {
+        if let Some(relocations) = &mut self.relocations {
+            relocations.runtime.push(site);
+        }
         self.patch(site, elf::PREFIX + offset);
+    }
+
+    fn source_position(&mut self, pos: usize) {
+        if let Some(relocations) = &mut self.relocations {
+            relocations.positions.push(self.bytes.len());
+        }
+        self.bytes.extend((pos as u32).to_le_bytes());
     }
 
     fn io(&mut self, handler: usize, pos: usize) {
         self.bytes.extend([0x41, 0xbc]); // mov r12d, source offset
-        self.bytes.extend((pos as u32).to_le_bytes());
+        self.source_position(pos);
         self.runtime(handler);
     }
 
@@ -87,9 +130,9 @@ impl Emitter<'_> {
     fn trap(&mut self, condition: u8, pos: usize, handler: usize) {
         // mov preserves the flags from the operation being checked.
         self.bytes.push(0xbf);
-        self.bytes.extend((pos as u32).to_le_bytes());
+        self.source_position(pos);
         let site = self.branch(&[0x0f, condition]);
-        self.patch(site, elf::PREFIX + handler);
+        self.runtime_at(site, handler);
     }
 
     fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
@@ -320,7 +363,7 @@ impl Emitter<'_> {
                 self.bytes
                     .extend([0x5f, 0x5e, 0x5a][..args.len()].iter().rev());
                 self.bytes.push(0xb9);
-                self.bytes.extend((pos as u32).to_le_bytes());
+                self.source_position(pos);
                 self.runtime(match builtin {
                     VecLen => rt::VEC_LEN,
                     VecPop => rt::VEC_POP,

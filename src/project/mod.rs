@@ -4,6 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 mod build;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod elf;
 mod lock;
 mod resolve;
 

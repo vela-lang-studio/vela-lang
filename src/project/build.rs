@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::Builder;
 
-fn compiler_id() -> Result<&'static str, String> {
+pub(super) fn compiler_id() -> Result<&'static str, String> {
     use std::sync::OnceLock;
     static ID: OnceLock<Result<String, String>> = OnceLock::new();
     ID.get_or_init(|| {
@@ -66,7 +66,20 @@ fn private_directory(dir: &Path) -> Result<(), String> {
 }
 
 impl Project {
-    fn check_cache(&self, cache: &Path) -> Result<(), String> {
+    pub(super) fn cache(&self) -> Result<PathBuf, String> {
+        let cache = if let Some(dir) = std::env::var_os("VELA_CACHE_DIR") {
+            PathBuf::from(dir)
+        } else {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::home_dir().map(|home| home.join(".cache")))
+                .ok_or("set VELA_CACHE_DIR to an absolute user-owned directory")?
+                .join("vela")
+        };
+        Ok(cache)
+    }
+
+    pub(super) fn check_cache(&self, cache: &Path) -> Result<(), String> {
         if !cache.is_absolute()
             || cache
                 .components()
@@ -95,15 +108,7 @@ impl Project {
         inputs: &[u8],
         emit: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<Artifact, String> {
-        let cache = if let Some(dir) = std::env::var_os("VELA_CACHE_DIR") {
-            PathBuf::from(dir)
-        } else {
-            std::env::var_os("XDG_CACHE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::home_dir().map(|home| home.join(".cache")))
-                .ok_or("set VELA_CACHE_DIR to an absolute user-owned directory")?
-                .join("vela")
-        };
+        let cache = self.cache()?;
         self.build_in(&cache, target, inputs, emit)
     }
 
