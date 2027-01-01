@@ -513,3 +513,32 @@ fn dependency_edits_keep_graph_errors_and_invalid_locks_visible() {
     rejected(root, &["remove", "lib"], "unsupported lock file");
     rejected(root, &["add", "units@1"], "unsupported lock file");
 }
+
+#[test]
+fn relaxing_one_pin_does_not_probe_an_unrelated_unlocked_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    for name in ["extra", "units"] {
+        library(
+            &root.join("vendor").join(name).join("1.0.0"),
+            name,
+            "1.0.0",
+            "",
+        );
+        ok(root, &["add", &format!("{name}@1")]);
+    }
+    fs::create_dir(root.join("vendor/extra/1.9.0")).unwrap();
+    library(&root.join("vendor/units/1.9.0"), "units", "1.9.0", "");
+    library(
+        &root.join("vendor/zoom/1.2.0"),
+        "zoom",
+        "1.2.0",
+        "units='1.9'",
+    );
+    ok(root, &["add", "zoom@1"]);
+    assert_eq!(
+        ok(root, &["tree", "--locked"]),
+        "extra 1.0.0\nunits 1.9.0\nzoom 1.2.0 -> units\napp 0.1.0 -> extra, units, zoom\n"
+    );
+}

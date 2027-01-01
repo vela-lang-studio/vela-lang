@@ -162,9 +162,12 @@ struct Choices<'a> {
 }
 
 impl Choices<'_> {
-    // Only a different ancestor can remove an unsatisfiable request.
-    fn retry_ancestor(&mut self, parents: &[String]) {
-        let keep = self.picks.iter().rposition(|p| parents.contains(&p.name));
+    // Only the selected package or an ancestor can change a conflicting request.
+    fn retry_request(&mut self, parents: &[String], selected: Option<&str>) {
+        let keep = self
+            .picks
+            .iter()
+            .rposition(|p| parents.contains(&p.name) || Some(p.name.as_str()) == selected);
         self.picks.truncate(keep.map_or(0, |i| i + 1));
     }
 
@@ -184,16 +187,18 @@ impl Choices<'_> {
         });
         let locked = previous.filter(|p| req.matches(&p.version));
         if self.keep_pins && previous.is_some() && locked.is_none() {
-            self.retry_ancestor(parents);
+            self.retry_request(parents, None);
             return Err(Failure::Conflict(format!("pin does not satisfy {request}")));
         }
         if let Some(choice) = self.picks.iter().find(|p| p.name == name) {
             let selected = choice.versions.last().unwrap();
             if !req.matches(selected) {
-                return Err(Failure::Conflict(format!(
+                let reason = format!(
                     "version conflict: {}, {request}, selected {selected}",
                     choice.first_request
-                )));
+                );
+                self.retry_request(parents, Some(name));
+                return Err(Failure::Conflict(reason));
             }
             return Ok(selected.clone());
         }
@@ -226,7 +231,7 @@ impl Choices<'_> {
             available
         };
         let Some(selected) = versions.last().cloned() else {
-            self.retry_ancestor(parents);
+            self.retry_request(parents, None);
             return Err(Failure::Conflict(format!(
                 "{request}, no compatible vendor version"
             )));
