@@ -580,6 +580,33 @@ fn entry_order(session: &Session) {
 }
 
 fn entry_scope(session: &Session) {
+    let scoped = "fn keep(xs:Vec<i64>, n:i64)->i64
+        requires vec::len(&xs)==1;
+        ensures result==old(vec::get(&xs,0));
+        ensures old(n)==2;
+    {
+        let mut i=0;
+        while i<n {
+            let before=i;
+            let mut scratch=vec::new();
+            vec::push(&mut scratch,before);
+            if i==0 {
+                let moved=scratch;
+                let copy=vec::get(&moved,0);
+                assert copy==i;
+            }
+            i=i+1;
+        }
+        return vec::get(&xs,0);
+    }
+    fn main()->i64 {
+        let mut data=vec::new();
+        vec::push(&mut data,42);
+        return keep(data,2);
+    }";
+    session.expect(scoped, b"", b"42\n");
+    let moved = scoped.replace("let moved=scratch;", "let moved=xs;");
+    session.reject_at_seed_offset(&moved, "vector may have moved on a previous iteration");
     session.expect(
         "fn check(n:u64)->u64
             ensures true || u64(1)/u64(0)==old(n);
