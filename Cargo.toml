@@ -8,3 +8,9 @@ publish = false
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dependencies]
+tempfile = "3"
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"

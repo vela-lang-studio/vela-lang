@@ -2,6 +2,7 @@
 mod eval;
 mod ir;
 mod parse;
+pub mod project;
 use ir::*;
 
 #[derive(Debug)]
