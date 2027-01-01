@@ -1,11 +1,11 @@
 use super::{Body, I32, I64, ValType, builtins, vector, wasm};
 use crate::{Diagnostic, Program, ir::*};
 
-pub(super) fn value_type(ty: Ty, first_record: u32) -> ValType {
+pub(super) fn value_type(ty: Ty, record_ids: &[Option<u32>]) -> ValType {
     match ty {
         Ty::Record(id) => ValType::Ref(wasm::RefType {
             nullable: true,
-            heap_type: wasm::HeapType::Concrete(first_record + id as u32),
+            heap_type: wasm::HeapType::Concrete(record_ids[id].expect("live struct")),
         }),
         Ty::Bool => I32,
         Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
@@ -22,9 +22,16 @@ struct Usage {
     read: bool,
     write: bool,
     decimal: bool,
+    records: Vec<bool>,
 }
 
 impl Usage {
+    fn ty(&mut self, ty: Ty) {
+        if let Ty::Record(id) = ty {
+            self.records[id] = true;
+        }
+    }
+
     fn block(&mut self, block: &Block) {
         for stmt in &block.stmts {
             match stmt {
@@ -38,8 +45,11 @@ impl Usage {
                     self.block(yes);
                     self.block(no);
                 }
-                Stmt::While(condition, _, body) => {
+                Stmt::While(condition, invariants, body) => {
                     self.expr(condition);
+                    for invariant in invariants {
+                        self.expr(invariant);
+                    }
                     self.block(body);
                 }
             }
@@ -47,6 +57,7 @@ impl Usage {
     }
 
     fn expr(&mut self, expr: &Expr) {
+        self.ty(expr.ty);
         match &expr.kind {
             Kind::Builtin(_, args) | Kind::Call(_, args) => {
                 match expr.kind {
@@ -97,23 +108,25 @@ impl Program {
         let mut errors = Vec::new();
         let mut strings: Option<Vec<u8>> = None;
 
-        let mut used = Usage::default();
+        let mut used = Usage {
+            records: vec![false; self.records.len()],
+            ..Usage::default()
+        };
         for f in &self.functions {
+            used.ty(f.ret);
+            for local in &f.locals {
+                used.ty(local.ty);
+            }
+            for clause in f.requires.iter().chain(&f.ensures) {
+                used.expr(clause);
+            }
             used.block(&f.body);
         }
         if self.functions.iter().any(uses_vectors) {
             vector::declare(&mut types);
         }
-        let first_record = types.len();
-        let value_type = |ty| value_type(ty, first_record);
-        for record in &self.records {
-            types
-                .ty()
-                .struct_(record.fields.iter().map(|field| wasm::FieldType {
-                    element_type: wasm::StorageType::Val(value_type(field.ty)),
-                    mutable: false,
-                }));
-        }
+        let record_ids = super::records::declare(&mut types, &self.records, used.records)?;
+        let value_type = |ty| value_type(ty, &record_ids);
         let mut imports = wasm::ImportSection::new();
         if used.read {
             imports.import("vela", "read", wasm::EntityType::Function(types.len()));
@@ -153,7 +166,7 @@ impl Program {
                 locals: locals.collect(),
                 params: f.params as u32,
                 records: &self.records,
-                first_record,
+                record_ids: &record_ids,
                 temp,
                 result_temp: temp + 3,
                 vector_temp: temp + 3 + u32::from(result_local.is_some()),

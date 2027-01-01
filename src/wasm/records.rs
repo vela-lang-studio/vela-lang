@@ -1,18 +1,55 @@
 //! Wasm GC records are immutable. Copies can share a reference until an update.
-use super::{Body, Expr, I, Ty, module::value_type};
+use super::{Body, Expr, I, Record, Ty, module::value_type, wasm};
 use crate::Diagnostic;
+
+pub(super) fn declare(
+    types: &mut wasm::TypeSection,
+    records: &[Record],
+    mut live: Vec<bool>,
+) -> Result<Vec<Option<u32>>, Diagnostic> {
+    // By-value fields always refer to earlier declarations.
+    for (id, record) in records.iter().enumerate().rev() {
+        if live[id] {
+            for field in &record.fields {
+                if let Ty::Record(nested) = field.ty {
+                    live[nested] = true;
+                }
+            }
+        }
+    }
+    let mut ids = vec![None; records.len()];
+    for (id, record) in records.iter().enumerate() {
+        if !live[id] {
+            continue;
+        }
+        if record.fields.len() > 10_000 {
+            return Err(Diagnostic::tool(format!(
+                "Wasm runtime struct '{}' exceeds 10000 fields",
+                record.name
+            )));
+        }
+        ids[id] = Some(types.len());
+        types
+            .ty()
+            .struct_(record.fields.iter().map(|field| wasm::FieldType {
+                element_type: wasm::StorageType::Val(value_type(field.ty, &ids)),
+                mutable: false,
+            }));
+    }
+    Ok(ids)
+}
 
 impl Body<'_> {
     fn record_index(&self, ty: Ty) -> u32 {
         let Ty::Record(id) = ty else {
             unreachable!("expected struct")
         };
-        self.first_record + id as u32
+        self.record_ids[id].expect("live struct")
     }
 
     fn spill(&mut self, ty: Ty) -> u32 {
         let slot = self.params + self.locals.len() as u32;
-        self.locals.push(value_type(ty, self.first_record));
+        self.locals.push(value_type(ty, self.record_ids));
         self.emit(I::LocalSet(slot));
         slot
     }

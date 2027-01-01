@@ -19,7 +19,7 @@ struct Body<'a> {
     locals: Vec<ValType>,
     params: u32,
     records: &'a [Record],
-    first_record: u32,
+    record_ids: &'a [Option<u32>],
     temp: u32,
     result_temp: u32,
     vector_temp: u32,

@@ -707,3 +707,38 @@ fn nested_immutable_record_values_are_rebuilt_only_along_the_updated_path() {
         "assert.equal(api.main(),42n);",
     );
 }
+
+fn wide_record() -> String {
+    let fields = (0..10_001).map(|i| format!("x{i}:u8,")).collect::<String>();
+    format!("struct Huge {{ {fields} }}")
+}
+
+#[test]
+fn a_layout_query_uses_no_gc_types_even_alongside_a_live_struct() {
+    let source = format!(
+        "{} struct Small {{ value:i64 }}
+        fn main()->i64 {{
+            let s = Small {{ value:mem::size_of(Huge) }};
+            return s.value;
+        }}",
+        wide_record()
+    );
+    in_engine(&source, "assert.equal(api.main(), 10001n);");
+}
+
+#[test]
+fn oversized_runtime_structs_have_a_diagnostic_before_writing_wasm() {
+    let source = format!(
+        "{} struct Outer {{ nested:Huge }}
+        fn inspect(h:Outer)->i64 {{ return i64(h.nested.x0); }}",
+        wide_record()
+    );
+    let program = compile(&source).unwrap();
+    let Err(error) = program.emit_wasm() else {
+        panic!("Wasm unexpectedly emitted");
+    };
+    assert!(
+        error.message.contains("Huge") && error.message.contains("10000"),
+        "{error:?}"
+    );
+}
