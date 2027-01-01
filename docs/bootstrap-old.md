@@ -5,7 +5,7 @@
 ## 求值和借用
 
 1. 先检查全部 `requires`。任意一条失败就退出，不计算入口值，也不执行函数体。
-2. 按源码顺序计算每个 `old` 的内层表达式一次。允许使用形参、常量、纯运算和[四种只读序列操作](bootstrap-observations.md)。只保存[八种定宽整数](bootstrap-widths.md)、布尔值和不可变文本。每次递归调用各自保存。
+2. 按源码顺序计算每个 `old` 的内层表达式一次。允许使用形参、常量、纯运算和[四种只读序列操作](bootstrap-observations.md)。可保存[八种定宽整数](bootstrap-widths.md)、布尔值、不可变文本、[按值结构体](bootstrap-records.md)和[定长数组](bootstrap-arrays.md)。每次递归调用各自保存。
 3. 执行函数体，每条正常返回路径都检查 `ensures`。普通向量借用读取当前状态，`&result` 可以共享读取返回的向量，`old` 读取第二步保存的值。
 
 `true || old(vec::get(xs, 0)) == 0` 仍会在空向量上触发入口越界。写成 `old(vec::len(xs) == 0 || vec::get(xs, 0) == 0)` 时，内层的短路会保护第二次读取。越界和算术陷阱报告实际操作对应的源码字节偏移。

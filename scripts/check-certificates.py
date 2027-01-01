@@ -58,7 +58,7 @@ def main(vela, tmp):
     cases = {
         name: certify(vela, examples, tmp, name)
         for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
-                     "advance_by", "quota_grant", "tail_room", "remaining")
+                     "advance_by", "quota_grant", "tail_room", "remaining", "framed_size")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -113,6 +113,11 @@ def main(vela, tmp):
         ("remaining", "49 89 c2 50 48 89 f8", 6, 0x08),  # use request instead of available
         ("remaining", "48 8b 84 24 08 00 00 00", 4, 8),  # use operand instead of grant
         ("remaining", "4c 29 d8 71 02 0f 0b 41 5b", 1, 0x28),  # add after the call
+        ("framed_size", "50 48 89 f0 50 48 8b 84 24", 0, 8),  # pop instead of adding padding
+        ("framed_size", "48 89 84 24 00 00 00 00", 4, 8),  # write header to the padding slot
+        ("framed_size", "49 0f 4e c3 48 85 c0 75 02 0f 0b 50 48 89 f8", 2, 2),  # < instead of <=
+        ("framed_size", "48 8b 84 24 40 00 00 00", 4, 8),  # read padding for the second actual
+        ("framed_size", "48 8b 84 24 10 00 00 00", 4, 0x18),  # read size instead of header
     ]:
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
