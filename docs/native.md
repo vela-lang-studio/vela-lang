@@ -66,7 +66,7 @@ pub extern "C" fn v_add(x: i64, y: i64) -> i64 {
 
 ## 向量、文本和字节流
 
-原生路径覆盖[当前标准库](standard-library.md)的全部 12 项操作。以下示例反转包括零和非 UTF-8 字节的输入，输出应为 `ff 00 61`。
+原生路径覆盖[当前标准库](standard-library.md)的 12 项内建操作和用 Vela 编写的数值、对齐与[字节序函数](bytes.md)。以下示例反转包括零和非 UTF-8 字节的输入，输出应为 `ff 00 61`。
 
 ```sh
 "$vela" build examples/bytes.vela --release -o "$d/reverse"
