@@ -34,6 +34,13 @@ class BenchTests(unittest.TestCase):
                 self.assertNotEqual(*row["outputs"])
             self.assertEqual(rows["vela"]["outputs"], rows["rust"]["outputs"])
 
+    def test_incremental_graph_edits_and_restoration_change_the_observed_program(self):
+        result = self.invoke("project", "--size", "3")["results"]
+        for lang in ("vela", "rust"):
+            self.assertEqual(result[lang]["outputs"], [42, 42, 44, 42])
+            for stage in ("cold", "unchanged", "edit", "restore"):
+                self.assertEqual(len(result[lang][stage + "_ms"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

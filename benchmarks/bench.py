@@ -213,6 +213,83 @@ def runtime_case(opts, n, sources, expected):
     return finish(rows)
 
 
+def project_case(opts):
+    rows = {"vela": {}, "rust": {}}
+    for timed, names in orders(opts, list(rows)):
+        for lang in names:
+            with tempfile.TemporaryDirectory() as folder:
+                sample = project_trial(Path(folder), lang, opts.size)
+                for stage, elapsed in sample.items():
+                    record(rows[lang], stage, elapsed, timed)
+                rows[lang]["outputs"] = [42, 42, 44, 42]
+    return finish(rows)
+
+
+def project_trial(root, lang, size):
+    rust = lang == "rust"
+    env = os.environ.copy()
+    env.update(VELA_CACHE_DIR=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
+               RUSTC=RUSTC, RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="", RUSTFLAGS="",
+               CARGO_INCREMENTAL="1")
+    graph = {"app": ["alpha", "beta"], "alpha": ["shared"], "beta": ["shared"], "shared": []}
+    manifest = "Cargo.toml" if rust else "Vela.toml"
+    extension = ".rs" if rust else ".vela"
+    helpers = "\n".join(
+        f"fn f{i}(x: i64) -> i64 {{ if x < 0 {{ return x + {i}; }} return x; }}"
+        for i in range(size)
+    )
+    calls = "".join(f"    value = f{i}(value);\n" for i in range(size))
+    for name, deps in graph.items():
+        path = root / name
+        (path / "src").mkdir(parents=True)
+        meta = f"[package]\nname='{name}'\nversion='1.0.0'\n"
+        if rust:
+            meta += "edition='2024'\n[profile.dev]\npanic='abort'\ndebug=0\noverflow-checks=true\n"
+        meta += "[dependencies]\n" + "".join(f"{dep}={{path='../{dep}'}}\n" for dep in deps)
+        (path / manifest).write_text(meta)
+        if name == "app":
+            src = programs("", "    x = alpha::apply(x) + beta::apply(x);\n")[lang]
+            (path / "src" / ("main" + extension)).write_text(src)
+        elif name != "shared":
+            src = f"""{helpers}
+pub fn apply(x: i64) -> i64 {{
+    let mut value = shared::base(x);
+{calls}    return value;
+}}
+"""
+            (path / "src" / ("lib" + extension)).write_text(src)
+
+    leaf = root / "shared/src" / ("lib" + extension)
+
+    def edit(add):
+        leaf.write_text(f"""fn private(x: i64) -> i64 {{ return x + {add}; }}
+pub fn base(x: i64) -> i64 {{ return private(x); }}
+""")
+
+    app = root / "app"
+    edit(0)
+    if rust:
+        cargo = tool("cargo")
+        run([cargo, "generate-lockfile", "--offline"], cwd=app, env=env)
+        command = [cargo, "build", "--offline", "--locked", "--quiet"]
+        exe = root / "target/debug/app"
+    else:
+        run([VELA, "lock"], cwd=app, env=env)
+        command = [VELA, "build", "--locked"]
+        exe = app / ".vela/app"
+    times = {}
+    for stage, change, answer in [("cold", None, 42), ("unchanged", None, 42),
+                                  ("edit", 1, 44), ("restore", 0, 42)]:
+        if change is not None:
+            edit(change)
+        elapsed, _, stderr = run(command, cwd=app, env=env)
+        if not rust and (b"cached " in stderr) != (stage in ("unchanged", "restore")):
+            raise RuntimeError(f"unexpected Vela cache result: {stage}, {stderr!r}")
+        times[stage] = elapsed
+        execute(exe, 21, answer)
+    return times
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=7)
@@ -222,6 +299,8 @@ def main():
     comp.add_argument("--sizes", type=int, nargs="+", default=[64, 512, 2048])
     runtime = cases.add_parser("run")
     runtime.add_argument("--scale", type=int, default=100)
+    project = cases.add_parser("project")
+    project.add_argument("--size", type=int, default=256)
     opts = parser.parse_args()
     if opts.samples < 1 or opts.warmups < 0:
         parser.error("samples must be positive and warmups nonnegative")
@@ -240,6 +319,8 @@ def main():
     }
     if opts.mode == "compile":
         data["results"] = {n: compile_case(opts, n) for n in opts.sizes}
+    elif opts.mode == "project":
+        data["results"] = project_case(opts)
     elif opts.mode == "run":
         data["results"] = {name: runtime_case(opts, n, src, expected)
                            for name, n, src, expected in workloads(opts.scale)}
