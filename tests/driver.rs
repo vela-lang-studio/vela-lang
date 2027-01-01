@@ -376,3 +376,39 @@ fn c_callers_and_independent_entries_link_the_emitted_objects() {
         .unwrap();
     assert!(nm.status.success() && nm.stdout.is_empty());
 }
+
+#[test]
+fn verified_builds_discharge_ir_obligations_even_on_cache_hits() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init", "demo"]);
+    let args = ["build", "--verified", "--emit", "wasm", "demo", "--locked"];
+    let out = ok(dir, &args);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("verified scalar IR"));
+    let artifact = dir.join("demo/.vela/demo.wasm");
+    let previous = fs::read(&artifact).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+        .current_dir(dir)
+        .env("VELA_CACHE_DIR", dir.join(".test-cache"))
+        .env("PATH", "")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).starts_with("error: cannot run z3"),
+        "{out:?}"
+    );
+    fs::write(
+        dir.join("demo/src/main.vela"),
+        "fn main()->i64 ensures result == 43; { return 42; }",
+    )
+    .unwrap();
+    let out = vela(dir, &args);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("counterexample"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(&artifact).unwrap(), previous);
+}

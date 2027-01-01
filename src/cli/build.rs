@@ -75,6 +75,7 @@ pub struct Options {
     target: Option<Target>,
     links: Vec<PathBuf>,
     allow_ffi: bool,
+    verified: bool,
 }
 
 impl Options {
@@ -92,6 +93,7 @@ impl Options {
         match flag {
             "-o" if self.output.is_none() => self.output = Some(PathBuf::from(value()?)),
             "--link" => self.links.push(PathBuf::from(value()?)),
+            "--verified" if !self.verified => self.verified = true,
             "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
             "--release" if self.target.is_none() => {
                 self.target = Some(Target::Native(NativeTarget::Executable))
@@ -127,9 +129,23 @@ impl Options {
         if !self.links.is_empty() && target != Target::Native(NativeTarget::Executable) {
             return Err("--link requires --release".into());
         }
-        let emit = |out: &Path| {
+        let report = |err| input.render(err);
+        let verified = if self.verified {
+            if !self.links.is_empty() {
+                return Err("verified builds cannot link external code".into());
+            }
             let program = input.compile()?;
-            let report = |err| input.render(err);
+            let proof = program.verify().map_err(report)?;
+            eprintln!(
+                "verified scalar IR, {} queries (partial correctness)",
+                proof.obligations
+            );
+            Some(program)
+        } else {
+            None
+        };
+        let emit = |out: &Path| {
+            let program = verified.map_or_else(|| input.compile(), Ok)?;
             if (program.has_c_imports() || !self.links.is_empty())
                 && !self.allow_ffi
                 && target != Target::Header
