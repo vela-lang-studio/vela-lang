@@ -210,6 +210,51 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
     check_programs(Session::bootstrap(Format::Elf));
 }
 
+fn check_programs(session: Session) {
+    functions_and_control_flow(&session);
+    operand_diagnostics(&session);
+    fixed_width_integers(&session);
+    fixed_width_bits(&session);
+    fixed_width_arithmetic(&session);
+    scalar_expressions(&session);
+    contracts(&session);
+    sequence_contracts(&session);
+    entry_values(&session);
+    entry_order(&session);
+    entry_scope(&session);
+    entry_rejections(&session);
+    write_ranges(&session);
+    range_ownership(&session);
+    range_diagnostics(&session);
+    proof_measures_leave_no_instructions_or_literals(&session);
+    record_layout(&session);
+    record_declarations(&session);
+    record_values(&session);
+    record_calls(&session);
+    record_updates(&session);
+    record_contracts(&session);
+    record_inputs(&session);
+    record_diagnostics(&session);
+    record_limits(&session);
+    array_layout(&session);
+    array_types(&session);
+    array_lengths(&session);
+    array_lists(&session);
+    array_reads(&session);
+    array_writes(&session);
+    array_ownership(&session);
+    array_fields(&session);
+    array_inputs(&session);
+    array_limits(&session);
+    array_rejections(&session);
+    sequence_inputs(&session);
+    returned_vector_contracts(&session);
+    sequence_diagnostics(&session);
+    loop_ownership(&session);
+    vectors_and_borrows(&session);
+    text_and_byte_streams(&session);
+}
+
 fn array_layout(session: &Session) {
     session.expect(
         "fn keep(x:[u8;65536])->[u8;0x1_0000] {return x;}
@@ -489,47 +534,81 @@ fn array_inputs(session: &Session) {
     }
 }
 
-fn check_programs(session: Session) {
-    array_inputs(&session);
-    array_fields(&session);
-    array_ownership(&session);
-    array_writes(&session);
-    array_reads(&session);
-    array_lists(&session);
-    array_lengths(&session);
-    array_types(&session);
-    array_layout(&session);
-    functions_and_control_flow(&session);
-    operand_diagnostics(&session);
-    fixed_width_integers(&session);
-    fixed_width_bits(&session);
-    fixed_width_arithmetic(&session);
-    scalar_expressions(&session);
-    contracts(&session);
-    sequence_contracts(&session);
-    entry_values(&session);
-    entry_order(&session);
-    entry_scope(&session);
-    entry_rejections(&session);
-    write_ranges(&session);
-    range_ownership(&session);
-    range_diagnostics(&session);
-    proof_measures_leave_no_instructions_or_literals(&session);
-    record_layout(&session);
-    record_declarations(&session);
-    record_values(&session);
-    record_calls(&session);
-    record_updates(&session);
-    record_contracts(&session);
-    record_inputs(&session);
-    record_diagnostics(&session);
-    record_limits(&session);
-    sequence_inputs(&session);
-    returned_vector_contracts(&session);
-    sequence_diagnostics(&session);
-    loop_ownership(&session);
-    vectors_and_borrows(&session);
-    text_and_byte_streams(&session);
+fn array_limits(session: &Session) {
+    let items = vec!["0"; 127].join(",");
+    let src = format!("fn main()->i64{{let a=[{items}];return a.len()-85;}}");
+    session.expect(&src, b"", b"42\n");
+    session.reject_at_seed_offset(
+        &src.replace("];", ",0];"),
+        "expression complexity limit exceeded",
+    );
+    let large = format!(
+        "fn combine(a:[u8;65536], b:[u8;65536])->i64
+            ensures result==i64(old(a)[0])+i64(old(b)[65535]);
+        {{return i64(a[0])+i64(b[65535]);}}
+        fn make(n:u8)->[u8;65536] {{return [n;65536];}}
+        fn main()->i64 {{
+            let mut a=[u8(0);65536];
+            {}
+            return combine(make(a[0]),make(u8(2)));
+        }}",
+        "a=[u8(40);65536];".repeat(128)
+    );
+    session.expect(&large, b"", b"42\n");
+}
+
+fn array_rejections(session: &Session) {
+    let header = "fn f(x:[u8;2]){let mut a=[u8(3),u8(4)];";
+    for (body, reason) in [
+        ("let b=[];", "expected identifier"),
+        ("let b=[true];", "expected an integer array element"),
+        ("let b=[a;2];", "expected an integer array element"),
+        ("let b=[1,u8(2)];", "expected i64, found u8"),
+        (
+            "let b=[1;0];",
+            "array size must be between 1 and 65536 bytes",
+        ),
+        (
+            "let b=[1;8193];",
+            "array size must be between 1 and 65536 bytes",
+        ),
+        ("let b=[1;false];", "expected an array length literal"),
+        ("let b=a.len;", "expected ("),
+        ("let b=a.len(1);", "expected )"),
+        ("let b=a.none;", "expected a struct before field access"),
+        ("let b=a[0][0];", "expected a fixed array"),
+        ("let b=a[u8(0)];", "expected i64, found u8"),
+        ("let b=a[true];", "expected i64, found bool"),
+        ("a[u8(0)] = u8(2);", "expected i64, found u8"),
+        ("a[0] = 2;", "expected u8, found i64"),
+        ("a=[u8(1);3];", "expected [u8; 2], found [u8; 3]"),
+        ("x[0]=u8(2);", "immutable"),
+        ("let y=0;y[0]=2;", "expected a fixed array"),
+        ("let b=&mut a;", "expected vector to borrow"),
+        ("assert a==x;", "invalid comparison"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("{header}{body}return;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    for (clause, reason) in [
+        ("requires [io::read();2][0]==1;", "calls are not allowed"),
+        (
+            "ensures old([result[0]])[0]==u8(0);",
+            "result is unavailable at entry",
+        ),
+        (
+            "modifies v[0..[vec::get(v,vec::len(v))][0]];",
+            "conflicting borrow",
+        ),
+        ("decreases [vec::pop(v);2][0];", "calls are not allowed"),
+    ] {
+        let src = format!(
+            "fn f(x:[u8;2],v:&mut Vec<i64>)->[u8;2] {clause} {{return x;}} fn main(){{return;}}"
+        );
+        session.reject_at_seed_offset(&src, reason);
+    }
 }
 
 fn record_layout(session: &Session) {
