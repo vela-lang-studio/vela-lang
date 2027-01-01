@@ -66,7 +66,13 @@ impl Session {
         let path = self.work.path().join("unit.c");
         fs::write(&path, source).unwrap();
         let output = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-            .args(["-std=c11", "-I", "src/native", "-O3"])
+            .args([
+                "-std=c11",
+                "-I",
+                "src/native",
+                "-O3",
+                "-Werror=sign-compare",
+            ])
             .arg(&path)
             .arg("-o")
             .arg(self.work.path().join(binary))

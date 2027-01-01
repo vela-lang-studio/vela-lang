@@ -293,6 +293,7 @@ fn is_array(ty: i64) -> bool {
     return ty >= 0x8000_0000 && ty < 0x9000_0000;
 }
 
+// Slice tags reuse the low four element bits. Bit 4 grants write access.
 fn is_slice(ty: i64) -> bool {
     return ty >= 0x9000_0000;
 }
@@ -1148,22 +1149,19 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     }
     let id = fresh(state, ty);
     if ty == 4 {
+        access(state, i, pos, true, 0);
         vec::set(state, i + 3, 1);
     }
-    if is_vector_borrow(ty) { access(state, i, pos, ty == 6, id); }
-    if ty == 4 { access(state, i, pos, true, 0); }
-    if ty >= 16 {
-        let mut binding = -1;
-        if emitting(mode) {
-            if !is_slice(ty) && postfix(s, state) {
-                binding = i;
-            } else {
-                emit_local(out, state, i, id);
-            }
+    if is_vector_borrow(ty) { access(state, i, pos, is_exclusive(ty), id); }
+    let mut binding = -1;
+    if emitting(mode) {
+        if ty >= 16 && !is_slice(ty) && postfix(s, state) {
+            binding = i;
+        } else {
+            emit_local(out, state, i, id);
         }
-        return Operand { id: id, binding: binding, owner: i, origin: name };
     }
-    if emitting(mode) { emit_local(out, state, i, id); }
+    if ty >= 16 { return Operand { id: id, binding: binding, owner: i, origin: name }; }
     return evaluated(id);
 }
 
@@ -1788,6 +1786,8 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
             target = vec::get(&fields, 1);
         }
         let bracket = cursor(state);
+        // Keep the root readable through the index and right-hand side.
+        // A slice uses the same temporary for its address and length.
         let mut guard = 0;
         if vec::len(&fields) > 0 || matches(s, bracket, "[") {
             guard = fresh(state, target);
@@ -2207,6 +2207,7 @@ fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) {
     temp(index);
     io::print(">=");
     if is_slice(ty) {
+        io::print("(uint64_t)");
         temp(base);
         io::print(".len");
     } else {
