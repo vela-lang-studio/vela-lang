@@ -74,6 +74,92 @@ fn compiles_independent_programs() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
 
+    let output = session.program(
+        "fn pair(a:i64,b:i64)->i64 {
+            io::write(b); io::write(a); return a*10+b;
+        }
+        fn main(){
+            io::print(pair(io::read(), io::read()));
+            io::println(io::read());
+            return;
+        }",
+        b"AB",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"BA716-1\n");
+    session.reject("fn main(){io::print(true);return;}", "invalid arguments");
+    session.reject("fn main(){io::write();return;}", "invalid arguments");
+    session.reject("fn main(){io::bad();return;}", "unknown builtin");
+
+    let output = session.program(
+        "fn require(x:i64){assert x>0; return;}
+        fn main(){ require(1); require(-1); return; }",
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("assertion failed"));
+    session.reject("fn main(){assert 0;return;}", "expected boolean");
+    session.reject("fn main()->i64{main();return 0;}", "unused value");
+
+    let output = session.program(
+        "fn odd(x:i64)->bool {
+        if x == 0 { return false; } else {return !odd(x - 1);}
+    }
+    fn main()->i64 {
+        let mut n=1;
+        let mut total=0;
+        while n <= 7 {
+            if odd(n) { let part=n; total=total+part; }
+            else { let part=2*n; total=total-part; }
+            n=n+1;
+        }
+        return total;
+    }",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"-8\n");
+    session.reject("fn main(){ if true { return; } }", "explicit return");
+    session.reject("fn main(){ while true { return; } }", "explicit return");
+    session.reject("fn main(){ if 1 { return; } return; }", "expected boolean");
+    session.reject(
+        "fn main()->i64{ if true {let x=1;} return x; }",
+        "unknown local",
+    );
+    session.reject(
+        "fn main(){ let x=2; if true {let x=1;} return; }",
+        "duplicate local",
+    );
+    session.reject(
+        "fn main(){ if true {return;} else {return;} return;}",
+        "unreachable",
+    );
+    session.reject(
+        &format!(
+            "fn main(){{{}return;{}}}",
+            "if true {".repeat(65),
+            "}".repeat(65)
+        ),
+        "block nesting",
+    );
+
+    let output = session.program(
+        "fn main()->i64 {
+        let mut n:i64=3;
+        let step=2;
+        n=n*step;
+        return n;
+    }",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"6\n");
+    session.reject("fn main(){let x=2; x=3; return;}", "immutable");
+    session.reject("fn main(){let mut x=1; x=true; return;}", "assignment type");
+    session.reject("fn main(){let x:i64=false; return;}", "binding type");
+    session.reject("fn main(){let x=main(); return;}", "cannot bind");
+    session.reject("fn main(){return; let x=1;}", "unreachable");
+
     session.reject(
         &format!(
             "fn main()->i64 {{return {}1{};}}",
