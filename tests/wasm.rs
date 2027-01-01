@@ -742,3 +742,11 @@ fn oversized_runtime_structs_have_a_diagnostic_before_writing_wasm() {
         "{error:?}"
     );
 }
+
+#[test]
+fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
+    in_engine(
+        include_str!("../examples/verified/take.vela"),
+        "assert.equal(api.main(), 42n);",
+    );
+}

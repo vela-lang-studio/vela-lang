@@ -455,3 +455,8 @@ fn a_nested_record_copy_keeps_padding_and_sibling_offsets() {
         b"42\n",
     );
 }
+
+#[test]
+fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
+    result(include_str!("../examples/verified/take.vela"), b"", b"42\n");
+}

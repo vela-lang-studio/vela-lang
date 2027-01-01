@@ -186,6 +186,9 @@ impl Emitter<'_> {
         for cond in &function.requires {
             self.check(cond, "precondition")?;
         }
+        for (slot, expr) in function.entry_values() {
+            self.declare_value(slot, expr)?;
+        }
         self.block(&function.body)?;
         // One epilogue checks the postconditions for every return, including early exits.
         self.line("vela_rt_return: ;");
@@ -214,6 +217,15 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    fn declare_value(&mut self, id: usize, expr: &Expr) -> Result<(), Diagnostic> {
+        let value = self.expr(expr)?;
+        self.line(format_args!(
+            "{} vela_rt_v{id} = {value};",
+            c_type(self.program, expr.ty)
+        ));
+        Ok(())
+    }
+
     fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
@@ -221,13 +233,7 @@ impl Emitter<'_> {
                     let value = self.expr(expr)?;
                     self.line(format_args!("vela_rt_v{id} = {value};"));
                 }
-                Stmt::Let(id, expr) => {
-                    let value = self.expr(expr)?;
-                    self.line(format_args!(
-                        "{} vela_rt_v{id} = {value};",
-                        c_type(self.program, expr.ty)
-                    ));
-                }
+                Stmt::Let(id, expr) => self.declare_value(*id, expr)?,
                 Stmt::Assign(id, expr) => {
                     let value = self.expr(expr)?;
                     if expr.ty == Ty::Vector {

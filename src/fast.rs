@@ -214,6 +214,10 @@ impl<'a> Emitter<'a> {
         for condition in &f.requires {
             self.check(condition, rt::PRECONDITION)?;
         }
+        for (slot, expr) in f.entry_values() {
+            self.expr(expr)?;
+            self.store(slot, expr.ty);
+        }
         self.block(&f.body)?;
         while let Some(site) = self.returns.pop() {
             self.patch(site, self.bytes.len());
