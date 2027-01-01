@@ -144,7 +144,13 @@ impl Session {
 
     fn reject_bytes(&self, source: &[u8], reason: &str) {
         let out = self.run("stage2", source);
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected a compiler rejection for {}: {}",
+            String::from_utf8_lossy(source),
+            String::from_utf8_lossy(&out.stderr),
+        );
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if let Format::Elf = self.format {
             // Even late errors must not publish part of an executable.
@@ -199,6 +205,8 @@ fn check_programs(session: Session) {
     scalar_expressions(&session);
     contracts(&session);
     sequence_contracts(&session);
+    entry_values(&session);
+    entry_rejections(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -510,6 +518,67 @@ fn contracts(session: &Session) {
         "calls are not allowed",
     );
     session.reject("fn main() requires 1; {return;}", "expected boolean");
+}
+
+fn entry_values(session: &Session) {
+    session.expect(include_str!("../examples/verified/take.vela"), b"", b"42\n");
+    session.expect(
+        r#"fn old(old:i64)->i64
+            ensures result == old(old) + 1;
+            ensures text::len(old("old(0);")) == 7;
+        {return old + 1;}
+        fn main()->i64 {
+            let old=41;
+            assert old(old)==42;
+            return old(old);
+        }"#,
+        b"",
+        b"42\n",
+    );
+}
+
+fn entry_rejections(session: &Session) {
+    for (value, reason) in [
+        ("&owned", "old needs a copyable value"),
+        ("owned", "old needs a copyable value"),
+        ("xs", "old needs a copyable value"),
+        ("&xs", "old needs a copyable value"),
+        ("&mut xs", "old needs a copyable value"),
+        ("result", "result is unavailable at entry"),
+        ("&result", "result is unavailable at entry"),
+        ("vec::pop(xs)", "calls are not allowed"),
+        ("io::read()", "calls are not allowed"),
+        ("old(1)", "old is only allowed in a postcondition"),
+        ("vec::get(xs, vec::len(xs) - 1)", "conflicting borrow"),
+        ("body_local", "unknown local"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!(
+                "fn f(xs:&mut Vec<i64>, owned:Vec<i64>)->i64
+                ensures old({value}) == 1;
+            {{let body_local=1; return body_local;}} fn main(){{return;}}"
+            ),
+            reason,
+        );
+    }
+    for body in [
+        "requires old(0)==0; {return;}",
+        "decreases old(0); {return;}",
+        "{while false invariant old(0)==0; {} return;}",
+        "{while false decreases old(0); {} return;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn old(n:i64)->i64{{return n;}} fn main() {body}"),
+            "old is only allowed in a postcondition",
+        );
+    }
+    let sum = std::iter::repeat_n("1", 127)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    session.reject_at_seed_offset(
+        &format!("fn main() ensures 127 == old({sum}); {{return;}}"),
+        "expression complexity limit exceeded",
+    );
 }
 
 fn sequence_contracts(session: &Session) {
