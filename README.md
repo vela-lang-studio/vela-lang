@@ -47,7 +47,7 @@ cargo test --locked
 python3 scripts/check-certificates.py target/release/vela
 ```
 
-脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)、[按请求分配额度](proof/examples/quota_grant.lean)、[计算剩余容量](proof/examples/tail_room.lean)和[获批后扣除额度](proof/examples/remaining.lean)九份手写证明，独立重放 Lean 定理，将 C 调用者与全部目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的专用后端，支持独立入口、[一次本地调用](docs/certificate-calls.md)及[返回后的计算](docs/certificate-resume.md)。普通构建与一般 C 代码不在这项证明内。
+脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)、[按请求分配额度](proof/examples/quota_grant.lean)、[计算剩余容量](proof/examples/tail_room.lean)、[获批后扣除额度](proof/examples/remaining.lean)和[计算带头尾的帧大小](proof/examples/framed_size.lean)十份手写证明，独立重放 Lean 定理，将 C 调用者与全部目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的专用后端，支持独立入口、[一次本地调用](docs/certificate-calls.md)、[调用前的局部计算](docs/certificate-prefix.md)及[返回后的计算](docs/certificate-resume.md)。普通构建与一般 C 代码不在这项证明内。
 
 ## 复现自举
 
@@ -58,7 +58,7 @@ scripts/bootstrap.sh
 scripts/bootstrap-native.sh --cross
 ```
 
-用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)与[写入范围声明](docs/bootstrap-ranges.md)。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
+用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)与[写入范围声明](docs/bootstrap-ranges.md)。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
 
 ## 文档
 

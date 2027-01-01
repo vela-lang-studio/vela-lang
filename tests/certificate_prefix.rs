@@ -3,6 +3,9 @@
 use std::{fs, process::Command};
 use vela::{certify, check_certificate};
 
+#[path = "support/axioms.rs"]
+mod axioms;
+
 const SOURCE: &str = include_str!("../proof/examples/framed_size.vela");
 const PROOF: &str = include_str!("../proof/examples/framed_size.lean");
 
@@ -20,7 +23,7 @@ fn run_c(object: &[u8], caller: &str) {
     assert!(status.success(), "{status}");
 }
 
-fn replay(lean: &str, checks: &str) -> String {
+fn replay(lean: &str, checks: &str, names: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("Checks.lean"), format!("{lean}\n{checks}")).unwrap();
     let replay = Command::new("lean")
@@ -28,10 +31,7 @@ fn replay(lean: &str, checks: &str) -> String {
         .args(["-DwarningAsError=true", "Checks.lean"])
         .output()
         .unwrap();
-    let report = String::from_utf8(replay.stdout).unwrap();
-    assert!(replay.status.success(), "{report}");
-    assert!(!report.contains("sorryAx"), "{report}");
-    report
+    axioms::check(replay, names);
 }
 
 #[test]
@@ -74,16 +74,18 @@ fn manual_proof_covers_the_prefix_actuals_and_live_local_on_return() {
         "{error:?}"
     );
     let checks = include_str!("../proof/examples/framed_size_scope.lean");
-    let report = replay(&cert.lean, checks);
-    for name in [
-        "cannotSkipAssertion",
-        "cannotOverflowPrefix",
-        "cannotPassStaleValue",
-        "cannotForgetLocal",
-    ] {
-        let expected = format!("'Vela.{name}' depends on axioms: [propext]");
-        assert!(report.lines().any(|line| line == expected), "{report}");
-    }
+    replay(
+        &cert.lean,
+        checks,
+        &[
+            "Vela.object_correct",
+            "Vela.cannotOmitPrefix",
+            "Vela.cannotSkipAssertion",
+            "Vela.cannotOverflowPrefix",
+            "Vela.cannotPassStaleValue",
+            "Vela.cannotForgetLocal",
+        ],
+    );
 }
 
 #[test]
@@ -112,6 +114,7 @@ fn direct_call_reads_two_locals_after_saving_registers_and_earlier_arguments() {
             objectStackWords = 20 := by decide
         end Vela
         "#,
+        &["Vela.object_correct"],
     );
     run_c(
         &cert.object,
@@ -163,6 +166,7 @@ fn resumed_branches_read_and_write_integer_and_boolean_prefix_slots() {
             objectStackWords = 19 := by decide
         end Vela
         "#,
+        &["Vela.object_correct"],
     );
     run_c(
         &cert.object,
