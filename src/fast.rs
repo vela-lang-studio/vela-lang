@@ -10,6 +10,9 @@ use crate::{Diagnostic, Program, ir::*};
 
 impl Program {
     pub fn emit_elf(&self) -> Result<Vec<u8>, Diagnostic> {
+        if !self.records.is_empty() {
+            return Err(Diagnostic::tool("unsupported struct declarations"));
+        }
         self.require_vela_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
@@ -226,6 +229,7 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Record(_) | Kind::Field(_, _) => unreachable!("checked record-free program"),
             Kind::Str(text) => {
                 let site = self.branch(&[0x48, 0x8d, 0x05]); // lea rax, [rip + literal]
                 self.literals.push((site, text.clone()));

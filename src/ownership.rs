@@ -158,7 +158,12 @@ impl State<'_> {
                 }
                 self.loans.truncate(base);
             }
-            Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
+            Kind::Record(fields) => {
+                for (_, field) in fields {
+                    self.expr(field)?;
+                }
+            }
+            Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
             Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;

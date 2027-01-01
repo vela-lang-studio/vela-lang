@@ -223,7 +223,8 @@ struct Parser<'s, 'm> {
     at: usize,
     functions: &'m mut Vec<Function>,
     ids: Namespace<'s>,
-    records: HashMap<&'s str, records::Record>,
+    record_ids: HashMap<&'s str, usize>,
+    records: &'m mut Vec<Record>,
     imports: HashMap<&'s str, &'m Namespace<'s>>,
     current: usize,
     scope: HashMap<String, usize>,
@@ -277,6 +278,9 @@ impl<'s> Parser<'s, '_> {
         } else if let Some(ty) = Ty::integer(self.peek().text) {
             self.at += 1;
             Ok(ty)
+        } else if let Some(&id) = self.record_ids.get(self.peek().text) {
+            self.at += 1;
+            Ok(Ty::Record(id))
         } else if self.eat("str") {
             Ok(Ty::Str)
         } else if self.eat("bool") {
@@ -338,6 +342,18 @@ impl<'s> Parser<'s, '_> {
             }
         }
         let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+        if public
+            && locals
+                .iter()
+                .map(|l| l.ty)
+                .chain([ret])
+                .any(|t| matches!(t, Ty::Record(id) if !self.records[id].public))
+        {
+            return Err(Diagnostic::new(
+                name.pos,
+                "public signature uses a private struct",
+            ));
+        }
         if abi != Abi::Vela
             && ((ret != Ty::Unit && !ret.is_integer()) || locals.iter().any(|p| !p.ty.is_integer()))
         {
@@ -414,6 +430,12 @@ impl<'s> Parser<'s, '_> {
 
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
+        if self.peek().text == "{"
+            && let Some(&id) = self.record_ids.get(text)
+            && !self.scope.contains_key(text)
+        {
+            return self.construct(id, pos);
+        }
         let module = self.eat("::");
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
@@ -650,6 +672,15 @@ impl<'s> Parser<'s, '_> {
         } else {
             self.named()?
         };
+        while self.eat(".") {
+            let field = self.ident()?;
+            let (index, ty) = self.member(lhs.ty, field)?;
+            lhs = Expr {
+                kind: Kind::Field(Box::new(lhs), index),
+                ty,
+                pos: field.pos,
+            };
+        }
         while let Some((op, precedence)) = Op::parse(self.peek().text) {
             if precedence < min {
                 break;
@@ -818,6 +849,7 @@ impl<'s> Parser<'s, '_> {
 fn definitions<'s>(
     tokens: Vec<Token<'s>>,
     functions: &mut Vec<Function>,
+    records: &mut Vec<Record>,
     imports: HashMap<&'s str, &Namespace<'s>>,
 ) -> Result<Namespace<'s>, Diagnostic> {
     let first = functions.len();
@@ -828,7 +860,8 @@ fn definitions<'s>(
         at: 0,
         functions,
         ids: HashMap::new(),
-        records: HashMap::new(),
+        records,
+        record_ids: HashMap::new(),
         imports,
         current: first,
         scope: HashMap::new(),
@@ -879,6 +912,7 @@ pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
     let mut functions = Vec::new();
+    let mut records = Vec::new();
     let mut namespaces = HashMap::new();
     let mut main = None;
     let mut exported = 0..0;
@@ -901,13 +935,18 @@ pub(super) fn program<'s>(
                     .windows(2)
                     .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
             {
-                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new())?;
+                let ids = definitions(
+                    lex(lib.text, base)?,
+                    &mut functions,
+                    &mut records,
+                    HashMap::new(),
+                )?;
                 loaded.insert(lib.name, ids);
             }
         }
         imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
         let first = functions.len();
-        let ids = definitions(tokens, &mut functions, imports)?;
+        let ids = definitions(tokens, &mut functions, &mut records, imports)?;
         main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
             && let Some(id) = main
@@ -933,6 +972,7 @@ pub(super) fn program<'s>(
         }
     }
     let mut program = Program {
+        records,
         main,
         functions,
         exported,

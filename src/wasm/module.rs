@@ -3,6 +3,7 @@ use crate::{Diagnostic, Program, ir::*};
 
 fn value_type(ty: Ty) -> ValType {
     match ty {
+        Ty::Record(_) => unreachable!("checked record-free program"),
         Ty::Bool => I32,
         Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
             I64
@@ -78,6 +79,9 @@ fn uses_vectors(f: &Function) -> bool {
 impl Program {
     /// Encode a checked module, including libraries without a main function.
     pub fn emit_wasm(&self) -> Result<Vec<u8>, Diagnostic> {
+        if !self.records.is_empty() {
+            return Err(Diagnostic::tool("unsupported struct declarations"));
+        }
         self.require_vela_abi()?;
         let mut types = wasm::TypeSection::new();
         let mut functions = wasm::FunctionSection::new();

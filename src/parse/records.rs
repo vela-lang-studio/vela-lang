@@ -1,21 +1,8 @@
 use super::*;
 
-#[derive(Debug)]
-pub(super) struct Record {
-    fields: Vec<Field>,
-    size: u32,
-    align: u32,
-}
-
-#[derive(Debug)]
-struct Field {
-    name: String,
-    offset: u32,
-}
-
 impl<'s> Parser<'s, '_> {
     pub(super) fn record(&mut self) -> Result<(), Diagnostic> {
-        self.eat("pub");
+        let public = self.eat("pub");
         self.expect("struct")?;
         let name = self.ident()?;
         self.expect("{")?;
@@ -39,6 +26,7 @@ impl<'s> Parser<'s, '_> {
             let offset = size.next_multiple_of(width);
             fields.push(Field {
                 name: field.text.into(),
+                ty,
                 offset,
             });
             size = offset + width;
@@ -50,39 +38,84 @@ impl<'s> Parser<'s, '_> {
         if fields.is_empty() {
             return Err(Diagnostic::new(name.pos, "an empty struct has no C layout"));
         }
-        let record = Record {
+        if self
+            .record_ids
+            .insert(name.text, self.records.len())
+            .is_some()
+        {
+            return Err(Diagnostic::new(name.pos, "duplicate struct"));
+        }
+        self.records.push(Record {
+            name: name.text.into(),
+            public,
             fields,
             size: size.next_multiple_of(align),
             align,
-        };
-        if self.records.insert(name.text, record).is_some() {
-            return Err(Diagnostic::new(name.pos, "duplicate struct"));
-        }
+        });
         Ok(())
+    }
+
+    pub(super) fn member(&self, ty: Ty, field: Token) -> Result<(usize, Ty), Diagnostic> {
+        let Ty::Record(id) = ty else {
+            return Err(Diagnostic::new(
+                field.pos,
+                "expected a struct before field access",
+            ));
+        };
+        let record = &self.records[id];
+        let index = record.field(field.text, field.pos)?;
+        Ok((index, record.fields[index].ty))
+    }
+
+    pub(super) fn construct(&mut self, id: usize, pos: usize) -> Result<Expr, Diagnostic> {
+        self.expect("{")?;
+        let ty = Ty::Record(id);
+        let mut seen = vec![false; self.records[id].fields.len()];
+        let mut fields = Vec::new();
+        while !self.eat("}") {
+            let field = self.ident()?;
+            let (index, expected) = self.member(ty, field)?;
+            if seen[index] {
+                return Err(Diagnostic::new(field.pos, "duplicate field initializer"));
+            }
+            seen[index] = true;
+            self.expect(":")?;
+            let value = self.expr(0)?;
+            value.require(expected)?;
+            fields.push((index, value));
+            if !self.eat(",") {
+                self.expect("}")?;
+                break;
+            }
+        }
+        if let Some(index) = seen.iter().position(|seen| !seen) {
+            return Err(Diagnostic::new(
+                pos,
+                format!("missing field '{}'", self.records[id].fields[index].name),
+            ));
+        }
+        Ok(Expr {
+            kind: Kind::Record(fields),
+            ty,
+            pos,
+        })
     }
 
     pub(super) fn layout_query(&mut self, name: &str, pos: usize) -> Result<Expr, Diagnostic> {
         let token = self.peek();
-        let value = if let Some(record) = self.records.get(token.text) {
-            self.at += 1;
-            let size = record.size;
-            let align = record.align;
+        let ty = self.ty()?;
+        let value = if let Ty::Record(id) = ty {
             match name {
-                "size_of" => size,
-                "align_of" => align,
+                "size_of" => self.records[id].size,
+                "align_of" => self.records[id].align,
                 _ => {
                     self.expect(",")?;
                     let field = self.ident()?;
-                    self.records[token.text]
-                        .fields
-                        .iter()
-                        .find(|f| f.name == field.text)
-                        .ok_or_else(|| Diagnostic::new(field.pos, "unknown field"))?
-                        .offset
+                    let (index, _) = self.member(ty, field)?;
+                    self.records[id].fields[index].offset
                 }
             }
         } else {
-            let ty = self.ty()?;
             if !ty.is_integer() || name == "offset_of" {
                 return Err(Diagnostic::new(
                     token.pos,

@@ -136,7 +136,13 @@ pub(super) fn expression(
             }
             args
         }
-        Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+        Kind::Record(fields) => {
+            for (_, field) in fields {
+                expression(functions, field, visit)?;
+            }
+            return Ok(());
+        }
+        Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
             return expression(functions, arg, visit);
         }
         Kind::Binary(_, left, right) => {

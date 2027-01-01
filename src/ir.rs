@@ -2,6 +2,7 @@ use crate::Diagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
+    Record(usize),
     Vector,
     Shared,
     Exclusive,
@@ -84,6 +85,7 @@ impl Ty {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Record(_) => "struct",
             Self::Vector => "Vec<i64>",
             Self::Shared => "&Vec<i64>",
             Self::Exclusive => "&mut Vec<i64>",
@@ -99,6 +101,31 @@ impl Ty {
             Self::U64 => "u64",
             Self::Bool => "bool",
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct Record {
+    pub name: String,
+    pub public: bool,
+    pub fields: Vec<Field>,
+    pub size: u32,
+    pub align: u32,
+}
+
+#[derive(Debug)]
+pub struct Field {
+    pub name: String,
+    pub ty: Ty,
+    pub offset: u32,
+}
+
+impl Record {
+    pub fn field(&self, name: &str, pos: usize) -> Result<usize, Diagnostic> {
+        self.fields
+            .iter()
+            .position(|field| field.name == name)
+            .ok_or_else(|| Diagnostic::new(pos, format!("unknown field '{}.{}'", self.name, name)))
     }
 }
 
@@ -151,6 +178,9 @@ impl Expr {
 
 #[derive(Debug)]
 pub enum Kind {
+    // Indices address declaration order. Expressions stay in source order.
+    Record(Vec<(usize, Expr)>),
+    Field(Box<Expr>, usize),
     Str(std::sync::Arc<str>),
     Result,
     Unit,
@@ -377,7 +407,14 @@ impl Expr {
                     visit(id);
                 }
             }
-            Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => arg.call_targets(visit),
+            Kind::Record(fields) => {
+                for (_, field) in fields {
+                    field.call_targets(visit);
+                }
+            }
+            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+                arg.call_targets(visit)
+            }
             Kind::Binary(_, lhs, rhs) => {
                 lhs.call_targets(visit);
                 rhs.call_targets(visit);

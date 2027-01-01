@@ -71,6 +71,15 @@ impl Program {
     }
 
     fn verify_ir(&self, total: bool) -> Result<Verification, Diagnostic> {
+        if self.functions.iter().any(|f| {
+            f.locals
+                .iter()
+                .map(|l| l.ty)
+                .chain([f.ret])
+                .any(|ty| matches!(ty, Ty::Record(_)))
+        }) {
+            return Err(Diagnostic::tool("unsupported struct values"));
+        }
         if let Some(import) = self.first_c_import() {
             return Err(Diagnostic::new(
                 import.pos,
@@ -99,6 +108,7 @@ impl Program {
 
 fn sort(ty: Ty) -> &'static str {
     match ty {
+        Ty::Record(_) => unreachable!("checked record-free program"),
         Ty::Bool => "Bool",
         Ty::I8 | Ty::U8 => "(_ BitVec 8)",
         Ty::I16 | Ty::U16 => "(_ BitVec 16)",
@@ -348,6 +358,9 @@ impl<'a> Proof<'a> {
             Kind::Not(inner) => {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
+            }
+            Kind::Record(_) | Kind::Field(_, _) => {
+                Err(Diagnostic::new(expr.pos, "unsupported struct values"))
             }
             Kind::Int(n) => Ok(scalar::literal(expr.ty, *n)),
             Kind::Cast(inner) => {

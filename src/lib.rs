@@ -72,6 +72,7 @@ impl Diagnostic {
 
 #[derive(Debug)]
 pub struct Program {
+    records: Vec<Record>,
     functions: Vec<Function>,
     main: Option<usize>,
     exported: std::ops::Range<usize>,

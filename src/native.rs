@@ -12,6 +12,7 @@ pub enum NativeTarget {
 
 fn c_type(ty: Ty) -> &'static str {
     match ty {
+        Ty::Record(_) => unreachable!("checked record-free program"),
         Ty::Unit => "void",
         Ty::I8 => "int8_t",
         Ty::U8 => "uint8_t",
@@ -73,6 +74,9 @@ impl Program {
     }
 
     pub fn emit_c(&self, target: NativeTarget) -> Result<String, Diagnostic> {
+        if !self.records.is_empty() {
+            return Err(Diagnostic::tool("unsupported struct declarations"));
+        }
         for f in &self.functions {
             if target == NativeTarget::Freestanding
                 && f.locals
@@ -318,6 +322,7 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
+            Kind::Record(_) | Kind::Field(_, _) => unreachable!("checked record-free program"),
             Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),
             Kind::Result => "vela_rt_result".into(),
             Kind::Builtin(op, args) => self.builtin(*op, args, expr)?,

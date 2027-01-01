@@ -44,3 +44,32 @@ fn public_record_layout_includes_inter_field_and_trailing_padding() {
     program.run(&mut &b""[..], &mut out).unwrap();
     assert_eq!(out, b"24\n");
 }
+
+#[test]
+fn records_are_nominal_values_and_fields_evaluate_once_in_source_order() {
+    let src = r#"struct Pair { left: i64, right: u8 }
+        fn read_pair() -> Pair
+            ensures result.right == u8(2);
+        {
+            return Pair { right: u8(io::read()), left: io::read() };
+        }
+        fn sum(pair: Pair) -> i64 {
+            return pair.left + i64(pair.right);
+        }
+        fn main() -> i64 {
+            let pair: Pair = read_pair();
+            let copy = pair;
+            assert sum(copy) == sum(pair);
+            return sum(pair);
+        }"#;
+    let program = compile(src).unwrap();
+    let mut out = Vec::new();
+    program.run(&mut &[2, 40][..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+}
+
+#[test]
+fn a_public_function_cannot_expose_a_private_record_type() {
+    let err = compile("struct Hidden { a:u8 } pub fn use_it(x:Hidden) { return; }").unwrap_err();
+    assert!(err.message.contains("private struct"), "{err:?}");
+}
