@@ -86,3 +86,25 @@ fn main() -> i64
 运行 `cargo test --offline --locked --test project_driver` 需要 Z3。[多包测试](../tests/project_driver.rs)以锁定模式编译离线示例，解释输出为 `42`，并验证三个函数的后置条件。独立 Z3 进程重放了该示例的 8 次查询，3 个 `sat` 对应三个函数的入口可满足性，5 个 `unsat` 对应两处算术安全和三处后置条件。调用处只依赖被调函数的契约，不能从实现猜测返回范围。去掉 `units::base` 对返回值的保证后，乘法就无法排除溢出。
 
 另有正反例覆盖同名私有函数和公开函数、共享依赖、跨包所有权、前置条件、非法入口和文件定位。证明范围只限[标量 IR 的部分正确性](verification.md)。这些测试对应[核心诉求](requirements.md)中的 V01、V02、V05、V06、V09、V11 和 V12，不能单独证明原生、Wasm 或 JIT 产物的正确性。
+
+## 命令与真实产物
+
+在仓库根目录构建种子后，用以下命令运行离线项目。示例锁已提交。
+
+```sh
+vela="$PWD/target/release/vela"
+"$vela" tree examples/offline --locked
+"$vela" check examples/offline --locked
+"$vela" verify examples/offline --locked
+"$vela" build examples/offline --locked --verified
+examples/offline/.vela/answer
+"$vela" run examples/offline --jit --locked
+"$vela" build examples/offline --emit wasm --locked
+node scripts/wasm.cjs examples/offline/.vela/answer.wasm
+```
+
+`vela init demo` 创建应用和锁。可用 `--name` 选择包名，默认从目录名推导并把连字符换成下划线。在应用目录内可省略输入路径，也可以显式传目录或 `Vela.toml`。修改清单后，`vela lock` 优先复用已有版本，`vela tree` 按依赖顺序打印直接边，`vela update` 重新解析和接受本地版本内容。所有项目命令都离线工作，`--offline` 可显式标记此意图。需要已有匹配锁时使用 `--locked`。
+
+默认输出位于项目根目录的 `.vela/`，单文件构建使用当前目录的 `.vela/`。用 `-o` 指定输出路径。编译和链接成功后才发布文件，拒绝覆盖 Vela 源码、清单、锁、符号链接和链接输入。请把命令行显式指定的其他文件路径视为可替换的构建输出。SMT 证据路径必须尚不存在。
+
+[命令行测试](../tests/driver.rs)使用真实 ELF 和 Wasm 产物，检查命中、删除输出后恢复、编辑路径依赖、恢复原内容和验证构建失败。开发原生与 Wasm 项目按应用缓存。单文件、C 代码和依赖外部 C 工具链的构建重新生成，以免隐式头文件、编译器或链接输入变化导致错误复用。验证构建在查询缓存前对当前输入重新做静态验证。通过 `Project::root()`、`packages()` 和 `app()` 访问只读快照。修改文件后重新解析。

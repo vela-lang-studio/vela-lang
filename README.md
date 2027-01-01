@@ -17,13 +17,20 @@ fn main() -> i64 {
 
 ## 从源码运行
 
-使用稳定版 Rust 工具链构建种子编译器。静态验证和完整测试还需将 Z3 加入 PATH。在仓库根目录执行以下命令。
+使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。在仓库根目录执行以下命令。
 
 ```sh
 cargo build --release --locked
 target/release/vela check examples/count.vela
 target/release/vela run examples/count.vela
 target/release/vela verify examples/verified/clamp.vela
+target/release/vela run examples/offline --jit --locked
+target/release/vela build examples/offline --locked --verified
+examples/offline/.vela/answer
+target/release/vela build examples/count.vela --release
+.vela/count
+target/release/vela build examples/bytes.vela --emit wasm
+printf abc | node scripts/wasm.cjs .vela/bytes.wasm
 cargo test --locked
 ```
 
@@ -31,6 +38,6 @@ cargo test --locked
 
 ## 文档
 
-[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
+[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [项目与依赖](docs/packages.md) · [直接 ELF](docs/fast.md) · [优化与 C ABI](docs/native.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [形式化验证](docs/verification.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 
 [无标注安全模型调研](https://github.com/vela-lang-studio/vela-lang/blob/91bff32172eb042f1ba86b4585a3310fcfc9edbb/docs/research/safety.md) · [性能与后端调研](https://github.com/vela-lang-studio/vela-lang/blob/94887591d51cbda42ba20b3f816603102b48990f/docs/research/backends.md) · [形式化验证调研](https://github.com/vela-lang-studio/vela-lang/blob/85cca650b35ed51575eca5a2615babb003c99326/docs/research/proofs.md)
