@@ -28,6 +28,7 @@ impl Program {
         let mut code = Emitter {
             program: self,
             frame_size: 0,
+            peak: 0,
             bytes: vec![0; elf::PREFIX],
             function,
             calls: Vec::new(),
@@ -67,6 +68,7 @@ impl Program {
 struct Emitter<'a> {
     program: &'a Program,
     frame_size: u32,
+    peak: u32,
     function: &'a Function,
     calls: Vec<(usize, usize)>,
     literals: Vec<(usize, std::sync::Arc<str>)>,
@@ -189,7 +191,9 @@ impl<'a> Emitter<'a> {
     }
 
     fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
+        let mark = self.frame_size;
         let branch = self.false_branch(expr)?;
+        self.frame_size = mark;
         Ok(self.branch(&[0x0f, branch]))
     }
 
@@ -245,7 +249,9 @@ impl<'a> Emitter<'a> {
     }
 
     fn check(&mut self, expr: &Expr, handler: usize) -> Result<(), Diagnostic> {
+        let mark = self.frame_size;
         let branch = self.false_branch(expr)?;
+        self.frame_size = mark;
         self.trap(branch, expr.pos, handler);
         Ok(())
     }
@@ -259,6 +265,7 @@ impl<'a> Emitter<'a> {
         self.bytes.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp / mov rbp, rsp
         let slots = result - f.params + 1;
         self.frame_size = slots as u32 * 8;
+        self.peak = self.frame_size;
         let mut frame_count = None;
         if slots <= 4 && !f.uses_aggregates {
             for _ in 0..slots {
@@ -287,9 +294,11 @@ impl<'a> Emitter<'a> {
         for condition in &f.requires {
             self.check(condition, rt::PRECONDITION)?;
         }
+        let fixed = self.frame_size;
         for (slot, expr) in f.entry_values() {
             self.expr(expr)?;
             self.store(slot, expr.ty);
+            self.frame_size = fixed;
         }
         self.block(&f.body)?;
         while let Some(site) = self.returns.pop() {
@@ -312,12 +321,15 @@ impl<'a> Emitter<'a> {
         }
         self.bytes.extend([0xc9, 0xc3]); // leave / ret
         if let Some(site) = frame_count {
-            self.bytes[site..site + 4].copy_from_slice(&(self.frame_size / 8).to_le_bytes());
+            self.bytes[site..site + 4].copy_from_slice(&(self.peak / 8).to_le_bytes());
         }
         Ok(())
     }
 
     fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
+        // Aggregate locals outlive their initializers. Temporary values, including
+        // call results, are live at most until the enclosing statement finishes.
+        let fixed = self.frame_size;
         for stmt in &block.stmts {
             match stmt {
                 Stmt::If(cond, yes, no) => {
@@ -358,6 +370,7 @@ impl<'a> Emitter<'a> {
                     self.patch(end, self.bytes.len());
                 }
             }
+            self.frame_size = fixed;
         }
         if !block.returns {
             for id in block.owned_vectors() {

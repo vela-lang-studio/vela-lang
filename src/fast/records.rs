@@ -11,6 +11,7 @@ impl Emitter<'_> {
             .and_then(|n| n.checked_next_multiple_of(8))
             .filter(|&n| n <= i32::MAX as u32)
             .ok_or_else(|| Diagnostic::new(self.function.pos, "native frame too large"))?;
+        self.peak = self.peak.max(self.frame_size);
         Ok(-(self.frame_size as i32))
     }
 

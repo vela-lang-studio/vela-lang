@@ -11,7 +11,7 @@ vela verify examples/verified/clamp.vela --emit-smt clamp.smt2
 z3 clamp.smt2
 ```
 
-库接口返回 `Verification { obligations, smt2, uses_sequences, uses_records }`。`obligations` 统计全部查询，包括每个函数的入口可满足性检查，`smt2` 是完整的 [SMT-LIB](https://smt-lib.org/language.shtml) 输入。`scope()` 和 CLI 报告本次验证的范围。标量和结构体使用 QF_BV，含[向量、借用或文本](heap-proof.md)的查询使用 QF_AUFBV。每个查询前有目标、源码字节偏移和预期的 `sat` 或 `unsat`。重放时按顺序逐条比对，缺行、多行、未知结果都不能通过。
+库接口返回 `Verification { obligations, smt2, uses_sequences, uses_records, uses_arrays }`。`obligations` 统计全部查询，包括每个函数的入口可满足性检查，`smt2` 是完整的 [SMT-LIB](https://smt-lib.org/language.shtml) 输入。`scope()` 和 CLI 报告本次验证的范围。标量、结构体和定长数组使用 QF_BV，含[向量、借用或文本](heap-proof.md)的查询使用 QF_AUFBV。每个查询前有目标、源码字节偏移和预期的 `sat` 或 `unsat`。重放时按顺序逐条比对，缺行、多行、未知结果都不能通过。
 
 ```sh
 sed -n 's/^; .*expect //p' clamp.smt2 > expected.txt

@@ -249,6 +249,33 @@ mod native {
     }
 
     #[test]
+    fn direct_arrays_reuse_temporaries_after_each_statement_but_not_between_arguments() {
+        let source = format!(
+            "fn combine(a:[u8;65536], b:[u8;65536])->i64
+                ensures result==i64(old(a)[0])+i64(old(b)[65535]);
+                {{return i64(a[0])+i64(b[65535]);}}
+             fn make(n:u8)->[u8;65536] {{return [n;65536];}}
+             fn main()->i64 {{
+                let mut a=[u8(0);65536];
+                {}
+                return combine(make(a[0]),make(u8(2)));
+             }}",
+            "a=[u8(40);65536];".repeat(128)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("run");
+        fs::write(&exe, compile(&source).unwrap().emit_elf().unwrap()).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = Command::new("sh")
+            .args(["-c", r#"ulimit -c 0 && ulimit -S -s 1024 && exec "$0""#])
+            .arg(exe)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+
+    #[test]
     fn a_network_field_round_trips_while_unrelated_octets_stay_unchanged() {
         let src = fs::read_to_string("examples/verified/inline_frame.vela").unwrap();
         all_paths(&src);
