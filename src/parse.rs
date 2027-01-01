@@ -951,12 +951,16 @@ pub(super) fn bind<'s, T>(
         imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
         let first = functions.len();
         let (skip, targets) = if let Some(reuse) = reuse.as_mut() {
+            // References are remapped by first occurrence. Repeated calls share one
+            // import slot and contribute the full parameter list to the key once.
+            let mut seen = HashSet::new();
             let targets: Vec<_> = tokens
                 .windows(3)
                 .filter(|w| w[1].text == "::")
                 .filter_map(|w| imports.get(w[0].text)?.get(w[2].text))
                 .filter(|binding| binding.public)
                 .map(|binding| binding.id)
+                .filter(|&id| seen.insert(id))
                 .collect();
             let (skip, artifact) = reuse(&module, &functions, &targets);
             (skip, Some((targets, artifact)))
