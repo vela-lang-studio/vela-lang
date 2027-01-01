@@ -1,4 +1,5 @@
 import Std
+import Lean.Elab.Term
 
 namespace Vela
 
@@ -435,3 +436,51 @@ theorem translation (f : Function) (text : List Nat)
   · rename_i failed
     simp [s] at failed checks
     simp [checks, failed, observation]
+
+
+def Meets (f : Function) : Prop :=
+  (∃ a, conditions a 0 f.pre = some true) ∧
+  ∀ a old,
+    conditions a old f.pre ≠ none ∧
+    (conditions a old f.pre = some true →
+      (∀ v, conditions a v f.post ≠ none) ∧
+      ∃ value, eval a old f.body = some value ∧ conditions a value f.post = some true)
+
+def Certified (f : Function) (text : List Nat) : Prop :=
+  Preserves f text ∧ Meets f ∧
+  ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
+    conditions a initial.r10 f.pre = some true →
+    ∃ v, execute text a {initial with stack := ra :: stack, skip := false} =
+           .returned v ra stack ∧ conditions a v f.post = some true
+
+theorem link {f : Function} {text : List Nat} (code : Preserves f text)
+    (proof : Meets f) : Certified f text := by
+  refine ⟨code, proof, ?_⟩
+  intro a initial ra stack entry
+  obtain ⟨v, body, post⟩ := ((proof.2 a initial.r10).2 entry).2
+  refine ⟨v, ?_, post⟩
+  rw [code]
+  simp [meaning, entry, body, post, observation]
+
+-- Keep proof input in a single term. Command syntax and arbitrary tactic code
+-- must not be able to replace the generated subject, target or theorem.
+private def proofSyntax (node : Lean.Syntax) : Bool :=
+  let kind := node.getKind
+  if Lean.Name.isPrefixOf `Lean.Parser.Tactic kind then
+    [`tacticSeq, `tacticSeq1Indented, `tacticSeqBracketed, `constructor, `exact, `intro,
+     `intros, `obtain, `rcases, `rcasesPatMed, `rcasesPat.tuple, `rcasesPatLo,
+     `rcasesPat.one, `tacticHave_, `omega, `optConfig, `location, `locationHyp,
+     `locationType, `elimTarget, `rwSeq, `rwRuleSeq, `rwRule, `cases, `apply,
+     `renameI, `refine, `decide, `contradiction, `tacticRfl, `simp, `simpAll,
+     `simpLemma, `simpa, `split, `«tactic_<;>_», `unfold, `change,
+     `specialize, `assumption, `left, `right].any fun n =>
+       kind == Lean.Name.append `Lean.Parser.Tactic n
+  else
+    ![`str, `Lean.Parser.Term.runElab, `Lean.Parser.Term.sorry, `Lean.Parser.Term.do].contains kind
+
+open Lean Elab Term in
+elab "inputProof " proof:str : term <= expected => do
+  let syn ← ofExcept <| Parser.runParserCategory (← getEnv) `term proof.getString
+  if let some bad := syn.find? (fun node => !proofSyntax node) then
+    throwError "unsupported proof syntax {bad.getKind}"
+  elabTermEnsuringType syn expected

@@ -181,3 +181,86 @@ fn a_c_call_outside_the_proved_domain_traps_at_the_precondition() {
     assert!(command.status().unwrap().success());
     assert_eq!(command.arg("violate").status().unwrap().signal(), Some(4));
 }
+
+#[test]
+fn manual_proofs_discharge_a_fixed_contract_and_replay_with_the_actual_object() {
+    let source = r#"pub extern "C" fn pass(x:i64) -> i64 ensures result == x; { return x; }"#;
+    let proof = r#"by
+  constructor
+  · exact ⟨fun _ => 0, rfl⟩
+  · intro a old
+    simp [subject, conditions, eval, Op.eval, CC.eval]
+    intro v
+    split <;> simp
+"#;
+    let cert = certify(source, Some(proof)).unwrap();
+    assert!(cert.lean.contains("Certified subject text"));
+    vela::check_certificate(source, &cert.object, Some(proof)).unwrap();
+    let changed = source.replace("result == x", "result != x");
+    let err = certify(&changed, Some(proof)).unwrap_err();
+    assert!(err.message.contains("Lean certificate rejected"), "{err:?}");
+}
+
+#[test]
+fn holes_toplevel_commands_and_executable_tactics_cannot_supply_contracts() {
+    let source = r#"pub extern "C" fn ident(x:i64) -> i64 ensures result == x; { return x; }"#;
+    for proof in [
+        r#"by
+  run_tac pure ()
+  constructor
+  · exact ⟨fun _ => 0, rfl⟩
+  · intro a old
+    simp [subject, conditions, eval, Op.eval, CC.eval]
+    intro v
+    split <;> simp"#,
+        "by sorry",
+        "by exact sorryAx _ true",
+        "by admit",
+        "by exact True.intro",
+        "axiom forged : Meets subject",
+        r##"by sorry"#
+def subject := True"##,
+    ] {
+        let err = certify(source, Some(proof)).expect_err("accepted inadmissible proof");
+        assert!(err.message.contains("Lean certificate rejected"), "{err:?}");
+        if proof.contains("run_tac") {
+            assert!(err.message.contains("unsupported proof syntax"), "{err:?}");
+        }
+    }
+}
+
+#[test]
+fn a_handwritten_overflow_argument_proves_the_returned_word_is_larger() {
+    let source = std::fs::read_to_string("proof/examples/successor.vela").unwrap();
+    let proof = std::fs::read_to_string("proof/examples/successor.lean").unwrap();
+    let report = certify(&source, Some(&proof)).unwrap();
+    let dir = Build::new("manual");
+    let command = dir
+        .link(
+            &report.object,
+            r#"
+        #include <stdint.h>
+        int64_t successor(int64_t);
+        int main(void) {
+            if (successor(INT64_MIN) != INT64_MIN + 1) return 1;
+            if (successor(INT64_MAX - 1) != INT64_MAX) return 2;
+            if (successor(-1) != 0) return 3;
+            return 0;
+        }
+    "#,
+        )
+        .status()
+        .unwrap();
+    assert!(command.success());
+    fs::write(dir.0.join("Replay.lean"), &report.lean).unwrap();
+    let result = Command::new("lean")
+        .current_dir(&dir.0)
+        .arg("Replay.lean")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+}

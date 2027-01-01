@@ -30,11 +30,7 @@ fn build(
         return Err(Diagnostic::tool("expected one function"));
     };
     let unsupported = || Diagnostic::new(function.pos, "unsupported certified function");
-    if function.abi != Abi::ExportC
-        || function.ret != Ty::I64
-        || function.params > 6
-        || proof.is_some()
-    {
+    if function.abi != Abi::ExportC || function.ret != Ty::I64 || function.params > 6 {
         return Err(unsupported());
     }
     let [Stmt::Return(body)] = &function.body.stmts[..] else {
@@ -60,10 +56,26 @@ fn build(
         ));
     }
     let text = &bytes[elf::TEXT..elf::TEXT + code.len()];
-    program.verify()?;
+    let theorem = if let Some(term) = proof {
+        let mut delimiter = String::from("#");
+        while term.contains(&format!("\"{delimiter}")) {
+            delimiter.push('#');
+        }
+        format!(
+            r#"
+theorem user_contract : Meets subject := inputProof r{delimiter}"{term}"{delimiter}
+
+theorem object_correct : Certified subject text :=
+  link (translation subject text (by rfl)) user_contract"#
+        )
+    } else {
+        program.verify()?;
+        "theorem object_correct : Preserves subject text := translation subject text (by rfl)"
+            .to_owned()
+    };
     let lean = format!(
-        "{}\ndef subject : Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\ntheorem object_correct : Preserves subject text := translation subject text (by rfl)\n\nend Vela\n#print axioms Vela.object_correct\n",
-        include_str!("../proof/Compiler.lean")
+        "{model}\ndef subject : Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n#print axioms Vela.object_correct\n",
+        model = include_str!("../proof/Compiler.lean")
     );
     check_lean(&lean)?;
     Ok(Certificate {
