@@ -1286,18 +1286,21 @@ theorem spanFinish (post : List Expr) : span (finish post) ≤ 7 + 28 * conditio
     simp only [finish, span, spanAppend, Inst.width]
     omega
 
+theorem decodedWidth (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
+    span (compile f) = text.length := by
+  unfold decode at decoding
+  split at decoding
+  · cases eq : decodeSized text with
+    | none => simp [eq] at decoding
+    | some code =>
+      simp [eq] at decoding
+      rw [← decoding]
+      exact code.property
+  · contradiction
+
 theorem byteBound (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
     text.length ≤ f.codeBound := by
-  have bytes : span (compile f) = text.length := by
-    unfold decode at decoding
-    split at decoding
-    · cases eq : decodeSized text with
-      | none => simp [eq] at decoding
-      | some code =>
-        simp [eq] at decoding
-        rw [← decoding]
-        exact code.property
-    · contradiction
+  have bytes := decodedWidth f text decoding
   have pre := spanTests f.pre
   have main := spanBlock f.body false (fun _ => none)
   have post := spanFinish f.post
@@ -1305,15 +1308,86 @@ theorem byteBound (f : Function) (text : List Nat) (decoding : decode text = som
   simp only [compile, spanAppend, bodyCode, Function.codeBound]
   omega
 
+-- Execution only jumps forward. Every decoded PUSH can add at most one
+-- word, counted even when a branch skips it or a later POP releases it.
+def Inst.pushed : Inst → Nat
+  | .push | .pushCX | .pushDX => 1
+  | _ => 0
+
+def pushes : List Inst → Nat
+  | [] => 0
+  | i :: rest => i.pushed + pushes rest
+
+def Function.stackWords (f : Function) : Nat := pushes (compile f)
+
+theorem pushesAppend (a b : List Inst) : pushes (a ++ b) = pushes a + pushes b := by
+  induction a with
+  | nil => simp [pushes]
+  | cons _ _ ih => simp only [List.cons_append, pushes, ih, Nat.add_assoc]
+
+theorem pushesSpan (code : List Inst) : pushes code ≤ span code := by
+  induction code with
+  | nil => exact Nat.le_refl 0
+  | cons i rest ih =>
+    apply Nat.add_le_add _ ih
+    cases i <;> simp [Inst.pushed, Inst.width]
+
+theorem performPushes (s t : CPU) (i : Inst) (ok : perform s i = .ok t) :
+    t.stack.length ≤ s.stack.length + i.pushed := by
+  cases i <;> simp only [perform, divide, Inst.pushed] at ok ⊢
+  all_goals repeat' split at ok
+  all_goals cases ok <;> simp_all
+
+theorem stepPushes (s t : CPU) (i : Inst) (ok : step s i = .ok t) :
+    t.stack.length ≤ s.stack.length + i.pushed := by
+  unfold step at ok
+  split at ok
+  · exact performPushes s t i ok
+  · split at ok <;> cases ok <;> simp
+
+theorem runPushes (code : List Inst) (s t : CPU) (ok : run code s = .ok t) :
+    t.stack.length ≤ s.stack.length + pushes code := by
+  induction code generalizing s with
+  | nil =>
+    simp only [run, Except.ok.injEq] at ok
+    simp [pushes, ok]
+  | cons i rest ih =>
+    rw [run] at ok
+    cases h : step s i with
+    | error reason => simp [h] at ok
+    | ok next =>
+      simp only [h] at ok
+      have first := stepPushes s next i h
+      specialize ih next ok
+      rw [pushes]
+      omega
+
+def StackBound (f : Function) (text : List Nat) : Prop :=
+  f.stackWords ≤ text.length ∧
+  ∀ (front back : List Inst) (s t : CPU), decode text = some (front ++ back) →
+    run front s = .ok t → t.stack.length ≤ s.stack.length + f.stackWords
+
+theorem stackBound (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
+    StackBound f text := by
+  constructor
+  · rw [← decodedWidth f text decoding]
+    exact pushesSpan (compile f)
+  · intro front back s t bytes ok
+    have eq : compile f = front ++ back := Option.some.inj (decoding.symm.trans bytes)
+    unfold Function.stackWords
+    rw [eq, pushesAppend]
+    have := runPushes front s t ok
+    omega
+
 def Preserves (f : Function) (text : List Nat) : Prop :=
-  text.length ≤ f.codeBound ∧
+  text.length ≤ f.codeBound ∧ StackBound f text ∧
   ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
     execute text {initial with args := a, stack := ra :: stack, skip := 0} =
       observation (meaning f a initial.r10) ra stack
 
 theorem translation (f : Function) (text : List Nat)
     (decoding : decode text = some (compile f)) : Preserves f text := by
-  refine ⟨byteBound f text decoding, ?_⟩
+  refine ⟨byteBound f text decoding, stackBound f text decoding, ?_⟩
   intro a initial ra stack
   let s := {initial with args := a, stack := ra :: stack, skip := 0}
   have checks := predicates f.pre s rfl
@@ -1365,7 +1439,7 @@ theorem link {f : Function} {text : List Nat} (code : Preserves f text)
   intro a initial ra stack entry
   obtain ⟨v, body, post⟩ := ((proof.2 a initial.r10).2 entry).2
   refine ⟨v, ?_, post⟩
-  rw [code.2]
+  rw [code.2.2]
   simp only [meaning, entry, body, post, if_true, observation]
 
 -- Keep proof input in a single term. Command syntax and arbitrary tactic code

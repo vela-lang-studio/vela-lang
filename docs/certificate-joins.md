@@ -49,7 +49,7 @@ python3 scripts/check-certificates.py target/debug/vela
 
 `Distinct`、`Located` 和 `writeWithinLocals` 共同保护局部位置与调用者栈。定理 `blocks` 对控制流结构归纳，`bodyCorrect` 用空局部环境实例化它。最终 `translation` 还检查调用者的返回地址和返回后的栈内容。
 
-## 大小上界
+## 机器码大小上界
 
 令 `N` 为证书中的语法节点数。每个表达式和语句块构造器各计一，前置、后置中每条条件再加一。顺序组合将第一段和后续段各计一次。字面量和变量编号按节点计数。`byteBound` 证明函数机器码字节数最多为 **7 + 28 × N**。
 
@@ -69,4 +69,22 @@ pub extern "C" fn chain(x: i64) -> i64 {
 }
 ```
 
-该上界只覆盖 ELF 中的函数指令，不包括对象元数据、Lean 证明文本或检查时间。证书生成仍受 256 个语句节点的路径深度预算、Lean 计算与递归预算、单次 30 秒检查和各 64 KiB 输出限制约束。达到限制时返回诊断。前端与源码到模型的对应、硬件和 ABI、调用者及物理栈空间等假设见[证书的可信基](certificates.md)。
+该上界只覆盖 ELF 中的函数指令，不包括对象元数据、Lean 证明文本或检查时间。
+
+## 执行途中栈空间上界
+
+`StackBound` 对实际解码出的指令列表取任意前缀。如果这段前缀执行后仍有机器状态，当前栈的长度至多是初始栈长度加上 `subject.stackWords` 个 64 位字。初始栈已经包含调用者的返回地址。因而函数额外需要的栈空间至多为 **8 × subject.stackWords** 字节。
+
+`performPushes` 逐条检查指令。只有 `PUSH RAX`、`PUSH RCX`、`PUSH RDX` 可以让栈增加一个字。所有跳转都向前，`runPushes` 按指令序列归纳，证明每条压栈指令至多贡献一次。`stackBound` 再把这个计数与实际解码结果相连，且证明 `subject.stackWords ≤ text.length`。这个保守上界计入了互斥分支和稍后弹出的栈槽，可能高于实际峰值。
+
+[连续十次分支的测试](../tests/certificate_joins.rs)给上例加了后置条件 `ensures result == x;`。按上述计数，声明局部变量占一个字，十次分支共计三十个字，检查后置条件再占一个字。自动证书重放时可以追加以下检查。若使用手写证明，第一条命题的证明项改用 `Vela.object_correct.1.2.1`。
+
+```lean
+example : Vela.StackBound Vela.subject Vela.text := Vela.object_correct.2.1
+set_option maxRecDepth 8192 in
+example : Vela.subject.stackWords = 32 := by decide
+```
+
+## 检查器资源限制
+
+证书生成仍受 256 个语句节点的路径深度预算、Lean 计算与递归预算、单次 30 秒检查和各 64 KiB 输出限制约束。达到限制时返回诊断。前端与源码到模型的对应、硬件和 ABI、调用者及物理栈空间等假设见[证书的可信基](certificates.md)。

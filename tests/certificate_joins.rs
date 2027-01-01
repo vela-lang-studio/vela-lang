@@ -101,6 +101,9 @@ fn the_certificate_proves_a_linear_limit_for_repeated_joins() {
 example : Vela.text.length ≤ Vela.subject.codeBound := Vela.object_correct.1
 set_option maxRecDepth 8192 in
 example : Vela.text.length < 2000 := by decide
+example : Vela.StackBound Vela.subject Vela.text := Vela.object_correct.2.1
+set_option maxRecDepth 8192 in
+example : Vela.subject.stackWords = 32 := by decide
 "#;
     fs::write(temp.path().join("Bound.lean"), proof).unwrap();
     let lean = Command::new("lean")
