@@ -59,6 +59,7 @@ pub enum Kind {
     Unit,
     Local(usize),
     Call(usize, Vec<Expr>),
+    Builtin(Builtin, Vec<Expr>),
     Int(i64),
     Bool(bool),
     Neg(Box<Expr>),
@@ -137,4 +138,24 @@ pub struct Function {
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub body: Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    Read,
+    Write,
+    Println,
+}
+
+impl Builtin {
+    pub fn lookup(module: &str, name: &str) -> Option<(Self, &'static [Ty], Ty)> {
+        use Builtin::*;
+        use Ty::*;
+        Some(match (module, name) {
+            ("io", "read") => (Read, &[], I64),
+            ("io", "write") => (Write, &[I64], Unit),
+            ("io", "println") => (Println, &[I64], Unit),
+            _ => return None,
+        })
+    }
 }

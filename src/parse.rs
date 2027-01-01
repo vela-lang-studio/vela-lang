@@ -30,7 +30,7 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
             source.bytes().take_while(u8::is_ascii_digit).count()
         } else if matches!(
             source.get(..2),
-            Some("->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
+            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
         ) {
             2
         } else {
@@ -202,14 +202,13 @@ impl<'s> Parser<'s> {
 
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
-        if self.eat("(") {
+        let module = self.eat("::");
+        let name = if module { self.ident()?.text } else { text };
+        if module || self.peek().text == "(" {
+            self.expect("(")?;
             if self.mode != Mode::Code {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
-            let id = *self
-                .ids
-                .get(text)
-                .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?;
             let mut args = Vec::new();
             while !self.eat(")") {
                 args.push(self.expr(0)?);
@@ -218,6 +217,33 @@ impl<'s> Parser<'s> {
                     break;
                 }
             }
+            if module {
+                let (builtin, params, ty) = Builtin::lookup(text, name).ok_or_else(|| {
+                    Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
+                })?;
+                if args.len() != params.len() {
+                    return Err(Diagnostic::new(
+                        pos,
+                        format!(
+                            "'{text}::{name}' expects {} arguments, found {}",
+                            params.len(),
+                            args.len()
+                        ),
+                    ));
+                }
+                for (arg, &ty) in args.iter().zip(params) {
+                    arg.require(ty)?;
+                }
+                return Ok(Expr {
+                    kind: Kind::Builtin(builtin, args),
+                    ty,
+                    pos,
+                });
+            }
+            let id = *self
+                .ids
+                .get(text)
+                .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?;
             let function = &self.functions[id];
             if args.len() != function.params {
                 return Err(Diagnostic::new(
@@ -415,7 +441,11 @@ impl<'s> Parser<'s> {
                 self.expect(";")?;
                 block.returns = true;
                 Stmt::Return(value)
-            } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "(") {
+            } else if self
+                .tokens
+                .get(self.at + 1)
+                .is_some_and(|t| matches!(t.text, "(" | "::"))
+            {
                 let value = self.expression()?;
                 value.require(Ty::Unit)?;
                 self.expect(";")?;
