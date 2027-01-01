@@ -462,4 +462,37 @@ theorem translation (f : Function) (text : List Nat) (valid : Valid f text) :
   exact ⟨valid, byteBound _ _ size bound, stackBound _ _ size fits leaf,
     execution _ _ bytes fits leaf⟩
 
+
+-- Require the whole leaf contract, including off-path precondition safety.
+-- At the call site clients reason solely from the leaf's promised postcondition.
+def Meets (f : Function) : Prop :=
+  Vela.Meets f.helper ∧
+  (∃ a, conditions a 0 f.pre = some true) ∧
+  ∀ a old, conditions a old f.pre ≠ none ∧
+    (conditions a old f.pre = some true →
+      (∀ v, conditions a v f.post ≠ none) ∧
+      ∃ vs, evaluate a old f.actuals = some vs ∧
+        conditions (assign a registers vs) old f.helper.pre = some true ∧
+        ∀ v, conditions (assign a registers vs) v f.helper.post = some true →
+          conditions a v f.post = some true)
+
+def Certified (f : Function) (text : List Nat) : Prop :=
+  Preserves f text ∧ Meets f ∧
+  ∀ (base : Word) (a : Inputs) (initial clobber : CPU) (ra : Word) (stack : List Word),
+    conditions a initial.r10 f.pre = some true →
+    ∃ v, execute f.layout text base {initial with args := a, stack := ra :: stack, skip := 0}
+           clobber = .returned v ra stack ∧ conditions a v f.post = some true
+
+theorem link {f : Function} {text : List Nat} (code : Preserves f text)
+    (proof : Meets f) : Certified f text := by
+  refine ⟨code, proof, ?_⟩
+  intro base a initial clobber ra stack entry
+  obtain ⟨vs, evaluated, pre, compose⟩ := ((proof.2.2 a initial.r10).2 entry).2
+  obtain ⟨v, body, post⟩ := ((proof.1.2 (assign a registers vs) initial.r10).2 pre).2
+  have claimed := compose v post
+  refine ⟨v, ?_, claimed⟩
+  rw [code.2.2.2]
+  simp only [meaning, arguments, Vela.meaning, entry, evaluated, pre, body, post, claimed,
+    if_true, observation]
+
 end Calls

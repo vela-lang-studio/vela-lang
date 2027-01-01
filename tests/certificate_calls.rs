@@ -3,23 +3,8 @@
 use std::{fs, process::Command};
 use vela::certify;
 
-const SOURCE: &str = r#"
-fn distance(end:i64, start:i64) -> i64
-    requires 0 <= start;
-    requires start <= end;
-    ensures result == end - start;
-{
-    return end - start;
-}
-
-pub extern "C" fn tail_room(used:i64, capacity:i64) -> i64
-    requires 0 <= used;
-    requires used < capacity;
-    ensures result == capacity - (used + 1);
-{
-    return distance(capacity, used + 1);
-}
-"#;
+const SOURCE: &str = include_str!("../proof/examples/tail_room.vela");
+const PROOF: &str = include_str!("../proof/examples/tail_room.lean");
 
 #[test]
 fn automatic_call_passes_transformed_arguments_and_resumes_in_the_caller() {
@@ -51,4 +36,36 @@ fn automatic_call_passes_transformed_arguments_and_resumes_in_the_caller() {
     assert!(linked.status.success(), "{linked:?}");
     let run = Command::new(dir.path().join("run")).status().unwrap();
     assert!(run.success(), "{run}");
+}
+
+#[test]
+fn manual_call_links_the_leaf_contract_to_the_original_inputs() {
+    let cert = certify(SOURCE, Some(PROOF)).unwrap();
+    assert!(cert.lean.contains("Calls.Certified subject text"));
+    assert!(cert.lean.contains("Calls.Meets subject"));
+}
+
+#[test]
+fn changed_call_or_helper_cannot_reuse_the_same_contract() {
+    let wrong_order = SOURCE.replace(
+        "distance(capacity, used + 1)",
+        "distance(used + 1, capacity)",
+    );
+    let err = certify(&wrong_order, None).unwrap_err();
+    assert!(err.message.contains("precondition"), "{err:?}");
+
+    let overflowing = SOURCE.replace(
+        "distance(capacity, used + 1)",
+        "distance(capacity, used + 2)",
+    );
+    let err = certify(&overflowing, None).unwrap_err();
+    assert!(err.message.contains("integer overflow"), "{err:?}");
+
+    for changed in [
+        SOURCE.replace("return end - start;", "return end;"),
+        SOURCE.replace("ensures result == end - start;", "ensures result >= 0;"),
+    ] {
+        let err = certify(&changed, Some(PROOF)).unwrap_err();
+        assert!(err.message.contains("Lean certificate rejected"), "{err:?}");
+    }
 }
