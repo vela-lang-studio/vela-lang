@@ -138,3 +138,120 @@ print_text:
     mov rdx, [rax]
     mov edi, 1
     jmp .Lwrite
+
+# The owner slot contains null or a mapping holding length, mapping size, then i64 data.
+# A borrow addresses the slot, so growing a mapping cannot invalidate that borrow.
+.global vec_len
+vec_len:
+    mov rax, [rdi]
+    test rax, rax
+    jz .Lempty
+    mov rax, [rax]
+.Lempty:
+    ret
+
+.global vec_pop
+vec_pop:
+    mov rax, [rdi]
+    mov rdi, rcx
+    test rax, rax
+    jz _vec_empty
+    cmp qword ptr [rax], 0
+    je _vec_empty
+    dec qword ptr [rax]
+    mov rsi, [rax]
+    mov rax, [rax + 8*rsi + 16]
+    ret
+
+.global vec_get
+vec_get:
+    call .Lelement
+    mov rax, [rax]
+    ret
+
+.global vec_set
+vec_set:
+    call .Lelement
+    mov [rax], rdx
+    ret
+
+.Lelement:
+    mov rax, [rdi]
+    mov rdi, rcx
+    test rax, rax
+    jz _vec_bounds
+    cmp rsi, [rax]
+    jae _vec_bounds
+    lea rax, [rax + 8*rsi + 16]
+    ret
+
+.global vec_push
+vec_push:
+    mov r12, rcx
+    mov rax, [rdi]
+    test rax, rax
+    jz .Lallocate
+    mov rcx, [rax]
+    lea rdx, [8*rcx + 16]
+    cmp rdx, [rax + 8]
+    jb .Lappend
+
+    push rdi
+    push rsi
+    mov rdi, rax
+    mov rsi, [rax + 8]
+    mov rdx, rsi
+    add rdx, rdx
+    jo .Lallocation_error
+    mov r10d, 1             # MREMAP_MAYMOVE
+    mov eax, 25             # mremap
+    syscall
+    test rax, rax
+    js .Lallocation_error
+    mov [rax + 8], rdx
+    jmp .Lallocated
+
+.Lallocate:
+    push rdi
+    push rsi
+    xor edi, edi
+    mov esi, 4096
+    mov edx, 3              # PROT_READ | PROT_WRITE
+    mov r10d, 0x22          # MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9              # mmap
+    syscall
+    test rax, rax
+    js .Lallocation_error
+    mov qword ptr [rax + 8], 4096
+.Lallocated:
+    pop rsi
+    pop rdi
+    mov [rdi], rax
+    mov rcx, [rax]
+.Lappend:
+    mov [rax + 8*rcx + 16], rsi
+    inc qword ptr [rax]
+    ret
+.Lallocation_error:
+    mov rdi, r12
+    jmp _vec_allocation
+
+.global vec_drop
+vec_drop:
+    mov rdi, [rax]
+    test rdi, rdi
+    jz .Lfreed
+    mov qword ptr [rax], 0
+    mov rsi, [rdi + 8]
+    mov eax, 11             # munmap
+    syscall
+    test rax, rax
+    jnz .Lfailed
+.Lfreed:
+    ret
+
+failure _vec_empty, "cannot pop an empty vector"
+failure _vec_bounds, "vector index out of bounds"
+failure _vec_allocation, "vector allocation failed"

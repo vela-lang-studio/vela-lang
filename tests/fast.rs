@@ -158,3 +158,59 @@ fn native_byte_streams_and_text_include_embedded_zeros() {
         assert!(!out.stderr.is_empty());
     }
 }
+
+#[test]
+fn owned_vectors_survive_growth_transfer_and_early_return() {
+    result(
+        include_str!("../examples/bytes.vela"),
+        b"\x80\0a",
+        b"a\0\x80",
+    );
+    result(
+        "fn fill(n:i64, dst:&mut Vec<i64>) {
+        let mut i = 0;
+        while i < n {
+            vec::push(dst, i);
+            i = i + 1;
+        }
+        return;
+    }
+    fn pass(xs:Vec<i64>) -> Vec<i64> {
+        let temp = vec::new();
+        if vec::len(&temp) == 0 { return xs; }
+        return temp;
+    }
+    fn main()->i64 {
+        let mut data = vec::new();
+        fill(100000, &mut data);
+        data = pass(data);
+        let top = vec::pop(&mut data);
+        vec::set(&mut data, 0, 10);
+        let mut k = 0;
+        while k < 5000 {
+            let mut scratch = vec::new();
+            vec::push(&mut scratch, k);
+            k = k + 1;
+        }
+        return top + vec::get(&data, 0) + vec::len(&data);
+    }",
+        b"",
+        b"200008\n",
+    );
+    for body in [
+        "let x = vec::pop(&mut v);",
+        "let x = vec::get(&v, 0);",
+        "vec::push(&mut v, 0); vec::set(&mut v, -1, 0);",
+        "vec::push(&mut v, 0); let x = vec::get(&v, 1);",
+    ] {
+        let out = execute(
+            &format!("fn main() {{ let mut v = vec::new(); {body} return; }}"),
+            b"",
+        );
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("vector"),
+            "{out:?}"
+        );
+    }
+}

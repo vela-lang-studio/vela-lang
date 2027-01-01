@@ -153,6 +153,11 @@ impl Emitter<'_> {
         for condition in &f.ensures {
             self.check(condition, rt::POSTCONDITION)?;
         }
+        for (id, local) in f.locals.iter().enumerate() {
+            if local.ty == Ty::Vector {
+                self.drop_vector(id);
+            }
+        }
         self.slot(0x8b, result);
         self.bytes.extend([0xc9, 0xc3]); // leave / ret
         Ok(())
@@ -179,6 +184,11 @@ impl Emitter<'_> {
                 Stmt::Eval(expr) => self.expr(expr)?,
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
                     self.expr(value)?;
+                    if value.ty == Ty::Vector && matches!(stmt, Stmt::Assign(..)) {
+                        self.bytes.push(0x50);
+                        self.drop_vector(*id);
+                        self.bytes.push(0x58);
+                    }
                     self.slot(0x89, *id);
                 }
                 Stmt::While(cond, invariants, body) => {
@@ -194,7 +204,17 @@ impl Emitter<'_> {
                 }
             }
         }
+        if !block.returns {
+            for id in block.owned_vectors() {
+                self.drop_vector(id);
+            }
+        }
         Ok(())
+    }
+
+    fn drop_vector(&mut self, id: usize) {
+        self.slot(0x8d, id);
+        self.runtime(rt::VEC_DROP);
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
@@ -234,14 +254,17 @@ impl Emitter<'_> {
             }
             Kind::Unit => self.bytes.extend([0x31, 0xc0]),
             Kind::Call(id, args) => self.call(*id, args)?,
-            Kind::Local(id) => self.slot(0x8b, *id),
-            Kind::Result => self.slot(0x8b, self.function.locals.len()),
-            _ => {
-                return Err(Diagnostic::new(
-                    expr.pos,
-                    "unsupported expression in ELF backend",
-                ));
+            Kind::Local(id) if expr.ty == Ty::Vector => {
+                self.slot(0x8d, *id);
+                self.bytes.extend([0x48, 0x89, 0xc1, 0x48, 0x8b, 0x01]); // mov rcx, rax / mov rax, [rcx]
+                self.bytes.extend([0x48, 0xc7, 0x01, 0, 0, 0, 0]); // clear the moved-from owner
             }
+            Kind::Local(id) => self.slot(0x8b, *id),
+            Kind::Borrow(id) => {
+                let owner = self.function.locals[*id].ty == Ty::Vector;
+                self.slot(if owner { 0x8d } else { 0x8b }, *id);
+            }
+            Kind::Result => self.slot(0x8b, self.function.locals.len()),
         }
         Ok(())
     }
@@ -280,11 +303,25 @@ impl Emitter<'_> {
                 self.trap(0x83, pos, rt::TEXT_BOUNDS);
                 self.bytes.extend([0x0f, 0xb6, 0x44, 0x01, 8]); // movzx eax, [rcx+rax+8]
             }
-            _ => {
-                return Err(Diagnostic::new(
-                    pos,
-                    "unsupported vector operation in ELF backend",
-                ));
+            VecNew => self.bytes.extend([0x31, 0xc0]),
+            VecLen | VecPop | VecPush | VecGet | VecSet => {
+                for arg in args {
+                    self.expr(arg)?;
+                    self.bytes.push(0x50);
+                }
+                // Restore arguments into rdi, rsi, rdx in reverse order.
+                self.bytes
+                    .extend([0x5f, 0x5e, 0x5a][..args.len()].iter().rev());
+                self.bytes.push(0xb9);
+                self.bytes.extend((pos as u32).to_le_bytes());
+                self.runtime(match builtin {
+                    VecLen => rt::VEC_LEN,
+                    VecPop => rt::VEC_POP,
+                    VecPush => rt::VEC_PUSH,
+                    VecGet => rt::VEC_GET,
+                    VecSet => rt::VEC_SET,
+                    _ => unreachable!(),
+                });
             }
         }
         Ok(())
