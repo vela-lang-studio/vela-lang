@@ -182,7 +182,7 @@ fn lex(mut source: &str, base: usize) -> Result<Vec<Token<'_>>, Diagnostic> {
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Code,
-    Predicate,
+    Spec,
     Post,
 }
 
@@ -356,7 +356,7 @@ impl<'s> Parser<'s, '_> {
             self.expect(";")?;
             return Ok(body);
         }
-        while matches!(self.peek().text, "requires" | "ensures") {
+        while matches!(self.peek().text, "requires" | "ensures" | "decreases") {
             while !self.eat(";") {
                 if matches!(self.peek().text, "" | "{" | "}") {
                     return Err(Diagnostic::new(
@@ -597,13 +597,29 @@ impl<'s> Parser<'s, '_> {
         Ok(lhs)
     }
 
-    fn predicate(&mut self, mode: Mode) -> Result<Expr, Diagnostic> {
+    fn clause(&mut self, mode: Mode, ty: Ty) -> Result<Expr, Diagnostic> {
         self.mode = mode;
         let expr = self.expression()?;
-        expr.require(Ty::Bool)?;
+        expr.require(ty)?;
         self.expect(";")?;
         self.mode = Mode::Code;
         Ok(expr)
+    }
+
+    fn ranked_block(&mut self) -> Result<Block, Diagnostic> {
+        if !self.eat("decreases") {
+            return self.block();
+        }
+        let measure = self.clause(Mode::Spec, Ty::I64)?;
+        if self.peek().text == "decreases" {
+            return Err(Diagnostic::new(
+                self.peek().pos,
+                "duplicate decreases clause",
+            ));
+        }
+        let mut body = self.block()?;
+        body.decreases = Some(Box::new(measure));
+        Ok(body)
     }
 
     fn block(&mut self) -> Result<Block, Diagnostic> {
@@ -630,11 +646,11 @@ impl<'s> Parser<'s, '_> {
                 test.require(Ty::Bool)?;
                 let mut invariants = Vec::new();
                 while self.eat("invariant") {
-                    invariants.push(self.predicate(Mode::Predicate)?);
+                    invariants.push(self.clause(Mode::Spec, Ty::Bool)?);
                 }
-                Stmt::While(test, invariants, self.block()?)
+                Stmt::While(test, invariants, self.ranked_block()?)
             } else if self.eat("assert") {
-                Stmt::Assert(self.predicate(Mode::Code)?)
+                Stmt::Assert(self.clause(Mode::Code, Ty::Bool)?)
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
                 let name = self.ident()?;
@@ -788,14 +804,14 @@ pub(super) fn program<'s>(
                 parser.scope.insert(local.name.clone(), id);
             }
             while parser.eat("requires") {
-                let pre = parser.predicate(Mode::Predicate)?;
+                let pre = parser.clause(Mode::Spec, Ty::Bool)?;
                 parser.functions[id].requires.push(pre);
             }
             while parser.eat("ensures") {
-                let post = parser.predicate(Mode::Post)?;
+                let post = parser.clause(Mode::Post, Ty::Bool)?;
                 parser.functions[id].ensures.push(post);
             }
-            let body = parser.block()?;
+            let body = parser.ranked_block()?;
             let function = &mut parser.functions[id];
             if !body.returns {
                 return Err(Diagnostic::new(
