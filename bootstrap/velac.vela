@@ -1106,6 +1106,15 @@ fn value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec
     return id;
 }
 
+fn array_index(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ty: i64, pos: i64) -> i64 {
+    check(is_array(ty), pos, "expected a fixed array before indexing");
+    let index = expression(out, s, functions, state, 1);
+    require_kind(type_of(index), 14, vec::get(state, 4));
+    expect(s, state, "]");
+    if emitting(vec::get(state, 3)) { emit_bounds(out, ty, index, pos); }
+    return index;
+}
+
 fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> i64 {
     let emit = emitting(vec::get(state, 3));
     let remaining = vec::get(state, 2);
@@ -1116,21 +1125,30 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     if matches(s, root, "(") {
         root = vec::get(state, 4);
     }
-    while eat(s, state, ".") {
+    while matches(s, cursor(state), "[") || matches(s, cursor(state), ".") {
         let ty = type_of(left);
         root = cursor(state);
-        if is_array(ty) && eat(s, state, "len") {
-            expect(s, state, "(");
-            expect(s, state, ")");
-            let id = fresh(state, 14);
-            if emit { emit_length(out, functions, ty, id); }
+        if eat(s, state, "[") {
+            let index = array_index(out, s, functions, state, ty, root);
+            let id = fresh(state, element_type(ty));
+            if emit { emit_index(out, functions, left, index, id); }
             left = id;
         } else {
-            let fields = field_path(s, functions, state, ty, true);
-            root = vec::get(state, 4);
-            let id = fresh(state, vec::get(&fields, 1));
-            if emit { emit_field(out, functions, left, &fields, id); }
-            left = id;
+            step(s, state);
+            root = cursor(state);
+            if is_array(ty) && eat(s, state, "len") {
+                expect(s, state, "(");
+                expect(s, state, ")");
+                let id = fresh(state, 14);
+                if emit { emit_length(out, functions, ty, id); }
+                left = id;
+            } else {
+                let fields = field_path(s, functions, state, ty, true);
+                root = vec::get(state, 4);
+                let id = fresh(state, vec::get(&fields, 1));
+                if emit { emit_field(out, functions, left, &fields, id); }
+                left = id;
+            }
         }
     }
     let mut pos = cursor(state);
@@ -1600,7 +1618,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         return false;
     }
     let next = skip(s, end(s, pos));
-    if letter(byte(s, pos)) && (matches(s, next, "=") || matches(s, next, ".")) {
+    if letter(byte(s, pos)) && (matches(s, next, "=") || matches(s, next, ".") || matches(s, next, "[")) {
         let name = ident(s, state);
         let i = local(s, state, name);
         check(i >= 0, name, "unknown local");
@@ -1610,13 +1628,25 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
             fields = field_path(s, functions, state, target, false);
             target = vec::get(&fields, 1);
         }
+        let bracket = cursor(state);
+        let mut index = 0;
+        if eat(s, state, "[") {
+            vec::set(state, 2, 128);
+            index = array_index(out, s, functions, state, target, bracket);
+            target = element_type(target);
+            save_operand(out);
+        }
         expect(s, state, "=");
         let id = value(out, s, functions, state);
         check(vec::get(state, i + 2) == 1, name, "immutable local");
         expect(s, state, ";");
-        require_type(s, functions, type_of(id), target, vec::get(state, 4), "assignment type mismatch");
-        if vec::len(&fields) > 0 {
-            emit_update(out, functions, state, i, &fields, id);
+        if index != 0 {
+            require_kind(type_of(id), target, vec::get(state, 4));
+        } else {
+            require_type(s, functions, type_of(id), target, vec::get(state, 4), "assignment type mismatch");
+        }
+        if index != 0 || vec::len(&fields) > 0 {
+            emit_update(out, functions, state, i, &fields, index, id);
             return false;
         }
         if type_of(id) == 4 {
@@ -1995,6 +2025,30 @@ fn aggregate_temp(out: &Vec<i64>, id: i64) {
     return;
 }
 
+fn emit_bounds(out: &mut Vec<i64>, ty: i64, index: i64, pos: i64) {
+    io::print("if((uint64_t)");
+    temp(index);
+    io::print(">=");
+    io::print(array_count(ty));
+    trap(pos, "array index out of bounds");
+    return;
+}
+
+fn subscript(index: i64) {
+    io::print(".items[");
+    temp(index);
+    io::print("]");
+    return;
+}
+
+fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i64) {
+    declare(id);
+    temp(base);
+    subscript(index);
+    io::println(";");
+    return;
+}
+
 fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64, id: i64) {
     emit_constant(out, id, array_count(ty));
     return;
@@ -2312,11 +2366,12 @@ fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
     return;
 }
 
-fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, id: i64) {
+fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) {
     start_store(id);
     io::print("x");
     io::print(vec::get(state, i));
     write_path(fields);
+    if index != 0 { subscript(index); }
     store_temp(id);
     return;
 }

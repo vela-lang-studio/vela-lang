@@ -303,7 +303,44 @@ fn array_lists(session: &Session) {
     );
 }
 
+fn array_reads(session: &Session) {
+    let src = "fn tap(c:i64,x:i64)->i64 {io::write(c);return x;}
+        fn main()->i64 {
+            let signed=[i16(-1),i16(-32768)];
+            assert signed[0]==i16(-1) && signed[1]==i16(-32768);
+            return [tap(65,40),tap(66,42)][tap(67,1)];
+        }";
+    session.expect(src, b"", b"ABC42\n");
+    for i in [i64::MIN, -1, 2, 1_i64 << 32, i64::MAX] {
+        let bad = src.replace("67,1", &format!("67,{i}"));
+        let output = session.program(&bad, b"");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, b"ABC");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("array index out of bounds"));
+    }
+}
+
+fn array_writes(session: &Session) {
+    let src = "fn tap(c:i64,x:i64)->i64 {io::write(c);return x;}
+        fn main()->i64 {
+            let mut a=[11,12];
+            a[tap(65,1)]=tap(66,a[1]+30);
+            assert a[0]==11;
+            return a[1];
+        }";
+    session.expect(src, b"", b"AB42\n");
+    for i in [i64::MIN, -1, 2, 1_i64 << 32, i64::MAX] {
+        let bad = src.replace("65,1", &format!("65,{i}"));
+        let output = session.program(&bad, b"");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, b"A");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("array index out of bounds"));
+    }
+}
+
 fn check_programs(session: Session) {
+    array_writes(&session);
+    array_reads(&session);
     array_lists(&session);
     array_lengths(&session);
     array_types(&session);
