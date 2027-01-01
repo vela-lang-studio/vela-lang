@@ -204,3 +204,31 @@ fn excessive_nesting_is_diagnosed_before_host_stack_exhaustion() {
         assert!(err.message.contains("limit"), "{err:?}");
     }
 }
+
+#[test]
+fn nested_expressions_and_calls_share_an_interpreter_stack_limit() {
+    let program = format!(
+        "
+        fn repeat(n: i64) -> i64 {{
+            if n == 0 {{ return 42; }}
+            return repeat(n - 1){};
+        }}
+        fn main() -> i64 {{ return repeat(100); }}
+    ",
+        "+0".repeat(20)
+    );
+    let err = compile(&program)
+        .unwrap()
+        .run(&mut &b""[..], &mut Vec::new())
+        .unwrap_err();
+    assert!(err.message.contains("interpreter stack limit"), "{err:?}");
+}
+
+#[test]
+fn decimal_literals_allow_leading_zeroes_across_the_signed_range() {
+    assert_eq!(
+        output("fn main()->i64 { return -09223372036854775808; }"),
+        "-9223372036854775808\n"
+    );
+    assert!(compile("fn main()->i64 { return 09223372036854775808; }").is_err());
+}

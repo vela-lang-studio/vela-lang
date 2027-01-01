@@ -271,7 +271,10 @@ impl<'s> Parser<'s> {
             self.expect(")")?;
             inner
         } else if self.eat("-") || self.eat("!") {
-            let (kind, ty) = if first.text == "-" && self.eat("9223372036854775808") {
+            let (kind, ty) = if first.text == "-"
+                && self.peek().text.trim_start_matches('0') == "9223372036854775808"
+            {
+                self.at += 1;
                 (Kind::Int(i64::MIN), Ty::I64)
             } else {
                 let inner = Box::new(self.expr(7)?);

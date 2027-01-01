@@ -13,12 +13,6 @@ impl Program {
 
     fn call(&self, id: usize, args: Vec<i64>, depth: usize) -> Result<i64, Diagnostic> {
         let function = &self.functions[id];
-        if depth >= 128 {
-            return Err(Diagnostic::new(
-                function.pos,
-                "interpreter call depth exceeded",
-            ));
-        }
         let mut args = args;
         args.resize(function.locals.len(), 0);
         let mut frame = Frame {
@@ -54,6 +48,13 @@ impl Frame<'_> {
     }
 
     fn run_block(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
+        self.depth += 1;
+        let value = self.statements(block);
+        self.depth -= 1;
+        value
+    }
+
+    fn statements(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
@@ -87,6 +88,19 @@ impl Frame<'_> {
     }
 
     fn eval(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
+        if self.depth >= 192 {
+            return Err(Diagnostic::new(
+                expr.pos,
+                "interpreter stack limit exceeded",
+            ));
+        }
+        self.depth += 1;
+        let value = self.value(expr);
+        self.depth -= 1;
+        value
+    }
+
+    fn value(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
         use Op::*;
         match &expr.kind {
             Kind::Result => Some(self.result),
