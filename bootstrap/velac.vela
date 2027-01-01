@@ -817,7 +817,7 @@ fn literal(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
         let mut ch = byte(s, i);
         if ch == 92 {
             i = i + 1;
-            ch = unescape(byte(s, i), i);
+            ch = unescape(byte(s, i), i - 1);
         }
         vec::push(&mut bytes, ch);
         i = i + 1;

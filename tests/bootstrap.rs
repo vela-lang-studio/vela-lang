@@ -844,6 +844,7 @@ fn range_diagnostics(session: &Session) {
         ("other[0..1]", "unknown local"),
         ("xs[0. .1]", "expected identifier"),
         ("xs[0..3.14]", "expected identifier"),
+        (r#"xs[0..text::len("\q")]"#, "unknown string escape"),
         ("xs[0..vec::len(xs,,)]", "expected identifier"),
         ("xs[0..vec::len(,)]", "expected identifier"),
         ("xs[0.limit]", "expected a struct before field access"),
