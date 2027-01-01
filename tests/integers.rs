@@ -49,3 +49,137 @@ fn conversions_trap_at_the_first_unrepresentable_value() {
         assert_eq!(err.offset, source.find(expr));
     }
 }
+
+#[test]
+fn arithmetic_and_comparisons_keep_the_operand_type() {
+    let source = "fn sum(a:i8, b:i8)->i8
+            requires a >= i8(-100);
+            ensures result == a + b;
+        { return a + b; }
+        fn main()->i64 {
+            assert sum(i8(-3), i8(1)) == -i8(2);
+            assert u8(128) > u8(127);
+            assert i16(-29) / i16(6) == i16(-4);
+            assert i16(-29) % i16(6) == i16(-5);
+            assert u16(65535) / u16(255) == u16(257);
+            assert u32(4294967295) % u32(2) == u32(1);
+            assert i32(-2147483647) - i32(1) == i32(-2147483648);
+            let mut n:u32 = u32(65535);
+            n = n * n;
+            return i64(n);
+        }";
+    let mut output = Vec::new();
+    compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut output)
+        .unwrap();
+    assert_eq!(output, b"4294836225\n");
+}
+
+#[test]
+fn arithmetic_checks_the_declared_range_before_a_wider_conversion() {
+    for (expr, at, reason) in [
+        ("i8(127) + i8(1)", "+", "integer overflow"),
+        ("u8(0) - u8(1)", "-", "integer overflow"),
+        ("-i16(-32768)", "-", "integer overflow"),
+        ("-u16(1)", "-", "integer overflow"),
+        ("u32(65536) * u32(65536)", "*", "integer overflow"),
+        ("u32(4294967295) * u32(4294967295)", "*", "integer overflow"),
+        ("i32(-2147483648) / i32(-1)", "/", "integer overflow"),
+        ("i8(-128) % i8(-1)", "%", "integer overflow"),
+        ("u32(0) / u32(0)", "/", "division by zero"),
+        ("u16(1) % u16(0)", "%", "division by zero"),
+    ] {
+        let source = format!("fn main() {{ let x = i64({expr}); return; }}");
+        let err = compile(&source)
+            .unwrap()
+            .run(&mut &b""[..], &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(err.message, reason, "{source}");
+        assert_eq!(err.offset, source.find(at), "{source}");
+    }
+}
+
+#[test]
+fn integer_contexts_do_not_coerce_values_or_literals() {
+    for (source, reason) in [
+        ("fn f()->i32 { return 42; }", "expected i32, found i64"),
+        ("fn f(n:u8)->i8 { return n; }", "expected i8, found u8"),
+        ("fn f(x:i8)->i8 { return x + 1; }", "expected i8, found i64"),
+        (
+            "fn f(x:i8)->bool { return x == u8(1); }",
+            "expected i8, found u8",
+        ),
+        (
+            "fn f(x:u8)->u8 { return x & i16(1); }",
+            "expected u8, found i16",
+        ),
+        (
+            "fn f(x:i8)->i8 { return x << u8(1); }",
+            "expected i64, found u8",
+        ),
+        (
+            "fn f()->u32 { return u32(false); }",
+            "expected integer, found bool",
+        ),
+        (
+            "fn f(){ let n:u16 = u8(1); return; }",
+            "expected u16, found u8",
+        ),
+        (
+            "fn f(n:i8) { return; } fn main(){ f(1); return; }",
+            "expected i8, found i64",
+        ),
+        (
+            "fn main()->i8 { return i8(1); }",
+            "expected fn main() or fn main() -> i64",
+        ),
+        ("fn u8() { return; }", "expected identifier"),
+    ] {
+        let error = compile(source).unwrap_err();
+        assert_eq!(error.message, reason, "{source}");
+        assert!(error.offset.is_some());
+    }
+}
+
+#[test]
+fn narrow_bit_operations_use_their_declared_width_and_signedness() {
+    let source = "fn main() {
+        assert ~u8(0) == u8(255);
+        assert ~i8(0) == i8(-1);
+        assert (u8(240) | u8(3)) ^ u8(15) == u8(252);
+        assert i8(-128) & i8(-1) == i8(-128);
+        assert u16(0x8001) << 1 == u16(2);
+        assert i16(1) << 15 == i16(-32768);
+        assert i8(-3) >> 1 == i8(-2);
+        assert u32(0xffff_ffff) >> 31 == u32(1);
+        assert i32(0x40000000) << 1 == i32(-2147483648);
+        return;
+    }";
+    compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut Vec::new())
+        .unwrap();
+}
+
+#[test]
+fn shifts_check_the_full_count_against_the_left_operands_width() {
+    for (ty, count) in [
+        ("u8", 8),
+        ("i8", -1),
+        ("i16", 16),
+        ("u16", 1i64 << 32),
+        ("i32", 32),
+        ("u32", 63),
+    ] {
+        for op in ["<<", ">>"] {
+            let source = format!("fn main() {{ let v = {ty}(1) {op} {count}; return; }}");
+            let err = compile(&source)
+                .unwrap()
+                .run(&mut &b""[..], &mut Vec::new())
+                .unwrap_err();
+            assert_eq!(err.message, "shift count out of range", "{source}");
+            assert_eq!(err.offset, source.find(op));
+        }
+    }
+}

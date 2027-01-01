@@ -206,6 +206,7 @@ fn optimized_programs_run_independently_and_observe_both_entry_signatures() {
     for (source, expected) in [
         ("fn main()->i64 { return 42; }", "42\n"),
         (include_str!("../examples/verified/bitfield.vela"), "42\n"),
+        (include_str!("../examples/integers.vela"), "42\n"),
         ("fn main() { return; }", ""),
     ] {
         let result = run_native(source);
@@ -342,6 +343,11 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         ("1 << 63", i64::MIN),
         ("-0x8000_0000_0000_0000 << 63", 0),
         ("-3 >> 1", -2),
+        ("i64(i8(1) << 7)", -128),
+        ("i64(u8(255) << 1)", 254),
+        ("i64(i16(-3) >> 1)", -2),
+        ("i64(u32(0xffff_ffff) >> 31)", 1),
+        ("i64(i32(-1) << 31)", i32::MIN as i64),
         ("~0 >> 63", -1),
     ] {
         let result = run_native(&format!("fn main()->i64 {{ return {expr}; }}"));
@@ -357,7 +363,17 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         ("9223372036854775807 + 1", "integer overflow"),
         ("-9223372036854775808 - 1", "integer overflow"),
         ("3037000500 * 3037000500", "integer overflow"),
+        ("i64(-i8(-128))", "integer overflow"),
+        ("i64(u8(255) + u8(1))", "integer overflow"),
+        ("i64(u16(0) - u16(1))", "integer overflow"),
+        ("i64(u32(65536) * u32(65536))", "integer overflow"),
+        ("i64(i16(-32768) / i16(-1))", "integer overflow"),
+        ("i64(i32(-2147483648) % i32(-1))", "integer overflow"),
+        ("i64(u32(4294967295) / u32(0))", "division by zero"),
         ("-3 << -1", "shift count out of range"),
+        ("i64(u8(0) << 8)", "shift count out of range"),
+        ("i64(i16(-1) >> 16)", "shift count out of range"),
+        ("i64(u32(0) >> 32)", "shift count out of range"),
         ("7 >> 64", "shift count out of range"),
         ("8 << 0x1_0000_0000", "shift count out of range"),
         ("1 >> -0x8000_0000_0000_0000", "shift count out of range"),

@@ -559,3 +559,37 @@ fn exported_narrow_parameters_and_conversions_guard_full_wasm_values() {
          assert.throws(() => api.byte(-1n), WebAssembly.RuntimeError);",
     );
 }
+
+#[test]
+fn jit_reports_checked_arithmetic_before_widening_the_result() {
+    for expr in [
+        "i8(127) + i8(1)",
+        "u16(0) - u16(1)",
+        "-i16(-32768)",
+        "u32(65536) * u32(65536)",
+        "i8(-128) / i8(-1)",
+        "i32(-2147483648) % i32(-1)",
+    ] {
+        compare_error(
+            &format!("fn main()->i64 {{ return i64({expr}); }}"),
+            "integer overflow",
+        );
+    }
+}
+
+#[test]
+fn wasm_shifts_and_masks_preserve_narrow_operand_widths() {
+    in_engine(
+        include_str!("../examples/integers.vela"),
+        "assert.equal(api.main(), 42n);
+         assert.equal(api.be16(255n, 255n), 65535n);",
+    );
+    in_engine(
+        "fn left(x:i8, n:i64)->i8 { return x << n; }
+         fn right(x:u32, n:i64)->u32 { return x >> n; }",
+        "assert.equal(api.left(1n, 7n), -128n);
+         assert.equal(api.right(4294967295n, 31n), 1n);
+         assert.throws(() => api.left(1n, 8n), WebAssembly.RuntimeError);
+         assert.throws(() => api.right(1n, 32n), WebAssembly.RuntimeError);",
+    );
+}

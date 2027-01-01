@@ -258,12 +258,7 @@ impl Frame<'_, '_, '_> {
                 }
                 Some(0)
             }
-            Kind::Cast(inner) => {
-                let n = self.eval(inner)?.number();
-                (expr.ty.min()..=expr.ty.max())
-                    .contains(&i128::from(n))
-                    .then_some(n)
-            }
+            Kind::Cast(inner) => Some(self.eval(inner)?.number()),
             Kind::Int(value) => Some(*value),
             Kind::Bool(value) => Some(i64::from(*value)),
             Kind::Not(inner) => Some(i64::from(self.eval(inner)?.number() == 0)),
@@ -279,10 +274,18 @@ impl Frame<'_, '_, '_> {
                     BitAnd => Some(a & b),
                     BitOr => Some(a | b),
                     BitXor => Some(a ^ b),
-                    Shl | Shr if !(0..64).contains(&b) => {
+                    Shl | Shr if (b as u64) >= u64::from(left.ty.bits()) => {
                         return Err(Diagnostic::new(expr.pos, "shift count out of range"));
                     }
-                    Shl => Some(a << b),
+                    Shl => {
+                        let padding = 64 - left.ty.bits();
+                        let bits = (a << b) << padding;
+                        Some(if left.ty.signed() {
+                            bits >> padding
+                        } else {
+                            ((bits as u64) >> padding) as i64
+                        })
+                    }
                     Shr => Some(a >> b),
                     Eq => Some(i64::from(a == b)),
                     Ne => Some(i64::from(a != b)),
@@ -296,11 +299,17 @@ impl Frame<'_, '_, '_> {
                     Div | Rem if b == 0 => {
                         return Err(Diagnostic::new(expr.pos, "division by zero"));
                     }
+                    Div | Rem if b == -1 && i128::from(a) == left.ty.min() => None,
                     Div => a.checked_div(b),
                     Rem => a.checked_rem(b),
                 }
             }
         }
+        .filter(|&n| {
+            !expr.ty.is_integer()
+                || expr.ty.bits() == 64
+                || (expr.ty.min()..=expr.ty.max()).contains(&i128::from(n))
+        })
         .map(Value::Number)
         .ok_or_else(|| Diagnostic::new(expr.pos, "integer overflow"))
     }

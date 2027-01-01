@@ -301,3 +301,44 @@ fn narrowing_checks_the_result_of_sign_or_zero_extension() {
         }
     }
 }
+
+#[test]
+fn narrow_arithmetic_reports_the_overflowing_operator() {
+    for (expr, op) in [
+        ("-i8(-128)", "-"),
+        ("u8(255) + u8(1)", "+"),
+        ("u16(0) - u16(1)", "-"),
+        ("i16(256) * i16(128)", "*"),
+        ("i32(-2147483648) / i32(-1)", "/"),
+        ("i8(-128) % i8(-1)", "%"),
+    ] {
+        let source = format!("fn main() {{ let v = i64({expr}); return; }}");
+        let out = execute(&source, b"");
+        let pos = source.find(op).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{source}");
+        assert_eq!(
+            out.stderr,
+            format!("error at byte {pos}: integer overflow\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn fixed_width_shifts_discard_high_bits_and_check_counts_before_shifting() {
+    result(include_str!("../examples/integers.vela"), b"", b"42\n");
+    result(
+        "fn main()->i64 { return i64(i8(1) << 7 >> 2); }",
+        b"",
+        b"-32\n",
+    );
+    for expr in ["i8(1) << 8", "u16(1) >> 16", "u32(1) << 32"] {
+        let source = format!("fn main() {{ let v = {expr}; return; }}");
+        let output = execute(&source, b"");
+        assert_eq!(output.status.code(), Some(1), "{source}");
+        let pos = source.find(['<', '>']).unwrap();
+        assert_eq!(
+            output.stderr,
+            format!("error at byte {pos}: shift count out of range\n").as_bytes()
+        );
+    }
+}

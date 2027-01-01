@@ -255,13 +255,14 @@ impl Emitter<'_> {
                     self.bytes.push(0x50); // push rax
                     self.expr(right)?;
                     self.bytes.extend([0x48, 0x89, 0xc1, 0x58]); // mov rcx, rax / pop rax
-                    self.binary(*op, expr.pos);
+                    self.binary(*op, left.ty, expr.pos);
                 }
             }
             Kind::Neg(value) => {
                 self.expr(value)?;
                 self.bytes.extend([0x48, 0xf7, 0xd8]); // neg rax
                 self.trap(0x80, expr.pos, rt::OVERFLOW);
+                self.check_width(expr.ty, expr.pos);
             }
             Kind::Unit => self.bytes.extend([0x31, 0xc0]),
             Kind::Call(id, args) => self.call(*id, args)?,
@@ -360,17 +361,20 @@ impl Emitter<'_> {
         }
     }
 
-    fn binary(&mut self, op: Op, pos: usize) {
+    fn binary(&mut self, op: Op, ty: Ty, pos: usize) {
         use Op::*;
         match op {
             BitAnd => return self.bytes.extend([0x48, 0x21, 0xc8]), // and rax, rcx
             BitOr => return self.bytes.extend([0x48, 0x09, 0xc8]),  // or rax, rcx
             BitXor => return self.bytes.extend([0x48, 0x31, 0xc8]), // xor rax, rcx
             Shl | Shr => {
-                self.bytes.extend([0x48, 0x83, 0xf9, 64]); // cmp rcx, 64
+                self.bytes.extend([0x48, 0x83, 0xf9, ty.bits() as u8]); // cmp rcx, width
                 self.trap(0x83, pos, rt::SHIFT_RANGE); // jae rejects negative counts too
                 let shift = if op == Shl { 0xe0 } else { 0xf8 }; // shl/sar rax, cl
                 self.bytes.extend([0x48, 0xd3, shift]);
+                if op == Shl {
+                    self.extend(ty);
+                }
                 return;
             }
             Add => self.bytes.extend([0x48, 0x01, 0xc8]),
@@ -382,7 +386,7 @@ impl Emitter<'_> {
                 self.bytes.extend([0x48, 0x83, 0xf9, 0xff]); // cmp rcx, -1
                 let divide = self.branch(&[0x0f, 0x85]);
                 self.bytes.extend([0x48, 0xba]);
-                self.bytes.extend(i64::MIN.to_le_bytes());
+                self.bytes.extend((ty.min() as i64).to_le_bytes());
                 self.bytes.extend([0x48, 0x39, 0xd0]); // cmp rax, rdx
                 self.trap(0x84, pos, rt::OVERFLOW);
                 self.patch(divide, self.bytes.len());
@@ -409,5 +413,6 @@ impl Emitter<'_> {
             And | Or => unreachable!("short circuit"),
         }
         self.trap(0x80, pos, rt::OVERFLOW);
+        self.check_width(ty, pos);
     }
 }

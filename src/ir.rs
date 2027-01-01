@@ -202,15 +202,19 @@ impl Op {
     pub fn check(self, left: &Expr, right: &Expr) -> Result<Ty, Diagnostic> {
         use Op::*;
         use Ty::*;
+        let integer = if left.ty.is_integer() { left.ty } else { I64 };
         let (operand, result) = match self {
             Eq | Ne if left.ty == Bool => (Bool, Bool),
-            Eq | Ne => (I64, Bool),
-            Lt | Le | Gt | Ge => (I64, Bool),
+            Eq | Ne | Lt | Le | Gt | Ge => (integer, Bool),
             And | Or => (Bool, Bool),
-            Add | Sub | Mul | Div | Rem | BitAnd | BitXor | BitOr | Shl | Shr => (I64, I64),
+            Add | Sub | Mul | Div | Rem | BitAnd | BitXor | BitOr | Shl | Shr => (integer, integer),
         };
         left.require(operand)?;
-        right.require(operand)?;
+        right.require(if matches!(self, Shl | Shr) {
+            I64
+        } else {
+            operand
+        })?;
         Ok(result)
     }
 }

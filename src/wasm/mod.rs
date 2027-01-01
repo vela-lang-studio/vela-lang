@@ -104,15 +104,25 @@ impl Body<'_> {
         }
     }
 
-    fn check_division_overflow(&mut self, dividend: u32, divisor: u32, pos: usize) {
+    fn check_division_overflow(&mut self, dividend: u32, divisor: u32, ty: Ty, pos: usize) {
         use I::*;
-        self.seq(&[LocalGet(dividend), I64Const(i64::MIN), I64Eq]);
+        self.seq(&[LocalGet(dividend), I64Const(ty.min() as i64), I64Eq]);
         self.seq(&[LocalGet(divisor), I64Const(-1), I64Eq, I32And]);
         self.trap_if(pos, "integer overflow");
     }
 
-    fn arithmetic(&mut self, op: Op, pos: usize) {
+    fn arithmetic(&mut self, op: Op, ty: Ty, pos: usize) {
         use I::*;
+        if ty.bits() < 64 && matches!(op, Op::Add | Op::Sub | Op::Mul) {
+            // Even u32::MAX squared fits the unsigned 64-bit lane.
+            self.emit(match op {
+                Op::Add => I64Add,
+                Op::Sub => I64Sub,
+                _ => I64Mul,
+            });
+            self.check_width(ty, pos);
+            return;
+        }
         let (a, b, result) = (self.temp, self.temp + 1, self.temp + 2);
         self.seq(&[LocalSet(b), LocalSet(a)]);
         match op {
@@ -136,7 +146,7 @@ impl Body<'_> {
                 self.seq(&[LocalGet(a), LocalGet(b), I64Mul, LocalSet(result)]);
                 self.seq(&[LocalGet(b), I64Const(0), I64Ne, If(Empty)]);
                 // Divide the wrapped product back, guarding MIN / -1 before the hardware trap.
-                self.check_division_overflow(result, b, pos);
+                self.check_division_overflow(result, b, ty, pos);
                 self.seq(&[LocalGet(result), LocalGet(b), I64DivS, LocalGet(a), I64Ne]);
                 self.trap_if(pos, "integer overflow");
                 self.seq(&[End, LocalGet(result)]);
@@ -144,7 +154,7 @@ impl Body<'_> {
             Op::Div | Op::Rem => {
                 self.seq(&[LocalGet(b), I64Eqz]);
                 self.trap_if(pos, "division by zero");
-                self.check_division_overflow(a, b, pos);
+                self.check_division_overflow(a, b, ty, pos);
                 self.seq(&[
                     LocalGet(a),
                     LocalGet(b),
@@ -152,13 +162,16 @@ impl Body<'_> {
                 ]);
             }
             Op::Shl | Op::Shr => {
-                self.seq(&[LocalGet(b), I64Const(64), I64GeU]);
+                self.seq(&[LocalGet(b), I64Const(i64::from(ty.bits())), I64GeU]);
                 self.trap_if(pos, "shift count out of range");
                 self.seq(&[
                     LocalGet(a),
                     LocalGet(b),
                     if op == Op::Shl { I64Shl } else { I64ShrS },
                 ]);
+                if op == Op::Shl {
+                    self.extend(ty);
+                }
             }
             _ => unreachable!("expected an arithmetic operation"),
         }
@@ -258,7 +271,7 @@ impl Body<'_> {
             Kind::Neg(value) => {
                 self.emit(I::I64Const(0));
                 self.expr(value)?;
-                self.arithmetic(Op::Sub, expr.pos);
+                self.arithmetic(Op::Sub, expr.ty, expr.pos);
             }
             Kind::Binary(op @ (Op::And | Op::Or), a, b) => {
                 self.expr(a)?;
@@ -274,7 +287,7 @@ impl Body<'_> {
                 self.expr(b)?;
                 self.emit(match op {
                     Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem | Op::Shl | Op::Shr => {
-                        self.arithmetic(*op, expr.pos);
+                        self.arithmetic(*op, a.ty, expr.pos);
                         return Ok(());
                     }
                     Op::Eq if a.ty == Ty::Bool => I::I32Eq,

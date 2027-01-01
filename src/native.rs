@@ -393,8 +393,8 @@ impl Emitter<'_> {
             Op::BitAnd => "&",
             Op::BitOr => "|",
             Op::BitXor => "^",
-            Op::Shl => "vela_rt_shl",
-            Op::Shr => "vela_rt_shr",
+            Op::Shl => "<<",
+            Op::Shr => ">>",
             Op::Eq => "==",
             Op::Ne => "!=",
             Op::Lt => "<",
@@ -403,33 +403,52 @@ impl Emitter<'_> {
             Op::Ge => ">=",
         };
         let b = self.expr(right)?;
-        if matches!(op, Op::Shl | Op::Shr) {
-            return Ok(self.call(operation, &[a, b, pos.to_string()], Ty::I64));
-        }
         if matches!(op, Op::Add | Op::Sub | Op::Mul) {
             return Ok(self.checked(operation, &a, &b, left.ty, pos));
         }
         let value = self.temp();
-        if matches!(op, Op::Div | Op::Rem) {
+        let ty = c_type(left.ty);
+        if matches!(op, Op::Shl | Op::Shr) {
+            let count = self.temp();
+            let bits = left.ty.bits();
+            self.line(format_args!("uint64_t {count} = (uint64_t){b};"));
+            self.line(format_args!(
+                "if ({count} >= {bits}) vela_rt_fail({pos}, \"shift count out of range\");"
+            ));
+            if !left.ty.signed() {
+                self.line(format_args!(
+                    "{ty} {value} = (uint64_t){a} {operation} {count};"
+                ));
+            } else if op == Op::Shl {
+                self.line(format_args!(
+                    "{ty} {value} = vela_rt_shl({a}, {count}, {bits});"
+                ));
+            } else {
+                self.line(format_args!("{ty} {value} = vela_rt_shr({a}, {count});"));
+            }
+        } else if matches!(op, Op::Div | Op::Rem) {
             let divisor = self.temp();
-            self.line(format_args!("int64_t {divisor} = {b};"));
+            self.line(format_args!("{ty} {divisor} = {b};"));
             self.line(format_args!(
                 "if ({divisor} == 0) vela_rt_fail({pos}, \"division by zero\");"
             ));
-            self.line(format_args!(
-                "if ({a} == INT64_MIN && {divisor} == -1) vela_rt_fail({pos}, \"integer overflow\");"
-            ));
+            if left.ty.signed() {
+                let bits = left.ty.bits();
+                self.line(format_args!(
+                    "if ({a} == INT{bits}_MIN && {divisor} == -1) vela_rt_fail({pos}, \"integer overflow\");"
+                ));
+            }
             // For nonnegative operands fitting u32, both signed i64 operations have
             // exactly the unsigned 32-bit result. Keep constant divisors visible to C.
-            if matches!(right.kind, Kind::Int(_)) {
-                self.line(format_args!("int64_t {value} = {a} {operation} {divisor};"));
+            if left.ty != Ty::I64 || matches!(right.kind, Kind::Int(_)) {
+                self.line(format_args!("{ty} {value} = {a} {operation} {divisor};"));
             } else {
                 self.line(format_args!(
                     "int64_t {value} = ((uint64_t){a} | (uint64_t){divisor}) <= UINT32_MAX ? (uint32_t){a} {operation} (uint32_t){divisor} : {a} {operation} {divisor};"
                 ));
             }
         } else if matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor) {
-            self.line(format_args!("int64_t {value} = {a} {operation} {b};"));
+            self.line(format_args!("{ty} {value} = {a} {operation} {b};"));
         } else {
             self.line(format_args!("_Bool {value} = {a} {operation} {b};"));
         }

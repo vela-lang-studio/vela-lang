@@ -558,18 +558,21 @@ impl<'s> Parser<'s, '_> {
                 inner.require(Ty::Bool)?;
                 (Kind::Not(inner), Ty::Bool)
             } else {
-                inner.require(Ty::I64)?;
+                let ty = inner.ty;
+                if !ty.is_integer() {
+                    inner.require(Ty::I64)?;
+                }
                 let kind = if first.text == "~" {
                     let ones = Expr {
-                        kind: Kind::Int(-1),
-                        ty: Ty::I64,
+                        kind: Kind::Int(if ty.signed() { -1 } else { ty.max() as i64 }),
+                        ty,
                         pos,
                     };
                     Kind::Binary(Op::BitXor, inner, Box::new(ones))
                 } else {
                     Kind::Neg(inner)
                 };
-                (kind, Ty::I64)
+                (kind, ty)
             };
             Expr { kind, ty, pos }
         } else if first.text.starts_with('"') {
