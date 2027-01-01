@@ -321,6 +321,29 @@ fn scalar_expressions(session: &Session) {
 }
 
 fn contracts(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/termination.vela"),
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn main() -> i64 decreases 1/0; {
+            let mut i = 41;
+            while i < 42 decreases 1/0; { i = i + 1; }
+            return i;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.reject("fn main() decreases true; {return;}", "expected integer");
+    session.reject(
+        "fn main() {while true decreases io::read(); {} return;}",
+        "calls are not allowed",
+    );
+    session.reject(
+        "fn main() {let decreases=1; return;}",
+        "expected identifier",
+    );
     session.expect(include_str!("../examples/count.vela"), b"", b"42\n");
     session.trap(
         "fn main(){

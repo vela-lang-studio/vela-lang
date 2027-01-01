@@ -1,0 +1,29 @@
+// Split a range into singletons and count its leaves.
+fn leaves(n: i64) -> i64
+    requires n >= 0;
+    ensures result == n;
+    decreases n;
+{
+    if n < 2 {
+        return n;
+    }
+    let left = n >> 1;
+    return leaves(left) + leaves(n - left);
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let mut covered = 0;
+    while covered < 42
+        invariant 0 <= covered && covered <= 42;
+        decreases 42 - covered;
+    {
+        let remaining = 42 - covered;
+        if remaining <= 8 {
+            return covered + leaves(remaining);
+        }
+        covered = covered + leaves(8);
+    }
+    return covered;
+}

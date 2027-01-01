@@ -54,6 +54,7 @@ pub struct Options {
     links: Vec<PathBuf>,
     allow_ffi: bool,
     verified: bool,
+    total: bool,
     evidence: Evidence,
 }
 
@@ -70,6 +71,7 @@ impl Options {
             "--proof" | "--emit-lean" => self.evidence.option(flag, flags)?,
             "--link" => self.links.push(PathBuf::from(super::value(flag, flags)?)),
             "--verified" if !self.verified => self.verified = true,
+            "--total" if !self.total => self.total = true,
             "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
             "--release" if self.target.is_none() => {
                 self.target = Some(Target::Native(NativeTarget::Executable))
@@ -92,17 +94,21 @@ impl Options {
         Ok(())
     }
 
+    fn checks_ir(&self) -> bool {
+        self.verified || self.total
+    }
+
     pub fn validate(&self, path: &str) -> Result<(), String> {
         self.evidence
             .validate(self.target == Some(Target::Certified), path)?;
-        if self.target == Some(Target::Certified) && (self.verified || self.allow_ffi) {
-            return Err("certified-obj already checks its contract and cannot use --verified or --allow-ffi".into());
+        if self.target == Some(Target::Certified) && (self.checks_ir() || self.allow_ffi) {
+            return Err("certified-obj already checks its contract and cannot use --verified, --total or --allow-ffi".into());
         }
         if !self.links.is_empty() {
             if self.target != Some(Target::Native(NativeTarget::Executable)) {
                 return Err("--link requires --release".into());
             }
-            if self.verified {
+            if self.checks_ir() {
                 return Err("verified builds cannot link external code".into());
             }
             if !self.allow_ffi {
@@ -125,14 +131,10 @@ impl Options {
             Target::Header => (".h", None),
         };
         let report = |err| input.render(err);
-        let verified = if self.verified {
+        let verified = if self.checks_ir() {
             let program = input.compile()?;
-            let proof = program.verify().map_err(report)?;
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "verified scalar IR, {} queries (partial correctness)",
-                proof.obligations
-            );
+            let (_, summary) = super::verify_ir(input, &program, self.total)?;
+            let _ = writeln!(std::io::stderr().lock(), "{summary}");
             Some(program)
         } else {
             None
