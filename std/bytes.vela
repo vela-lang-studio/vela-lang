@@ -122,14 +122,14 @@ pub fn read_u64_be(buf: &Vec<i64>, at: i64) -> u64
     requires vec::get(buf, at + 5) & ~0xff == 0;
     requires vec::get(buf, at + 6) & ~0xff == 0;
     requires vec::get(buf, at + 7) & ~0xff == 0;
-    ensures i64(result >> 56) == vec::get(buf, at);
-    ensures i64(result >> 48 & u64(0xff)) == vec::get(buf, at + 1);
-    ensures i64(result >> 40 & u64(0xff)) == vec::get(buf, at + 2);
-    ensures i64(result >> 32 & u64(0xff)) == vec::get(buf, at + 3);
-    ensures i64(result >> 24 & u64(0xff)) == vec::get(buf, at + 4);
-    ensures i64(result >> 16 & u64(0xff)) == vec::get(buf, at + 5);
-    ensures i64(result >> 8 & u64(0xff)) == vec::get(buf, at + 6);
-    ensures i64(result & u64(0xff)) == vec::get(buf, at + 7);
+    ensures result == (u64(vec::get(buf, at)) << 56)
+        + (u64(vec::get(buf, at + 1)) << 48)
+        + (u64(vec::get(buf, at + 2)) << 40)
+        + (u64(vec::get(buf, at + 3)) << 32)
+        + (u64(vec::get(buf, at + 4)) << 24)
+        + (u64(vec::get(buf, at + 5)) << 16)
+        + (u64(vec::get(buf, at + 6)) << 8)
+        + u64(vec::get(buf, at + 7));
 {
     return (u64(vec::get(buf, at)) << 56)
         | (u64(vec::get(buf, at + 1)) << 48)
@@ -151,14 +151,14 @@ pub fn read_u64_le(buf: &Vec<i64>, at: i64) -> u64
     requires vec::get(buf, at + 5) & ~0xff == 0;
     requires vec::get(buf, at + 6) & ~0xff == 0;
     requires vec::get(buf, at + 7) & ~0xff == 0;
-    ensures i64(result & u64(0xff)) == vec::get(buf, at);
-    ensures i64(result >> 8 & u64(0xff)) == vec::get(buf, at + 1);
-    ensures i64(result >> 16 & u64(0xff)) == vec::get(buf, at + 2);
-    ensures i64(result >> 24 & u64(0xff)) == vec::get(buf, at + 3);
-    ensures i64(result >> 32 & u64(0xff)) == vec::get(buf, at + 4);
-    ensures i64(result >> 40 & u64(0xff)) == vec::get(buf, at + 5);
-    ensures i64(result >> 48 & u64(0xff)) == vec::get(buf, at + 6);
-    ensures i64(result >> 56) == vec::get(buf, at + 7);
+    ensures result == u64(vec::get(buf, at))
+        + (u64(vec::get(buf, at + 1)) << 8)
+        + (u64(vec::get(buf, at + 2)) << 16)
+        + (u64(vec::get(buf, at + 3)) << 24)
+        + (u64(vec::get(buf, at + 4)) << 32)
+        + (u64(vec::get(buf, at + 5)) << 40)
+        + (u64(vec::get(buf, at + 6)) << 48)
+        + (u64(vec::get(buf, at + 7)) << 56);
 {
     return u64(vec::get(buf, at))
         | (u64(vec::get(buf, at + 1)) << 8)
