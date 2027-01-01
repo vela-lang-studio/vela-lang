@@ -5,6 +5,7 @@ extern int64_t maximum(int64_t, int64_t);
 extern int64_t swap(int64_t, int64_t);
 extern int64_t magnitude(int64_t);
 extern int64_t batch_remainder(int64_t, int64_t);
+extern int64_t advance_by(int64_t, int64_t);
 
 int main(void) {
     const int64_t values[] = {INT64_MIN, -1, 0, 41, INT64_MAX - 1, INT64_MAX};
@@ -23,5 +24,9 @@ int main(void) {
     for (int64_t n = 0; n < 512; ++n)
         for (int64_t size = 1; size <= 32; ++size)
             if (batch_remainder(n, size) != n % size) return 7;
+    if (advance_by(INT64_MIN, 13) != INT64_MIN + 13) return 8;
+    if (advance_by(INT64_MAX - 1, 1) != INT64_MAX) return 9;
+    for (int64_t n = 0; n < 512; ++n)
+        if (advance_by(-37, n) != n - 37) return 10;
     return 0;
 }
