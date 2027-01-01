@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
@@ -5,7 +6,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use super::{LockMode, read_text, reject_link};
+use super::{LockMode, read_text, reject_link, validate_name};
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +21,7 @@ pub(super) struct LockedPackage {
     pub name: String,
     pub version: Version,
     pub source: String,
+    pub checksum: Option<String>,
     pub dependencies: Vec<String>,
 }
 
@@ -39,6 +41,30 @@ impl Lock {
             toml::from_str(&read_text(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
         if lock.format != 1 || lock.package.is_empty() {
             return Err(format!("{}: unsupported lock file", path.display()));
+        }
+        let mut seen = BTreeSet::new();
+        for (index, p) in lock.package.iter().enumerate() {
+            let valid_source = if index + 1 == lock.package.len() {
+                p.source == "." && p.checksum.is_none()
+            } else if let Some(relative) = p.source.strip_prefix("path:") {
+                !relative.is_empty() && Path::new(relative).is_relative() && p.checksum.is_none()
+            } else {
+                p.source == format!("vendor:{}/{}", p.name, p.version)
+                    && p.checksum
+                        .as_ref()
+                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            };
+            if !valid_source
+                || validate_name(&p.name).is_err()
+                || p.dependencies.iter().any(|dep| !seen.contains(dep))
+                || !seen.insert(&p.name)
+            {
+                return Err(format!(
+                    "{}: invalid lock entry for {}",
+                    path.display(),
+                    p.name
+                ));
+            }
         }
         Ok(Some(lock))
     }

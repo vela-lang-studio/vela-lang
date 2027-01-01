@@ -94,6 +94,7 @@ pub struct Package {
     pub dependencies: Vec<String>,
     pub path: PathBuf,
     pub source: String,
+    pub fingerprint: String,
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
@@ -102,4 +103,14 @@ fn read_text(path: &Path) -> Result<String, String> {
         return Err(format!("{}: expected a regular file", path.display()));
     }
     fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn digest<'a>(inputs: impl IntoIterator<Item = &'a [u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for data in inputs {
+        hasher.update((data.len() as u64).to_le_bytes());
+        hasher.update(data);
+    }
+    format!("{:x}", hasher.finalize())
 }
