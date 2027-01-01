@@ -5,6 +5,21 @@ use std::fmt::Write;
 pub(super) const LENGTH: &str = "#xffffffffffffffff";
 
 impl Proof<'_> {
+    fn index(
+        &mut self,
+        state: &mut State,
+        pos: usize,
+        label: &'static str,
+        index: &str,
+        len: &str,
+    ) {
+        let next = self.goals.len();
+        self.arithmetic(state, pos, label, &format!("(bvult {index} {len})"));
+        if let Some(goal) = self.goals.get_mut(next) {
+            goal.access = Some([index.into(), len.into()]);
+        }
+    }
+
     pub(super) fn literal(&mut self, text: &str) -> String {
         let data = self.fresh(Ty::Str);
         writeln!(
@@ -38,12 +53,7 @@ impl Proof<'_> {
                     return Ok(len);
                 }
                 let index = self.expr(state, &args[1])?;
-                self.arithmetic(
-                    state,
-                    pos,
-                    "text index out of bounds",
-                    &format!("(bvult {index} {len})"),
-                );
+                self.index(state, pos, "text index out of bounds", &index, &len);
                 Ok(self.bind(Ty::I64, format!("(text_byte {data} {index})")))
             }
             Builtin::VecNew => {
@@ -81,12 +91,7 @@ impl Proof<'_> {
                 let arg = self.expr(state, &args[1])?;
                 if matches!(op, Builtin::VecGet | Builtin::VecSet) {
                     let value = args.get(2).map(|v| self.expr(state, v)).transpose()?;
-                    self.arithmetic(
-                        state,
-                        pos,
-                        "vector index out of bounds",
-                        &format!("(bvult {arg} {len})"),
-                    );
+                    self.index(state, pos, "vector index out of bounds", &arg, &len);
                     if let Some(value) = value {
                         state.locals[id] =
                             self.bind(Ty::Vector, format!("(store {data} {arg} {value})"));

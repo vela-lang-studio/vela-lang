@@ -473,3 +473,23 @@ fn a_text_counterexample_reports_the_observed_bytes_and_byte_length() {
         assert!(error.message.contains(part), "{error:?}");
     }
 }
+
+#[test]
+fn out_of_bounds_diagnostics_include_the_queried_index_and_length_without_parameters() {
+    for (access, expected) in [
+        ("vec::get(&xs, -1)", "index=-1, length=1"),
+        ("vec::get(&xs, vec::len(&xs) + 4)", "index=5, length=1"),
+        ("text::byte(\"é\", 2)", "index=2, length=2"),
+    ] {
+        let source = format!(
+            "fn main() -> i64 {{
+            let mut xs = vec::new();
+            vec::push(&mut xs, 7);
+            return {access};
+        }}"
+        );
+        let error = compile(&source).unwrap().verify().unwrap_err();
+        assert!(error.message.contains("out of bounds"), "{error:?}");
+        assert!(error.message.contains(expected), "{error:?}");
+    }
+}

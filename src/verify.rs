@@ -14,6 +14,7 @@ pub struct Verification {
 struct Goal<'a> {
     function: &'a Function,
     callee: Option<&'a str>,
+    access: Option<[String; 2]>,
     pos: usize,
     label: &'static str,
     expected: &'static str,
@@ -512,6 +513,7 @@ impl<'a> Proof<'a> {
         self.goals.push(Goal {
             function,
             callee: None,
+            access: None,
             pos,
             label,
             expected,

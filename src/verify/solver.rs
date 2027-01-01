@@ -37,11 +37,8 @@ pub(super) fn check(script: &str, goals: &[Goal<'_>]) -> Result<(), Diagnostic> 
             Some(response) if response == goal.expected => continue,
             Some("unsat") => format!("{} in {}", goal.label, goal.function.name),
             Some("sat") => {
-                let args = model(&script[..goal.end], goal, answers.lines().take(index + 1))?;
-                let mut message = format!(
-                    "{} obligation counterexample in {}({args})",
-                    goal.label, goal.function.name
-                );
+                let witness = model(&script[..goal.end], goal, answers.lines().take(index + 1))?;
+                let mut message = format!("{} obligation counterexample in {witness}", goal.label);
                 if let Some(callee) = goal.callee {
                     write!(message, " while calling '{callee}'").unwrap();
                 }
@@ -84,8 +81,8 @@ fn model<'a>(
     responses: impl Iterator<Item = &'a str>,
 ) -> Result<String, Diagnostic> {
     let f = goal.function;
-    if f.params == 0 {
-        return Ok(String::new());
+    if f.params == 0 && goal.access.is_none() {
+        return Ok(format!("{}()", f.name));
     }
     let invalid = || Diagnostic::new(goal.pos, "invalid z3 counterexample");
     // Query a bounded prefix instead of parsing a solver-specific array representation.
@@ -105,6 +102,9 @@ fn model<'a>(
                 terms.push(format!("({access} p{i} #x{index:016x})"));
             }
         }
+    }
+    if let Some(access) = &goal.access {
+        terms.extend(access.iter().cloned());
     }
     let mut replay = script.to_owned();
     for term in &terms {
@@ -147,10 +147,20 @@ fn model<'a>(
             }
         }
     }
+    let mut witness = format!("{}({})", f.name, args.join(", "));
+    if goal.access.is_some() {
+        write!(
+            witness,
+            " [index={}, length={}]",
+            read(Ty::I64)?,
+            read(Ty::I64)?
+        )
+        .unwrap();
+    }
     if lines.next().is_some() {
         return Err(invalid());
     }
-    Ok(args.join(", "))
+    Ok(witness)
 }
 
 fn decode(raw: &str, ty: Ty) -> Option<String> {
