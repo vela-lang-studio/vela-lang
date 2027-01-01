@@ -237,3 +237,22 @@ fn loads_from_tight_bytes_check_width_and_order_at_the_start_of_a_slice() {
     check(src, b"42\n");
     compile(src).unwrap().verify_total().unwrap();
 }
+
+#[test]
+fn slice_preconditions_use_the_lengths_of_constructible_owners() {
+    for (ty, limit) in [("u8", 65536), ("i16", 32768), ("u32", 16384), ("u64", 8192)] {
+        let src = format!("fn max(a:&[{ty}]) requires a.len()>{limit}; {{return;}}");
+        let error = compile(&src).unwrap().verify_total().unwrap_err();
+        assert!(
+            error.message.contains("inconsistent preconditions"),
+            "{error:?}"
+        );
+        let src = format!(
+            "fn max(a:&[{ty}]) requires a.len()=={limit}; {{return;}}
+             fn any(a:&[{ty}]) {{ assert 0<=a.len() && a.len()<={limit};return; }}"
+        );
+        compile(&src).unwrap().verify_total().unwrap();
+    }
+    let src = "fn vector(v:&Vec<i64>) requires vec::len(v)>65536; {return;}";
+    compile(src).unwrap().verify_total().unwrap();
+}

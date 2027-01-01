@@ -33,6 +33,10 @@ pub struct Array {
 }
 
 impl Array {
+    pub fn max_count(element: Ty) -> i64 {
+        65_536 / i64::from(element.bits() / 8)
+    }
+
     pub fn element(self) -> Ty {
         Ty::Int(self.item)
     }

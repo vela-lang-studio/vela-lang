@@ -149,6 +149,11 @@ impl<'a> Proof<'a> {
                 Ty::I64
             };
             self.declare_sequence(name, element);
+            if matches!(ty, Ty::Slice(_)) {
+                // Every source of a slice is currently bounded by an inline array.
+                let limit = scalar::literal(Ty::I64, Array::max_count(element));
+                writeln!(self.script, "(assert (bvule {name}_len {limit}))").unwrap();
+            }
             return;
         }
         writeln!(
