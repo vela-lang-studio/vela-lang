@@ -76,6 +76,7 @@ fn uses_vectors(f: &Function) -> bool {
 impl Program {
     /// Encode a checked module, including libraries without a main function.
     pub fn emit_wasm(&self) -> Result<Vec<u8>, Diagnostic> {
+        self.require_vela_abi()?;
         let mut types = wasm::TypeSection::new();
         let mut functions = wasm::FunctionSection::new();
         let mut exports = wasm::ExportSection::new();

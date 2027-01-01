@@ -10,12 +10,7 @@ use crate::{Diagnostic, Program, ir::*};
 
 impl Program {
     pub fn emit_elf(&self) -> Result<Vec<u8>, Diagnostic> {
-        if let Some(f) = self.functions.iter().find(|f| f.abi != Abi::Vela) {
-            return Err(Diagnostic::new(
-                f.pos,
-                "C ABI requires --release or --emit obj",
-            ));
-        }
+        self.require_vela_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
             bytes: vec![0; elf::PREFIX],

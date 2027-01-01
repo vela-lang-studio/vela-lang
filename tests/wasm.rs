@@ -470,3 +470,18 @@ fn standalone_runner_rejects_missing_or_extra_module_paths() {
         );
     }
 }
+
+#[test]
+fn wasm_rejects_native_c_linkage_before_running_any_code() {
+    for declaration in [
+        r#"extern "C" fn c_read() -> i64;"#,
+        r#"pub extern "C" fn v_read() -> i64 { return 1; }"#,
+    ] {
+        let src = format!("{declaration} fn main() {{ io::write(0); return; }}");
+        let p = vela::compile(&src).unwrap();
+        assert!(matches!(p.emit_wasm(), Err(e) if e.message.contains("C ABI")));
+        let mut out = Vec::new();
+        assert!(p.run_jit(&mut &b""[..], &mut out).is_err());
+        assert!(out.is_empty());
+    }
+}
