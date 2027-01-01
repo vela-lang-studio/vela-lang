@@ -464,7 +464,7 @@ fn reporting_errors_do_not_panic_or_invalidate_published_output() {
         (&["verify", "demo"], true, 1),
         (&["--help"], true, 1),
         (&["check", "absent.vela"], false, 1),
-        (&["build", "demo", "--verified"], false, 0),
+        (&["build", "demo", "--verified", "--emit", "wasm"], false, 0),
     ] {
         let full = fs::OpenOptions::new()
             .write(true)
@@ -482,5 +482,5 @@ fn reporting_errors_do_not_panic_or_invalidate_published_output() {
         let out = cmd.output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
     }
-    assert!(dir.join("demo/.vela/demo").is_file());
+    assert!(dir.join("demo/.vela/demo.wasm").is_file());
 }
