@@ -57,3 +57,134 @@ fn every_wire_writer_must_preserve_all_elements_outside_its_field() {
         }
     }
 }
+
+#[test]
+fn loop_effects_retain_the_frame_in_the_inductive_state() {
+    let source = "fn fill(xs:&mut Vec<i64>, first:i64, end:i64, value:i64, watch:i64)
+        requires 0 <= first && first <= end && end <= vec::len(xs);
+        requires 0 <= watch && watch < vec::len(xs);
+        requires watch < first || watch >= end;
+        modifies xs[first..end];
+        ensures vec::len(xs) == old(vec::len(xs));
+        ensures vec::get(xs, watch) == old(vec::get(xs, watch));
+    {
+        let mut i = first;
+        while i < end
+            invariant first <= i && i <= end;
+            decreases end - i;
+        {
+            vec::set(xs, i, value);
+            i = i + 1;
+        }
+        return;
+    }";
+    compile(source).unwrap().verify_total().unwrap();
+    let bad = source.replace("vec::set(xs, i", "vec::set(xs, watch");
+    let err = compile(&bad).unwrap().verify_total().unwrap_err();
+    assert_eq!(err.offset, bad.rfind("vec::set"));
+    assert!(err.message.contains("outside modifies"));
+}
+
+#[test]
+fn forwarding_proves_a_subset_for_every_exclusive_argument() {
+    let source = format!(
+        "{REPLACE}
+        fn swap(xs:&mut Vec<i64>, ys:&mut Vec<i64>, i:i64)
+            requires 1 <= i && i < vec::len(xs);
+            requires vec::len(ys) > 2;
+            modifies ys[1..3];
+            modifies xs[1..vec::len(xs)];
+            ensures vec::len(xs) == old(vec::len(xs));
+            ensures vec::len(ys) == old(vec::len(ys));
+            ensures vec::get(ys, 1) == old(vec::get(xs, i));
+            ensures vec::get(xs, i) == old(vec::get(ys, 1));
+        {{
+            let a = vec::get(xs, i);
+            let b = vec::get(ys, 1);
+            replace(xs, i, b);
+            replace(ys, 1, a);
+            return;
+        }}"
+    );
+    compile(&source).unwrap().verify_total().unwrap();
+    for bad in [
+        source.replace("replace(ys, 1", "replace(ys, 0"),
+        source.replace("replace(xs, i", "replace(xs, 0"),
+        source.replace("modifies xs[at..at + 1];", ""),
+    ] {
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("call outside modifies"), "{err:?}");
+    }
+}
+
+#[test]
+fn frame_bounds_are_proved_at_entry_even_when_no_store_executes() {
+    for (range, reason) in [
+        ("-1..0", "invalid modifies"),
+        ("0..-1", "invalid modifies"),
+        ("1..0", "invalid modifies"),
+        ("0..vec::len(xs) + 1", "overflow"),
+        ("0..1", "invalid modifies"),
+        ("0..vec::get(xs, 0)", "out of bounds"),
+    ] {
+        let source = format!("fn no_op(xs:&mut Vec<i64>) modifies xs[{range}]; {{return;}}");
+        let p = compile(&source).unwrap();
+        for err in [p.verify().unwrap_err(), p.verify_total().unwrap_err()] {
+            assert!(err.message.contains(reason), "{range}: {err:?}");
+        }
+    }
+}
+
+#[test]
+fn a_frame_disallows_length_changes_and_unconstrained_forwarding_on_the_live_path() {
+    let source = "fn write(xs:&mut Vec<i64>) requires vec::len(xs) == 1;
+        modifies xs[0..1];
+        { vec::set(xs, 0, 42); return; }";
+    for update in ["let n = vec::pop(xs);", "vec::push(xs, 0);"] {
+        let bad = source.replace("vec::set(xs, 0, 42);", update);
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("outside modifies"), "{err:?}");
+        let guarded = source.replace(
+            "vec::set(xs, 0, 42);",
+            &format!("if vec::len(xs) != 1 {{ {update} }}"),
+        );
+        compile(&guarded).unwrap().verify_total().unwrap();
+    }
+}
+
+#[test]
+fn frames_do_not_make_the_overwritten_region_immutable() {
+    let source = format!(
+        "{REPLACE}
+        fn bad(xs:&mut Vec<i64>) requires vec::len(xs) == 2;
+        {{
+            let before = vec::get(xs, 1);
+            replace(xs, 1, 7);
+            assert before == vec::get(xs, 1);
+            return;
+        }}"
+    );
+    let err = compile(&source).unwrap().verify_total().unwrap_err();
+    assert!(err.message.contains("assertion"), "{err:?}");
+}
+
+#[test]
+fn a_frame_names_one_exclusive_parameter_and_two_pure_integer_bounds() {
+    for (ty, clause) in [
+        ("i64", "xs[0..1]"),
+        ("Vec<i64>", "xs[0..1]"),
+        ("&Vec<i64>", "xs[0..1]"),
+        ("&mut Vec<i64>", "other[0..1]"),
+        ("&mut Vec<i64>", "xs[false..1]"),
+        ("&mut Vec<i64>", "xs[0..u8(1)]"),
+        ("&mut Vec<i64>", "xs[0..vec::pop(xs)]"),
+        ("&mut Vec<i64>", "xs[0..io::read()]"),
+        ("&mut Vec<i64>", "xs[0..1]; modifies xs[1..2]"),
+        ("&mut Vec<i64>", "xs[0..result]"),
+        ("&mut Vec<i64>", "xs[0..old(1)]"),
+    ] {
+        let src = format!("fn f(xs:{ty}) -> i64 modifies {clause}; {{ return 0; }}");
+        let err = compile(&src).unwrap_err();
+        assert!(err.offset.is_some(), "{src}: {err:?}");
+    }
+}
