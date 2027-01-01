@@ -64,8 +64,12 @@ try {
         message = Buffer.from(errors).toString().split("\0")[Number(fault & 255n) - 1];
     }
     if (pipe) {
-        send(257, position());
+        send(fault & 255n ? 257 : 259, position());
         fs.writeSync(1, message);
-    } else console.error(`error at source byte ${position()}: ${message}`);
+    } else if (fault & 255n) {
+        console.error(`error at source byte ${position()}: ${message}`);
+    } else {
+        console.error(`Wasm engine: ${message}`);
+    }
     process.exitCode = 1;
 }

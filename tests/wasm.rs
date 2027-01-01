@@ -508,3 +508,11 @@ fn interpreter_and_jit_flush_prompts_before_requesting_input() {
         assert!(err.message.contains("prompt flush failed"));
     }
 }
+
+#[test]
+fn engine_resource_failures_do_not_blame_source_byte_zero() {
+    let p = compile("fn repeat() { repeat(); return; } fn main() { repeat(); return; }").unwrap();
+    let error = p.run_jit(&mut &b""[..], &mut vec![]).unwrap_err();
+    assert!(error.message.contains("stack"), "{error:?}");
+    assert_eq!(error.offset, None);
+}
