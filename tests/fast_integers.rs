@@ -106,6 +106,7 @@ fn branch_comparisons_use_the_operand_flags_and_preserve_read_order() {
     };
     let flag = size("flag");
     for op in ["==", "!=", "<", "<=", ">", ">="] {
+        assert!(size(&format!("x {op} 0")) <= flag);
         let added = size(&format!("x {op} y")) - flag;
         assert!(added <= 5, "comparison {op} added {added} bytes");
         compare(
@@ -408,4 +409,26 @@ fn checked_small_constants_stay_compact_without_sign_extending_large_values() {
     }",
         b"",
     );
+}
+
+#[test]
+fn local_and_argument_addresses_cross_signed_byte_displacements() {
+    let mut params = Vec::new();
+    let mut arguments = Vec::new();
+    let mut locals = String::new();
+    let mut terms = Vec::new();
+    for i in 0..25 {
+        params.push(format!("x{i}:i64"));
+        arguments.push(format!("{}", i + 1));
+        locals.push_str(&format!("let y{i}=x{i}*{};", i + 3));
+        terms.push(format!("y{i}"));
+    }
+    let source = format!(
+        "fn join({})->i64 {{ {locals} return {}; }}
+         fn main()->i64{{ return join({}); }}",
+        params.join(","),
+        terms.join("+"),
+        arguments.join(",")
+    );
+    compare(&source, b"");
 }

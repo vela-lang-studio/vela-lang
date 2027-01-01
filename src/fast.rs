@@ -174,8 +174,13 @@ impl<'a> Emitter<'a> {
         if let Kind::Binary(op, left, right) = &expr.kind
             && let Some(cc) = comparison(*op, left.ty)
         {
-            self.operands(left, right)?;
-            self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
+            if matches!(right.kind, Kind::Int(0) | Kind::Bool(false)) {
+                self.expr(left)?;
+                self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
+            } else {
+                self.operands(left, right)?;
+                self.bytes.extend([0x48, 0x39, 0xc8]); // cmp rax, rcx
+            }
             return Ok(0x80 | (cc ^ 1));
         }
         self.expr(expr)?;
