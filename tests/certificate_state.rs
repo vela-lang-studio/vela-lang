@@ -33,6 +33,22 @@ example (code : Loop.Code)
       ready frame reachable
   exact ⟨args, saved, clear, x.1, x.2, placed⟩
 
+example (code : Loop.Code)
+    (decoded : Loop.decodeAt text (span (Loop.compile subject).entry)
+      (span (Loop.compile subject).cycle) = some code)
+    (s t : CPU) (ra : Word) (stack : List Word)
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    (entry : conditions s.args s.r10 subject.pre = some true)
+    (reachable : Loop.Reaches code s t) :
+    ∃ consumed remaining : Word, t.stack = remaining :: consumed :: ra :: stack ∧
+      Loop.Visit subject s.args s.r10 (consumed, remaining) remaining.toInt.toNat := by
+  obtain ⟨x, rank, placed, valid⟩ :=
+    Loop.actualHeaderVisit object_correct decoded ready frame entry reachable
+  obtain ⟨used, left⟩ := x
+  have measure := valid.2
+  simp [subject, Loop.single, update, eval] at measure
+  exact ⟨used, left, placed, by simpa [measure] using valid⟩
+
 example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
     (pre : conditions a s.r10 subject.pre = some true) :
     ∃ v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0}

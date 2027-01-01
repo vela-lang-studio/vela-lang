@@ -737,4 +737,40 @@ theorem link {f : Function} {text : List Nat} (code : Preserves f text)
   obtain ⟨_, rank, v, _, _, returned⟩ := returnWithin code proof a initial ra stack entry
   exact ⟨rank + 1, v, returned⟩
 
+-- Every reached machine header contains values satisfying the actual
+-- source invariants, including a well-defined, nonnegative measure.
+theorem actualHeaderVisit {f : Function} {text : List Nat} {code : Code}
+    (proof : Certified f text)
+    (decoded : decodeAt text (span (compile f).entry) (span (compile f).cycle) = some code)
+    {s t : CPU} {ra : Word} {stack : List Word}
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    (entry : conditions s.args s.r10 f.pre = some true) (reaches : Reaches code s t) :
+    ∃ x rank, t.stack = f.locals.cells x ++ ra :: stack ∧ Visit f s.args s.r10 x rank := by
+  have same : code = compile f := Option.some.inj (decoded.symm.trans proof.1.1)
+  rw [same] at reaches
+  obtain ⟨_, initial, progress⟩ := (proof.2.1.2 s.args s.r10).2 entry
+  induction reaches with
+  | entry first =>
+    obtain ⟨x, rank, init, valid⟩ := initial
+    have rel := entryCorrect f s ra stack ready frame
+    simp only [first, start, entry, if_true, init, advance, Aligned] at rel
+    obtain ⟨_, _, _, eq⟩ := rel
+    cases eq
+    exact ⟨x, rank, rfl, valid⟩
+  | @back t u before step ih =>
+    obtain ⟨args, old, clear, _⟩ := headerFrame ready frame before
+    obtain ⟨x, rank, cells, valid⟩ := ih
+    obtain ⟨v, test, action⟩ := progress x rank valid
+    have rel := turnCorrect f t ra stack x clear cells
+    simp only [step, args, old, turn, valid.1, if_true, test] at rel
+    split at action
+    · rename_i done
+      simp [done, Aligned] at rel
+    · rename_i again
+      obtain ⟨y, smaller, changed, next, _⟩ := action
+      simp only [if_neg again, changed, advance, Aligned] at rel
+      obtain ⟨_, _, _, eq⟩ := rel
+      cases eq
+      exact ⟨y, smaller, rfl, next⟩
+
 end Loop
