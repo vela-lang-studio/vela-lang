@@ -188,3 +188,21 @@ fn a_frame_names_one_exclusive_parameter_and_two_pure_integer_bounds() {
         assert!(err.offset.is_some(), "{src}: {err:?}");
     }
 }
+
+#[test]
+fn diagnostics_mark_the_entry_scope_of_a_range() {
+    for bound in ["result", "vec::len(&result)"] {
+        let src = format!(
+            "fn f(xs:&mut Vec<i64>)->Vec<i64> modifies xs[0..{bound}]; {{ return vec::new(); }}"
+        );
+        let err = compile(&src).unwrap_err();
+        assert!(
+            err.message.contains("result is unavailable at entry"),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.offset,
+            src.find("&result").or_else(|| src.find("result"))
+        );
+    }
+}

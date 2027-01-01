@@ -796,7 +796,7 @@ impl<'s> Parser<'s, '_> {
             ));
         }
         self.expect("[")?;
-        self.mode = Mode::Spec;
+        self.mode = Mode::Entry;
         let start = self.expression()?;
         start.require(Ty::I64)?;
         self.expect("..")?;
