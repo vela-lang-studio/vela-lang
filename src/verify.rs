@@ -1,0 +1,401 @@
+//! Symbolic verification over the same typed blocks as the interpreter.
+mod solver;
+use crate::{Diagnostic, Program, ir::*};
+use std::fmt::Write;
+
+#[derive(Debug)]
+pub struct Verification {
+    pub obligations: usize,
+    pub smt2: String,
+}
+
+struct Goal<'a> {
+    function: &'a Function,
+    pos: usize,
+    label: &'static str,
+    expected: &'static str,
+    end: usize,
+}
+
+#[derive(Clone)]
+struct State {
+    assume_defined: bool,
+    path: String,
+    locals: Vec<String>,
+    result: String,
+}
+
+struct Proof<'a> {
+    program: &'a Program,
+    current: usize,
+    next: usize,
+    calls: Vec<Vec<usize>>,
+    script: String,
+    goals: Vec<Goal<'a>>,
+}
+
+impl Program {
+    pub fn verify(&self) -> Result<Verification, Diagnostic> {
+        let mut proof = Proof {
+            program: self,
+            current: 0,
+            next: 0,
+            calls: vec![vec![]; self.functions.len()],
+            script: "(set-logic QF_BV)\n(set-option :produce-models true)\n".into(),
+            goals: vec![],
+        };
+        for (i, f) in self.functions.iter().enumerate() {
+            proof.current = i;
+            proof.function(f)?;
+        }
+        proof.check()
+    }
+}
+
+fn sort(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Bool => "Bool",
+        Ty::I64 => "(_ BitVec 64)",
+        Ty::Unit => unreachable!("unit has no SMT value"),
+    }
+}
+
+impl<'a> Proof<'a> {
+    fn name(&mut self) -> String {
+        self.next += 1;
+        format!("v{}", self.next)
+    }
+
+    fn fresh(&mut self, ty: Ty) -> String {
+        if ty == Ty::Unit {
+            return String::new();
+        }
+        let name = self.name();
+        writeln!(self.script, "(declare-const {name} {})", sort(ty)).unwrap();
+        name
+    }
+
+    fn bind(&mut self, ty: Ty, term: String) -> String {
+        let name = self.name();
+        writeln!(self.script, "(define-fun {name} () {} {term})", sort(ty)).unwrap();
+        name
+    }
+
+    fn assume(&mut self, state: &mut State, term: &str) {
+        state.path = self.bind(Ty::Bool, format!("(and {} {term})", state.path));
+    }
+
+    fn function(&mut self, f: &'a Function) -> Result<(), Diagnostic> {
+        writeln!(self.script, "(push 1)\n; {}", f.name).unwrap();
+        for (i, param) in f.locals[..f.params].iter().enumerate() {
+            writeln!(self.script, "(declare-const p{i} {})", sort(param.ty)).unwrap();
+        }
+        let mut state = State {
+            assume_defined: false,
+            path: "true".into(),
+            locals: (0..f.params).map(|i| format!("p{i}")).collect(),
+            result: String::new(),
+        };
+        state.locals.resize(f.locals.len(), String::new());
+        for cond in &f.requires {
+            let pre = self.expr(&mut state, cond)?;
+            if self.program.main == Some(self.current) {
+                self.prove(&state, cond.pos, "main precondition", &pre);
+            }
+            self.assume(&mut state, &pre);
+        }
+        self.query(f.pos, "inconsistent preconditions", "sat", &state.path);
+        if !f.ensures.is_empty() {
+            // Specifications must be safe for an arbitrary result, even if the body diverges.
+            let mut spec = state.clone();
+            spec.result = self.fresh(f.ret);
+            for cond in &f.ensures {
+                let post = self.expr(&mut spec, cond)?;
+                self.assume(&mut spec, &post);
+            }
+        }
+        self.block(&mut state, &f.body)?;
+        self.script.push_str("(pop 1)\n");
+        Ok(())
+    }
+
+    fn block(&mut self, state: &mut State, block: &Block) -> Result<(), Diagnostic> {
+        let f = &self.program.functions[self.current];
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Eval(expr) => {
+                    self.expr(state, expr)?;
+                }
+                Stmt::Let(i, expr) | Stmt::Assign(i, expr) => {
+                    state.locals[*i] = self.expr(state, expr)?;
+                }
+                Stmt::Assert(cond) => {
+                    let check = self.expr(state, cond)?;
+                    self.prove(state, cond.pos, "assertion", &check);
+                    self.assume(state, &check);
+                }
+                Stmt::Return(expr) => {
+                    state.result = self.expr(state, expr)?;
+                    for cond in &f.ensures {
+                        let post = self.expr(state, cond)?;
+                        self.prove(state, cond.pos, "postcondition", &post);
+                        self.assume(state, &post);
+                    }
+                    state.path = "false".into();
+                }
+                Stmt::If(test, yes, no) => {
+                    let cond = self.expr(state, test)?;
+                    let mut a = state.clone();
+                    self.assume(&mut a, &cond);
+                    self.block(&mut a, yes)?;
+                    self.assume(state, &format!("(not {cond})"));
+                    self.block(state, no)?;
+                    for (id, b) in state.locals.iter_mut().enumerate() {
+                        let x = &a.locals[id];
+                        if !x.is_empty() && !b.is_empty() && x != b {
+                            *b = self.bind(f.locals[id].ty, format!("(ite {cond} {x} {b})"));
+                        }
+                    }
+                    state.path = self.bind(Ty::Bool, format!("(or {} {})", a.path, state.path));
+                }
+                Stmt::While(test, invariants, body) => {
+                    self.invariants(state, invariants, Some("loop invariant initialization"))?;
+                    // An arbitrary iteration may start with any values for the written locals.
+                    self.freshen_writes(state, body);
+                    self.invariants(state, invariants, None)?;
+                    let test = self.expr(state, test)?;
+                    let mut iteration = state.clone();
+                    self.assume(&mut iteration, &test);
+                    self.block(&mut iteration, body)?;
+                    self.invariants(
+                        &mut iteration,
+                        invariants,
+                        Some("loop invariant preservation"),
+                    )?;
+                    self.assume(state, &format!("(not {test})"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn freshen_writes(&mut self, state: &mut State, block: &Block) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Assign(id, value) if !state.locals[*id].is_empty() => {
+                    state.locals[*id] = self.fresh(value.ty);
+                }
+                Stmt::If(_, yes, no) => {
+                    self.freshen_writes(state, yes);
+                    self.freshen_writes(state, no);
+                }
+                Stmt::While(_, _, body) => self.freshen_writes(state, body),
+                _ => {}
+            }
+        }
+    }
+
+    fn invariants(
+        &mut self,
+        state: &mut State,
+        invariants: &[Expr],
+        goal: Option<&'static str>,
+    ) -> Result<(), Diagnostic> {
+        for inv in invariants {
+            state.assume_defined = goal.is_none();
+            let term = self.expr(state, inv)?;
+            state.assume_defined = false;
+            if let Some(label) = goal {
+                self.prove(state, inv.pos, label, &term);
+            }
+            self.assume(state, &term);
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
+        match &expr.kind {
+            Kind::Unit => Ok(String::new()),
+            Kind::Bool(b) => Ok(b.to_string()),
+            Kind::Not(inner) => {
+                let term = self.expr(state, inner)?;
+                Ok(self.bind(Ty::Bool, format!("(not {term})")))
+            }
+            Kind::Int(n) => Ok(format!("#x{n:016x}")),
+            Kind::Local(i) => Ok(state.locals[*i].clone()),
+            Kind::Result => Ok(state.result.clone()),
+            Kind::Neg(inner) => {
+                let a = self.expr(state, inner)?;
+                self.arithmetic(
+                    state,
+                    expr.pos,
+                    "integer overflow",
+                    &format!("(distinct {a} #x8000000000000000)"),
+                );
+                Ok(self.bind(Ty::I64, format!("(bvneg {a})")))
+            }
+            Kind::Binary(op, left, right) => {
+                use Op::*;
+                let a = self.expr(state, left)?;
+                let b = if matches!(op, And | Or) {
+                    let original = state.path.clone();
+                    let test = if *op == And {
+                        a.clone()
+                    } else {
+                        format!("(not {a})")
+                    };
+                    self.assume(state, &test);
+                    let rhs = self.expr(state, right)?;
+                    state.path =
+                        self.bind(Ty::Bool, format!("(ite {test} {} {original})", state.path));
+                    rhs
+                } else {
+                    self.expr(state, right)?
+                };
+                let operation = match op {
+                    Add => "bvadd",
+                    Sub => "bvsub",
+                    Mul => "bvmul",
+                    Div => "bvsdiv",
+                    Rem => "bvsrem",
+                    Lt => "bvslt",
+                    Gt => "bvsgt",
+                    Le => "bvsle",
+                    Ge => "bvsge",
+                    Eq => "=",
+                    Ne => "distinct",
+                    And => "and",
+                    Or => "or",
+                };
+                let value = self.bind(expr.ty, format!("({operation} {a} {b})"));
+                match op {
+                    Add | Sub | Mul => {
+                        let width = if *op == Mul { 64 } else { 1 };
+                        let wide = |v: &str| format!("((_ sign_extend {width}) {v})");
+                        let fits = format!(
+                            "(= {} ({operation} {} {}))",
+                            wide(&value),
+                            wide(&a),
+                            wide(&b)
+                        );
+                        self.arithmetic(state, expr.pos, "integer overflow", &fits);
+                    }
+                    Div | Rem => {
+                        self.arithmetic(
+                            state,
+                            expr.pos,
+                            "division by zero",
+                            &format!("(distinct {b} #x0000000000000000)"),
+                        );
+                        self.arithmetic(
+                            state,
+                            expr.pos,
+                            "integer overflow",
+                            &format!(
+                                "(not (and (= {a} #x8000000000000000) (= {b} #xffffffffffffffff)))"
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+                Ok(value)
+            }
+            Kind::Call(id, args) => {
+                self.calls[self.current].push(*id);
+                let f = &self.program.functions[*id];
+                let mut locals = Vec::with_capacity(args.len());
+                for arg in args {
+                    locals.push(self.expr(state, arg)?);
+                }
+                let mut call = State {
+                    assume_defined: false,
+                    path: state.path.clone(),
+                    locals,
+                    result: self.fresh(f.ret),
+                };
+                for cond in &f.requires {
+                    let pre = self.expr(&mut call, cond)?;
+                    self.prove(&call, expr.pos, "call precondition", &pre);
+                    self.assume(&mut call, &pre);
+                }
+                for cond in &f.ensures {
+                    let post = self.expr(&mut call, cond)?;
+                    self.assume(&mut call, &post);
+                }
+                state.path = call.path;
+                Ok(call.result)
+            }
+        }
+    }
+
+    fn arithmetic(&mut self, state: &mut State, pos: usize, label: &'static str, condition: &str) {
+        if state.assume_defined {
+            // Definedness is part of the loop invariant proved on entry and every back edge.
+            self.assume(state, condition);
+        } else {
+            self.prove(state, pos, label, condition);
+        }
+    }
+
+    fn prove(&mut self, state: &State, pos: usize, label: &'static str, condition: &str) {
+        self.query(
+            pos,
+            label,
+            "unsat",
+            &format!("(and {} (not {condition}))", state.path),
+        );
+    }
+
+    fn query(&mut self, pos: usize, label: &'static str, expected: &'static str, condition: &str) {
+        let function = &self.program.functions[self.current];
+        writeln!(
+            self.script,
+            "; {label} at {pos}, expect {expected}\n(push 1)\n(assert {condition})\n(check-sat)"
+        )
+        .unwrap();
+        self.goals.push(Goal {
+            function,
+            pos,
+            label,
+            expected,
+            end: self.script.len(),
+        });
+        self.script.push_str("(pop 1)\n");
+    }
+
+    fn reject_recursion(&self) -> Result<(), Diagnostic> {
+        let mut seen = vec![false; self.calls.len()];
+        let mut done = vec![false; self.calls.len()];
+        for root in 0..self.calls.len() {
+            let mut stack = vec![(root, false)];
+            while let Some((id, leaving)) = stack.pop() {
+                if done[id] {
+                    continue;
+                }
+                if leaving {
+                    done[id] = true;
+                } else if seen[id] {
+                    let f = &self.program.functions[id];
+                    return Err(Diagnostic::new(
+                        f.pos,
+                        format!("unsupported recursion in {}", f.name),
+                    ));
+                } else {
+                    seen[id] = true;
+                    stack.push((id, true));
+                    stack.extend(self.calls[id].iter().map(|&next| (next, false)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check(self) -> Result<Verification, Diagnostic> {
+        self.reject_recursion()?;
+        solver::check(&self.script, &self.goals)?;
+        Ok(Verification {
+            obligations: self.goals.len(),
+            smt2: self.script,
+        })
+    }
+}
