@@ -1,4 +1,8 @@
-use vela::compile;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use vela::{NativeTarget, compile};
 
 #[test]
 fn interpreter_refuses_c_imports_before_running_even_unused_calls() {
@@ -71,6 +75,10 @@ fn c_declarations_reject_reserved_symbols_but_internal_names_are_hygienic() {
         "printf",
         "stdin",
         "errno",
+        "div_t",
+        "EXIT_SUCCESS",
+        "BUFSIZ",
+        "SEEK_SET",
     ] {
         for source in [
             format!(r#"extern "C" fn {name}();"#),
@@ -90,4 +98,499 @@ fn c_imports_are_visible_to_the_caller_before_selecting_an_engine() {
     let own = compile(r#"pub extern "C" fn get_num()->i64 { return 42; }"#).unwrap();
     assert!(external.has_c_imports());
     assert!(!own.has_c_imports());
+}
+
+struct ArtifactDir(PathBuf);
+
+impl ArtifactDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "vela-native-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for ArtifactDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn success(command: &mut Command) -> Output {
+    let result = command.output().unwrap();
+    assert!(result.status.success(), "{command:?}: {result:?}");
+    result
+}
+
+#[test]
+fn c_header_exposes_only_explicit_imports_and_exports_with_exact_prototypes() {
+    let source = r#"
+        fn helper() { return; }
+        extern "C" fn c_sum(x: i64, y: i64)->i64;
+        pub extern "C" fn init() { helper(); return; }
+        pub extern "C" fn compute(switch:i64)->i64 { return c_sum(2, switch); }
+    "#;
+    let dir = ArtifactDir::new();
+    let header = compile(source).unwrap().c_header();
+    assert!(!header.contains("helper"));
+    fs::write(dir.0.join("api.h"), header).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"
+        #include "api.h"
+        #include "api.h"
+        void (*setup)(void) = init;
+        int64_t (*delegate)(int64_t, int64_t) = c_sum;
+        int64_t (*eval)(int64_t) = compute;
+    "#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11",
+        "-Werror",
+        "-Wstrict-prototypes",
+        "-pedantic-errors",
+        "-fsyntax-only",
+        "client.c",
+    ]));
+}
+
+#[test]
+fn emitted_c_is_a_standalone_c11_translation_unit() {
+    let dir = ArtifactDir::new();
+    let source = "fn main()->i64 { return -9223372036854775808; }";
+    let c = compile(source)
+        .unwrap()
+        .emit_c(NativeTarget::Executable)
+        .unwrap();
+    fs::write(dir.0.join("program.c"), c).unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11",
+        "-O3",
+        "-pedantic-errors",
+        "program.c",
+        "-o",
+        "run",
+    ]));
+    let result = success(&mut Command::new(dir.0.join("run")));
+    assert_eq!(result.stdout, b"-9223372036854775808\n");
+    assert!(result.stderr.is_empty());
+}
+
+fn run_native(source: &str) -> Output {
+    let dir = ArtifactDir::new();
+    let exe = dir.0.join("program");
+    compile(source)
+        .unwrap()
+        .build_native(NativeTarget::Executable, &exe, &[])
+        .unwrap();
+    Command::new(exe).output().unwrap()
+}
+
+#[test]
+fn optimized_programs_run_independently_and_observe_both_entry_signatures() {
+    for (source, expected) in [
+        ("fn main()->i64 { return 42; }", "42\n"),
+        ("fn main() { return; }", ""),
+    ] {
+        let result = run_native(source);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, expected.as_bytes());
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
+fn native_object_exports_a_typed_function_for_a_real_c_caller() {
+    let dir = ArtifactDir::new();
+    let program = compile(
+        r#"
+        fn switch(x:i64, y:i64)->i64 { return x + y; }
+        pub extern "C" fn v_add(x:i64, y:i64)->i64 { return switch(x, y); }
+    "#,
+    )
+    .unwrap();
+    let object = dir.0.join("math.o");
+    program
+        .build_native(NativeTarget::Object, &object, &[])
+        .unwrap();
+    fs::write(dir.0.join("api.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"
+        #include "api.h"
+        _Static_assert(sizeof(int64_t) == 8, "unexpected ABI size");
+        _Static_assert(_Alignof(int64_t) == 8, "unexpected ABI alignment");
+        int main(void) {
+            if (v_add(INT64_MIN, 42) != INT64_MIN + 42) return 1;
+            return v_add(-17, 59) == 42 ? 0 : 2;
+        }
+    "#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-Werror", "client.c", "math.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+    let symbols = success(
+        Command::new("nm")
+            .args(["-g", "--defined-only"])
+            .arg(&object),
+    );
+    let listing = String::from_utf8(symbols.stdout).unwrap();
+    assert_eq!(listing.lines().count(), 1, "{listing}");
+    assert!(listing.contains(" T v_add"), "{listing}");
+}
+
+#[test]
+fn c_callbacks_run_once_in_left_to_right_order_even_inside_arguments() {
+    let dir = ArtifactDir::new();
+    let link = dir.0.join("-trusted source.c");
+    fs::write(
+        &link,
+        r#"
+        #include <stdint.h>
+        static int64_t state;
+        int64_t next(int64_t expected) {
+            state += 1;
+            return expected == state ? state : 100;
+        }
+        int64_t finish(int64_t x, int64_t y) {
+            return state == 3 && x == 1 && y == 5 ? 42 : 0;
+        }
+    "#,
+    )
+    .unwrap();
+    let source = r#"
+        extern "C" fn next(expected:i64)->i64;
+        extern "C" fn finish(x:i64, y:i64)->i64;
+        fn main()->i64 { return finish(next(1), next(2) + next(3)); }
+    "#;
+    let exe = dir.0.join("run");
+    compile(source)
+        .unwrap()
+        .build_native(NativeTarget::Executable, &exe, &[link])
+        .unwrap();
+    let result = success(&mut Command::new(exe));
+    assert_eq!(result.stdout, b"42\n");
+}
+
+#[test]
+fn c_sources_are_checked_against_declared_types_before_replacing_an_artifact() {
+    let dir = ArtifactDir::new();
+    let api = dir.0.join("api.c");
+    let exe = dir.0.join("run");
+    fs::write(&exe, b"old artifact").unwrap();
+    fs::write(&api, "int c_get(int x) { return x; }").unwrap();
+    let program = compile(
+        r#"
+        extern "C" fn c_get()->i64;
+        fn main()->i64 { return c_get(); }
+    "#,
+    )
+    .unwrap();
+    let err = program
+        .build_native(NativeTarget::Executable, &exe, &[api])
+        .unwrap_err();
+    assert!(err.message.contains("c_get"), "{err:?}");
+    assert_eq!(fs::read(&exe).unwrap(), b"old artifact");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
+
+#[test]
+fn linking_requires_regular_inputs_distinct_from_the_output() {
+    let dir = ArtifactDir::new();
+    let lib = dir.0.join("lib.c");
+    let source = "int helper(void) { return 1; }";
+    fs::write(&lib, source).unwrap();
+    let fake = dir.0.join("fake.o");
+    fs::create_dir(&fake).unwrap();
+    let program = compile("fn main() { return; }").unwrap();
+    for input in [PathBuf::from("--version"), fake, lib.clone()] {
+        let err = program
+            .build_native(NativeTarget::Executable, &lib, &[input])
+            .unwrap_err();
+        assert!(err.message.contains("native build failed"), "{err:?}");
+        assert_eq!(fs::read_to_string(&lib).unwrap(), source);
+    }
+}
+
+#[test]
+fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
+    for (expr, expected) in [
+        ("(9 - 3 - 2) * 10 + 14 / 3 % 3 - -1", 42),
+        ("-29 / 6", -4),
+        ("-29 % 6", -5),
+        ("-9223372036854775808 / 1", i64::MIN),
+        ("9223372036854775807 + 0", i64::MAX),
+    ] {
+        let result = run_native(&format!("fn main()->i64 {{ return {expr}; }}"));
+        assert!(result.status.success(), "{expr}: {result:?}");
+        assert_eq!(result.stdout, format!("{expected}\n").as_bytes());
+    }
+    for (expr, reason) in [
+        ("1 / 0", "division by zero"),
+        ("7 % 0", "division by zero"),
+        ("-9223372036854775808 / -1", "integer overflow"),
+        ("-9223372036854775808 % -1", "integer overflow"),
+        ("-(-9223372036854775808)", "integer overflow"),
+        ("9223372036854775807 + 1", "integer overflow"),
+        ("-9223372036854775808 - 1", "integer overflow"),
+        ("3037000500 * 3037000500", "integer overflow"),
+        ("7 / 0 + (9223372036854775807 + 1)", "division by zero"),
+    ] {
+        let source = format!("// 字节\nfn main()->i64 {{ return {expr}; }}");
+        let err = compile(&source)
+            .unwrap()
+            .run(&mut &b""[..], &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(err.message, reason);
+        let result = run_native(&source);
+        assert_eq!(result.status.code(), Some(1), "{expr}: {result:?}");
+        assert!(result.stdout.is_empty());
+        assert_eq!(
+            result.stderr,
+            format!("vela: byte {}: {reason}\n", err.offset).as_bytes()
+        );
+    }
+}
+
+#[test]
+fn short_circuit_branches_skip_traps_and_preserve_recursive_results() {
+    let source = r#"
+        fn main()->i64 {
+            if false && 1 / 0 == 0 { return -1; }
+            if !(guard(7) || -9223372036854775808 % -1 == 0) { return -2; }
+            if guard(6) == false && fib(10) == 55 { return 42; } else { return 0; }
+        }
+        fn guard(n:i64)->bool {
+            return (n < 8 && n > 3 && n >= 7) && (n != 0 || n == 1);
+        }
+        fn fib(n:i64)->i64 {
+            if n <= 1 { return n; }
+            return fib(n - 1) + fib(n - 2);
+        }
+    "#;
+    let result = run_native(source);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    for condition in ["true && 1 / 0 == 0", "false || 1 / 0 == 0"] {
+        let result = run_native(&format!(
+            "fn main() {{ if {condition} {{ return; }} return; }}"
+        ));
+        assert_eq!(result.status.code(), Some(1));
+        assert!(
+            String::from_utf8(result.stderr)
+                .unwrap()
+                .contains("division by zero")
+        );
+    }
+}
+
+#[test]
+fn loops_recompute_the_condition_and_early_return_from_the_correct_scope() {
+    let result = run_native(
+        r#"
+        fn main()->i64 {
+            let mut i = 0;
+            let mut total = 0;
+            while i + 1 <= 9 {
+                let step = 6;
+                total = total + step;
+                i = i + 1;
+                if total > 40 { return total; }
+            }
+            return -1;
+        }
+    "#,
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+}
+
+#[test]
+fn preconditions_postconditions_invariants_and_assertions_follow_executed_paths() {
+    let result = run_native(include_str!("../examples/count.vela"));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    for (source, message) in [
+        (
+            "fn main()->i64 requires false; { return 1 / 0; }",
+            "precondition",
+        ),
+        (
+            "fn main()->i64 ensures result == 0; { if true { return 1; } return 0; }",
+            "postcondition",
+        ),
+        ("fn main() ensures false; { return; }", "postcondition"),
+        (
+            "fn main() { while false invariant false; {} return; }",
+            "loop invariant",
+        ),
+        (
+            "fn main() { let mut i = 0; while i < 1 invariant i == 0; { i = i+1; } return; }",
+            "loop invariant",
+        ),
+        ("fn main() { assert false; return; }", "assertion"),
+    ] {
+        let err = compile(source)
+            .unwrap()
+            .run(&mut &b""[..], &mut Vec::new())
+            .unwrap_err();
+        let result = run_native(source);
+        assert_eq!(result.status.code(), Some(1), "{source}: {result:?}");
+        assert_eq!(
+            result.stderr,
+            format!("vela: byte {}: {message} failed\n", err.offset).as_bytes()
+        );
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn unit_calls_can_cross_the_c_boundary_and_use_stack_arguments() {
+    let source = r#"
+        extern "C" fn record(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,h:i64);
+        extern "C" fn get_total()->i64;
+        fn store() { record(1,2,3,4,5,6,7,8); return; }
+        fn main()->i64 { store(); return get_total(); }
+    "#;
+    let dir = ArtifactDir::new();
+    let api = dir.0.join("api.c");
+    fs::write(
+        &api,
+        r#"
+        #include <stdint.h>
+        static int64_t total;
+        void record(int64_t a, int64_t b, int64_t c, int64_t d,
+                    int64_t e, int64_t f, int64_t g, int64_t h) {
+            total = a + b + c + d + e + f + g + h + h - b;
+        }
+        int64_t get_total(void) { return total; }
+    "#,
+    )
+    .unwrap();
+    let exe = dir.0.join("run");
+    compile(source)
+        .unwrap()
+        .build_native(NativeTarget::Executable, &exe, &[api])
+        .unwrap();
+    assert_eq!(success(&mut Command::new(exe)).stdout, b"42\n");
+}
+
+#[test]
+fn freestanding_object_has_no_undefined_symbols() {
+    let source = r#"
+        pub extern "C" fn v_add(a:i64,b:i64)->i64
+             requires a >= 0; ensures result >= 0;
+        { return a + b; }
+    "#;
+    let dir = ArtifactDir::new();
+    let path = dir.0.join("bare.o");
+    let program = compile(source).unwrap();
+    program
+        .build_native(NativeTarget::Freestanding, &path, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&path));
+    assert!(undefined.stdout.is_empty(), "{undefined:?}");
+    let defined = success(Command::new("nm").arg("-g").arg(&path));
+    assert!(
+        String::from_utf8(defined.stdout)
+            .unwrap()
+            .contains(" T v_add")
+    );
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        fs::write(
+            dir.0.join("entry.s"),
+            include_str!("../examples/ffi/entry_x86_64_linux.s"),
+        )
+        .unwrap();
+        success(Command::new("cc").current_dir(&dir.0).args([
+            "-nostdlib",
+            "-static",
+            "entry.s",
+            "bare.o",
+            "-o",
+            "bare",
+        ]));
+        success(&mut Command::new(dir.0.join("bare")));
+    }
+}
+
+#[test]
+fn freestanding_builds_reject_even_unreachable_host_dependencies() {
+    let source = r#"
+        extern "C" fn host();
+        pub extern "C" fn entry() { return; }
+    "#;
+    let program = compile(source).unwrap();
+    let err = program.emit_c(NativeTarget::Freestanding).unwrap_err();
+    assert_eq!(err.offset, source.find("host").unwrap());
+    assert!(err.message.contains("C import"), "{err:?}");
+}
+
+#[test]
+fn an_executable_cannot_silently_link_imports_without_a_trusted_input() {
+    let dir = ArtifactDir::new();
+    let source = r#"extern "C" fn external(); fn main() { return; }"#;
+    let program = compile(source).unwrap();
+    let err = program
+        .build_native(NativeTarget::Executable, &dir.0.join("app"), &[])
+        .unwrap_err();
+    assert!(err.message.contains("link input"), "{err:?}");
+    assert_eq!(err.offset, source.find("external").unwrap());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn each_native_target_requires_a_reachable_entry_or_an_export() {
+    let lib = compile(r#"pub extern "C" fn entry() { return; }"#).unwrap();
+    let err = lib.emit_c(NativeTarget::Executable).unwrap_err();
+    assert!(err.message.contains("main"));
+    for target in [NativeTarget::Object, NativeTarget::Freestanding] {
+        let program = compile("fn main() { return; }").unwrap();
+        let err = program.emit_c(target).unwrap_err();
+        assert!(err.message.contains("export"), "{err:?}");
+    }
+}
+
+#[test]
+fn ffi_examples_link_in_both_directions_with_separate_objects() {
+    let dir = ArtifactDir::new();
+    let api = compile(include_str!("../examples/ffi/math.vela")).unwrap();
+    fs::write(dir.0.join("vela_math.h"), api.c_header()).unwrap();
+    api.build_native(NativeTarget::Object, &dir.0.join("math.o"), &[])
+        .unwrap();
+    fs::write(
+        dir.0.join("caller.c"),
+        include_str!("../examples/ffi/caller.c"),
+    )
+    .unwrap();
+    success(
+        Command::new("cc")
+            .current_dir(&dir.0)
+            .args(["-std=c11", "-O3", "caller.c", "math.o", "-o", "caller"]),
+    );
+    assert_eq!(
+        success(&mut Command::new(dir.0.join("caller"))).stdout,
+        b"42\n"
+    );
+
+    let caller = compile(include_str!("../examples/ffi/use_host.vela")).unwrap();
+    fs::write(dir.0.join("host.c"), include_str!("../examples/ffi/host.c")).unwrap();
+    fs::write(dir.0.join("host.h"), caller.c_header()).unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-include", "host.h", "-c", "host.c", "-o", "host.o",
+    ]));
+    let app = dir.0.join("app");
+    caller
+        .build_native(NativeTarget::Executable, &app, &[dir.0.join("host.o")])
+        .unwrap();
+    assert_eq!(success(&mut Command::new(app)).stdout, b"42\n");
 }

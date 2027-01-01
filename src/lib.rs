@@ -1,8 +1,10 @@
 //! The checked program is the common input to all Vela execution modes.
 mod eval;
 mod ir;
+mod native;
 mod parse;
 use ir::*;
+pub use native::NativeTarget;
 
 #[derive(Debug)]
 pub struct Diagnostic {
