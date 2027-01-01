@@ -4,6 +4,7 @@ use std::{fs, io, io::Write};
 use vela::project::LockMode;
 
 const USAGE: &str = "usage: vela init [dir] [--name NAME]
+       vela <lock|update|tree> [project]
        vela <check|run> [input]
        vela verify [input] [--emit-smt FILE]
 input: file.vela, project directory, or Vela.toml (default: current directory)
@@ -17,11 +18,15 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let command = args[0].as_str();
     match command {
         "init" => return input::init(&args[1..]),
-        "check" | "run" | "verify" => {}
+        "check" | "run" | "verify" | "lock" | "update" | "tree" => {}
         _ => return Err(USAGE.into()),
     }
     let (mut path, mut smt) = (None, None);
-    let mut mode = LockMode::Default;
+    let mut mode = if command == "update" {
+        LockMode::Update
+    } else {
+        LockMode::Default
+    };
     let mut flags = args[1..].iter().map(String::as_str);
     while let Some(flag) = flags.next() {
         match flag {
@@ -35,6 +40,22 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         }
     }
     let input = Input::open(path.unwrap_or("."), mode)?;
+    if matches!(command, "lock" | "tree" | "update") {
+        let Input::Project(p) = &input else {
+            return Err("expected a project directory or Vela.toml".into());
+        };
+        if command == "tree" {
+            for package in p.packages() {
+                let deps = if package.dependencies.is_empty() {
+                    String::new()
+                } else {
+                    format!(" -> {}", package.dependencies.join(", "))
+                };
+                println!("{} {}{deps}", package.name, package.version);
+            }
+        }
+        return Ok(());
+    }
     let report = |err| input.render(err);
     let program = input.compile()?;
     if command == "verify" {

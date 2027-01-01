@@ -75,3 +75,39 @@ fn commands_resolve_a_project_from_the_current_directory_directory_or_manifest()
             .success()
     );
 }
+
+#[test]
+fn lock_tree_and_update_manage_a_real_offline_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "demo"]);
+    let app = root.join("demo");
+    let manifest = app.join("Vela.toml");
+    let mut text = fs::read_to_string(&manifest).unwrap();
+    text.push_str("bits = '^1.0'\n");
+    fs::write(manifest, text).unwrap();
+    let add = |v: &str| {
+        let vendor = app.join("vendor/bits").join(v);
+        fs::create_dir_all(vendor.join("src")).unwrap();
+        fs::write(
+            vendor.join("Vela.toml"),
+            format!("[package]\nname='bits'\nversion='{v}'\n"),
+        )
+        .unwrap();
+        fs::write(
+            vendor.join("src/lib.vela"),
+            "pub fn answer()->i64 { return 42; }",
+        )
+        .unwrap();
+    };
+    add("1.0.0");
+    assert!(!vela(&app, &["tree", "--locked"]).status.success());
+    ok(&app, &["lock"]);
+    add("1.1.0");
+    let tree = || String::from_utf8(ok(&app, &["tree", "--locked"]).stdout).unwrap();
+    assert_eq!(tree(), "bits 1.0.0\ndemo 0.1.0 -> bits\n");
+    ok(&app, &["update", "--offline"]);
+    assert_eq!(tree(), "bits 1.1.0\ndemo 0.1.0 -> bits\n");
+    assert!(!vela(&app, &["update", "--locked"]).status.success());
+    assert!(!vela(&app, &["lock", "src/main.vela"]).status.success());
+}
