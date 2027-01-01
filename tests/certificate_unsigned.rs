@@ -100,23 +100,24 @@ mod axioms;
 
 const PROOF: &str = include_str!("../proof/examples/cap_size.lean");
 
-#[test]
-fn hand_proof_covers_all_unsigned_values_and_rejects_signed_substitutions() {
-    let cert = certify(CAP, Some(PROOF)).unwrap();
-    let checks = include_str!("../proof/examples/cap_size_scope.lean");
+fn replay(lean: &str, checks: &str, names: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("Checks.lean"),
-        format!("{}\n{checks}", cert.lean),
-    )
-    .unwrap();
+    fs::write(dir.path().join("Checks.lean"), format!("{lean}\n{checks}")).unwrap();
     let checked = Command::new("lean")
         .current_dir(dir.path())
         .args(["-DwarningAsError=true", "Checks.lean"])
         .output()
         .unwrap();
-    axioms::check(
-        checked,
+    axioms::check(checked, names);
+}
+
+#[test]
+fn hand_proof_covers_all_unsigned_values_and_rejects_signed_substitutions() {
+    let cert = certify(CAP, Some(PROOF)).unwrap();
+    let checks = include_str!("../proof/examples/cap_size_scope.lean");
+    replay(
+        &cert.lean,
+        checks,
         &[
             "Vela.object_correct",
             "Vela.cannotCompareSigned",
@@ -201,5 +202,23 @@ fn unsigned_add_subtract_multiply_and_negate_are_checked_instead_of_wrapping() {
     run_c(
         &certify(zero, None).unwrap().object,
         "#include <stdint.h>\nuint64_t neg(uint64_t); int main(void){ return neg(0) != 0; }",
+    );
+}
+
+#[test]
+fn manual_window_proof_cross_checks_multiplication_and_shift_without_wrapping() {
+    let proof = include_str!("../proof/examples/window_end.lean");
+    let cert = certify(WINDOW, Some(proof)).unwrap();
+    replay(
+        &cert.lean,
+        include_str!("../proof/examples/window_end_scope.lean"),
+        &[
+            "Vela.object_correct",
+            "Vela.cannotUseSignedOverflow",
+            "Vela.cannotUseSignedSubtract",
+            "Vela.cannotOmitProductBound",
+            "Vela.cannotOmitOffsetBound",
+            "Vela.cannotOmitTrimBound",
+        ],
     );
 }
