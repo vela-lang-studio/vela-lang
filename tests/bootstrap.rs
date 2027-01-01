@@ -123,6 +123,20 @@ impl Session {
         assert_eq!(output.stdout, bytes, "{source}");
     }
 
+    fn expect_erased(&self, source: &str, clause: &str) {
+        // Keep source offsets fixed for diagnostics and generated names.
+        assert!(source.contains(clause));
+        let blank = source.replace(clause, &" ".repeat(clause.len()));
+        let plain = self.run("stage2", blank.as_bytes());
+        let claimed = self.run("stage2", source.as_bytes());
+        assert!(plain.status.success() && claimed.status.success());
+        assert_eq!(plain.stdout.len(), claimed.stdout.len());
+        assert!(
+            plain.stdout == claimed.stdout,
+            "{clause} changed emitted code"
+        );
+    }
+
     fn trap(&self, source: &str, reason: &str) {
         let output = self.program(source, b"");
         assert_eq!(output.status.code(), Some(1), "{source}\n{output:?}");
@@ -213,12 +227,867 @@ fn check_programs(session: Session) {
     range_ownership(&session);
     range_diagnostics(&session);
     proof_measures_leave_no_instructions_or_literals(&session);
+    record_layout(&session);
+    record_declarations(&session);
+    record_values(&session);
+    record_calls(&session);
+    record_updates(&session);
+    record_contracts(&session);
+    record_inputs(&session);
+    record_diagnostics(&session);
+    record_limits(&session);
+    array_layout(&session);
+    array_types(&session);
+    array_lengths(&session);
+    array_lists(&session);
+    array_reads(&session);
+    array_writes(&session);
+    array_ownership(&session);
+    array_fields(&session);
+    array_inputs(&session);
+    array_limits(&session);
+    array_rejections(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
     loop_ownership(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
+}
+
+fn array_layout(session: &Session) {
+    session.expect(
+        "fn keep(x:[u8;65536])->[u8;0x1_0000] {return x;}
+        fn main()->i64 {return mem::align_of([u16;0x8000])+40;}",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "pub struct Chunk { tag:u8, data:[u16;0b101], trailer:u8 }
+        pub fn echo(x:[u16;5])->[u16;5] {return x;}
+        fn main()->i64 {
+            assert mem::size_of([u16;5])==10;
+            assert mem::align_of([i64;8_192])==8;
+            assert mem::size_of([u8;0x1_0000])==65536;
+            assert mem::size_of(Chunk)==14;
+            assert mem::offset_of(Chunk, data)==2;
+            assert mem::offset_of(Chunk, trailer)==12;
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn array_types(session: &Session) {
+    for (from, to) in [("u8; 2", "u8; 3"), ("i8; 3", "u8; 3"), ("u32; 2", "u64; 1")] {
+        let src = format!("fn f(a:[{from}])->[{to}]{{return a;}} fn main(){{return;}}");
+        session.reject_at_seed_offset(&src, &format!("expected [{to}], found [{from}]"));
+    }
+    for (ty, reason) in [
+        ("[bool;1]", "expected an integer array element type"),
+        ("[Vec<i64>;1]", "expected an integer array element type"),
+        ("[[u8;2];2]", "expected an integer array element type"),
+        ("[u8;0]", "array size must be between 1 and 65536 bytes"),
+        ("[u8;-1]", "expected an array length literal"),
+        ("[u16;n]", "expected an array length literal"),
+        (
+            "[i64;0x7fff_ffff_ffff_ffff]",
+            "array size must be between 1 and 65536 bytes",
+        ),
+        (
+            "[i16;32769]",
+            "array size must be between 1 and 65536 bytes",
+        ),
+    ] {
+        let src = format!("fn f(x:{ty}){{return;}} fn main(){{return;}}");
+        session.reject_at_seed_offset(&src, reason);
+    }
+    session.reject_at_seed_offset(
+        "struct Oversized{a:[u8;65536],b:u8} fn main(){return;}",
+        "struct layout exceeds 65536 bytes",
+    );
+    session.reject_at_seed_offset(
+        "fn main()->i64{return mem::offset_of([i64;1],x);}",
+        "expected a struct for offset_of",
+    );
+}
+
+fn array_lengths(session: &Session) {
+    session.expect(
+        "fn read()->[i16;3] { return [i16(io::read());3]; }
+        fn length(x:[i16;3])->i64 {return x.len();}
+        struct Packet { bytes:[u8;2] }
+        fn main()->i64 {
+            let packet=Packet{bytes:[u8(io::read());2]};
+            assert packet.bytes.len()==2 && length(read())==3;
+            assert read().len()==3;
+            let private=[io::read();4];
+            assert private.len()==4;
+            assert [io::read();0b101].len()==5;
+            assert false && [io::read();1].len()==0 || true;
+            return io::read();
+        }",
+        &[1, 2, 3, 4, 5, 42, 6],
+        b"42\n",
+    );
+}
+
+fn array_lists(session: &Session) {
+    session.expect(
+        "fn mark(x:i64)->i64 {io::write(x);return x;}
+        fn main()->i64 {
+            let a:[i64;3]=[mark(65),mark(66),mark(67),];
+            let b=[mark(68)];
+            let c=[ [mark(69);3].len(), [mark(70),mark(71)].len() ];
+            assert a.len()==3 && b.len()==1 && c.len()==2;
+            return 42;
+        }",
+        b"",
+        b"ABCDEFG42\n",
+    );
+}
+
+fn array_reads(session: &Session) {
+    let src = "fn tap(c:i64,x:i64)->i64 {io::write(c);return x;}
+        fn main()->i64 {
+            let signed=[i16(-1),i16(-32768)];
+            assert signed[0]==i16(-1) && signed[1]==i16(-32768);
+            return [tap(65,40),tap(66,42)][tap(67,1)];
+        }";
+    session.expect(src, b"", b"ABC42\n");
+    for i in [i64::MIN, -1, 2, 1_i64 << 32, i64::MAX] {
+        let bad = src.replace("67,1", &format!("67,{i}"));
+        let output = session.program(&bad, b"");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, b"ABC");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("array index out of bounds"));
+    }
+}
+
+fn array_writes(session: &Session) {
+    let src = "fn tap(c:i64,x:i64)->i64 {io::write(c);return x;}
+        fn main()->i64 {
+            let mut a=[11,12];
+            a[tap(65,1)]=tap(66,a[1]+30);
+            assert a[0]==11;
+            return a[1];
+        }";
+    session.expect(src, b"", b"AB42\n");
+    for i in [i64::MIN, -1, 2, 1_i64 << 32, i64::MAX] {
+        let bad = src.replace("65,1", &format!("65,{i}"));
+        let output = session.program(&bad, b"");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, b"A");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("array index out of bounds"));
+    }
+}
+
+fn array_ownership(session: &Session) {
+    let header = "fn take(v:Vec<i64>)->i64{return vec::len(&v);}
+        struct Row{data:[u8;2]}
+        fn main(){
+            let mut r=Row{data:[u8(0);2]};
+            let mut a=[1,2];
+            let v=vec::new();";
+    for (body, reason) in [
+        ("r.data[take(v)] = vec::len(&v);", "expected u8, found i64"),
+        ("a[take(v)+take(v)] = true;", "expected i64, found bool"),
+        ("let other=v; a=take(v);", "expected [i64; 2], found i64"),
+        (
+            "let other=v; a[0]=[take(v);2];",
+            "expected i64, found [i64; 2]",
+        ),
+        ("a[take(v)] = vec::len(&v);", "use of moved vector"),
+        (
+            "a[take(v)] = vec::len(&v); a[0]=true;",
+            "expected i64, found bool",
+        ),
+        ("let other=v; a[vec::len(&v)]=0;", "use of moved vector"),
+        ("let x=[take(v),take(v)];", "use of moved vector"),
+        ("let x=a[take(v)]; let y=take(v);", "use of moved vector"),
+    ] {
+        session.reject_at_seed_offset(&format!("{header}{body}return;}}"), reason);
+    }
+}
+
+fn array_fields(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/inline_frame.vela"),
+        b"",
+        b"42\n",
+    );
+    let mut source = String::new();
+    let mut main = String::from("fn main()->i64 {");
+    for (ty, width, edge) in [
+        ("i8", 1, "-128"),
+        ("u8", 1, "255"),
+        ("i16", 2, "-32768"),
+        ("u16", 2, "65535"),
+        ("i32", 4, "-2147483648"),
+        ("u32", 4, "4294967295"),
+        ("i64", 8, "-9223372036854775808"),
+        ("u64", 8, "18446744073709551615"),
+    ] {
+        source += &format!(
+            "struct Block_{ty}{{tag:u8,items:[{ty};5],tail:u8}}
+            struct Outer_{ty}{{len:Block_{ty},right:u8}}
+            fn set_{ty}(a:[{ty};5],i:i64,x:{ty})->[{ty};5]
+                requires 0<=i && i<a.len();
+                ensures result[i]==x && result.len()==5;
+                ensures i==4 || result[4]==old(a)[4];
+            {{
+                let mut b=a;
+                b[i]=x;
+                return b;
+            }}
+            fn run_{ty}()->i64{{
+                assert mem::size_of([{ty};5])==5*{width};
+                assert mem::align_of([{ty};5])=={width};
+                assert mem::offset_of(Outer_{ty},len.items)=={width};
+                assert mem::offset_of(Block_{ty},tail)==6*{width};
+                assert mem::size_of(Block_{ty})==7*{width};
+                let edge={ty}({edge});
+                let a=[{ty}(0),{ty}(1),{ty}(2),{ty}(40),edge];
+                let mut p=Outer_{ty}{{len:Block_{ty}{{tag:u8(17),items:[edge;5],tail:u8(18)}},right:u8(19)}};
+                let before=p;
+                let saved=p.len.items;
+                p.len.items=set_{ty}(a,1,{ty}(2));
+                p.len.items[i64(p.len.items[1])]=p.len.items[3];
+                p.len.items[0]=p.len.items[4];
+                assert before.len.items[3]==edge && saved[0]==edge && a[1]=={ty}(1);
+                assert p.len.items[0]==edge && p.len.items[4]==edge;
+                assert p.len.tag==u8(17) && p.len.tail==u8(18) && p.right==u8(19);
+                return i64(p.len.items[2])+i64(a[2]);
+            }}"
+        );
+        main += &format!("assert run_{ty}()==42;");
+    }
+    source += &main;
+    source += "return 42;}";
+    session.expect(&source, b"", b"42\n");
+}
+
+fn array_inputs(session: &Session) {
+    let source = "fn mark(n:i64)->i8 {io::write(66);return i8(n);}
+        fn update(a:[i8;3],xs:&mut Vec<i64>,k:i64,dst:i64,n:i64,want:i64)->[i8;3]
+            requires n<128;
+            modifies xs[0..[a[99];2].len()];
+            ensures result[dst]==old(a)[dst]+i8(n);
+            ensures old([a[k];2])[1]==a[k];
+            ensures old([vec::get(xs,0);2])[0]==41;
+            ensures i64(result[dst])==want;
+        {
+            io::write(65);
+            let mut b=a;
+            b[dst]=mark(n)+a[0];
+            vec::set(xs,0,0);
+            let mut j=0;
+            while j<a.len()
+                invariant j<=a.len() && a[j%3]==i8(40);
+                decreases [1/0;2][1];
+            {
+                assert j==dst || b[j]==a[j];
+                j=j+1;
+            }
+            return b;
+        }
+        fn main()->i64{
+            let mut xs=vec::new();
+            vec::push(&mut xs,41);
+            let k=io::read();
+            let dst=io::read();
+            let out=update([i8(40);3],&mut xs,k,dst,io::read(),io::read());
+            return i64(out[dst]);
+        }";
+    session.expect_erased(source, "modifies xs[0..[a[99];2].len()];");
+    session.expect_erased(source, "decreases [1/0;2][1];");
+    let program = session.compile_program(source);
+    for k in [0, 2, 3] {
+        for dst in [0, 2, 3] {
+            for n in [2, 87, 88, 128] {
+                for want in [42, 127] {
+                    let input = [k, dst, n, want];
+                    let out = session.compare(source, &program, &input);
+                    let (reason, stdout) = if n >= 128 {
+                        ("precondition failed", String::new())
+                    } else if k >= 3 {
+                        ("array index out of bounds", String::new())
+                    } else if dst >= 3 {
+                        ("array index out of bounds", String::from("A"))
+                    } else if n > 87 {
+                        ("integer overflow", String::from("AB"))
+                    } else if n + 40 != want {
+                        ("postcondition failed", String::from("AB"))
+                    } else {
+                        ("", format!("AB{want}\n"))
+                    };
+                    assert_eq!(out.stdout, stdout.as_bytes(), "{input:?}");
+                    assert_eq!(out.status.success(), reason.is_empty(), "{input:?}");
+                    assert!(
+                        String::from_utf8_lossy(&out.stderr).contains(reason),
+                        "{out:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn array_limits(session: &Session) {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    for (setup, access) in [
+        ("let a=[io::read();8192];", "a["),
+        ("let p=P{a:[io::read();8192]};", "p.a["),
+    ] {
+        let source = format!(
+            "struct P{{a:[i64;8192]}} fn main()->i64{{{setup} return {}0{};}}",
+            access.repeat(100),
+            "]".repeat(100)
+        );
+        let program = session.compile_program(&source);
+        let mut expected = vec![];
+        program.run(&mut &b"*"[..], &mut expected).unwrap();
+        assert_eq!(expected, b"42\n");
+        let out = Command::new("sh")
+            .args([
+                "-c",
+                r#"ulimit -c 0 && ulimit -S -s 1024 && printf '*' | "$0""#,
+            ])
+            .arg(session.work.path().join("program"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{access} {out:?}");
+        assert_eq!(out.stdout, expected);
+    }
+    let items = vec!["0"; 127].join(",");
+    let src = format!("fn main()->i64{{let a=[{items}];return a.len()-85;}}");
+    session.expect(&src, b"", b"42\n");
+    session.reject_at_seed_offset(
+        &src.replace("];", ",0];"),
+        "expression complexity limit exceeded",
+    );
+    let large = format!(
+        "fn combine(a:[u8;65536], b:[u8;65536])->i64
+            ensures result==i64(old(a)[0])+i64(old(b)[65535]);
+        {{return i64(a[0])+i64(b[65535]);}}
+        fn make(n:u8)->[u8;65536] {{return [n;65536];}}
+        fn main()->i64 {{
+            let mut a=[u8(0);65536];
+            {}
+            return combine(make(a[0]),make(u8(2)));
+        }}",
+        "a=[u8(40);65536];".repeat(128)
+    );
+    session.expect(&large, b"", b"42\n");
+}
+
+fn array_rejections(session: &Session) {
+    let header = "fn f(x:[u8;2]){let mut a=[u8(3),u8(4)];";
+    for (body, reason) in [
+        ("let b=[];", "expected identifier"),
+        ("let b=[true];", "expected an integer array element"),
+        ("let b=[a;2];", "expected an integer array element"),
+        ("let b=[1,u8(2)];", "expected i64, found u8"),
+        (
+            "let b=[1;0];",
+            "array size must be between 1 and 65536 bytes",
+        ),
+        (
+            "let b=[1;8193];",
+            "array size must be between 1 and 65536 bytes",
+        ),
+        ("let b=[1;false];", "expected an array length literal"),
+        ("let b=a.len;", "expected ("),
+        ("let b=a.len(1);", "expected )"),
+        ("let b=a.none;", "expected a struct before field access"),
+        ("let b=a[0][0];", "expected a fixed array"),
+        ("let b=a[u8(0)];", "expected i64, found u8"),
+        ("let b=a[true];", "expected i64, found bool"),
+        ("a[u8(0)] = u8(2);", "expected i64, found u8"),
+        ("a[0] = 2;", "expected u8, found i64"),
+        ("a=[u8(1);3];", "expected [u8; 2], found [u8; 3]"),
+        ("x[0]=u8(2);", "immutable"),
+        ("let y=0;y[0]=2;", "expected a fixed array"),
+        ("let b=&mut a;", "expected vector to borrow"),
+        ("assert a==x;", "invalid comparison"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("{header}{body}return;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    for (clause, reason) in [
+        ("requires [io::read();2][0]==1;", "calls are not allowed"),
+        (
+            "ensures old([result[0]])[0]==u8(0);",
+            "result is unavailable at entry",
+        ),
+        (
+            "modifies v[0..[vec::get(v,vec::len(v))][0]];",
+            "conflicting borrow",
+        ),
+        ("decreases [vec::pop(v);2][0];", "calls are not allowed"),
+    ] {
+        let src = format!(
+            "fn f(x:[u8;2],v:&mut Vec<i64>)->[u8;2] {clause} {{return x;}} fn main(){{return;}}"
+        );
+        session.reject_at_seed_offset(&src, reason);
+    }
+}
+
+fn record_layout(session: &Session) {
+    session.expect(
+        "pub struct Address { host:u32, port:u16, }
+        pub fn inspect(sender:Address){return;}
+        fn main()->i64
+            ensures result==42;
+        {
+            assert mem::align_of(Packet)==8 && mem::size_of(Address)==8;
+            assert mem::offset_of(Packet,to.port)==8;
+            assert mem::offset_of(Packet,length)==24;
+            return mem::size_of(Packet)+mem::offset_of(Packet,from)-2;
+        }
+        struct Packet { version:u8, to:Address, from:Address, length:u64 }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn main()->i64
+            requires mem::size_of(i8)==1;
+            ensures mem::align_of(u64)==8;
+        {
+            assert mem::size_of(i16)==2 && mem::align_of(u32)==4;
+            return mem::size_of(i64)*5+mem::align_of(u16);
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn record_declarations(session: &Session) {
+    for (declarations, reason) in [
+        (
+            "struct A{x:u32} pub fn f(a:A){return;}",
+            "public signature uses a private struct",
+        ),
+        (
+            "struct A{x:u32} pub fn f()->A{return A{x:u32(1)};}",
+            "public signature uses a private struct",
+        ),
+        (
+            "struct A{x:u32} pub struct B{a:A}",
+            "public field uses a private struct",
+        ),
+        ("struct A{}", "an empty struct has no C layout"),
+        ("struct A{x:i64,x:u64}", "duplicate field"),
+        ("struct A{x:i64}struct A{y:i64}", "duplicate struct"),
+        ("struct A{me:A}", "expected type"),
+        ("struct A{b:B}struct B{x:u8}", "expected type"),
+        ("fn f(a:A){return;} struct A{x:i64}", "expected type"),
+        ("struct A{struct:i64}", "expected identifier"),
+        ("struct A{bad:bool}", "expected an integer or struct field"),
+        (
+            "struct A{bad:Vec<i64>}",
+            "expected an integer or struct field",
+        ),
+        (
+            "struct A{bad:&Vec<i64>}",
+            "expected an integer or struct field",
+        ),
+    ] {
+        session.reject_at_seed_offset(&format!("{declarations} fn main(){{return;}}"), reason);
+    }
+}
+
+fn record_values(session: &Session) {
+    session.expect(
+        "struct Pair { left:i64,right:i64 }
+        struct Triple { first:Pair, last:u8 }
+        fn main()->i64 {
+            let p=Pair{left:40,right:2};
+            let frame=Triple{first:p,last:u8(7)};
+            let mut copy=frame.first;
+            let mut i=0;
+            while i<3 {
+                let scratch=Pair{left:i,right:copy.left};
+                copy=scratch;
+                i=i+1;
+            }
+            assert i==3 && frame.last==u8(7) && frame.first.right==2;
+            return p.left+copy.left;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Entry { a:u8, b:i16 }
+        struct Packet { tag:i32, entry:Entry, next:i64 }
+        fn main()->i64
+            requires Packet{tag:i32(2),entry:Entry{b:i16(42),a:u8(7)},next:9}.entry.a==u8(7);
+        {
+            return -i64(Packet{next:1,entry:Entry{a:u8(0),b:i16(-42)},tag:i32(0)}.entry.b);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Pair { left:i64, right:i8 }
+        fn main()->i64 {
+            let n=Pair{right:i8(io::read()),left:io::read()}.left;
+            assert io::read()==-1;
+            return n+i64(Pair{left:n,right:i8(-2)}.right);
+        }",
+        &[2, 44],
+        b"42\n",
+    );
+}
+
+fn record_calls(session: &Session) {
+    session.expect(
+        "struct Msg { marker:u8, value:i64, next:i64 }
+        fn make(x:i64)->Msg
+            ensures result.value==x;
+        {return Msg{value:x,marker:u8(5),next:-1};}
+        fn relay(m:Msg,n:i64)->Msg
+            ensures result.marker==m.marker && result.next==m.next;
+        {
+            if n==0 {return m;}
+            return relay(m,n-1);
+        }
+        fn main()->i64 {
+            let pair=relay(make(40),4);
+            assert pair.value==40;
+            return pair.value+relay(make(2),3).value;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Items { first:u8, value:i64, last:i16 }
+        fn sum(x:i64,items:Items, data:Vec<i64>, more:Items, y:i8)->i64
+            requires items.first==u8(1);
+            ensures result==items.value+more.value+old(vec::get(&data,0));
+        {
+            let moved=data;
+            assert x==11 && i64(y)==x && items.last==i16(-1);
+            return items.value+more.value+vec::get(&moved,0);
+        }
+        fn main()->i64 {
+            let items=Items{last:i16(-1),first:u8(1),value:20};
+            let mut xs=vec::new();
+            vec::push(&mut xs,2);
+            return sum(11,items,xs,items,i8(11));
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn record_updates(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/packet.vela"),
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        include_str!("../examples/verified/counter.vela"),
+        b"",
+        b"42\n",
+    );
+}
+
+fn record_contracts(session: &Session) {
+    session.expect(
+        "struct Limit{x:i64} struct Row{Limit:i64}
+        fn main()->i64 {
+            let row=Row{Limit:42};
+            let mut i=40;
+            while i<row. Limit {i=i+1;}
+            return i;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Step{x:i64}
+        struct Limit{end:Step}
+        fn Step(i:i64)->i64{return i+1;}
+        fn main()->i64{
+            let mut i=40;
+            while Limit{end:Step{x:i}}.end.x<42
+                invariant Step{x:i}.x>=40;
+                decreases 42-Step{x:i}.x;
+            {i=Step(i);}
+            let mut Step=false;
+            while Step {Step=true;}
+            return i;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Pair{left:i64,right:i64}
+        struct Payload{data:Pair,flags:u16}
+        fn update(xs:&mut Vec<i64>, p:Payload)->Payload
+            requires vec::len(xs)==1;
+            modifies xs[Pair{left:0,right:1}.left..mem::size_of(u8)];
+            ensures result.data.left==old(p).data.left+1;
+            ensures result.data.right==old(p.data).right;
+            ensures old(Pair{left:vec::get(xs,0),right:0}).left==result.data.left;
+            ensures vec::get(xs,0)==old(p.data.left);
+        {
+            let mut copy=p;
+            copy.data.left=copy.data.left+1;
+            vec::set(xs,0,p.data.left);
+            return copy;
+        }
+        fn main()->i64 {
+            let mut v=vec::new();
+            vec::push(&mut v,42);
+            let p=Payload{flags:u16(7),data:Pair{left:41,right:1}};
+            let next=update(&mut v,p);
+            assert p.data.left==41 && next.data.right==1;
+            return next.data.left;
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn record_inputs(session: &Session) {
+    // Extract and reinsert a five-byte value between two one-byte siblings.
+    let source = "struct Five{a:i8,b:u8,c:i8,d:u8,e:u8}
+    struct Row{tag:u8,data:Five,tail:u8}
+    struct Snapshot{v:i64}
+    fn adjust(x:Row,xs:&mut Vec<i64>,n:i64,k:i64,want:i64)->Row
+        requires n<128;
+        modifies xs[0..Snapshot{v:1/0}.v];
+        ensures result.data.a==old(x).data.a+i8(n);
+        ensures result.tail==u8(old(Snapshot{v:vec::get(xs,k)}).v);
+        ensures result.data.e==u8(want);
+    {
+        io::write(65);
+        let mut copy=x;
+        let mut middle=x.data;
+        middle.a=middle.a+i8(n);
+        middle.e=middle.e+middle.b;
+        copy.data=middle;
+        vec::set(xs,0,0);
+        return copy;
+    }
+    fn main()->i64 {
+        let b=Five{c:i8(-128),a:i8(io::read()),b:u8(1),d:u8(255),e:u8(8)};
+        let input=Row{data:b,tail:u8(7),tag:u8(3)};
+        let mut xs=vec::new();
+        vec::push(&mut xs,7);
+        let out=adjust(input,&mut xs,io::read(),io::read(),io::read());
+        assert input.data.e==u8(8) && out.tag==u8(3);
+        assert out.data.c==i8(-128) && out.data.d==u8(255);
+        return i64(out.data.a)+2;
+    }";
+    let range = "modifies xs[0..Snapshot{v:1/0}.v];";
+    session.expect_erased(source, range);
+    let program = session.compile_program(source);
+    for raw in [0, 40, 126, 127] {
+        for n in [0, 1, 95, 127, 128] {
+            for k in [0, 1] {
+                for want in [9, 10] {
+                    let input = [raw, n, k, want];
+                    let out = session.compare(source, &program, &input);
+                    let sum = u16::from(raw) + u16::from(n);
+                    let (reason, stdout) = if n >= 128 {
+                        ("precondition failed", String::new())
+                    } else if k != 0 {
+                        ("vector index out of bounds", String::new())
+                    } else if sum > 127 {
+                        ("integer overflow", String::from("A"))
+                    } else if want != 9 {
+                        ("postcondition failed", String::from("A"))
+                    } else {
+                        ("", format!("A{}\n", sum + 2))
+                    };
+                    assert_eq!(out.stdout, stdout.as_bytes(), "{input:?}");
+                    assert_eq!(out.status.success(), reason.is_empty(), "{input:?}");
+                    assert!(
+                        String::from_utf8_lossy(&out.stderr).contains(reason),
+                        "{out:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn record_diagnostics(session: &Session) {
+    session.reject_at_seed_offset(
+        "struct A{x:i64} fn f(xs:Vec<i64>){while true{let z=xs;} let y:i64=A{x:1};return;} fn main(){return;}",
+        "binding type mismatch",
+    );
+    for (statement, reason) in [
+        (
+            "let q:B=A{x:vec::get(xs,vec::len(xs))};",
+            "expected B, found A",
+        ),
+        ("let q=A{x:vec::get(xs,vec::len(xs))}", "expected ;"),
+        (
+            "let q=A{x:4};q=A{x:vec::get(xs,vec::len(xs))};",
+            "immutable local",
+        ),
+        (
+            "let q=A{x:vec::get(xs,vec::len(xs))};",
+            "conflicting borrow",
+        ),
+    ] {
+        let src = format!(
+            "struct A{{x:i64}} struct B{{x:i64}} fn f(xs:&mut Vec<i64>) {{ {statement} return; }} fn main(){{return;}}"
+        );
+        session.reject_at_seed_offset(&src, reason);
+    }
+    session.reject_at_seed_offset(
+        "struct A{x:i64} fn f(xs:&mut Vec<i64>) requires A{x:vec::get(xs,vec::len(xs))}; {return;} fn main(){return;}",
+        "expected boolean",
+    );
+    for (contract, reason) in [
+        ("requires Box{n:io::read()}.n==0;", "calls are not allowed"),
+        (
+            "ensures old(Box{n:result.n}).n==0;",
+            "result is unavailable at entry",
+        ),
+        (
+            "ensures old(Box{n:old(1)}).n==0;",
+            "old is only allowed in a postcondition",
+        ),
+        (
+            "ensures old(Box{n:vec::pop(xs)}).n==0;",
+            "calls are not allowed",
+        ),
+        (
+            "modifies xs[0..Box{n:vec::get(xs,vec::len(xs))}.n];",
+            "conflicting borrow",
+        ),
+        ("decreases Box{n:io::read()}.n;", "calls are not allowed"),
+    ] {
+        let src = format!(
+            "struct Box{{n:i64}} fn f(xs:&mut Vec<i64>)->Box {contract}
+            {{return Box{{n:0}};}} fn main(){{return;}}"
+        );
+        session.reject_at_seed_offset(&src, reason);
+    }
+    session.reject_at_seed_offset(
+        "struct Start{x:i64} fn f(xs:&mut Vec<i64>)
+            modifies xs[Start{x:0}.x..1; {return;} fn main(){return;}",
+        "expected ; after contract",
+    );
+    for (body, reason) in [
+        (
+            "let n=vec::get(xs,xs.field);",
+            "expected a struct before field access",
+        ),
+        ("assert xs==xs;", "invalid comparison"),
+        ("assert owner==owner;", "invalid comparison"),
+    ] {
+        session.reject_at_seed_offset(
+            &format!("fn f(xs:&mut Vec<i64>,owner:Vec<i64>){{{body}return;}} fn main(){{return;}}"),
+            reason,
+        );
+    }
+    for (body, reason) in [
+        ("let q=Pair{x:1};", "missing field 'y'"),
+        ("let q=Pair{};", "missing field 'x'"),
+        ("let p=p.missing;", "duplicate local"),
+        (
+            "let q=Pair{x:1,x:2,y:u8(0)};",
+            "duplicate field initializer",
+        ),
+        ("let q=Pair{x:1,y:0};", "field type mismatch"),
+        ("let n=p.x.z;", "expected a struct before field access"),
+        ("let n=p.z;", "unknown field 'Pair.z'"),
+        ("p.z=1;", "unknown field 'Pair.z'"),
+        ("let q=Pair{x:1,z:u8(0)};", "unknown field 'Pair.z'"),
+        ("let n=mem::offset_of(Pair,z);", "unknown field 'Pair.z'"),
+        ("p.y=u8(1);", "immutable local"),
+        (
+            "let n=mem::size_of(Vec<i64>);",
+            "expected a type with the requested layout",
+        ),
+        (
+            "let n=mem::offset_of(u8,z);",
+            "expected a type with the requested layout",
+        ),
+        ("assert p==p;", "invalid comparison"),
+        ("let n=u64(p);", "expected integer"),
+        ("let n=&p;", "expected vector to borrow"),
+    ] {
+        let src =
+            format!("struct Pair{{x:i64,y:u8}} fn f(p:Pair){{{body}return;}} fn main(){{return;}}");
+        session.reject_at_seed_offset(&src, reason);
+    }
+    let types = "struct Bytes{count:u32} struct Pages{count:u32}
+        struct Request{size:Bytes} fn accept(n:i64, size:Bytes, ok:bool){return;}";
+    for body in [
+        "fn f(x:Pages)->Bytes{return x;}",
+        "fn f(x:Pages){let y:Bytes=x;return;}",
+        "fn f(x:Pages){accept(0,(x),false);return;}",
+        "fn f(x:Pages)->Request{return Request{size:x};}",
+        "fn f(x:Pages,y:Bytes){let mut z=y;z=x;return;}",
+        "fn f(x:Pages,y:Request){let mut z=y;z.size=x;return;}",
+    ] {
+        session.reject_at_seed_offset(
+            &format!("{types} {body} fn main(){{return;}}"),
+            "expected Bytes, found Pages",
+        );
+    }
+}
+
+fn record_limits(session: &Session) {
+    let mut fields = String::from("struct Wide{Aa:u8,BB:u8,");
+    for i in 2..65536 {
+        fields += &format!("v{i}:u8,");
+    }
+    session.reject_at_seed_offset(&(fields + "Aa:u8} fn main(){return;}"), "duplicate field");
+    // Thirteen doublings of an eight-byte item reach the 65,536-byte limit.
+    let mut types = String::from("struct R0{value:i64}\n");
+    let mut values = String::from("let r0=R0{value:41};\n");
+    for i in 1..=13 {
+        let prev = i - 1;
+        types += &format!("struct R{i}{{left:R{prev},right:R{prev}}}\n");
+        types += &format!("fn build{i}(x:R{prev})->R{i}{{return R{i}{{left:x,right:x}};}}\n");
+        values += &format!("let r{i}=build{i}(r{prev});\n");
+    }
+    let last = ".right".repeat(13) + ".value";
+    let first = ".left".repeat(13) + ".value";
+    let src = format!(
+        "{types}
+        fn change(x:R13)->R13
+            ensures result{last}==old(x){last}+1;
+            ensures result{first}==x{first};
+        {{
+            let mut y=x;
+            y{last}=y{last}+1;
+            return y;
+        }}
+        fn main()->i64 {{
+            {values}
+            assert mem::size_of(R13)==65536;
+            let after=change(r13);
+            assert r13{last}==41;
+            return after{last};
+        }}"
+    );
+    session.expect(&src, b"", b"42\n");
+    session.reject_at_seed_offset(
+        &format!("{types} struct Overflow{{a:R13,b:u8}} fn main(){{return;}}"),
+        "struct layout exceeds 65536 bytes",
+    );
+    let mut deep = String::from("struct R0{x:i8}");
+    for i in 1..=64 {
+        deep += &format!("struct R{i}{{x:R{}}}", i - 1);
+    }
+    session.reject_at_seed_offset(
+        &(deep + "fn main(){return;}"),
+        "struct nesting limit exceeded",
+    );
 }
 
 fn operand_diagnostics(session: &Session) {
@@ -783,12 +1652,7 @@ fn write_ranges(session: &Session) {
         }}"
     );
     session.expect(&source, b"", b"42\n");
-    // Keep source offsets fixed for diagnostics and generated names.
-    let blank = source.replace(clauses, &" ".repeat(clauses.len()));
-    let plain = session.run("stage2", blank.as_bytes());
-    let ranged = session.run("stage2", source.as_bytes());
-    assert!(plain.status.success() && ranged.status.success());
-    assert!(plain.stdout == ranged.stdout, "range changed emitted code");
+    session.expect_erased(&source, clauses);
 }
 
 fn range_ownership(session: &Session) {
@@ -1657,15 +2521,7 @@ fn proof_measures_leave_no_instructions_or_literals(session: &Session) {
     }}"
     );
     session.expect(&src, b"", b"42\n");
-    let blank = src.replace(&measure, &" ".repeat(measure.len()));
-    let plain = session.run("stage2", blank.as_bytes());
-    let claimed = session.run("stage2", src.as_bytes());
-    assert!(plain.status.success() && claimed.status.success());
-    assert_eq!(plain.stdout.len(), claimed.stdout.len());
-    assert!(
-        plain.stdout == claimed.stdout,
-        "measure changed emitted code"
-    );
+    session.expect_erased(&src, &measure);
     session.reject_at_seed_offset(
         "fn f(x:&mut Vec<i64>) {while false decreases vec::get(x,vec::len(x)); {return;} return;} fn main(){return;}",
         "conflicting borrow",

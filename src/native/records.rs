@@ -147,6 +147,17 @@ impl Emitter<'_> {
         Ok(result)
     }
 
+    // A projection reads the inline field directly. Only an array used as a
+    // value needs the by-value wrapper and a copy of its elements.
+    pub(super) fn array_items(&mut self, base: &Expr) -> Result<String, Diagnostic> {
+        if let super::Kind::Field(record, index) = &base.kind {
+            let field = self.program.record(record.ty).c_field(*index);
+            Ok(format!("{}.{field}", self.expr(record)?))
+        } else {
+            Ok(format!("{}.items", self.expr(base)?))
+        }
+    }
+
     pub(super) fn view(
         &mut self,
         view: &super::View,
@@ -160,13 +171,7 @@ impl Emitter<'_> {
             "const "
         };
         let (data, len) = if let Ty::Array(a) = view.base.ty {
-            let data = if let super::Kind::Field(record, index) = &view.base.kind {
-                let field = self.program.record(record.ty).c_field(*index);
-                format!("{}.{field}", self.expr(record)?)
-            } else {
-                format!("{}.items", self.expr(&view.base)?)
-            };
-            (data, a.count.to_string())
+            (self.array_items(&view.base)?, a.count.to_string())
         } else {
             let base = self.expr(&view.base)?;
             (

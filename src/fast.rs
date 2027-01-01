@@ -219,7 +219,7 @@ impl<'a> Emitter<'a> {
         }
         for (i, arg) in args.iter().enumerate() {
             self.expr(arg)?;
-            if arg.snapshot_argument(self.function, i + 1 < args.len()) {
+            if arg.snapshot_argument(&args[i + 1..]) {
                 self.snapshot(arg.ty)?;
             }
             self.bytes.push(0x50);

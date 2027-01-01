@@ -22,6 +22,61 @@ pub fn check_certificate(
     build(source, Some(object), proof)
 }
 
+struct Call<'a> {
+    helper: &'a Function,
+    prefix: &'a [Stmt],
+    args: &'a [Expr],
+    binding: Option<(usize, &'a [Stmt])>,
+}
+
+impl Call<'_> {
+    fn reflect(&self, params: usize) -> Result<(String, &'static str, &'static str), Diagnostic> {
+        // The prefix, the call itself and the continuation share the caller's budget.
+        let remaining = 255usize
+            .checked_sub(self.prefix.len())
+            .ok_or_else(|| Diagnostic::tool("certificate statement depth exceeds 256"))?;
+        let (mut declarations, next, translation) = if !self.prefix.is_empty() {
+            let actions = self
+                .prefix
+                .iter()
+                .map(|stmt| match stmt {
+                    Stmt::Let(id, value) if matches!(value.ty, Ty::I64 | Ty::Bool) => {
+                        Ok(format!(".bind {id} ({})", reflect(value, params)?))
+                    }
+                    Stmt::Assign(id, value)
+                        if *id >= params && matches!(value.ty, Ty::I64 | Ty::Bool) =>
+                    {
+                        Ok(format!(".write {id} ({})", reflect(value, params)?))
+                    }
+                    Stmt::Assert(test) => Ok(format!(".check ({})", reflect(test, params)?)),
+                    _ => Err(Diagnostic::tool("unsupported certified call prefix")),
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join(", ");
+            (
+                format!("def prologue : Calls.Prefix := [{actions}]\n"),
+                " continuation prologue",
+                "translationFrom prologue continuation",
+            )
+        } else if self.binding.is_some() {
+            (
+                String::new(),
+                " continuation",
+                "translationWith continuation",
+            )
+        } else {
+            return Ok((String::new(), "", "translation"));
+        };
+        let suffix = if let Some((slot, rest)) = self.binding {
+            format!("some ⟨{slot}, {}⟩", reflect_block(rest, remaining, params)?)
+        } else {
+            "none".into()
+        };
+        declarations.push_str(&format!("def continuation : Calls.Suffix := {suffix}\n"));
+        Ok((declarations, next, translation))
+    }
+}
+
 fn build(
     source: &str,
     supplied: Option<&[u8]>,
@@ -45,17 +100,21 @@ fn build(
     });
     let (term, scope, extra, call) = if let Some((id, h)) = helper {
         check_signature(h)?;
-        let [
-            Stmt::Return(Expr {
-                kind: Kind::Call(target, args),
-                ..
-            }),
-        ] = body.as_slice()
-        else {
-            return Err(Diagnostic::new(
-                function.pos,
-                "expected return of a certified call",
-            ));
+        let at = body
+            .iter()
+            .position(|stmt| match stmt {
+                Stmt::Return(value) | Stmt::Let(_, value) => matches!(value.kind, Kind::Call(..)),
+                _ => false,
+            })
+            .ok_or_else(|| Diagnostic::new(function.pos, "expected a certified call"))?;
+        let (prefix, at_call) = body.split_at(at);
+        let (value, binding) = match at_call {
+            [Stmt::Return(value)] => (value, None),
+            [Stmt::Let(slot, value), rest @ ..] => (value, Some((*slot, rest))),
+            _ => return Err(Diagnostic::new(function.pos, "expected a certified call")),
+        };
+        let Kind::Call(target, args) = &value.kind else {
+            return Err(Diagnostic::new(value.pos, "expected a certified call"));
         };
         if *target != id {
             return Err(Diagnostic::new(
@@ -73,8 +132,17 @@ fn build(
         (
             term,
             "Calls.",
-            include_str!("../proof/Calls.lean"),
-            Some((h, args.as_slice())),
+            concat!(
+                include_str!("../proof/Prefix.lean"),
+                "\n",
+                include_str!("../proof/Calls.lean")
+            ),
+            Some(Call {
+                helper: h,
+                prefix,
+                args,
+                binding,
+            }),
         )
     } else if let Some(pos) = loop_pos {
         (
@@ -90,7 +158,18 @@ fn build(
     } else {
         (reflect_block(body, 256, function.params)?, "", "", None)
     };
+    let (suffix, next, translation) = match &call {
+        Some(call) => call.reflect(function.params)?,
+        None => (String::new(), "", "translation"),
+    };
     let post = reflect_list(&function.ensures, function.params)?;
+    let stack_measure = if call.is_some() {
+        format!(
+            "-- Bound in words for the complete call, including the caller after return.\ndef objectStackWords : Nat := subject.stackWords{next}\n"
+        )
+    } else {
+        String::new()
+    };
     let code = amd64::encode(function, call)?;
     let object = elf::object(source, &function.name, &code);
     let bytes = supplied.unwrap_or(&object);
@@ -100,6 +179,7 @@ fn build(
         ));
     }
     let text = &bytes[elf::TEXT..elf::TEXT + code.len()];
+    let translated = format!("{scope}{translation} subject text (by rfl)");
     let theorem = if let Some(term) = proof {
         let longest = term
             .split('"')
@@ -110,21 +190,21 @@ fn build(
         let delimiter = "#".repeat(longest + 1);
         format!(
             r#"
-theorem user_contract : {scope}Meets subject := inputProof r{delimiter}"{term}"{delimiter}
+theorem user_contract : {scope}Meets subject{next} := inputProof r{delimiter}"{term}"{delimiter}
 
 set_option maxRecDepth 16384 in
-theorem object_correct : {scope}Certified subject text :=
-  {scope}link ({scope}translation subject text (by rfl)) user_contract"#
+theorem object_correct : {scope}Certified subject text{next} :=
+  {scope}link ({translated}) user_contract"#
         )
     } else {
         program.verify_total()?;
         format!(
             "set_option maxRecDepth 16384 in
-theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
+theorem object_correct : {scope}Preserves subject text{next} := {translated}"
         )
     };
     let mut lean = format!(
-        "{model}\n{extra}\ndef subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\ndef text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
+        "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\n{stack_measure}def text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
         model = include_str!("../proof/Compiler.lean")
     );
     lean::check(&mut lean, loop_pos.is_some())?;

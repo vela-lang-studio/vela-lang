@@ -7,3 +7,15 @@ pub extern "C" fn v_header_word(h: Header, at: i64) -> u16
 {
     return bytes::load_u16_be(&h.bytes[at..]);
 }
+
+pub extern "C" fn v_header_with_word(h: Header, at: i64, value: u16) -> Header
+    requires 0 <= at && at <= h.bytes.len() - 2;
+    ensures result.bytes[at] == u8(value >> 8);
+    ensures result.bytes[at + 1] == u8(value & u16(0xff));
+    ensures at == 0 || result.bytes[at - 1] == h.bytes[at - 1];
+    ensures at + 2 == h.bytes.len() || result.bytes[at + 2] == h.bytes[at + 2];
+{
+    let mut copy = h;
+    bytes::store_u16_be(&mut copy.bytes[at..], value);
+    return copy;
+}

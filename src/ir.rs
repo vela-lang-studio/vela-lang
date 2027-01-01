@@ -282,9 +282,60 @@ impl Expr {
         }
     }
 
-    // A later argument can lend this storage to a writer before the callee reads it.
-    pub fn snapshot_argument(&self, f: &Function, more: bool) -> bool {
-        more && self.ty.is_aggregate() && self.owner().is_some_and(|id| f.locals[id].mutable)
+    // Direct ELF passes aggregates by address and C does not sequence arguments.
+    // Preserve this value only if a subsequent expression can write the same owner.
+    pub fn snapshot_argument(&self, later: &[Expr]) -> bool {
+        if !self.ty.is_aggregate() || later.is_empty() {
+            return false;
+        }
+        let Some(owner) = self.owner() else {
+            return false;
+        };
+        later.iter().any(|arg| {
+            let mut writes = false;
+            arg.walk(&mut |e| {
+                writes |= e.ty.is_exclusive() && e.owner() == Some(owner);
+            });
+            writes
+        })
+    }
+
+    // Visit possible effects, including short-circuit operands and view bounds.
+    pub fn walk(&self, visit: &mut impl FnMut(&Expr)) {
+        visit(self);
+        match &self.kind {
+            Kind::Call(_, args) | Kind::Builtin(_, args) | Kind::Array(args) => {
+                for arg in args {
+                    arg.walk(visit);
+                }
+            }
+            Kind::Record(fields) => {
+                for (_, value) in fields {
+                    value.walk(visit);
+                }
+            }
+            Kind::View(view) => {
+                for operand in view.operands() {
+                    operand.walk(visit);
+                }
+            }
+            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
+                left.walk(visit);
+                right.walk(visit);
+            }
+            Kind::Length(arg)
+            | Kind::Field(arg, _)
+            | Kind::Cast(arg)
+            | Kind::Neg(arg)
+            | Kind::Not(arg) => arg.walk(visit),
+            Kind::Int(_)
+            | Kind::Bool(_)
+            | Kind::Local(_)
+            | Kind::Unit
+            | Kind::Str(_)
+            | Kind::Result
+            | Kind::Borrow(_) => {}
+        }
     }
 
     pub fn require(&self, ty: Ty) -> Result<(), Diagnostic> {

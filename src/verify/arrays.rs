@@ -1,5 +1,31 @@
 //! Inline elements use the same low-address, low-bit layout as integer fields.
-use super::{Array, Diagnostic, Expr, Proof, State, Ty, scalar::literal};
+use super::{Array, Diagnostic, Expr, Kind, Proof, State, Ty, View, records, scalar::literal};
+
+/// Index into a logical sequence or into part of a packed value.
+pub(super) struct Source {
+    pub start: String,
+    pub packed: Option<Packed>,
+}
+
+pub(super) struct Packed {
+    root: Ty,
+    offset: u32,
+    array: Array,
+}
+
+// Recognize only literals. The full-width check still precedes every projection.
+fn fixed_window(view: &View, a: Array) -> Option<std::ops::Range<i64>> {
+    let constant = |bound: &Option<Expr>, default| match bound {
+        None => Some(default),
+        Some(Expr {
+            kind: Kind::Int(n), ..
+        }) => Some(*n),
+        Some(_) => None,
+    };
+    let lo = constant(&view.start, 0)?;
+    let hi = constant(&view.end, i64::from(a.count))?;
+    Some(lo..hi)
+}
 
 enum Location {
     Offset(u32),
@@ -64,9 +90,9 @@ impl Proof<'_> {
     pub(super) fn view(
         &mut self,
         state: &mut State,
-        view: &super::View,
+        view: &View,
         pos: usize,
-    ) -> Result<(String, String), Diagnostic> {
+    ) -> Result<(String, Option<Source>), Diagnostic> {
         let data = self.expr(state, &view.base)?;
         let len = match view.base.ty {
             Ty::Array(a) => literal(Ty::I64, i64::from(a.count)),
@@ -90,16 +116,44 @@ impl Proof<'_> {
                 &format!("(and (bvule {begin} {end}) (bvule {end} {len}))"),
             );
         }
-        let index = format!("(bvadd {begin} i)");
-        let read = if let Ty::Array(a) = view.base.ty {
-            Self::read_at(a, &data, &index)
-        } else {
-            format!("({data} {index})")
+        let length = format!("(bvsub {end} {begin})");
+        let mut source = Source {
+            start: begin,
+            packed: None,
         };
-        Ok((
-            self.sequence(&format!("(bvsub {end} {begin})"), view.item(), read),
-            begin,
-        ))
+        let read = if let Ty::Array(a) = view.base.ty {
+            let (mut offset, array) = if let Some(window) = fixed_window(view, a) {
+                if window.is_empty() || window.start < 0 || window.end > i64::from(a.count) {
+                    // An empty slice has no accessible bits. Invalid bounds already
+                    // fail the preceding obligation on every reachable path.
+                    let item = a.element();
+                    return Ok((self.sequence(&length, item, literal(item, 0)), None));
+                }
+                source.start = literal(Ty::I64, 0);
+                let count = (window.end - window.start) as u32;
+                (window.start as u32 * a.align(), Array { count, ..a })
+            } else {
+                (0, a)
+            };
+            let data = records::extract(&data, offset, array.size());
+            // Write-back addresses the root, while the read addresses the selected field.
+            let (_, root, fields) = view.place();
+            let mut container = root;
+            for index in fields {
+                let field = &self.program.record(container).fields[index];
+                offset += field.offset;
+                container = field.ty;
+            }
+            source.packed = Some(Packed {
+                root,
+                offset,
+                array,
+            });
+            Self::read_at(array, &data, &source.start)
+        } else {
+            format!("({data} (bvadd {} i))", source.start)
+        };
+        Ok((self.sequence(&length, view.item(), read), Some(source)))
     }
 
     pub(super) fn array_set(
@@ -154,19 +208,44 @@ impl Proof<'_> {
         format!("((_ extract {last} 0) (bvlshr {data} {shift}))")
     }
 
-    pub(super) fn read_at(a: Array, data: &str, index: &str) -> String {
-        Self::shifted(a, data, &Self::element_shift(a, index))
+    fn read_at(a: Array, data: &str, start: &str) -> String {
+        Self::shifted(
+            a,
+            data,
+            &Self::element_shift(a, &format!("(bvadd {start} i)")),
+        )
+    }
+
+    // Caller and callee must observe the same fresh bits, including when
+    // postconditions relate a changed byte to its value on entry.
+    pub(super) fn write_packed(
+        &mut self,
+        packed: Packed,
+        original: String,
+        start: &str,
+        lo: &str,
+        hi: &str,
+    ) -> (String, String) {
+        let Packed {
+            root,
+            offset,
+            array,
+        } = packed;
+        let old = records::extract(&original, offset, array.size());
+        let new = self.changed_region(array, &old, lo, hi);
+        let read = Self::read_at(array, &new, start);
+        let size = match root {
+            Ty::Record(id) => self.program.records[id].size,
+            Ty::Array(a) => a.size(),
+            _ => unreachable!("packed owner"),
+        };
+        let value = records::replace(size, offset, array.size(), original, new);
+        (self.bind(root, value), read)
     }
 
     // Mask the only interval a callee can change. The postcondition will
     // observe this same array, without introducing a constraint per element.
-    pub(super) fn changed_region(
-        &mut self,
-        a: Array,
-        data: &str,
-        start: &str,
-        end: &str,
-    ) -> String {
+    fn changed_region(&mut self, a: Array, data: &str, start: &str, end: &str) -> String {
         let width = a.size() * 8;
         let after = |index: &str| {
             let shift = Self::element_shift(a, index);
