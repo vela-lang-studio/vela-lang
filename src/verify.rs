@@ -30,6 +30,8 @@ struct State {
 struct Proof<'a> {
     program: &'a Program,
     total: bool,
+    uses_sequences: bool,
+    uses_text: bool,
     entry_measure: Option<String>,
     current: usize,
     next: usize,
@@ -56,38 +58,18 @@ impl Program {
                 "unsupported C import in verification",
             ));
         }
-        for function in &self.functions {
-            let types = function
-                .locals
-                .iter()
-                .map(|local| local.ty)
-                .chain([function.ret]);
-            for ty in types {
-                if ty == Ty::Str {
-                    return Err(Diagnostic::new(
-                        function.pos,
-                        format!(
-                            "unsupported type '{}' in scalar verification of '{}'",
-                            ty.name(),
-                            function.name
-                        ),
-                    ));
-                }
-            }
-        }
         let mut proof = Proof {
             program: self,
             total,
+            uses_sequences: false,
+            uses_text: false,
             entry_measure: None,
             current: 0,
             next: 0,
             component: calls::components(&self.functions, total)?,
-            script: "(set-logic QF_AUFBV)\n(set-option :produce-models true)\n".into(),
+            script: String::new(),
             goals: vec![],
         };
-        if total {
-            proof.script.push_str("; total correctness of scalar IR\n");
-        }
         for (i, f) in self.functions.iter().enumerate() {
             proof.current = i;
             proof.function(f)?;
@@ -100,8 +82,8 @@ fn sort(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
         Ty::I64 => "(_ BitVec 64)",
-        Ty::Vector | Ty::Shared | Ty::Exclusive => "(Array (_ BitVec 64) (_ BitVec 64))",
-        Ty::Unit | Ty::Str => {
+        Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))",
+        Ty::Unit => {
             unreachable!("expected a scalar proof term")
         }
     }
@@ -124,7 +106,9 @@ impl<'a> Proof<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty) {
         writeln!(self.script, "(declare-const {name} {})", sort(ty)).unwrap();
-        if matches!(ty, Ty::Vector | Ty::Shared | Ty::Exclusive) {
+        if matches!(ty, Ty::Vector | Ty::Shared | Ty::Exclusive | Ty::Str) {
+            self.uses_sequences = true;
+            self.uses_text |= ty == Ty::Str;
             let len = sequence::LENGTH;
             writeln!(
                 self.script,
@@ -343,10 +327,7 @@ impl<'a> Proof<'a> {
     fn expr(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
         match &expr.kind {
             Kind::Builtin(op, args) => self.builtin(state, *op, args, expr.pos),
-            Kind::Str(_) => Err(Diagnostic::new(
-                expr.pos,
-                "unsupported operation in scalar verification",
-            )),
+            Kind::Str(text) => Ok(self.literal(text)),
             Kind::Unit => Ok(String::new()),
             Kind::Bool(b) => Ok(b.to_string()),
             Kind::Not(inner) => {
@@ -533,7 +514,23 @@ impl<'a> Proof<'a> {
         self.script.push_str("(pop 1)\n");
     }
 
-    fn check(self) -> Result<Verification, Diagnostic> {
+    fn check(mut self) -> Result<Verification, Diagnostic> {
+        let (logic, scope) = if self.uses_sequences {
+            ("QF_AUFBV", "scalar and sequence IR")
+        } else {
+            ("QF_BV", "scalar IR")
+        };
+        let mut prelude = format!("(set-logic {logic})\n(set-option :produce-models true)\n");
+        if self.total {
+            writeln!(prelude, "; total correctness of {scope}").unwrap();
+        }
+        if self.uses_text {
+            prelude.push_str(include_str!("verify/utf8.smt2"));
+        }
+        for goal in &mut self.goals {
+            goal.end += prelude.len();
+        }
+        self.script.insert_str(0, &prelude);
         solver::check(&self.script, &self.goals)?;
         Ok(Verification {
             obligations: self.goals.len(),

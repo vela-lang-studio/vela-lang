@@ -369,3 +369,107 @@ fn recursive_borrows_compare_the_new_length_with_the_entrance_length() {
         "{error:?}"
     );
 }
+
+#[test]
+fn text_literals_use_utf8_byte_indices_even_through_branch_joins_and_embedded_nul() {
+    let source = r#"fn sample(short: bool) -> i64
+        ensures result == 0;
+    {
+        let mut s = "é\0";
+        if short { s = "a\0"; }
+        assert short == (text::len(s) == 2);
+        assert short || text::byte(s, 0) == 195 && text::byte(s, 1) == 169;
+        return text::byte(s, text::len(s) - 1);
+    }"#;
+    compile(source).unwrap().verify_total().unwrap();
+    let bad = source.replace("text::len(s) - 1", "2");
+    let error = compile(&bad).unwrap().verify().unwrap_err();
+    assert_eq!(error.offset, bad.rfind("text::byte"));
+    assert!(
+        error.message.contains("text index out of bounds"),
+        "{error:?}"
+    );
+    assert!(error.message.contains("short=true"), "{error:?}");
+}
+
+#[test]
+fn function_result_and_parameter_text_can_be_observed_in_specs_and_code() {
+    for source in [
+        "fn main() { let unused = value(); return; } fn value()->str {return \"hello\";}",
+        "fn main() { return; } fn uncalled(x:str) {return;}",
+    ] {
+        compile(source).unwrap().verify().unwrap();
+    }
+    let source = r#"fn word() -> str
+        ensures text::len(result) == 2;
+        ensures text::byte(result, 0) == 0xC3;
+        ensures text::byte(result, 1) == 0xA9;
+    { return "é"; }
+    fn byte(s: str, i: i64) -> i64
+        requires 0 <= i && i < text::len(s);
+        ensures result == text::byte(s, i);
+    { return text::byte(s, i); }
+    fn main() -> i64 ensures result == 169; {
+        return byte(word(), 1);
+    }"#;
+    compile(source).unwrap().verify_total().unwrap();
+    let bad = source.replace("word(), 1", "word(), 2");
+    let error = compile(&bad).unwrap().verify().unwrap_err();
+    assert!(error.message.contains("call precondition"), "{error:?}");
+}
+
+#[test]
+fn symbolic_text_preconditions_only_admit_whole_utf8_scalars() {
+    for bytes in [
+        &[0x80][..],
+        &[0xC0, 0x80],
+        &[0xC2],
+        &[0xC3, 0x41],
+        &[0xE0, 0x9F, 0xBF],
+        &[0xED, 0xA0, 0x80],
+        &[0xED, 0x9F, 0xBF],
+        &[0xF0, 0x8F, 0xBF, 0xBF],
+        &[0xF4, 0x8F, 0xBF, 0xBF],
+        &[0xF4, 0x90, 0x80, 0x80],
+        &[0xF5, 0x80, 0x80, 0x80],
+        &[0x41, 0xC2, 0x80, 0x00],
+        &[0xC2, 0x80, 0x80],
+    ] {
+        let mut source = format!("fn f(s: str) requires text::len(s) == {};", bytes.len());
+        for (i, b) in bytes.iter().enumerate() {
+            source.push_str(&format!(" requires text::byte(s, {i}) == {b};"));
+        }
+        source.push_str(" { return; }");
+        let proof = compile(&source).unwrap().verify();
+        if std::str::from_utf8(bytes).is_ok() {
+            proof.unwrap();
+        } else {
+            let error = proof.unwrap_err();
+            assert!(
+                error.message.contains("inconsistent preconditions"),
+                "{source} => {error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_text_counterexample_reports_the_observed_bytes_and_byte_length() {
+    let source = "fn f(s: str) -> i64
+        requires text::len(s) == 3;
+        requires text::byte(s, 0) == 0xE2;
+        requires text::byte(s, 1) == 0x82;
+        requires text::byte(s, 2) == 0xAC;
+    { return text::byte(s, 3); }";
+    let error = compile(source).unwrap().verify().unwrap_err();
+    assert_eq!(error.offset, source.rfind("text::byte"));
+    for part in [
+        "text index out of bounds",
+        "len(s)=3",
+        "byte(s, 0)=226",
+        "byte(s, 1)=130",
+        "byte(s, 2)=172",
+    ] {
+        assert!(error.message.contains(part), "{error:?}");
+    }
+}

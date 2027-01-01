@@ -1,9 +1,28 @@
 use super::{Builtin, Diagnostic, Expr, Kind, Proof, State, Ty};
+use std::fmt::Write;
 
 // Valid indices are nonnegative, so -1 can store the length of each array snapshot.
 pub(super) const LENGTH: &str = "#xffffffffffffffff";
 
 impl Proof<'_> {
+    pub(super) fn literal(&mut self, text: &str) -> String {
+        let data = self.fresh(Ty::Str);
+        writeln!(
+            self.script,
+            "(assert (= (select {data} {LENGTH}) #x{:016x}))",
+            text.len()
+        )
+        .unwrap();
+        for (i, byte) in text.bytes().enumerate() {
+            writeln!(
+                self.script,
+                "(assert (= (select {data} #x{i:016x}) #x{byte:016x}))"
+            )
+            .unwrap();
+        }
+        data
+    }
+
     pub(super) fn builtin(
         &mut self,
         state: &mut State,
@@ -12,6 +31,21 @@ impl Proof<'_> {
         pos: usize,
     ) -> Result<String, Diagnostic> {
         match op {
+            Builtin::TextLen | Builtin::TextByte => {
+                let data = self.expr(state, &args[0])?;
+                let len = self.bind(Ty::I64, format!("(select {data} {LENGTH})"));
+                if op == Builtin::TextLen {
+                    return Ok(len);
+                }
+                let index = self.expr(state, &args[1])?;
+                self.arithmetic(
+                    state,
+                    pos,
+                    "text index out of bounds",
+                    &format!("(bvult {index} {len})"),
+                );
+                Ok(self.bind(Ty::I64, format!("(text_byte {data} {index})")))
+            }
             Builtin::VecNew => {
                 let data = self.fresh(Ty::Vector);
                 Ok(self.bind(

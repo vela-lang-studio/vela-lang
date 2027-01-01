@@ -92,8 +92,13 @@ fn model<'a>(
             terms.push(format!("p{i}"));
         } else {
             terms.push(format!("(select p{i} {LENGTH})"));
+            let access = if param.ty == Ty::Str {
+                "text_byte"
+            } else {
+                "select"
+            };
             for index in 0..PREFIX {
-                terms.push(format!("(select p{i} #x{index:016x})"));
+                terms.push(format!("({access} p{i} #x{index:016x})"));
             }
         }
     }
@@ -129,7 +134,11 @@ fn model<'a>(
             for index in 0..PREFIX {
                 let value = read(Ty::I64)?;
                 if (index as u64) < len {
-                    args.push(format!("{name}[{index}]={value}"));
+                    args.push(if param.ty == Ty::Str {
+                        format!("byte({name}, {index})={value}")
+                    } else {
+                        format!("{name}[{index}]={value}")
+                    });
                 }
             }
         }
