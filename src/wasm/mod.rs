@@ -1,0 +1,254 @@
+mod builtins;
+mod jit;
+mod module;
+mod vector;
+
+use crate::{Diagnostic, ir::*};
+use wasm_encoder::{
+    self as wasm,
+    BlockType::Empty,
+    Instruction as I, ValType,
+    ValType::{I32, I64},
+};
+
+struct Body<'a> {
+    errors: &'a mut Vec<&'static str>,
+    strings: &'a mut Option<Vec<u8>>,
+    code: wasm::Function,
+    temp: u32,
+    result_temp: u32,
+    vector_temp: u32,
+    first_function: u32,
+    write_id: u32,
+    decimal_id: u32,
+}
+
+impl Body<'_> {
+    fn generate(&mut self, f: &Function, result: Option<ValType>) -> Result<(), Diagnostic> {
+        for (index, param) in f.locals[..f.params].iter().enumerate() {
+            if param.ty == Ty::Bool {
+                self.seq(&[I::LocalGet(index as u32), I::I32Const(1), I::I32GtU]);
+                self.trap_if(f.pos, "invalid boolean");
+            }
+        }
+        for condition in &f.requires {
+            self.check(condition, "precondition failed")?;
+        }
+        // Every return branches to a single epilogue, including returns from a loop.
+        self.emit(I::Block(result.map_or(Empty, wasm::BlockType::Result)));
+        self.block(&f.body, 0)?;
+        self.seq(&[I::Unreachable, I::End]);
+        if result.is_some() && !f.ensures.is_empty() {
+            self.emit(I::LocalTee(self.result_temp));
+        }
+        for condition in &f.ensures {
+            self.check(condition, "postcondition failed")?;
+        }
+        self.emit(I::End);
+        Ok(())
+    }
+
+    fn emit(&mut self, instruction: I) {
+        self.code.instruction(&instruction);
+    }
+
+    fn seq(&mut self, ops: &[I]) {
+        for op in ops {
+            self.code.instruction(op);
+        }
+    }
+
+    fn trap_if(&mut self, pos: usize, message: &'static str) {
+        let id = self
+            .errors
+            .iter()
+            .position(|&s| s == message)
+            .unwrap_or_else(|| {
+                self.errors.push(message);
+                self.errors.len() - 1
+            });
+        let tag = ((pos as i64) << 8) | (id as i64 + 1);
+        self.seq(&[
+            I::If(Empty),
+            I::I64Const(tag),
+            I::GlobalSet(0),
+            I::Unreachable,
+            I::End,
+        ]);
+    }
+
+    fn check_division_overflow(&mut self, dividend: u32, divisor: u32, pos: usize) {
+        use I::*;
+        self.seq(&[LocalGet(dividend), I64Const(i64::MIN), I64Eq]);
+        self.seq(&[LocalGet(divisor), I64Const(-1), I64Eq, I32And]);
+        self.trap_if(pos, "integer overflow");
+    }
+
+    fn arithmetic(&mut self, op: Op, pos: usize) {
+        use I::*;
+        let (a, b, result) = (self.temp, self.temp + 1, self.temp + 2);
+        self.seq(&[LocalSet(b), LocalSet(a)]);
+        match op {
+            Op::Add | Op::Sub => {
+                let add = op == Op::Add;
+                self.seq(&[
+                    LocalGet(a),
+                    LocalGet(b),
+                    if add { I64Add } else { I64Sub },
+                    LocalSet(result),
+                ]);
+                // Addition overflows when both input signs differ from the result.
+                // Subtraction needs opposite input signs and a sign change from a.
+                self.seq(&[LocalGet(a), LocalGet(if add { result } else { b }), I64Xor]);
+                self.seq(&[LocalGet(if add { b } else { a }), LocalGet(result), I64Xor]);
+                self.seq(&[I64And, I64Const(0), I64LtS]);
+                self.trap_if(pos, "integer overflow");
+                self.emit(LocalGet(result));
+            }
+            Op::Mul => {
+                self.seq(&[LocalGet(a), LocalGet(b), I64Mul, LocalSet(result)]);
+                self.seq(&[LocalGet(b), I64Const(0), I64Ne, If(Empty)]);
+                // Divide the wrapped product back, guarding MIN / -1 before the hardware trap.
+                self.check_division_overflow(result, b, pos);
+                self.seq(&[LocalGet(result), LocalGet(b), I64DivS, LocalGet(a), I64Ne]);
+                self.trap_if(pos, "integer overflow");
+                self.seq(&[End, LocalGet(result)]);
+            }
+            Op::Div | Op::Rem => {
+                self.seq(&[LocalGet(b), I64Eqz]);
+                self.trap_if(pos, "division by zero");
+                self.check_division_overflow(a, b, pos);
+                self.seq(&[
+                    LocalGet(a),
+                    LocalGet(b),
+                    if op == Op::Div { I64DivS } else { I64RemS },
+                ]);
+            }
+            _ => unreachable!("expected an arithmetic operation"),
+        }
+    }
+
+    fn check(&mut self, condition: &Expr, message: &'static str) -> Result<(), Diagnostic> {
+        self.expr(condition)?;
+        self.emit(I::I32Eqz);
+        self.trap_if(condition.pos, message);
+        Ok(())
+    }
+
+    fn block(&mut self, block: &Block, depth: u32) -> Result<(), Diagnostic> {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Return(value) => {
+                    self.expr(value)?;
+                    self.emit(I::Br(depth));
+                }
+                Stmt::Let(id, value) | Stmt::Assign(id, value) => {
+                    self.expr(value)?;
+                    self.emit(I::LocalSet(*id as u32));
+                }
+                Stmt::Eval(value) => self.expr(value)?,
+                Stmt::If(cond, yes, no) => {
+                    self.expr(cond)?;
+                    self.emit(I::If(Empty));
+                    self.block(yes, depth + 1)?;
+                    self.emit(I::Else);
+                    self.block(no, depth + 1)?;
+                    self.emit(I::End);
+                }
+                Stmt::While(cond, invariants, body) => {
+                    self.emit(I::Loop(Empty));
+                    for invariant in invariants {
+                        self.check(invariant, "loop invariant failed")?;
+                    }
+                    self.expr(cond)?;
+                    self.emit(I::If(Empty));
+                    self.block(body, depth + 2)?;
+                    self.emit(I::Br(1));
+                    self.emit(I::End);
+                    self.emit(I::End);
+                }
+                Stmt::Assert(value) => self.check(value, "assertion failed")?,
+            }
+        }
+        if !block.returns {
+            for id in block.owned_vectors() {
+                self.clear_vector(id as u32);
+            }
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        match &expr.kind {
+            Kind::Str(text) => {
+                let bytes = self.strings.get_or_insert_default();
+                let offset = bytes.len();
+                if offset.saturating_add(text.len()) > u32::MAX as usize {
+                    return Err(Diagnostic::new(expr.pos, "Wasm text exceeds address space"));
+                }
+                bytes.extend_from_slice(text.as_bytes());
+                self.emit(I::I64Const(((text.len() as i64) << 32) | offset as i64));
+            }
+            Kind::Builtin(builtin, args) => {
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                self.builtin(*builtin, args, expr.pos);
+            }
+            Kind::Int(n) => self.emit(I::I64Const(*n)),
+            Kind::Bool(b) => self.emit(I::I32Const(i32::from(*b))),
+            Kind::Unit => {}
+            Kind::Result => self.emit(I::LocalGet(self.result_temp)),
+            Kind::Local(id) | Kind::Borrow(id) => {
+                self.emit(I::LocalGet(*id as u32));
+                if expr.ty == Ty::Vector {
+                    self.clear_vector(*id as u32);
+                }
+            }
+            Kind::Call(id, args) => {
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                self.emit(I::Call(self.first_function + *id as u32));
+            }
+            Kind::Not(value) => {
+                self.expr(value)?;
+                self.emit(I::I32Eqz);
+            }
+            Kind::Neg(value) => {
+                self.emit(I::I64Const(0));
+                self.expr(value)?;
+                self.arithmetic(Op::Sub, expr.pos);
+            }
+            Kind::Binary(op @ (Op::And | Op::Or), a, b) => {
+                self.expr(a)?;
+                if *op == Op::Or {
+                    self.emit(I::I32Eqz);
+                }
+                self.emit(I::If(wasm::BlockType::Result(I32)));
+                self.expr(b)?;
+                self.seq(&[I::Else, I::I32Const(i32::from(*op == Op::Or)), I::End]);
+            }
+            Kind::Binary(op, a, b) => {
+                self.expr(a)?;
+                self.expr(b)?;
+                self.emit(match op {
+                    Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem => {
+                        self.arithmetic(*op, expr.pos);
+                        return Ok(());
+                    }
+                    Op::Eq if a.ty == Ty::Bool => I::I32Eq,
+                    Op::Ne if a.ty == Ty::Bool => I::I32Ne,
+                    Op::Eq => I::I64Eq,
+                    Op::Ne => I::I64Ne,
+                    Op::Lt => I::I64LtS,
+                    Op::Gt => I::I64GtS,
+                    Op::Le => I::I64LeS,
+                    Op::Ge => I::I64GeS,
+                    Op::And | Op::Or => unreachable!("short circuit"),
+                });
+            }
+        }
+        Ok(())
+    }
+}

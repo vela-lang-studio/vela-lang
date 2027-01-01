@@ -8,6 +8,7 @@ mod ownership;
 mod parse;
 pub mod project;
 mod verify;
+mod wasm;
 use ir::*;
 pub use native::NativeTarget;
 pub use verify::Verification;

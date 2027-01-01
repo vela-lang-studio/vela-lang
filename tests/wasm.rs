@@ -1,0 +1,472 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+use vela::compile;
+
+fn in_engine(source: &str, checks: &str) {
+    check_module(
+        source,
+        &format!(
+            "assert.deepEqual(WebAssembly.Module.imports(mod), []);
+        const api = new WebAssembly.Instance(mod).exports;
+        {checks}"
+        ),
+    );
+}
+
+fn check_module(source: &str, checks: &str) {
+    let wasm = compile(source).unwrap().emit_wasm().unwrap();
+    let script = format!(
+        "const assert = require('node:assert/strict');
+        const bytes = require('node:fs').readFileSync(0);
+        assert(WebAssembly.validate(bytes));
+        const mod = new WebAssembly.Module(bytes);
+        {checks}"
+    );
+    let mut child = Command::new("node")
+        .args(["-e", &script])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&wasm).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn standalone_main_returns_a_signed_i64_without_host_imports() {
+    in_engine(
+        "fn main() -> i64 { return -9223372036854775808; }",
+        "assert.equal(api.main(), -9223372036854775808n);",
+    );
+}
+
+#[test]
+fn scalar_calls_accept_runtime_arguments_and_preserve_unit_results() {
+    in_engine(
+        "fn main() { noop(); return; }
+        fn choose(ok: bool, n: i64) -> i64 {
+            if !ok { return -9223372036854775808; }
+            let mut result_value = 0;
+            result_value = identity(n);
+            return result_value;
+        }
+        fn identity(x: i64) -> i64 { return x; }
+        fn noop() { return; }",
+        "assert.equal(api.main(), undefined);
+        assert.equal(api.choose(1, 42n), 42n);
+        assert.equal(api.choose(0, 42n), -9223372036854775808n);",
+    );
+}
+
+#[test]
+fn recursive_calls_and_loops_compute_from_runtime_inputs() {
+    in_engine(
+        "fn fib(n:i64) -> i64 {
+            if n <= 1 { return n; } else { return fib(n-1) + fib(n-2); }
+        }
+        fn sum(n:i64) -> i64 {
+            let mut x = 0;
+            let mut i = 0;
+            while i < n {
+                x = x + fib(i);
+                if x >= 20 { return x; }
+                i = i + 1;
+            }
+            return x;
+        }",
+        "assert.equal(api.sum(0n), 0n);
+        assert.equal(api.sum(5n), 7n);
+        assert.equal(api.sum(40n), 20n);",
+    );
+}
+
+#[test]
+fn checked_integer_operations_match_unbounded_arithmetic_on_boundary_inputs() {
+    in_engine(
+        "fn add(a:i64,b:i64)->i64 { return a + b; }
+        fn sub(a:i64,b:i64)->i64 { return a - b; }
+        fn mul(a:i64,b:i64)->i64 { return a * b; }
+        fn div(a:i64,b:i64)->i64 { return a / b; }
+        fn rem(a:i64,b:i64)->i64 { return a % b; }
+        fn neg(a:i64)->i64 { return -a; }",
+        "const min = -(1n<<63n), max = -min-1n;
+        const cases = [min, min+1n, -3037000500n, -9n, -2n, -1n, 0n, 1n, 2n, 7n,
+                       3037000499n, 3037000500n, max-1n, max];
+        function compare(fn, expected) {
+            if (expected < min || expected > max)
+                assert.throws(fn, WebAssembly.RuntimeError);
+            else
+                assert.equal(fn(), expected);
+        }
+        for (const a of cases) {
+            compare(() => api.neg(a), -a);
+            for (const b of cases) {
+                compare(() => api.add(a,b), a+b);
+                compare(() => api.sub(a,b), a-b);
+                compare(() => api.mul(a,b), a*b);
+                if (!b || (a === min && b === -1n)) {
+                    assert.throws(() => api.div(a,b), WebAssembly.RuntimeError);
+                    assert.throws(() => api.rem(a,b), WebAssembly.RuntimeError);
+                } else {
+                    compare(() => api.div(a,b), a/b);
+                    compare(() => api.rem(a,b), a%b);
+                }
+            }
+        }",
+    );
+}
+
+#[test]
+fn boolean_operators_skip_an_unneeded_right_operand() {
+    in_engine(
+        "fn test(n:i64, flag:bool) -> bool {
+            let ok = n != 0 && 42 / n > 1;
+            return (flag == true || 7 / n == 1) && (ok != false || n == 0);
+        }",
+        "assert.equal(api.test(0n, 1), 1);
+        assert.throws(() => api.test(0n, 0), WebAssembly.RuntimeError);
+        assert.equal(api.test(7n, 0), 1);
+        assert.equal(api.test(-7n, 1), 0);
+        assert.throws(() => api.test(7n, 2), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn contracts_guard_every_return_and_loop_test() {
+    in_engine(
+        "fn count(n:i64) -> i64 requires n >= 0; ensures result == n; {
+            if n == 7 { return 0; }
+            assert n != 8;
+            let mut i = 0;
+            while i < n invariant n != 0 && i < 5; {
+                i = i + 1;
+                if n == 9 { return i; }
+            }
+            return i;
+        }
+        fn no_result() ensures false; { return; }",
+        "assert.equal(api.count(4n), 4n);
+        for (const n of [-1n, 0n, 5n, 7n, 8n, 9n])
+            assert.throws(() => api.count(n), WebAssembly.RuntimeError);
+        assert.throws(() => api.no_result(), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn jit_runs_main_and_preserves_the_interpreter_entry_convention() {
+    for (source, expected) in [
+        ("fn main() -> i64 { return 7 * 6; }", "42\n"),
+        ("fn main() { return; }", ""),
+    ] {
+        let mut output = Vec::new();
+        compile(source)
+            .unwrap()
+            .run_jit(&mut &b""[..], &mut output)
+            .unwrap();
+        assert_eq!(output, expected.as_bytes());
+    }
+    let err = compile("fn f() { return; }")
+        .unwrap()
+        .run_jit(&mut &b""[..], &mut Vec::new())
+        .unwrap_err();
+    assert_eq!(err.message, "missing main function");
+}
+
+fn compare_error(source: &str, reason: &str) {
+    let program = compile(source).unwrap();
+    let mut interpreted = Vec::new();
+    let mut jitted = Vec::new();
+    let expected = program.run(&mut &b""[..], &mut interpreted).unwrap_err();
+    let error = program.run_jit(&mut &b""[..], &mut jitted).unwrap_err();
+    assert_eq!(expected.message, reason);
+    assert_eq!(error.message, reason, "{source}");
+    assert_eq!(error.offset, expected.offset, "{source}");
+    assert_eq!(jitted, interpreted, "{source}");
+}
+
+#[test]
+fn jit_reports_the_failing_operator_or_contract_with_its_source_offset() {
+    for (body, message) in [
+        ("return 1 / 0;", "division by zero"),
+        ("return 0 % 0;", "division by zero"),
+        ("return -9223372036854775808 % -1;", "integer overflow"),
+        ("return -9223372036854775808 / -1;", "integer overflow"),
+        ("return 9223372036854775807 + 1;", "integer overflow"),
+        ("return -9223372036854775808 - 1;", "integer overflow"),
+        ("return -9223372036854775808 * -1;", "integer overflow"),
+        ("return -1 * -9223372036854775808;", "integer overflow"),
+        ("return -(-9223372036854775808);", "integer overflow"),
+        ("assert false; return 0;", "assertion failed"),
+        (
+            "while false invariant false; {} return 1;",
+            "loop invariant failed",
+        ),
+    ] {
+        compare_error(&format!("fn main()->i64 {{ {body} }}"), message);
+    }
+    compare_error(
+        "fn main() requires false; { return; }",
+        "precondition failed",
+    );
+    compare_error(
+        "fn main()->i64 ensures result == 0; { if true { return 1; } return 0; }",
+        "postcondition failed",
+    );
+}
+
+#[test]
+fn utf8_literals_preserve_embedded_nuls_and_guard_full_width_indexes() {
+    in_engine(
+        r#"fn label()->str { return "船\0V"; }
+        fn lookup(index:i64)->i64 {
+            let s = label();
+            if index == 99 { return text::len(s); }
+            return text::byte(s, index);
+        }
+        fn empty()->i64 { return text::len(""); }"#,
+        "assert.equal(api.label, undefined);
+        assert.equal(api.empty(), 0n);
+        assert.equal(api.lookup(99n), 5n);
+        assert.equal(api.lookup(0n), 232n);
+        assert.equal(api.lookup(3n), 0n);
+        assert.equal(api.lookup(4n), 86n);
+        for (const i of [-1n, 5n, 1n<<32n])
+            assert.throws(() => api.lookup(i), WebAssembly.RuntimeError);",
+    );
+    compare_error(
+        r#"fn main()->i64 { return text::byte("", 0); }"#,
+        "text index out of bounds",
+    );
+}
+
+#[test]
+fn byte_io_uses_only_required_imports_and_rejects_values_outside_the_stream() {
+    check_module(
+        "fn read()->i64 { return io::read(); }",
+        "assert.deepEqual(WebAssembly.Module.imports(mod), [
+            { module: 'vela', name: 'read', kind: 'function' }
+        ]);
+        let byte = 255;
+        const {read} = new WebAssembly.Instance(mod, {vela: {read: () => byte}}).exports;
+        assert.equal(read(), 255n);
+        byte = -1;
+        assert.equal(read(), -1n);
+        for (byte of [-2, 256]) assert.throws(read, WebAssembly.RuntimeError);",
+    );
+    check_module(
+        "fn write(n:i64) { io::write(n); return; }
+        fn main() { write(255); return; }",
+        "assert.deepEqual(WebAssembly.Module.imports(mod), [
+            { module: 'vela', name: 'write', kind: 'function' }
+        ]);
+        let bytesOut = [];
+        const {write, main} = new WebAssembly.Instance(mod,
+            {vela: {write: b => bytesOut.push(b)}}).exports;
+        main();
+        write(0n);
+        for (const n of [-1n, 256n, 1n<<32n])
+            assert.throws(() => write(n), WebAssembly.RuntimeError);
+        assert.deepEqual(bytesOut, [255, 0]);",
+    );
+}
+
+#[test]
+fn jit_transfers_bytes_on_demand_and_preserves_output_before_traps() {
+    let source = "fn pair(a:i64, b:i64) { io::write(b); io::write(a); return; }
+        fn main()->i64 {
+            pair(io::read(), io::read());
+            io::write(io::read());
+            return io::read();
+        }";
+    let program = compile(source).unwrap();
+    let mut output = Vec::new();
+    let mut input = &b"a\0\xffxy"[..];
+    program.run_jit(&mut input, &mut output).unwrap();
+    assert_eq!(output, b"\0a\xff120\n");
+    assert_eq!(input, b"y");
+
+    output.clear();
+    program.run_jit(&mut &b"a\0\xff"[..], &mut output).unwrap();
+    assert_eq!(output, b"\0a\xff-1\n");
+    compare_error(
+        "fn main() { io::write(255); io::write(256); return; }",
+        "byte out of range",
+    );
+}
+
+#[test]
+fn print_uses_wasm_formatting_for_decimal_extremes_and_raw_utf8() {
+    let source = r#"
+        fn label()->str { return "船\0"; }
+        fn main() {
+            io::print("");
+            io::print(label());
+            io::println(-9223372036854775808);
+            io::println(9223372036854775807);
+            io::print(0);
+            io::print(-42);
+            io::println("!");
+            return;
+        }"#;
+    let mut output = Vec::new();
+    compile(source)
+        .unwrap()
+        .run_jit(&mut &b""[..], &mut output)
+        .unwrap();
+    assert_eq!(
+        output,
+        "船\0-9223372036854775808\n9223372036854775807\n0-42!\n".as_bytes()
+    );
+    check_module(
+        source,
+        "assert.deepEqual(WebAssembly.Module.imports(mod), [
+        { module: 'vela', name: 'write', kind: 'function' }
+    ]);",
+    );
+}
+
+#[test]
+fn vectors_move_through_calls_and_borrows_remain_private_to_wasm() {
+    in_engine(
+        "fn empty() -> Vec<i64> { return vec::new(); }
+        fn pass(xs:Vec<i64>)->Vec<i64> { return xs; }
+        fn size(xs:&Vec<i64>)->i64 { return vec::len(xs); }
+        fn main()->i64 {
+            let mut xs = empty();
+            let owned = xs;
+            xs = pass(owned);
+            return size(&xs);
+        }",
+        "assert.equal(api.empty, undefined);
+        assert.equal(api.pass, undefined);
+        assert.equal(api.size, undefined);
+        assert.equal(api.main(), 0n);",
+    );
+}
+
+#[test]
+fn borrowed_vectors_grow_without_losing_values_or_writebacks() {
+    in_engine(
+        "fn add(xs: &mut Vec<i64>, x: i64) {
+            vec::push(xs, x);
+            return;
+        }
+        fn grow(xs: &mut Vec<i64>, n:i64) {
+            let mut i = 0;
+            while i < n {
+                add(&mut xs, i);
+                i = i + 1;
+            }
+            return;
+        }
+        fn move_back(v: Vec<i64>) -> Vec<i64> { return v; }
+        fn check(n:i64)->i64 {
+            let mut xs = vec::new();
+            grow(&mut xs, n);
+            let mut ys = move_back(xs);
+            xs = vec::new();
+            vec::push(&mut xs, 42);
+            let mut i = 0;
+            while i < n {
+                assert vec::get(&ys, i) == i;
+                i = i + 1;
+            }
+            vec::set(&mut ys, 0, vec::get(&xs, 0));
+            return vec::len(&ys) + vec::get(&ys, 0);
+        }",
+        "assert.equal(api.check(1n), 43n);
+        assert.equal(api.check(100000n), 100042n);",
+    );
+}
+
+#[test]
+fn vector_access_is_limited_by_length_even_when_capacity_remains() {
+    let setup = "let mut xs = vec::new();
+        vec::push(&mut xs, 42); vec::push(&mut xs, -1);
+        assert vec::pop(&mut xs) == -1;";
+    in_engine(
+        &format!(
+            "fn main()->i64 {{
+            {setup}
+            vec::push(&mut xs, 9);
+            assert vec::pop(&mut xs) == 9;
+            return vec::pop(&mut xs);
+        }}"
+        ),
+        "assert.equal(api.main(), 42n);",
+    );
+    for operation in [
+        "let _n = vec::get(&xs, 1);",
+        "vec::set(&mut xs, -1, 0);",
+        "vec::set(&mut xs, 4294967296, 0);",
+    ] {
+        compare_error(
+            &format!("fn main() {{ {setup} {operation} return; }}"),
+            "vector index out of bounds",
+        );
+    }
+    compare_error(
+        "fn main()->i64 { let mut xs = vec::new(); return vec::pop(&mut xs); }",
+        "cannot pop an empty vector",
+    );
+}
+
+#[test]
+fn standalone_runner_reverses_binary_input_and_identifies_missing_entries() {
+    let source = include_str!("../examples/bytes.vela");
+    let input = b"x\0\xff\xc3\xa9";
+    let reversed = b"\xa9\xc3\xff\0x";
+    let program = compile(source).unwrap();
+    let mut interpreted = Vec::new();
+    let mut jitted = Vec::new();
+    program.run(&mut &input[..], &mut interpreted).unwrap();
+    program.run_jit(&mut &input[..], &mut jitted).unwrap();
+    assert_eq!(interpreted, reversed);
+    assert_eq!(jitted, reversed);
+
+    let run = |source: &str| {
+        let bytes = compile(source).unwrap().emit_wasm().unwrap();
+        let path = std::env::temp_dir().join(format!("vela-module-{}.wasm", std::process::id()));
+        {
+            let mut file = std::fs::File::create_new(&path).unwrap();
+            file.write_all(&bytes).unwrap();
+        }
+        let mut child = Command::new("node")
+            .args(["--liftoff-only", "scripts/wasm.cjs"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let result = child.wait_with_output().unwrap();
+        std::fs::remove_file(path).unwrap();
+        result
+    };
+
+    let ok = run(source);
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(ok.stdout, reversed);
+    let missing = run("fn library() { return; }");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("missing main function"),
+        "{missing:?}"
+    );
+}
+
+#[test]
+fn standalone_runner_rejects_missing_or_extra_module_paths() {
+    for args in [&[][..], &["first.wasm", "second.wasm"][..]] {
+        let output = Command::new("node")
+            .arg("scripts/wasm.cjs")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("usage:"),
+            "{output:?}"
+        );
+    }
+}

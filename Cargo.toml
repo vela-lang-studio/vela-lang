@@ -10,6 +10,7 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
+wasm-encoder = { version = "0.255.0", default-features = false }
 tempfile = "3"
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
