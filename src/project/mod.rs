@@ -39,7 +39,7 @@ fn reject_link(path: &Path) -> Result<(), String> {
 
 fn reject_linked_components(path: &Path) -> Result<(), String> {
     // Canonicalizing first would silently follow an intermediate symlink.
-    let mut prefix = std::path::PathBuf::new();
+    let mut prefix = PathBuf::new();
     for component in path.components() {
         prefix.push(component);
         reject_link(&prefix)?;

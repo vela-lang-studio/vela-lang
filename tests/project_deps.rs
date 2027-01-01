@@ -610,3 +610,74 @@ fn editing_a_crlf_manifest_preserves_a_continued_requirement() {
         }
     }
 }
+
+#[test]
+fn cycles_and_path_conflicts_do_not_retry_unrelated_vendor_releases() {
+    for conflict in [
+        "zulu='1'",
+        "unit={path='../../../first',version='2'}",
+        "unit={path='../../../second'}",
+        "unit='1'",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        ok(root, &["init", "--name", "app"]);
+        for (dir, name, ver) in [
+            ("first", "unit", "1.0.0"),
+            ("second", "unit", "1.0.0"),
+            ("vendor/unit/1.0.0", "unit", "1.0.0"),
+            ("vendor/middle/1.9.0", "middle", "1.9.0"),
+            ("vendor/zulu/1.0.0", "zulu", "1.0.0"),
+        ] {
+            library(&root.join(dir), name, ver, "");
+        }
+        fs::create_dir(root.join("vendor/middle/1.0.0")).unwrap();
+        library(&root.join("vendor/zulu/1.9.0"), "zulu", "1.9.0", conflict);
+        library(
+            &root.join("bundle"),
+            "bundle",
+            "1.0.0",
+            "middle='1'\nunit={path='../first'}\nzulu='1'",
+        );
+        ok(root, &["add", "bundle", "--path", "bundle"]);
+        let tree = ok(root, &["tree", "--locked"]);
+        assert!(
+            tree.contains("zulu 1.0.0") && tree.contains("middle 1.9.0"),
+            "{tree}"
+        );
+    }
+}
+
+#[test]
+fn switching_the_first_requester_can_resolve_two_paths_with_the_same_package_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    for dir in ["first", "second"] {
+        library(&root.join(dir), "unit", "1.0.0", "");
+    }
+    for (name, version, path) in [
+        ("alpha", "1.9.0", "second"),
+        ("alpha", "1.0.0", "first"),
+        ("zulu", "1.0.0", "first"),
+    ] {
+        library(
+            &root.join("vendor").join(name).join(version),
+            name,
+            version,
+            &format!("unit={{path='../../../{path}'}}"),
+        );
+    }
+    library(
+        &root.join("bundle"),
+        "bundle",
+        "1.0.0",
+        "alpha='1'\nzulu='1'",
+    );
+    ok(root, &["add", "bundle", "--path", "bundle"]);
+    let tree = ok(root, &["tree", "--locked"]);
+    assert!(
+        tree.contains("alpha 1.0.0") && tree.contains("zulu 1.0.0"),
+        "{tree}"
+    );
+}

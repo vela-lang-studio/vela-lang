@@ -116,8 +116,14 @@ fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<
 }
 
 enum Failure {
-    Conflict(String),
+    Conflict(String, BTreeSet<String>),
     Invalid(String),
+}
+
+impl Failure {
+    fn conflict<'a>(message: String, causes: impl IntoIterator<Item = &'a String>) -> Self {
+        Self::Conflict(message, causes.into_iter().cloned().collect())
+    }
 }
 
 impl From<String> for Failure {
@@ -161,18 +167,9 @@ struct Choices<'a> {
     mode: LockMode,
     keep_pins: bool,
     picks: Vec<Choice>,
-    conflict: Option<BTreeSet<String>>,
 }
 
 impl Choices<'_> {
-    fn retry_request(&mut self, parents: &[String], selected: Option<&str>) {
-        let mut causes: BTreeSet<_> = parents.iter().cloned().collect();
-        if let Some(name) = selected {
-            causes.insert(name.to_owned());
-        }
-        self.conflict = Some(causes);
-    }
-
     fn choose(
         &mut self,
         root: &Path,
@@ -189,8 +186,10 @@ impl Choices<'_> {
         });
         let locked = previous.filter(|p| req.matches(&p.version));
         if self.keep_pins && previous.is_some() && locked.is_none() {
-            self.retry_request(parents, None);
-            return Err(Failure::Conflict(format!("pin does not satisfy {request}")));
+            return Err(Failure::conflict(
+                format!("pin does not satisfy {request}"),
+                parents,
+            ));
         }
         if let Some(choice) = self.picks.iter().find(|p| p.name == name) {
             let selected = choice.versions.last().unwrap();
@@ -199,8 +198,10 @@ impl Choices<'_> {
                     "version conflict: {}, {request}, selected {selected}",
                     choice.first_request
                 );
-                self.retry_request(parents, Some(name));
-                return Err(Failure::Conflict(reason));
+                return Err(Failure::conflict(
+                    reason,
+                    parents.iter().chain([&choice.name]),
+                ));
             }
             return Ok(selected.clone());
         }
@@ -233,10 +234,10 @@ impl Choices<'_> {
             available
         };
         let Some(selected) = versions.last().cloned() else {
-            self.retry_request(parents, None);
-            return Err(Failure::Conflict(format!(
-                "{request}, no compatible vendor version"
-            )));
+            return Err(Failure::conflict(
+                format!("{request}, no compatible vendor version"),
+                parents,
+            ));
         };
         self.picks.push(Choice {
             name: name.into(),
@@ -247,13 +248,8 @@ impl Choices<'_> {
         Ok(selected)
     }
 
-    fn retry(&mut self) -> bool {
-        // A version conflict can be resolved only by a choice influencing a
-        // request. For other graph errors conservatively revisit all choices.
-        let mut causes = self
-            .conflict
-            .take()
-            .unwrap_or_else(|| self.picks.iter().map(|p| p.name.clone()).collect());
+    // Only change choices that could affect at least one rejected candidate.
+    fn retry(&mut self, mut causes: BTreeSet<String>) -> bool {
         while let Some(mut pick) = self.picks.pop() {
             if !causes.remove(&pick.name) {
                 continue;
@@ -283,16 +279,22 @@ fn select(
         keep_pins: mode == LockMode::Default
             && previous.is_some_and(|lock| lock.package.iter().any(|p| p.checksum.is_some())),
         picks: Vec::new(),
-        conflict: None,
     };
     // An older candidate may remove or replace any of its transitive dependencies.
     loop {
         match attempt(root, &mut choices) {
             Ok(nodes) => return Ok(nodes),
-            Err(Failure::Conflict(_)) if choices.retry() => continue,
-            // Only relax existing pins after trying every compatible new choice.
-            Err(Failure::Conflict(_)) if choices.keep_pins => choices.keep_pins = false,
-            Err(Failure::Conflict(e) | Failure::Invalid(e)) => return Err(e),
+            Err(Failure::Invalid(e)) => return Err(e),
+            Err(Failure::Conflict(e, causes)) => {
+                if choices.retry(causes) {
+                    continue;
+                }
+                // Only relax existing pins after trying every compatible new choice.
+                if !choices.keep_pins {
+                    return Err(e);
+                }
+                choices.keep_pins = false;
+            }
         }
     }
 }
@@ -304,7 +306,7 @@ fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
         ".".into(),
         choices,
     )?)];
-    let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
+    let mut nodes: BTreeMap<String, (Node, Option<String>)> = BTreeMap::new();
     let mut order = Vec::new();
     let mut active = Vec::new();
     while let Some(step) = pending.pop() {
@@ -312,21 +314,31 @@ fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
             Step::Visit(node) => {
                 let name = node.manifest.package.name.clone();
                 if let Some(start) = active.iter().position(|n| n == &name) {
-                    return Err(Failure::Conflict(format!(
-                        "dependency cycle: {} -> {name}",
-                        active[start..].join(" -> ")
-                    )));
+                    return Err(Failure::conflict(
+                        format!(
+                            "dependency cycle: {} -> {name}",
+                            active[start..].join(" -> ")
+                        ),
+                        &active,
+                    ));
                 }
-                if let Some(existing) = nodes.get(&name) {
+                if let Some((existing, first_parent)) = nodes.get(&name) {
                     if existing.dir != node.dir || existing.source != node.source {
-                        return Err(Failure::Conflict(format!(
-                            "conflicting sources for {name}: {} and {}",
-                            existing.dir.display(),
-                            node.dir.display()
-                        )));
+                        // Either chain may select another version and drop its request.
+                        let first =
+                            std::iter::successors(first_parent.as_ref(), |p| nodes[*p].1.as_ref());
+                        return Err(Failure::conflict(
+                            format!(
+                                "conflicting sources for {name}: {} and {}",
+                                existing.dir.display(),
+                                node.dir.display()
+                            ),
+                            active.iter().chain(first),
+                        ));
                     }
                     continue;
                 }
+                let parent = active.last().cloned();
                 active.push(name.clone());
                 pending.push(Step::Finish(name.clone()));
                 for (dep_name, dep) in node.manifest.dependencies.iter().rev() {
@@ -368,13 +380,14 @@ fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
                     if let Some(version) = required
                         && !version.matches(actual)
                     {
-                        return Err(Failure::Conflict(format!(
-                            "{name} requires {dep_name} {version}, found {actual}"
-                        )));
+                        return Err(Failure::conflict(
+                            format!("{name} requires {dep_name} {version}, found {actual}"),
+                            &active,
+                        ));
                     }
                     pending.push(Step::Visit(dependency));
                 }
-                nodes.insert(name, node);
+                nodes.insert(name, (node, parent));
             }
             Step::Finish(name) => {
                 active.pop();
@@ -384,7 +397,7 @@ fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
     }
     Ok(order
         .into_iter()
-        .map(|key| nodes.remove(&key).unwrap())
+        .map(|key| nodes.remove(&key).unwrap().0)
         .collect())
 }
 
