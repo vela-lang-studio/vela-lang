@@ -516,6 +516,19 @@ impl<'s> Parser<'s, '_> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
+        } else if self.mode == Mode::Post
+            && first.text == "&"
+            && self.tokens[self.at + 1].text == "result"
+        {
+            if self.functions[self.current].ret != Ty::Vector {
+                return Err(Diagnostic::new(pos, "expected a returned vector to borrow"));
+            }
+            self.at += 2;
+            Expr {
+                kind: Kind::Result,
+                ty: Ty::Shared,
+                pos,
+            }
         } else if self.eat("&") {
             let exclusive = self.eat("mut");
             let name = self.ident()?;
