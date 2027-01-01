@@ -15,7 +15,7 @@ pub(super) struct Packed {
 
 // Keep the entire array when a bound is dynamic or invalid. No conversion
 // to a narrow host index takes place before validating both endpoints.
-fn fixed_window(view: &View, a: Array) -> Option<(u32, Array)> {
+fn fixed_window(view: &View, a: Array) -> Option<std::ops::Range<u32>> {
     let constant = |bound: &Option<Expr>, default| match bound {
         None => Some(default),
         Some(Expr {
@@ -25,16 +25,7 @@ fn fixed_window(view: &View, a: Array) -> Option<(u32, Array)> {
     };
     let lo = constant(&view.start, 0)?;
     let hi = constant(&view.end, a.count)?;
-    if lo >= hi || hi > a.count {
-        return None;
-    }
-    Some((
-        lo * a.align(),
-        Array {
-            count: hi - lo,
-            ..a
-        },
-    ))
+    (lo <= hi && hi <= a.count).then_some(lo..hi)
 }
 
 enum Location {
@@ -102,7 +93,7 @@ impl Proof<'_> {
         state: &mut State,
         view: &View,
         pos: usize,
-    ) -> Result<(String, Source), Diagnostic> {
+    ) -> Result<(String, Option<Source>), Diagnostic> {
         let data = self.expr(state, &view.base)?;
         let len = match view.base.ty {
             Ty::Array(a) => literal(Ty::I64, i64::from(a.count)),
@@ -133,8 +124,19 @@ impl Proof<'_> {
         };
         let read = if let Ty::Array(a) = view.base.ty {
             let (mut offset, array) = if let Some(window) = fixed_window(view, a) {
+                if window.is_empty() {
+                    // No legal read can observe the dummy value. No bits can be written.
+                    let item = a.element();
+                    return Ok((self.sequence(&length, item, literal(item, 0)), None));
+                }
                 source.start = literal(Ty::I64, 0);
-                window
+                (
+                    window.start * a.align(),
+                    Array {
+                        count: window.end - window.start,
+                        ..a
+                    },
+                )
             } else {
                 (0, a)
             };
@@ -156,7 +158,7 @@ impl Proof<'_> {
         } else {
             format!("({data} (bvadd {} i))", source.start)
         };
-        Ok((self.sequence(&length, view.item(), read), source))
+        Ok((self.sequence(&length, view.item(), read), Some(source)))
     }
 
     pub(super) fn array_set(

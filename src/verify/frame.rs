@@ -95,6 +95,8 @@ impl Proof<'_> {
             let source = if let Kind::View(view) = &arg.kind {
                 let (data, source) = self.view(state, view, arg.pos)?;
                 locals.push(data);
+                // Empty array windows still participate in all call contracts.
+                let Some(source) = source else { continue };
                 Some(source)
             } else {
                 locals.push(self.expr(state, arg)?);

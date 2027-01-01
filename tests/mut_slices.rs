@@ -361,3 +361,24 @@ fn packed_fields_use_their_declared_order_across_the_execution_modes() {
         assert!(err.message.contains("counterexample"), "{err:?}");
     }
 }
+
+#[test]
+fn an_empty_window_has_no_packed_write_back_and_keeps_all_call_checks() {
+    let src = "fn idle(s:&mut [u8]) requires s.len()==0; {return;}
+        fn pass(raw:[u8;32])->u8 ensures result==raw[31]; {
+            let mut a=raw; idle(&mut a[32..]); return a[31];
+        }";
+    for window in ["0..0", "16..16", "32..32", "32.."] {
+        let p = compile(&src.replace("32..", window)).unwrap();
+        let proof = p.verify_total().unwrap();
+        assert!(!proof.smt2.contains("bvshl"), "{window}");
+    }
+    for (window, why) in [
+        ("31..", "call precondition"),
+        ("33..33", "slice out of bounds"),
+    ] {
+        let p = compile(&src.replace("32..", window)).unwrap();
+        let err = p.verify_total().unwrap_err();
+        assert!(err.message.contains(why), "{err:?}");
+    }
+}
