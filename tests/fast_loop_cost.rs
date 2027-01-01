@@ -423,3 +423,58 @@ fn signed_unit_steps_fit_three_bytes_and_still_detect_both_signed_extremes() {
         compare(&format!("fn main(){{{stmt}return;}}"), &[]);
     }
 }
+
+#[test]
+fn safe_scaled_additions_fit_an_address_operation_and_preserve_operand_order() {
+    let size = |term: &str| {
+        compare(
+            &format!(
+                "fn main()->i64 {{
+            let x=io::read(); let mut s=0; let mut i=1;
+            while i<51 {{s=s+({term}); i=i+1;}}
+            return s;
+        }}"
+            ),
+            &[255],
+        )
+    };
+    let base = size("i");
+    for term in ["i*2+x", "x+i*4", "8*i+x", "x+2*i"] {
+        let growth = size(term) - base;
+        assert!(growth <= 1, "{term} added {growth} bytes");
+    }
+}
+
+#[test]
+fn scaled_operands_cover_all_saved_register_pairs_and_do_not_cancel_a_trap() {
+    let mut source = String::from(
+        "fn main(){
+        let a=io::read();let b=io::read();let c=io::read();let mut d=0;
+        while d<2 {",
+    );
+    for base in ["a", "b", "c", "d"] {
+        for index in ["a", "b", "c", "d"] {
+            for scale in 0..=10 {
+                source.push_str(&format!("io::println({base}+{index}*{scale});"));
+            }
+        }
+    }
+    source.push_str("d=d+1;}return;}");
+    compare(&source, &[13, 255]);
+    for (start, bytes) in [
+        (1152921504606846976i64, &[][..]),
+        (1152921504606846975, &[8]),
+    ] {
+        compare(
+            &format!(
+                "fn main()->i64 {{
+                let x=io::read();let i={start};
+                while i<{} {{return i*8+x;}}
+                return 0;
+            }}",
+                start + 1
+            ),
+            bytes,
+        );
+    }
+}

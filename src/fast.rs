@@ -503,6 +503,9 @@ impl<'a> Emitter<'a> {
                 self.bytes.extend([0x83, 0xf0, 0x01]); // xor eax, 1
             }
             Kind::Binary(op, left, right) => {
+                if *op == Op::Add && self.scaled_add(expr, left, right) {
+                    return Ok(());
+                }
                 if matches!(op, Op::And | Op::Or) {
                     self.expr(left)?;
                     self.bytes.extend([0x48, 0x85, 0xc0]);
@@ -569,6 +572,50 @@ impl<'a> Emitter<'a> {
             self.bytes.extend([0x48, 0xb8 | reg]);
             self.bytes.extend(value.to_le_bytes());
         }
+    }
+
+    fn scaled_add(&mut self, sum: &Expr, a: &Expr, b: &Expr) -> bool {
+        let (base, product) = if matches!(a.kind, Kind::Local(_)) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let Kind::Local(base) = base.kind else {
+            return false;
+        };
+        let Kind::Binary(Op::Mul, left, right) = &product.kind else {
+            return false;
+        };
+        let (id, factor) = match (&left.kind, &right.kind) {
+            (Kind::Local(id), Kind::Int(n)) | (Kind::Int(n), Kind::Local(id)) => (*id, *n),
+            _ => return false,
+        };
+        let Some(base) = local_register(self.function, base) else {
+            return false;
+        };
+        let Some(index) = local_register(self.function, id) else {
+            return false;
+        };
+        // LEA computes modulo 2^64. Prove both source operations before fusing.
+        let Some(shift) = (1..=3).find(|s| factor.abs_diff(1 << s) <= 1) else {
+            return false;
+        };
+        if !self.ranges.safe(sum) {
+            return false;
+        }
+        let rex = 0x48 | ((index >> 3) << 1) | (base >> 3);
+        let sib = shift << 6 | (index & 7) << 3 | (base & 7);
+        if base & 7 == 5 {
+            self.bytes.extend([rex, 0x8d, 0x44, sib, 0]); // r13 needs an explicit displacement
+        } else {
+            self.bytes.extend([rex, 0x8d, 0x04, sib]);
+        }
+        // A coefficient one away from a hardware scale needs one correction.
+        let delta = factor - (1 << shift);
+        if delta != 0 {
+            self.frame(if delta > 0 { 0x03 } else { 0x2b }, id, 0);
+        }
+        true
     }
 
     fn arithmetic_immediate(&mut self, op: Op, n: i32) {

@@ -159,9 +159,9 @@ impl Ranges {
                 match op {
                     Op::Add => Some((a.checked_add(c)?, b.checked_add(d)?)),
                     Op::Sub => Some((a.checked_sub(d)?, b.checked_sub(c)?)),
-                    Op::Mul if c == d => {
+                    Op::Mul if a == b || c == d => {
                         let x = a.checked_mul(c)?;
-                        let y = b.checked_mul(c)?;
+                        let y = b.checked_mul(d)?;
                         Some((x.min(y), x.max(y)))
                     }
                     _ => None,
