@@ -1,21 +1,34 @@
 //! The checked program is the common input to all Vela execution modes.
 mod eval;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod fast;
 mod ir;
+mod native;
 mod ownership;
 mod parse;
+pub mod project;
 mod verify;
+mod wasm;
 use ir::*;
+pub use native::NativeTarget;
 pub use verify::Verification;
 
 #[derive(Debug)]
 pub struct Diagnostic {
-    pub offset: usize,
+    pub offset: Option<usize>,
     pub message: String,
 }
 
 impl Diagnostic {
     pub fn render(&self, file: &str, source: &str) -> String {
-        let at = source.floor_char_boundary(self.offset.min(source.len()));
+        match self.offset {
+            Some(at) => self.render_at(file, source, at),
+            None => format!("error: {}", self.message),
+        }
+    }
+
+    fn render_at(&self, file: &str, source: &str, offset: usize) -> String {
+        let at = source.floor_char_boundary(offset.min(source.len()));
         let prefix = &source[..at];
         let number = prefix.bytes().filter(|&c| c == b'\n').count() + 1;
         let start = prefix.rfind('\n').map_or(0, |i| i + 1);
@@ -31,9 +44,16 @@ impl Diagnostic {
         )
     }
 
+    fn tool(message: impl Into<String>) -> Self {
+        Self {
+            offset: None,
+            message: message.into(),
+        }
+    }
+
     fn new(offset: usize, message: impl Into<String>) -> Self {
         Self {
-            offset,
+            offset: Some(offset),
             message: message.into(),
         }
     }
@@ -43,6 +63,7 @@ impl Diagnostic {
 pub struct Program {
     functions: Vec<Function>,
     main: Option<usize>,
+    is_project: bool,
 }
 
 impl Program {
@@ -53,8 +74,26 @@ impl Program {
 }
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
-    let program = parse::program(source)?;
+    compile_modules([parse::Module {
+        name: None,
+        dependencies: &[],
+        source,
+        base: 0,
+    }])
+}
+
+fn compile_modules<'s>(
+    modules: impl IntoIterator<Item = parse::Module<'s>>,
+) -> Result<Program, Diagnostic> {
+    let program = parse::program(modules)?;
+    let mut symbols = std::collections::HashSet::new();
     for function in &program.functions {
+        if function.abi != Abi::Vela && !symbols.insert(&function.name) {
+            return Err(Diagnostic::new(
+                function.pos,
+                format!("duplicate C symbol '{}'", function.name),
+            ));
+        }
         ownership::check(function)?;
     }
     Ok(program)

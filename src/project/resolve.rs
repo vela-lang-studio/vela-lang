@@ -1,0 +1,394 @@
+use semver::{Version, VersionReq};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::lock::{Lock, LockedPackage};
+use super::{LockMode, Package, Project, digest, read_text, reject_link, validate_name};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    package: Identity,
+    #[serde(default)]
+    dependencies: BTreeMap<String, Dependency>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Identity {
+    name: String,
+    version: Version,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Dependency {
+    Requirement(VersionReq),
+    Path {
+        path: PathBuf,
+        version: Option<VersionReq>,
+    },
+    Vendor {
+        version: VersionReq,
+    },
+}
+
+fn relative(root: &Path, dir: &Path) -> Result<String, String> {
+    let mut prefix = String::new();
+    for parent in root.ancestors() {
+        if let Ok(suffix) = dir.strip_prefix(parent) {
+            let path = suffix.to_str().ok_or("non-UTF-8 dependency path")?;
+            return Ok(format!(
+                "{prefix}{}",
+                path.replace(std::path::MAIN_SEPARATOR, "/")
+            ));
+        }
+        prefix.push_str("../");
+    }
+    Err(format!("{} is not on the project volume", dir.display()))
+}
+
+fn directory(path: &Path) -> Result<PathBuf, String> {
+    reject_link(path)?;
+    path.canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+enum Step {
+    Visit(Node),
+    Finish(String),
+}
+
+struct Node {
+    dir: PathBuf,
+    manifest: Manifest,
+    source: String,
+    path: PathBuf,
+    text: String,
+    content: String,
+}
+
+fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<Node, String> {
+    let manifest_path = dir.join("Vela.toml");
+    let raw = read_text(&manifest_path)?;
+    let src = dir.join("src");
+    reject_link(&src)?;
+    let file = if dir == root { "main.vela" } else { "lib.vela" };
+    let path = src.join(file);
+    let text = read_text(&path)?;
+    let content = digest([raw.as_bytes(), text.as_bytes()]);
+    if choices.mode != LockMode::Update
+        && source.starts_with("vendor:")
+        && let Some(pin) = choices
+            .previous
+            .and_then(|l| l.package.iter().find(|p| p.source == source))
+        && pin.checksum.as_deref() != Some(&content)
+    {
+        return Err(format!(
+            "checksum mismatch for {source}, restore its contents or update"
+        ));
+    }
+    let manifest: Manifest =
+        toml::from_str(&raw).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    for name in std::iter::once(&manifest.package.name).chain(manifest.dependencies.keys()) {
+        validate_name(name).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    }
+    Ok(Node {
+        dir,
+        manifest,
+        source,
+        path,
+        text,
+        content,
+    })
+}
+
+enum Failure {
+    Conflict(String),
+    Invalid(String),
+}
+
+impl From<String> for Failure {
+    fn from(s: String) -> Self {
+        Self::Invalid(s)
+    }
+}
+
+fn vendor_versions(root: &Path, name: &str, req: &VersionReq) -> Result<Vec<Version>, String> {
+    let vendor = root.join("vendor");
+    reject_link(&vendor)?;
+    let dir = vendor.join(name);
+    reject_link(&dir)?;
+    let mut versions = Vec::new();
+    if !dir.try_exists().map_err(|e| e.to_string())? {
+        return Ok(versions);
+    }
+    for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if let Ok(version) = Version::parse(&entry.file_name().to_string_lossy())
+            && req.matches(&version)
+        {
+            versions.push(version);
+        }
+    }
+    versions.sort_unstable();
+    Ok(versions)
+}
+
+struct Choice {
+    name: String,
+    first_request: String,
+    versions: Vec<Version>,
+}
+
+struct Choices<'a> {
+    previous: Option<&'a Lock>,
+    mode: LockMode,
+    picks: Vec<Choice>,
+}
+
+impl Choices<'_> {
+    fn choose(
+        &mut self,
+        root: &Path,
+        parents: &[String],
+        name: &str,
+        req: &VersionReq,
+    ) -> Result<Version, Failure> {
+        let parent = parents.last().expect("the requesting package is active");
+        let request = format!("{parent} requires {name} {req}");
+        if let Some(choice) = self.picks.iter().find(|p| p.name == name) {
+            let selected = choice.versions.last().unwrap();
+            if !req.matches(selected) {
+                return Err(Failure::Conflict(format!(
+                    "version conflict: {}, {request}, selected {selected}",
+                    choice.first_request
+                )));
+            }
+            return Ok(selected.clone());
+        }
+        reject_link(&root.join("vendor"))?;
+        reject_link(&root.join("vendor").join(name))?;
+        let locked = self
+            .previous
+            .and_then(|lock| {
+                lock.package
+                    .iter()
+                    .find(|p| p.name == name && p.source.starts_with("vendor:"))
+            })
+            .filter(|p| req.matches(&p.version));
+        let versions = if self.mode == LockMode::Locked {
+            let package = locked.ok_or_else(|| format!("Vela.lock does not satisfy {request}"))?;
+            vec![package.version.clone()]
+        } else {
+            let mut available =
+                vendor_versions(root, name, req).map_err(|e| format!("{request}: {e}"))?;
+            if self.mode == LockMode::Default
+                && let Some(pin) = locked
+            {
+                let index = available
+                    .iter()
+                    .position(|v| v == &pin.version)
+                    .ok_or_else(|| {
+                        format!(
+                            "{} {} pinned in Vela.lock is missing, restore it or update",
+                            name, pin.version
+                        )
+                    })?;
+                let preferred = available.remove(index);
+                available.push(preferred);
+            }
+            available
+        };
+        let Some(selected) = versions.last().cloned() else {
+            // Changing a sibling cannot create a matching version. Only a different
+            // ancestor can remove this requirement from the graph.
+            let keep = self.picks.iter().rposition(|p| parents.contains(&p.name));
+            self.picks.truncate(keep.map_or(0, |i| i + 1));
+            return Err(Failure::Conflict(format!(
+                "{request}, no compatible vendor version"
+            )));
+        };
+        self.picks.push(Choice {
+            name: name.into(),
+            first_request: request,
+            versions,
+        });
+        Ok(selected)
+    }
+
+    fn retry(&mut self) -> bool {
+        while let Some(last) = self.picks.last_mut() {
+            last.versions.pop();
+            if !last.versions.is_empty() {
+                return true;
+            }
+            self.picks.pop();
+        }
+        false
+    }
+}
+
+fn select(root: &Path, previous: Option<&Lock>, mode: LockMode) -> Result<Vec<Node>, String> {
+    let mut choices = Choices {
+        previous,
+        mode,
+        picks: Vec::new(),
+    };
+    // An older candidate may remove or replace any of its transitive dependencies.
+    loop {
+        match attempt(root, &mut choices) {
+            Ok(nodes) => return Ok(nodes),
+            Err(Failure::Conflict(_)) if choices.retry() => continue,
+            Err(Failure::Conflict(e) | Failure::Invalid(e)) => return Err(e),
+        }
+    }
+}
+
+fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
+    let mut pending = vec![Step::Visit(load(
+        root,
+        root.to_owned(),
+        ".".into(),
+        choices,
+    )?)];
+    let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
+    let mut order = Vec::new();
+    let mut active = Vec::new();
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Visit(node) => {
+                let name = node.manifest.package.name.clone();
+                if let Some(start) = active.iter().position(|n| n == &name) {
+                    return Err(Failure::Conflict(format!(
+                        "dependency cycle: {} -> {name}",
+                        active[start..].join(" -> ")
+                    )));
+                }
+                if let Some(existing) = nodes.get(&name) {
+                    if existing.dir != node.dir || existing.source != node.source {
+                        return Err(Failure::Conflict(format!(
+                            "conflicting sources for {name}: {} and {}",
+                            existing.dir.display(),
+                            node.dir.display()
+                        )));
+                    }
+                    continue;
+                }
+                active.push(name.clone());
+                pending.push(Step::Finish(name.clone()));
+                for (dep_name, dep) in node.manifest.dependencies.iter().rev() {
+                    let (child, origin, required, exact) = match dep {
+                        Dependency::Path { path, version } => {
+                            let child = directory(&node.dir.join(path))?;
+                            let origin = format!("path:{}", relative(root, &child)?);
+                            (child, origin, version.as_ref(), None)
+                        }
+                        Dependency::Requirement(req) | Dependency::Vendor { version: req } => {
+                            let version = choices.choose(root, &active, dep_name, req)?;
+                            let key = format!("{dep_name}/{version}");
+                            (
+                                directory(&root.join("vendor").join(&key))?,
+                                format!("vendor:{key}"),
+                                Some(req),
+                                Some(version),
+                            )
+                        }
+                    };
+                    let dependency = load(root, child, origin, choices)?;
+                    let identity = &dependency.manifest.package;
+                    if &identity.name != dep_name {
+                        return Err(format!(
+                            "{name} requires {dep_name}, found {} at {}",
+                            identity.name,
+                            dependency.dir.display()
+                        )
+                        .into());
+                    }
+                    let actual = &identity.version;
+                    if let Some(exact) = exact
+                        && &exact != actual
+                    {
+                        return Err(
+                            format!("{name} requires {dep_name} {exact}, found {actual}").into(),
+                        );
+                    }
+                    if let Some(version) = required
+                        && !version.matches(actual)
+                    {
+                        return Err(Failure::Conflict(format!(
+                            "{name} requires {dep_name} {version}, found {actual}"
+                        )));
+                    }
+                    pending.push(Step::Visit(dependency));
+                }
+                nodes.insert(name, node);
+            }
+            Step::Finish(name) => {
+                active.pop();
+                order.push(name);
+            }
+        }
+    }
+    Ok(order
+        .into_iter()
+        .map(|key| nodes.remove(&key).unwrap())
+        .collect())
+}
+
+pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
+    if manifest.file_name() != Some("Vela.toml".as_ref()) {
+        return Err(format!("{}: expected Vela.toml", manifest.display()));
+    }
+    let dir = manifest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let root = directory(dir)?;
+    let lock_path = root.join("Vela.lock");
+    let previous = Lock::read(&lock_path, mode)?;
+    let mut packages = Vec::new();
+    let mut fingerprints: BTreeMap<String, String> = BTreeMap::new();
+    let mut lock = Lock {
+        format: 1,
+        package: Vec::new(),
+    };
+    for Node {
+        manifest,
+        source,
+        path,
+        text,
+        content,
+        ..
+    } in select(&root, previous.as_ref(), mode)?
+    {
+        let Identity { name, version } = manifest.package;
+        let dependencies: Vec<_> = manifest.dependencies.into_keys().collect();
+        let children = dependencies.iter().map(|dep| fingerprints[dep].as_bytes());
+        let fingerprint = digest(
+            [content.as_bytes(), source.as_bytes()]
+                .into_iter()
+                .chain(children),
+        );
+        fingerprints.insert(name.clone(), fingerprint.clone());
+        let checksum = source.starts_with("vendor:").then_some(content);
+        packages.push(Package {
+            name: name.clone(),
+            version: version.to_string(),
+            dependencies: dependencies.clone(),
+            source: text,
+            fingerprint,
+            path,
+        });
+        lock.package.push(LockedPackage {
+            name,
+            version,
+            source,
+            checksum,
+            dependencies,
+        });
+    }
+    lock.commit(&lock_path, previous.as_ref(), mode)?;
+    Ok(Project { root, packages })
+}

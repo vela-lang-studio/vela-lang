@@ -34,11 +34,17 @@ impl Value {
 
 impl Program {
     pub fn run(&self, input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
+        if let Some(import) = self.first_c_import() {
+            return Err(Diagnostic::new(
+                import.pos,
+                "interpreter cannot execute programs with C imports",
+            ));
+        }
         let id = self.entry()?;
         let result = self.call(id, Vec::new(), 0, &mut Io { input, output })?;
         if self.functions[id].ret == Ty::I64 {
             writeln!(output, "{}", result.number())
-                .map_err(|err| Diagnostic::new(0, err.to_string()))?;
+                .map_err(|err| Diagnostic::new(self.functions[id].pos, err.to_string()))?;
         }
         Ok(())
     }
@@ -231,6 +237,10 @@ impl Frame<'_, '_, '_> {
                         return Ok(Value::Number(i64::from(*byte)));
                     }
                     Builtin::Read => {
+                        self.io
+                            .output
+                            .flush()
+                            .map_err(|err| Diagnostic::new(expr.pos, err.to_string()))?;
                         let mut byte = [0u8];
                         return match self.io.input.read_exact(&mut byte) {
                             Ok(()) => Ok(Value::Number(i64::from(byte[0]))),

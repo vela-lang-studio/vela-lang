@@ -151,8 +151,36 @@ pub struct Local {
     pub ty: Ty,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Abi {
+    Vela,
+    ImportC,
+    ExportC,
+}
+
+impl crate::Program {
+    pub(crate) fn require_vela_abi(&self) -> Result<(), Diagnostic> {
+        if let Some(f) = self.functions.iter().find(|f| f.abi != Abi::Vela) {
+            return Err(Diagnostic::new(
+                f.pos,
+                "C ABI requires --release or --emit obj",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn first_c_import(&self) -> Option<&Function> {
+        self.functions.iter().find(|f| f.abi == Abi::ImportC)
+    }
+
+    pub fn has_c_imports(&self) -> bool {
+        self.first_c_import().is_some()
+    }
+}
+
 #[derive(Debug)]
 pub struct Function {
+    pub abi: Abi,
     pub name: String,
     pub pos: usize,
     pub params: usize,

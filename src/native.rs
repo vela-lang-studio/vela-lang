@@ -1,0 +1,416 @@
+use crate::{Diagnostic, Program, ir::*};
+use std::fmt::Write;
+
+mod build;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeTarget {
+    Executable,
+    Object,
+    Freestanding,
+}
+
+fn c_type(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Unit => "void",
+        Ty::I64 => "int64_t",
+        Ty::Bool => "_Bool",
+        Ty::Vector => "vela_rt_vec",
+        Ty::Str => "vela_rt_str",
+        Ty::Shared => "const vela_rt_vec *",
+        Ty::Exclusive => "vela_rt_vec *",
+    }
+}
+
+fn symbol(id: usize, function: &Function) -> String {
+    if function.abi == Abi::Vela {
+        format!("vela_rt_f{id}")
+    } else {
+        function.name.clone()
+    }
+}
+
+fn signature(id: usize, function: &Function) -> String {
+    let linkage = if function.abi == Abi::Vela {
+        "static "
+    } else {
+        ""
+    };
+    let mut sig = format!(
+        "{linkage}{} {}(",
+        c_type(function.ret),
+        symbol(id, function)
+    );
+    if function.params == 0 {
+        sig.push_str("void");
+    }
+    for (index, param) in function.locals[..function.params].iter().enumerate() {
+        if index > 0 {
+            sig.push_str(", ");
+        }
+        write!(sig, "{} vela_rt_v{index}", c_type(param.ty)).unwrap();
+    }
+    sig.push(')');
+    sig
+}
+
+impl Program {
+    pub fn c_header(&self) -> String {
+        let mut header = String::from("#include <stdint.h>\n");
+        for (id, function) in self.functions.iter().enumerate() {
+            if function.abi != Abi::Vela {
+                writeln!(header, "{};", signature(id, function)).unwrap();
+            }
+        }
+        header
+    }
+
+    pub fn emit_c(&self, target: NativeTarget) -> Result<String, Diagnostic> {
+        for f in &self.functions {
+            if target == NativeTarget::Freestanding
+                && f.locals
+                    .iter()
+                    .map(|v| v.ty)
+                    .chain([f.ret])
+                    .any(|ty| ty == Ty::Vector || ty.is_borrow())
+            {
+                return Err(Diagnostic::new(
+                    f.pos,
+                    "freestanding objects cannot use vectors or vector borrows",
+                ));
+            }
+        }
+        if target != NativeTarget::Executable
+            && !self.functions.iter().any(|f| f.abi == Abi::ExportC)
+        {
+            return Err(Diagnostic::new(
+                0,
+                "an object requires at least one exported C function",
+            ));
+        }
+        let mut out = String::new();
+        if target == NativeTarget::Freestanding {
+            if let Some(import) = self.first_c_import() {
+                return Err(Diagnostic::new(
+                    import.pos,
+                    "freestanding objects cannot use C imports",
+                ));
+            }
+            out.push_str("#define vela_rt_freestanding 1\n");
+        }
+        out.push_str(include_str!("native/runtime.h"));
+        for (id, function) in self.functions.iter().enumerate() {
+            writeln!(out, "{};", signature(id, function)).unwrap();
+        }
+        for (id, function) in self.functions.iter().enumerate() {
+            if function.abi == Abi::ImportC {
+                continue;
+            }
+            writeln!(out, "\n{} {{", signature(id, function)).unwrap();
+            let mut emitter = Emitter {
+                program: self,
+                function,
+                target,
+                out: &mut out,
+                next: 0,
+                depth: 1,
+            };
+            emitter.function()?;
+            out.push_str("}\n");
+        }
+        if target == NativeTarget::Executable {
+            let id = self.entry()?;
+            out.push_str("\nint main(void) {\n");
+            if self.functions[id].ret == Ty::I64 {
+                writeln!(out, "    vela_rt_print_i64(vela_rt_f{id}(), 1, 0);").unwrap();
+            } else {
+                writeln!(out, "    vela_rt_f{id}();").unwrap();
+            }
+            out.push_str("    if (fflush(stdout) == EOF) vela_rt_fail(0, \"output error\");\n    return 0;\n}\n");
+        }
+        Ok(out)
+    }
+}
+
+struct Emitter<'a> {
+    program: &'a Program,
+    function: &'a Function,
+    target: NativeTarget,
+    out: &'a mut String,
+    next: usize,
+    depth: usize,
+}
+
+impl Emitter<'_> {
+    fn line(&mut self, text: impl std::fmt::Display) {
+        writeln!(self.out, "{:width$}{text}", "", width = self.depth * 4).unwrap();
+    }
+
+    fn temp(&mut self) -> String {
+        self.next += 1;
+        format!("vela_rt_t{}", self.next)
+    }
+
+    fn function(&mut self) -> Result<(), Diagnostic> {
+        let function = self.function;
+        // A return can jump past a nested declaration. Start every owner slot empty.
+        for (id, local) in function.locals.iter().enumerate().skip(function.params) {
+            if local.ty == Ty::Vector {
+                self.line(format_args!("vela_rt_vec vela_rt_v{id} = {{0}};"));
+            }
+        }
+        if function.ret != Ty::Unit {
+            self.line(format_args!("{} vela_rt_result;", c_type(function.ret)));
+        }
+        for cond in &function.requires {
+            self.check(cond, "precondition")?;
+        }
+        self.block(&function.body)?;
+        // One epilogue checks the postconditions for every return, including early exits.
+        self.line("vela_rt_return: ;");
+        for (id, local) in function.locals.iter().enumerate().rev() {
+            if local.ty == Ty::Vector {
+                self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+            }
+        }
+        for cond in &function.ensures {
+            self.check(cond, "postcondition")?;
+        }
+        self.line(if function.ret == Ty::Unit {
+            "return;"
+        } else {
+            "return vela_rt_result;"
+        });
+        Ok(())
+    }
+
+    fn check(&mut self, cond: &Expr, label: &str) -> Result<(), Diagnostic> {
+        let test = self.expr(cond)?;
+        self.line(format_args!(
+            "if (!{test}) vela_rt_fail({}, \"{label} failed\");",
+            cond.pos
+        ));
+        Ok(())
+    }
+
+    fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(id, expr) if expr.ty == Ty::Vector => {
+                    let value = self.expr(expr)?;
+                    self.line(format_args!("vela_rt_v{id} = {value};"));
+                }
+                Stmt::Let(id, expr) => {
+                    let value = self.expr(expr)?;
+                    self.line(format_args!("{} vela_rt_v{id} = {value};", c_type(expr.ty)));
+                }
+                Stmt::Assign(id, expr) => {
+                    let value = self.expr(expr)?;
+                    if expr.ty == Ty::Vector {
+                        self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+                    }
+                    self.line(format_args!("vela_rt_v{id} = {value};"));
+                }
+                Stmt::Assert(cond) => self.check(cond, "assertion")?,
+                Stmt::While(cond, invariants, body) => {
+                    self.line("for (;;) {");
+                    self.depth += 1;
+                    for invariant in invariants {
+                        self.check(invariant, "loop invariant")?;
+                    }
+                    let test = self.expr(cond)?;
+                    self.line(format_args!("if (!{test}) break;"));
+                    self.block(body)?;
+                    self.depth -= 1;
+                    self.line("}");
+                }
+                Stmt::If(cond, yes, no) => {
+                    let test = self.expr(cond)?;
+                    self.line(format_args!("if ({test}) {{"));
+                    self.depth += 1;
+                    self.block(yes)?;
+                    self.depth -= 1;
+                    if !no.stmts.is_empty() {
+                        self.line("} else {");
+                        self.depth += 1;
+                        self.block(no)?;
+                        self.depth -= 1;
+                    }
+                    self.line("}");
+                }
+                Stmt::Return(expr) => {
+                    if expr.ty != Ty::Unit {
+                        let value = self.expr(expr)?;
+                        self.line(format_args!("vela_rt_result = {value};"));
+                    }
+                    self.line("goto vela_rt_return;");
+                }
+                Stmt::Eval(expr) => {
+                    self.expr(expr)?;
+                }
+            }
+        }
+        if !block.returns {
+            for id in block.owned_vectors() {
+                self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+            }
+        }
+        Ok(())
+    }
+
+    // A C call does not sequence its arguments. Emit each effect as a statement.
+    fn arguments(&mut self, args: &[Expr]) -> Result<Vec<String>, Diagnostic> {
+        args.iter().map(|arg| self.expr(arg)).collect()
+    }
+
+    fn call(&mut self, name: &str, args: &[String], ty: Ty) -> String {
+        let args = args.join(", ");
+        if ty == Ty::Unit {
+            self.line(format_args!("{name}({args});"));
+            String::new()
+        } else {
+            let value = self.temp();
+            self.line(format_args!("{} {value} = {name}({args});", c_type(ty)));
+            value
+        }
+    }
+
+    fn builtin(&mut self, op: Builtin, args: &[Expr], expr: &Expr) -> Result<String, Diagnostic> {
+        if self.target == NativeTarget::Freestanding
+            && !matches!(op, Builtin::TextLen | Builtin::TextByte)
+        {
+            return Err(Diagnostic::new(
+                expr.pos,
+                "freestanding objects cannot use host IO",
+            ));
+        }
+        let mut values = self.arguments(args)?;
+        let name = match op {
+            Builtin::VecNew => return Ok("(vela_rt_vec){0}".into()),
+            Builtin::VecLen => return Ok(self.call("vela_rt_vec_len", &values, expr.ty)),
+            Builtin::VecGet => "vela_rt_vec_get",
+            Builtin::VecSet => "vela_rt_vec_set",
+            Builtin::VecPop => "vela_rt_vec_pop",
+            Builtin::VecPush => "vela_rt_vec_push",
+            Builtin::TextLen => return Ok(format!("({}).len", values[0])),
+            Builtin::TextByte => "vela_rt_text_byte",
+            Builtin::Read => "vela_rt_read",
+            Builtin::Write => "vela_rt_write",
+            Builtin::Print | Builtin::Println => {
+                values.push(u8::from(op == Builtin::Println).to_string());
+                if args[0].ty == Ty::Str {
+                    "vela_rt_print_str"
+                } else {
+                    "vela_rt_print_i64"
+                }
+            }
+        };
+        values.push(expr.pos.to_string());
+        Ok(self.call(name, &values, expr.ty))
+    }
+
+    fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
+        Ok(match &expr.kind {
+            Kind::Result => "vela_rt_result".into(),
+            Kind::Builtin(op, args) => self.builtin(*op, args, expr)?,
+            Kind::Str(text) => {
+                // Three-digit octal escapes preserve the exact bytes regardless of the C source encoding.
+                let mut value = String::from("(vela_rt_str){(const unsigned char *)\"");
+                for byte in text.bytes() {
+                    write!(value, "\\{byte:03o}").unwrap();
+                }
+                write!(value, "\", {}}}", text.len()).unwrap();
+                value
+            }
+            Kind::Borrow(id) if self.function.locals[*id].ty == Ty::Vector => {
+                format!("&vela_rt_v{id}")
+            }
+            Kind::Borrow(id) => format!("vela_rt_v{id}"),
+            Kind::Int(i64::MIN) => "INT64_MIN".into(),
+            Kind::Int(n) => format!("INT64_C({n})"),
+            Kind::Bool(b) => u8::from(*b).to_string(),
+            Kind::Local(id) if expr.ty == Ty::Vector => {
+                self.call("vela_rt_take", &[format!("&vela_rt_v{id}")], expr.ty)
+            }
+            Kind::Local(id) => format!("vela_rt_v{id}"),
+            Kind::Call(id, args) => {
+                let name = symbol(*id, &self.program.functions[*id]);
+                let values = self.arguments(args)?;
+                self.call(&name, &values, expr.ty)
+            }
+            Kind::Neg(inner) => {
+                let input = self.expr(inner)?;
+                self.checked("sub", "INT64_C(0)", &input, expr.pos)
+            }
+            Kind::Not(inner) => {
+                let input = self.expr(inner)?;
+                let value = self.temp();
+                self.line(format_args!("_Bool {value} = !{input};"));
+                value
+            }
+            Kind::Binary(op, left, right) => self.binary(*op, left, right, expr.pos)?,
+            Kind::Unit => String::new(),
+        })
+    }
+
+    fn binary(
+        &mut self,
+        op: Op,
+        left: &Expr,
+        right: &Expr,
+        pos: usize,
+    ) -> Result<String, Diagnostic> {
+        let a = self.expr(left)?;
+        let operation = match op {
+            Op::And | Op::Or => {
+                let value = self.temp();
+                let guard = if op == Op::Or { "!" } else { "" };
+                self.line(format_args!("_Bool {value} = {a};"));
+                self.line(format_args!("if ({guard}{value}) {{"));
+                self.depth += 1;
+                let b = self.expr(right)?;
+                self.line(format_args!("{value} = {b};"));
+                self.depth -= 1;
+                self.line("}");
+                return Ok(value);
+            }
+            Op::Add => "add",
+            Op::Sub => "sub",
+            Op::Mul => "mul",
+            Op::Div => "/",
+            Op::Rem => "%",
+            Op::Eq => "==",
+            Op::Ne => "!=",
+            Op::Lt => "<",
+            Op::Le => "<=",
+            Op::Gt => ">",
+            Op::Ge => ">=",
+        };
+        let b = self.expr(right)?;
+        if matches!(op, Op::Add | Op::Sub | Op::Mul) {
+            return Ok(self.checked(operation, &a, &b, pos));
+        }
+        let value = self.temp();
+        if matches!(op, Op::Div | Op::Rem) {
+            let divisor = self.temp();
+            self.line(format_args!("int64_t {divisor} = {b};"));
+            self.line(format_args!(
+                "if ({divisor} == 0) vela_rt_fail({pos}, \"division by zero\");"
+            ));
+            self.line(format_args!(
+                "if ({a} == INT64_MIN && {divisor} == -1) vela_rt_fail({pos}, \"integer overflow\");"
+            ));
+            self.line(format_args!("int64_t {value} = {a} {operation} {divisor};"));
+        } else {
+            self.line(format_args!("_Bool {value} = {a} {operation} {b};"));
+        }
+        Ok(value)
+    }
+
+    fn checked(&mut self, op: &str, a: &str, b: &str, pos: usize) -> String {
+        let value = self.temp();
+        self.line(format_args!("int64_t {value};"));
+        self.line(format_args!("if (__builtin_{op}_overflow({a}, {b}, &{value})) vela_rt_fail({pos}, \"integer overflow\");"));
+        value
+    }
+}

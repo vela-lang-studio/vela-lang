@@ -84,3 +84,16 @@ fn verify_emits_replayable_obligations_without_running_the_program() {
         expected
     );
 }
+
+#[test]
+fn tool_failures_do_not_implicate_the_first_line_of_valid_source() {
+    let result = Command::new(env!("CARGO_BIN_EXE_vela"))
+        .args(["verify", "examples/count.vela"])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    let err = String::from_utf8(result.stderr).unwrap();
+    assert!(!result.status.success());
+    assert!(err.starts_with("error: cannot run z3"), "{err}");
+    assert!(!err.contains("count.vela"));
+}
