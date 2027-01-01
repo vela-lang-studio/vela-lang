@@ -1,3 +1,7 @@
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "support/native_run.rs"]
+mod native_run;
+
 use vela::compile;
 
 #[test]
@@ -170,38 +174,12 @@ mod native {
     use super::*;
     use std::{
         fs,
-        io::Write,
         os::unix::fs::PermissionsExt,
-        process::{Command, Output, Stdio},
+        process::{Command, Output},
     };
-    use vela::NativeTarget;
 
     fn execute(source: &str, direct: bool) -> Output {
-        let p = compile(source).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("run");
-        if direct {
-            fs::write(&path, p.emit_elf().unwrap()).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        } else {
-            p.build_native(NativeTarget::Executable, &path, &[])
-                .unwrap();
-        }
-        let mut child = Command::new(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if source.contains("io::read") {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(&[10, 5, 12, 8])
-                .unwrap();
-        }
-        child.wait_with_output().unwrap()
+        native_run::execute(&compile(source).unwrap(), direct, &[10, 5, 12, 8])
     }
 
     fn values_and_errors(direct: bool) {
