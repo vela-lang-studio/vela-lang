@@ -400,6 +400,12 @@ impl<'a> Emitter<'a> {
                     let end = self.branch(&[0x0f, if *op == Op::And { 0x84 } else { 0x85 }]);
                     self.expr(right)?;
                     self.patch(end, self.bytes.len());
+                } else if matches!(op, Op::Div | Op::Rem)
+                    && left.ty == Ty::I64
+                    && let Kind::Int(d) = right.kind
+                    && d > 0
+                {
+                    self.positive_divisor(*op, d);
                 } else {
                     self.right_operand(right)?;
                     self.binary(*op, left.ty, expr.pos);

@@ -168,3 +168,54 @@ fn division_selects_a_width_from_both_operands_without_losing_traps() {
         }
     }
 }
+
+#[test]
+fn positive_literal_divisors_are_compact_and_round_towards_zero() {
+    let mut source = String::from("fn check(x:i64){");
+    let mut inputs = vec![i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+    for d in [
+        1,
+        2,
+        3,
+        4,
+        5,
+        7,
+        10,
+        31,
+        32,
+        33,
+        2047,
+        4097,
+        32749,
+        2147483647,
+        2147483648,
+        4294967295,
+        4294967297,
+        1 << 61,
+        (1 << 62) + 1,
+        i64::MAX,
+    ] {
+        source.push_str(&format!("io::println(x/{d});io::println(x%{d});"));
+        let multiple = i64::MAX / d * d;
+        for value in [d - 1, d, multiple - 1, multiple] {
+            inputs.extend([value, -value]);
+        }
+    }
+    source.push_str("return;} fn main(){");
+    for x in inputs {
+        source.push_str(&format!("check({x});"));
+    }
+    source.push_str("return;}");
+    compare(&source, b"");
+    let bytes = |expr: &str| {
+        compare(
+            &format!("fn main()->i64{{let x=io::read();return {expr};}}"),
+            &[246],
+        )
+    };
+    let base = bytes("x");
+    for expr in ["x/3", "x%11", "x%4294967297", "x/9223372036854775807"] {
+        let growth = bytes(expr) - base;
+        assert!(growth <= 56, "{expr} added {growth} bytes");
+    }
+}
