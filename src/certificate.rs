@@ -460,6 +460,8 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::Add if a.ty == Ty::U64 => "unsigned .add",
                 Op::Sub if a.ty == Ty::U64 => "unsigned .sub",
                 Op::Mul if a.ty == Ty::U64 => "unsigned .mul",
+                Op::Div if a.ty == Ty::U64 => "udiv .quot",
+                Op::Rem if a.ty == Ty::U64 => "udiv .rem",
                 Op::Shr if a.ty == Ty::U64 => "shift .logical",
                 Op::Lt if a.ty == Ty::U64 => "ucmp .lt",
                 Op::Le if a.ty == Ty::U64 => "ucmp .le",

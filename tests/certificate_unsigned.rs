@@ -222,3 +222,44 @@ fn manual_window_proof_cross_checks_multiplication_and_shift_without_wrapping() 
         ],
     );
 }
+
+#[test]
+fn unsigned_division_uses_a_zero_high_word_and_restores_the_third_argument() {
+    let source = r#"
+        pub extern "C" fn divide(x:u64, d:u64, tag:u64) -> u64
+            requires d != u64(0);
+        {
+            let quotient = x / d;
+            let remainder = x % d;
+            if tag == u64(0) { return quotient; }
+            return remainder ^ tag;
+        }
+    "#;
+    let cert = certify(source, None).unwrap();
+    run_c(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        uint64_t divide(uint64_t, uint64_t, uint64_t);
+        int main(void) {
+            const uint64_t values[] = {0, 1, 2, 3, INT64_MAX, UINT64_C(1)<<63, UINT64_MAX-1, UINT64_MAX};
+            uint64_t tag = UINT64_C(0xdeadbeefface7700);
+            for (unsigned i = 0; i < 8; ++i)
+                for (unsigned j = 1; j < 8; ++j) {
+                    uint64_t x = values[i], d = values[j];
+                    if (divide(x, d, 0) != x / d) return 1;
+                    if (divide(x, d, tag) != ((x % d) ^ tag)) return 2;
+                }
+            return 0;
+        }
+        "#,
+    );
+    for op in ["/", "%"] {
+        let bad = format!(r#"pub extern "C" fn bad(x:u64, d:u64)->u64 {{ return x {op} d; }}"#);
+        let error = certify(&bad, None).unwrap_err();
+        assert!(
+            error.message.contains("division by zero") && error.message.contains("d=0"),
+            "{error:?}"
+        );
+    }
+}

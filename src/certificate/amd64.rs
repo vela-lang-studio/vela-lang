@@ -339,7 +339,12 @@ impl Emitter {
                 return Ok(());
             }
             Op::Div | Op::Rem => {
-                self.bytes.extend([0x52, 0x48, 0x99, 0x49, 0xf7, 0xfb]); // push rdx; cqo; idiv r11
+                self.bytes.push(0x52); // push rdx
+                if lhs == Ty::U64 {
+                    self.bytes.extend([0x31, 0xd2, 0x49, 0xf7, 0xf3]); // xor edx,edx; div r11
+                } else {
+                    self.bytes.extend([0x48, 0x99, 0x49, 0xf7, 0xfb]); // cqo; idiv r11
+                }
                 if op == Op::Rem {
                     self.bytes.extend([0x48, 0x89, 0xd0]); // mov rax, rdx
                 }
