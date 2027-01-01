@@ -1,6 +1,7 @@
 //! Direct, position-independent Linux x86-64 code generation for development builds.
 mod elf;
 mod fragment;
+mod records;
 
 pub(crate) use fragment::Fragment;
 
@@ -23,6 +24,8 @@ impl Program {
         self.require_vela_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
+            program: self,
+            frame_size: 0,
             bytes: vec![0; elf::PREFIX],
             function,
             calls: Vec::new(),
@@ -60,6 +63,8 @@ impl Program {
 }
 
 struct Emitter<'a> {
+    program: &'a Program,
+    frame_size: u32,
     function: &'a Function,
     calls: Vec<(usize, usize)>,
     literals: Vec<(usize, std::sync::Arc<str>)>,
@@ -141,15 +146,23 @@ impl<'a> Emitter<'a> {
     }
 
     fn call(&mut self, id: usize, args: &[Expr]) -> Result<(), Diagnostic> {
+        let mut slots = args.len();
+        if let Ty::Record(record) = self.program.functions[id].ret {
+            // The first push is the address of caller-owned return storage.
+            let target = self.storage(self.program.records[record].size)?;
+            self.address(target);
+            self.bytes.push(0x50);
+            slots += 1;
+        }
         for arg in args {
             self.expr(arg)?;
             self.bytes.push(0x50);
         }
         let site = self.branch(&[0xe8]);
         self.calls.push((site, id));
-        if !args.is_empty() {
+        if slots > 0 {
             self.bytes.extend([0x48, 0x81, 0xc4]); // add rsp, argument bytes
-            self.bytes.extend(((args.len() * 8) as u32).to_le_bytes());
+            self.bytes.extend(((slots * 8) as u32).to_le_bytes());
         }
         Ok(())
     }
@@ -182,15 +195,21 @@ impl<'a> Emitter<'a> {
         }
         self.bytes.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp / mov rbp, rsp
         let slots = result - f.params + 1;
-        if slots <= 4 {
+        self.frame_size = slots as u32 * 8;
+        let mut frame_count = None;
+        if slots <= 4 && !f.uses_records {
             for _ in 0..slots {
                 self.bytes.extend([0x6a, 0]);
             }
         } else {
             self.bytes.push(0xb9);
+            frame_count = Some(self.bytes.len());
             self.bytes.extend((slots as u32).to_le_bytes());
             self.bytes
                 .extend([0x31, 0xc0, 0x50, 0xff, 0xc9, 0x75, 0xfb]); // zero and touch every slot
+        }
+        if f.uses_records {
+            self.record_slots()?;
         }
         for condition in &f.requires {
             self.check(condition, rt::PRECONDITION)?;
@@ -209,6 +228,9 @@ impl<'a> Emitter<'a> {
         }
         self.slot(0x8b, result);
         self.bytes.extend([0xc9, 0xc3]); // leave / ret
+        if let Some(site) = frame_count {
+            self.bytes[site..site + 4].copy_from_slice(&(self.frame_size / 8).to_le_bytes());
+        }
         Ok(())
     }
 
@@ -225,7 +247,7 @@ impl<'a> Emitter<'a> {
                 }
                 Stmt::Return(expr) => {
                     self.expr(expr)?;
-                    self.slot(0x89, self.function.locals.len());
+                    self.store(self.function.locals.len(), expr.ty);
                     let site = self.branch(&[0xe9]);
                     self.returns.push(site);
                 }
@@ -238,7 +260,7 @@ impl<'a> Emitter<'a> {
                         self.drop_vector(*id);
                         self.bytes.push(0x58);
                     }
-                    self.slot(0x89, *id);
+                    self.store(*id, value.ty);
                 }
                 Stmt::While(cond, invariants, body) => {
                     let head = self.bytes.len();
@@ -268,6 +290,12 @@ impl<'a> Emitter<'a> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Record(fields) => self.construct(expr.ty, fields)?,
+            Kind::Field(base, index) => {
+                self.expr(base)?;
+                self.get_field(base.ty, *index);
+            }
+            Kind::Update(base, path, value) => self.update(base, path, value)?,
             Kind::Str(text) => {
                 let site = self.branch(&[0x48, 0x8d, 0x05]); // lea rax, [rip + literal]
                 self.literals.push((site, text.clone()));

@@ -11,7 +11,7 @@ vela verify examples/verified/clamp.vela --emit-smt clamp.smt2
 z3 clamp.smt2
 ```
 
-库接口返回 `Verification { obligations, smt2, uses_sequences }`。`obligations` 统计全部查询，包括每个函数的入口可满足性检查，`smt2` 是完整的 [SMT-LIB](https://smt-lib.org/language.shtml) 输入。`scope()` 和 CLI 报告本次验证的范围。纯标量使用 QF_BV，含[向量、借用或文本](heap-proof.md)的查询使用 QF_AUFBV。每个查询前有目标、源码字节偏移和预期的 `sat` 或 `unsat`。重放时按顺序逐条比对，缺行、多行、未知结果都不能通过。
+库接口返回 `Verification { obligations, smt2, uses_sequences, uses_records }`。`obligations` 统计全部查询，包括每个函数的入口可满足性检查，`smt2` 是完整的 [SMT-LIB](https://smt-lib.org/language.shtml) 输入。`scope()` 和 CLI 报告本次验证的范围。标量和结构体使用 QF_BV，含[向量、借用或文本](heap-proof.md)的查询使用 QF_AUFBV。每个查询前有目标、源码字节偏移和预期的 `sat` 或 `unsat`。重放时按顺序逐条比对，缺行、多行、未知结果都不能通过。
 
 ```sh
 sed -n 's/^; .*expect //p' clamp.smt2 > expected.txt
@@ -29,6 +29,7 @@ z3 clamp.smt2 > actual.txt && diff -u expected.txt actual.txt
 - **转换。** 按源类型符号扩展或截取低位得到目标比特。当目标值域不包含整个源值域时，分别按源和目标类型扩展至 65 位，证明两者数值相等。额外一位能区分 `i64(-1)` 和 `u64(0xffff_ffff_ffff_ffff)`。
 - **路径与断言。** 赋值产生新的符号值。`if` 按条件分别验证两支，合并时只保留能继续执行的路径。`&&`、`||` 只在实际求值的路径上检查右侧。`assert` 必须先证明，再供后续使用。对当前路径条件 `P` 和待证命题 `G`，向求解器询问 `P ∧ ¬G` 是否有解。
 - **调用。** 每次调用都先验证实参和被调者的前置，正常返回时引入新结果，仅依据公开后置推理。若没有后置，调用者只能依赖返回类型。所有函数体须分别通过。部分正确性模式保守拒绝递归。总正确性模式按调用图检查直接递归和互递归，每次沿递归边调用时必须先证明度量严格下降。
+- **按值结构体。** [布局与实例](records.md)说明字段提取和局部替换。位向量包含填充位置，程序只能观察成员。反例按嵌套路径展开至多 64 个标量字段。
 - **序列。** 验证器按实际的参数求值顺序记录向量移动和写入。按引用传参时，对共享借用保留输入，对独占借用按已证明的后置条件推理。可用 `&result` 声明返回的向量具有什么长度和内容。
 - **循环。** [count.vela](../examples/count.vela) 的 `0 <= i && i <= n` 是作者提供的归纳条件。先检查首次进入，再给循环内可能改写的局部量分配任意新值，保留未改写的量。在不变式成立的任意循环头检查条件。条件为真时验证一次循环体及每条回边的不变式，为假时用不变式和退出条件继续推理。循环体内的显式返回单独证明函数后置。省略不变式等于只提供 `true`，可能不足以证明安全。
 

@@ -5,6 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Clone)]
 enum Value {
     Number(i64),
+    Record(Rc<[Value]>),
     Vector(Rc<RefCell<Vec<i64>>>),
     Text(std::sync::Arc<str>),
 }
@@ -161,6 +162,31 @@ impl Frame<'_, '_, '_> {
     fn value(&mut self, expr: &Expr) -> Result<Value, Diagnostic> {
         use Op::*;
         match &expr.kind {
+            Kind::Record(fields) => {
+                let mut values = vec![Value::Number(0); fields.len()];
+                for (index, field) in fields {
+                    values[*index] = self.eval(field)?;
+                }
+                return Ok(Value::Record(values.into()));
+            }
+            Kind::Update(base, path, value) => {
+                let mut result = self.eval(base)?;
+                let mut place = &mut result;
+                for &index in &path.indices {
+                    let Value::Record(fields) = place else {
+                        unreachable!("type-checked record")
+                    };
+                    place = &mut Rc::make_mut(fields)[index];
+                }
+                *place = self.eval(value)?;
+                return Ok(result);
+            }
+            Kind::Field(base, field) => {
+                let Value::Record(fields) = self.eval(base)? else {
+                    unreachable!("type-checked record")
+                };
+                return Ok(fields[*field].clone());
+            }
             Kind::Result => return Ok(self.result.clone()),
             Kind::Str(s) => return Ok(Value::Text(s.clone())),
             Kind::Unit => Some(0),

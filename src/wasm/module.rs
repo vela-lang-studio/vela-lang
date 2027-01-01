@@ -1,8 +1,12 @@
 use super::{Body, I32, I64, ValType, builtins, vector, wasm};
 use crate::{Diagnostic, Program, ir::*};
 
-fn value_type(ty: Ty) -> ValType {
+pub(super) fn value_type(ty: Ty, record_ids: &[Option<u32>]) -> ValType {
     match ty {
+        Ty::Record(id) => ValType::Ref(wasm::RefType {
+            nullable: true,
+            heap_type: wasm::HeapType::Concrete(record_ids[id].expect("live struct")),
+        }),
         Ty::Bool => I32,
         Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
             I64
@@ -18,9 +22,16 @@ struct Usage {
     read: bool,
     write: bool,
     decimal: bool,
+    records: Vec<bool>,
 }
 
 impl Usage {
+    fn ty(&mut self, ty: Ty) {
+        if let Ty::Record(id) = ty {
+            self.records[id] = true;
+        }
+    }
+
     fn block(&mut self, block: &Block) {
         for stmt in &block.stmts {
             match stmt {
@@ -34,8 +45,11 @@ impl Usage {
                     self.block(yes);
                     self.block(no);
                 }
-                Stmt::While(condition, _, body) => {
+                Stmt::While(condition, invariants, body) => {
                     self.expr(condition);
+                    for invariant in invariants {
+                        self.expr(invariant);
+                    }
                     self.block(body);
                 }
             }
@@ -43,6 +57,7 @@ impl Usage {
     }
 
     fn expr(&mut self, expr: &Expr) {
+        self.ty(expr.ty);
         match &expr.kind {
             Kind::Builtin(_, args) | Kind::Call(_, args) => {
                 match expr.kind {
@@ -58,11 +73,18 @@ impl Usage {
                     self.expr(arg);
                 }
             }
-            Kind::Binary(_, left, right) => {
+            Kind::Record(fields) => {
+                for (_, value) in fields {
+                    self.expr(value);
+                }
+            }
+            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
                 self.expr(left);
                 self.expr(right);
             }
-            Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => self.expr(arg),
+            Kind::Field(arg, _) | Kind::Cast(arg) | Kind::Neg(arg) | Kind::Not(arg) => {
+                self.expr(arg)
+            }
             _ => {}
         }
     }
@@ -86,13 +108,25 @@ impl Program {
         let mut errors = Vec::new();
         let mut strings: Option<Vec<u8>> = None;
 
-        let mut used = Usage::default();
+        let mut used = Usage {
+            records: vec![false; self.records.len()],
+            ..Usage::default()
+        };
         for f in &self.functions {
+            used.ty(f.ret);
+            for local in &f.locals {
+                used.ty(local.ty);
+            }
+            for clause in f.requires.iter().chain(&f.ensures) {
+                used.expr(clause);
+            }
             used.block(&f.body);
         }
         if self.functions.iter().any(uses_vectors) {
             vector::declare(&mut types);
         }
+        let record_ids = super::records::declare(&mut types, &self.records, used.records)?;
+        let value_type = |ty| value_type(ty, &record_ids);
         let mut imports = wasm::ImportSection::new();
         if used.read {
             imports.import("vela", "read", wasm::EntityType::Function(types.len()));
@@ -128,7 +162,11 @@ impl Program {
                 .chain(refs.into_iter().flatten());
             let temp = f.locals.len() as u32;
             let mut body = Body {
-                code: wasm::Function::new_with_locals_types(locals),
+                code: Vec::new(),
+                locals: locals.collect(),
+                params: f.params as u32,
+                records: &self.records,
+                record_ids: &record_ids,
                 temp,
                 result_temp: temp + 3,
                 vector_temp: temp + 3 + u32::from(result_local.is_some()),
@@ -139,7 +177,9 @@ impl Program {
                 strings: &mut strings,
             };
             body.generate(f, result)?;
-            code.function(&body.code);
+            let mut function = wasm::Function::new_with_locals_types(body.locals);
+            function.raw(body.code);
+            code.function(&function);
         }
         if used.decimal {
             functions.function(types.len());
