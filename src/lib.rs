@@ -21,7 +21,7 @@ impl Diagnostic {
 
 #[derive(Debug)]
 pub struct Program {
-    body: Expr,
+    body: Block,
 }
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {

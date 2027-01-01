@@ -55,3 +55,28 @@ fn implicit_returns_and_missing_semicolons_are_rejected() {
         assert!(compile(source).is_err(), "accepted {source}");
     }
 }
+
+#[test]
+fn conditions_are_typed_and_short_circuit() {
+    assert_eq!(
+        output(
+            "fn main()->i64 {
+        if !(false || 2 * 4 < 7) && (3 == 3 || 1 / 0 > 2) { return 42; } else { return 0; }
+    }"
+        ),
+        "42\n"
+    );
+    for body in [
+        "if 1 { return 1; } else { return 0; }",
+        "return 1 + true;",
+        "return true;",
+        "if false == 1 { return 1; } return 0;",
+        "if true { return 1; }",
+        "return 1; return 2;",
+    ] {
+        assert!(
+            compile(&format!("fn main()->i64 {{ {body} }}")).is_err(),
+            "{body}"
+        );
+    }
+}

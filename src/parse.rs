@@ -23,7 +23,10 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
                 .count()
         } else if first.is_ascii_digit() {
             source.bytes().take_while(u8::is_ascii_digit).count()
-        } else if source.starts_with("->") {
+        } else if matches!(
+            source.get(..2),
+            Some("->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
+        ) {
             2
         } else {
             first.len_utf8()
@@ -61,21 +64,35 @@ impl<'s> Parser<'s> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
-        } else if self.eat("-") {
-            let kind = if self.eat("9223372036854775808") {
-                Kind::Int(i64::MIN)
+        } else if self.eat("-") || self.eat("!") {
+            let (kind, ty) = if first.text == "-" && self.eat("9223372036854775808") {
+                (Kind::Int(i64::MIN), Ty::I64)
             } else {
-                Kind::Neg(Box::new(self.expr(7)?))
+                let inner = Box::new(self.expr(7)?);
+                if first.text == "-" {
+                    inner.require(Ty::I64)?;
+                    (Kind::Neg(inner), Ty::I64)
+                } else {
+                    inner.require(Ty::Bool)?;
+                    (Kind::Not(inner), Ty::Bool)
+                }
             };
-            Expr { kind, pos }
+            Expr { kind, ty, pos }
+        } else if self.eat("true") || self.eat("false") {
+            Expr {
+                kind: Kind::Bool(first.text == "true"),
+                ty: Ty::Bool,
+                pos,
+            }
         } else {
             let n = first
                 .text
                 .parse()
-                .map_err(|_| Diagnostic::new(pos, "expected i64 literal"))?;
+                .map_err(|_| Diagnostic::new(pos, "expected expression"))?;
             self.at += 1;
             Expr {
                 kind: Kind::Int(n),
+                ty: Ty::I64,
                 pos,
             }
         };
@@ -87,11 +104,43 @@ impl<'s> Parser<'s> {
             self.at += 1;
             let rhs = self.expr(precedence + 1)?;
             lhs = Expr {
+                ty: op.check(&lhs, &rhs)?,
                 kind: Kind::Binary(op, Box::new(lhs), Box::new(rhs)),
                 pos,
             };
         }
         Ok(lhs)
+    }
+
+    fn block(&mut self) -> Result<Block, Diagnostic> {
+        self.expect("{")?;
+        let mut block = Block::default();
+        while !self.eat("}") {
+            if block.returns {
+                return Err(Diagnostic::new(self.peek().pos, "unreachable statement"));
+            }
+            let statement = if self.eat("if") {
+                let condition = self.expr(0)?;
+                condition.require(Ty::Bool)?;
+                let yes = self.block()?;
+                let no = if self.eat("else") {
+                    self.block()?
+                } else {
+                    Block::default()
+                };
+                block.returns = yes.returns && no.returns;
+                Stmt::If(condition, yes, no)
+            } else {
+                self.expect("return")?;
+                let value = self.expr(0)?;
+                value.require(Ty::I64)?;
+                self.expect(";")?;
+                block.returns = true;
+                Stmt::Return(value)
+            };
+            block.stmts.push(statement);
+        }
+        Ok(block)
     }
 
     fn expect(&mut self, expected: &str) -> Result<(), Diagnostic> {
@@ -112,12 +161,16 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
         tokens: lex(source),
         at: 0,
     };
-    for part in ["fn", "main", "(", ")", "->", "i64", "{", "return"] {
+    for part in ["fn", "main", "(", ")", "->", "i64"] {
         parser.expect(part)?;
     }
-    let body = parser.expr(0)?;
-    parser.expect(";")?;
-    parser.expect("}")?;
+    let body = parser.block()?;
+    if !body.returns {
+        return Err(Diagnostic::new(
+            parser.peek().pos,
+            "missing explicit return on some paths",
+        ));
+    }
     parser.expect("")?;
     Ok(Program { body })
 }
