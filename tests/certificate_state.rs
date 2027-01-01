@@ -1,0 +1,49 @@
+#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+
+use std::{fs, process::Command};
+use vela::certify;
+
+const SOURCE: &str = include_str!("../proof/examples/advance_by.vela");
+const PROOF: &str = include_str!("../proof/examples/advance_by.lean");
+
+#[test]
+fn a_hand_proof_covers_the_actual_two_word_frame_and_a_finite_return() {
+    let cert = certify(SOURCE, Some(PROOF)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let replay = cert.lean
+        + r#"
+open Vela
+example (code : Loop.Code)
+    (decoded : Loop.decodeAt text (span (Loop.compile subject).entry)
+      (span (Loop.compile subject).cycle) = some code)
+    (s t : CPU) (ra : Word) (stack : List Word)
+    (ready : s.skip = 0) (frame : s.stack = ra :: stack)
+    (reachable : Loop.Reaches code s t) :
+    t.args = s.args ∧ t.r10 = s.r10 ∧ t.skip = 0 ∧
+    ∃ consumed remaining : Word, t.stack = remaining :: consumed :: ra :: stack := by
+  obtain ⟨args, saved, clear, x, placed⟩ :=
+    Loop.actualHeaderRegisters subject text object_correct.1 code decoded s t ra stack
+      ready frame reachable
+  exact ⟨args, saved, clear, x.1, x.2, placed⟩
+
+example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
+    (pre : conditions a s.r10 subject.pre = some true) :
+    ∃ n v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0} n =
+        some (.returned v ra stack) ∧ conditions a v subject.post = some true :=
+  object_correct.2.2 a s ra stack pre
+
+set_option maxRecDepth 8192 in
+example : subject.stackWords = 16 := by decide
+"#;
+    fs::write(directory.path().join("Replay.lean"), replay).unwrap();
+    let checked = Command::new("lean")
+        .current_dir(directory.path())
+        .args(["-DwarningAsError=true", "Replay.lean"])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+}
