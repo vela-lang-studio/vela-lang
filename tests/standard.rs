@@ -227,3 +227,28 @@ fn aligned_ranges_fit_around_a_payload_without_affecting_neighboring_pages() {
     assert_eq!(execute(source, b"").unwrap(), b"42\n");
     compile(source).unwrap().verify_total().unwrap();
 }
+
+#[test]
+fn only_referenced_standard_bodies_join_the_user_program() {
+    let source = "fn spare() -> i64 { return 1; }
+        fn main() -> i64 { return math::max(42, 41); }";
+    let proof = compile(source).unwrap().verify_total().unwrap();
+    assert!(proof.smt2.contains("; spare\n") && proof.smt2.contains("; max\n"));
+    assert!(!proof.smt2.contains("; min\n") && !proof.smt2.contains("; abs\n"));
+    let bad = source.replace("return 1;", "assert false; return 1;");
+    assert!(
+        compile(&bad)
+            .unwrap()
+            .verify()
+            .unwrap_err()
+            .message
+            .contains("spare")
+    );
+    let composed = "fn main() -> i64 { return math::clamp(42, 1, 50); }";
+    let proof = compile(composed).unwrap().verify_total().unwrap();
+    for item in ["min", "max", "clamp"] {
+        assert_eq!(proof.smt2.matches(&format!("; {item}\n")).count(), 1);
+    }
+    assert!(!proof.smt2.contains("; abs\n"));
+    assert_eq!(execute(composed, b"").unwrap(), b"42\n");
+}

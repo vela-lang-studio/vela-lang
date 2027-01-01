@@ -29,3 +29,35 @@ pub(super) fn sources(start: usize) -> impl Iterator<Item = (usize, &'static Sou
         Some((base, lib))
     })
 }
+
+// Every declared application and dependency function is a verification root.
+// Only the functions supplied implicitly by the toolchain may be removed.
+pub(super) fn link(program: &mut crate::Program, embedded: impl Iterator<Item = usize>) {
+    let mut keep = vec![true; program.functions.len()];
+    for id in embedded {
+        keep[id] = false;
+    }
+    let mut pending: Vec<_> = (0..keep.len()).filter(|&id| keep[id]).collect();
+    while let Some(id) = pending.pop() {
+        program.functions[id].call_targets(&mut |target| {
+            if !keep[*target] {
+                keep[*target] = true;
+                pending.push(*target);
+            }
+        });
+    }
+    let mut index = vec![0; keep.len() + 1];
+    for (id, &used) in keep.iter().enumerate() {
+        index[id + 1] = index[id] + usize::from(used);
+    }
+    if index[keep.len()] == keep.len() {
+        return;
+    }
+    let mut flags = keep.into_iter();
+    program.functions.retain(|_| flags.next().unwrap());
+    for function in &mut program.functions {
+        function.call_targets(&mut |target| *target = index[*target]);
+    }
+    program.main = program.main.map(|id| index[id]);
+    program.exported = index[program.exported.start]..index[program.exported.end];
+}

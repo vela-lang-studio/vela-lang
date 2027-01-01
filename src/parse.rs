@@ -857,9 +857,18 @@ pub(super) fn program<'s>(
             exported = first..functions.len();
         }
     }
-    Ok(Program {
+    let mut program = Program {
         main,
         functions,
         exported,
-    })
+    };
+    if !loaded.is_empty() {
+        crate::stdlib::link(
+            &mut program,
+            loaded
+                .values()
+                .flat_map(|ns| ns.values().map(|item| item.id)),
+        );
+    }
+    Ok(program)
 }
