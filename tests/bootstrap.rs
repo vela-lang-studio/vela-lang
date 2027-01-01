@@ -505,6 +505,11 @@ fn record_diagnostics(session: &Session) {
 }
 
 fn record_limits(session: &Session) {
+    let mut fields = String::from("struct Wide{Aa:u8,BB:u8,");
+    for i in 2..65536 {
+        fields += &format!("v{i}:u8,");
+    }
+    session.reject_at_seed_offset(&(fields + "Aa:u8} fn main(){return;}"), "duplicate field");
     // Thirteen doublings of an eight-byte item reach the 65,536-byte limit.
     let mut types = String::from("struct R0{value:i64}\n");
     let mut values = String::from("let r0=R0{value:41};\n");

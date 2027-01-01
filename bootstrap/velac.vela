@@ -264,9 +264,14 @@ fn same_name(s: &Vec<i64>, a: i64, b: i64) -> bool {
 
 // Type numbers index the layout table before the function signatures.
 // Slots 8..15 give integer sizes. Each struct stores size, alignment, depth,
-// visibility, name and count, followed by (name, type, offset) per field.
+// visibility, name, field count and field start. After the name index each
+// field stores its name, type, offset and the preceding field in its bucket.
+fn first_field(types: &Vec<i64>, ty: i64) -> i64 {
+    return vec::get(types, ty + 6);
+}
+
 fn next_record(types: &Vec<i64>, ty: i64) -> i64 {
-    return ty + 6 + 3 * vec::get(types, ty + 5);
+    return first_field(types, ty) + 4 * vec::get(types, ty + 5);
 }
 
 fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
@@ -287,18 +292,35 @@ fn round_up(n: i64, align: i64) -> i64 {
     return (n + align - 1) & -align;
 }
 
-fn field_index(s: &Vec<i64>, types: &Vec<i64>, ty: i64, name: i64) -> i64 {
-    let mut i = ty + 6;
-    while i < next_record(types, ty) {
+fn init_fields(s: &Vec<i64>, types: &mut Vec<i64>, start: i64) {
+    // Count labels first so a large layout needs one pass for duplicate checks.
+    let mut pos = start;
+    let mut count = 0;
+    while pos < vec::len(s) && !matches(s, pos, "}") {
+        if matches(s, pos, ":") { count = count + 1; }
+        pos = skip(s, end(s, pos));
+    }
+    let mut buckets = 1;
+    while buckets < count { buckets = buckets * 2; }
+    let fields = vec::len(types) + 1 + buckets;
+    vec::push(types, fields);
+    while vec::len(types) < fields { vec::push(types, -1); }
+    return;
+}
+
+fn find_field(s: &Vec<i64>, types: &Vec<i64>, head: i64, name: i64) -> i64 {
+    let mut i = vec::get(types, head);
+    while i >= 0 {
         if same_name(s, vec::get(types, i), name) { return i; }
-        i = i + 3;
+        i = vec::get(types, i + 3);
     }
     return -1;
 }
 
 fn member(s: &Vec<i64>, types: &Vec<i64>, ty: i64, name: i64) -> i64 {
     check(ty >= 16, name, "expected a struct before field access");
-    let i = field_index(s, types, ty, name);
+    let head = name_bucket(s, name, ty + 7, first_field(types, ty));
+    let i = find_field(s, types, head, name);
     if i < 0 {
         error_prefix(name);
         io::print("unknown field '");
@@ -402,6 +424,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
     if public { vec::push(types, 1); } else { vec::push(types, 0); }
     vec::push(types, name);
     vec::push(types, 0);
+    init_fields(s, types, cursor(state));
     let mut size = 0;
     let mut align = 1;
     let mut depth = 1;
@@ -409,7 +432,8 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
     let mut more = true;
     while more && !matches(s, cursor(state), "}") {
         let field = ident(s, state);
-        check(field_index(s, types, ty, field) < 0, field, "duplicate field");
+        let head = name_bucket(s, field, ty + 7, first_field(types, ty));
+        check(find_field(s, types, head, field) < 0, field, "duplicate field");
         expect(s, state, ":");
         let pos = cursor(state);
         let item = parse_type(s, types, state);
@@ -425,11 +449,14 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
         let offset = round_up(size, a);
         size = offset + vec::get(types, item);
         check(size <= 65536, pos, "struct layout exceeds 65536 bytes");
+        let next = vec::len(types);
+        let previous = vec::get(types, head);
+        vec::set(types, head, next);
         vec::push(types, field);
         vec::push(types, item);
         vec::push(types, offset);
+        vec::push(types, previous);
         count = count + 1;
-        vec::set(types, ty + 5, count);
         more = eat(s, state, ",");
     }
     expect(s, state, "}");
@@ -438,6 +465,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
     vec::set(types, ty, round_up(size, align));
     vec::set(types, ty + 1, align);
     vec::set(types, ty + 2, depth);
+    vec::set(types, ty + 5, count);
     let stop = vec::len(types);
     vec::set(types, 0, stop);
     return;
@@ -810,8 +838,11 @@ fn locals_start(state: &Vec<i64>) -> i64 {
 }
 
 fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
-    let start = buckets_start();
-    let mask = locals_start(state) - start - 1;
+    return name_bucket(s, name, buckets_start(), locals_start(state));
+}
+
+fn name_bucket(s: &Vec<i64>, name: i64, start: i64, stop: i64) -> i64 {
+    let mask = stop - start - 1;
     let mut hash = 0;
     let mut i = name;
     while letter(byte(s, i)) || digit(byte(s, i)) {
@@ -1095,13 +1126,14 @@ fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     if emit { begin_record(out, functions, id); }
     let mut seen = vec::new();
     let count = vec::get(functions, ty + 5);
+    let first = first_field(functions, ty);
     while vec::len(&seen) < count { vec::push(&mut seen, 0); }
     let mut more = true;
     let mut initialized = 0;
     while more && !matches(s, cursor(state), "}") {
         let label = ident(s, state);
         let field = member(s, functions, ty, label);
-        let index = (field - ty - 6) / 3;
+        let index = (field - first) / 4;
         check(vec::get(&seen, index) == 0, label, "duplicate field initializer");
         vec::set(&mut seen, index, 1);
         initialized = initialized + 1;
@@ -1117,7 +1149,7 @@ fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         while vec::get(&seen, i) != 0 { i = i + 1; }
         error_prefix(name);
         io::print("missing field '");
-        write_name(s, vec::get(functions, ty + 6 + i * 3));
+        write_name(s, vec::get(functions, first + i * 4));
         io::println("'");
         assert false;
     }
@@ -1622,13 +1654,13 @@ fn write_type(ty: i64) {
 fn write_record(types: &Vec<i64>, ty: i64) {
     write_type(ty);
     io::println("{");
-    let mut i = ty + 6;
+    let mut i = first_field(types, ty);
     while i < next_record(types, ty) {
         write_type(vec::get(types, i + 1));
         io::print(" m");
         io::print(i);
         io::println(";");
-        i = i + 3;
+        i = i + 4;
     }
     io::println("};");
     io::print("_Static_assert(sizeof(");
@@ -1640,7 +1672,7 @@ fn write_record(types: &Vec<i64>, ty: i64) {
     io::print(")==");
     io::print(alignment(types, ty));
     io::println(",\"struct layout\");");
-    i = ty + 6;
+    i = first_field(types, ty);
     while i < next_record(types, ty) {
         io::print("_Static_assert(offsetof(");
         write_type(ty);
@@ -1649,7 +1681,7 @@ fn write_record(types: &Vec<i64>, ty: i64) {
         io::print(")==");
         io::print(vec::get(types, i + 2));
         io::println(",\"field offset\");");
-        i = i + 3;
+        i = i + 4;
     }
     return;
 }
