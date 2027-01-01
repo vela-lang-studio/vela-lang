@@ -793,3 +793,31 @@ fn layout_only_arrays_do_not_require_gc_types_in_the_module() {
         "assert.equal(api.main(),42n);assert.equal(api.hidden,undefined);",
     );
 }
+
+#[test]
+fn short_lived_views_reuse_temporary_locals_across_expressions() {
+    let checks = "assert (&a[..])[0]==42;".repeat(12_500);
+    let source = format!("fn main()->i64 {{ let a=[42]; {checks} return 42; }}");
+    in_engine(&source, "assert.equal(api.main(),42n);");
+}
+
+#[test]
+fn oversized_functions_are_rejected_before_emitting_invalid_modules() {
+    let params = (0..1001)
+        .map(|i| format!("x{i}:i64"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let locals = (0..49997)
+        .map(|i| format!("let x{i}=0;"))
+        .collect::<String>();
+    for (src, limit) in [
+        (format!("fn f({params}) {{return;}}"), "1000 parameters"),
+        (format!("fn g(n:i64) {{ {locals} return;}}"), "50000 locals"),
+    ] {
+        let res = compile(&src).unwrap().emit_wasm();
+        let Err(err) = res else {
+            panic!("missing diagnostic for {limit}")
+        };
+        assert!(err.message.contains(limit), "{err:?}");
+    }
+}

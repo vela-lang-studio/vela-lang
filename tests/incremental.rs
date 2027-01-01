@@ -557,3 +557,38 @@ fn inline_arrays_invalidate_consumers_when_length_changes_within_padding() {
     package(root, "lib", "", &longer.replace("u8(13)", "u8(14)"));
     assert_eq!(build(root, 1, 1).stdout, b"43\n");
 }
+
+#[test]
+fn slice_element_types_invalidate_callers_even_when_descriptor_sizes_match() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let library = "pub fn word(data:&[u8])->i64 { return i64(bytes::load_u16_be(data)); }";
+    package(root, "lib", "", library);
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64 { let a=[u8(3),u8(0),u8(42)];return lib::word(&a[1..]); }",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    package(root, "lib", "", &library.replace("_be", "_le"));
+    assert_eq!(build(root, 1, 1).stdout, b"10752\n");
+    let output = root.join("app/.vela/app");
+    let old = fs::read(&output).unwrap();
+    for ty in ["u16", "i8"] {
+        package(
+            root,
+            "lib",
+            "",
+            &format!("pub fn word(data:&[{ty}])->i64 {{ return i64(data[0]); }}"),
+        );
+        let result = command(root).output().unwrap();
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stderr)
+                    .contains(&format!("expected &[{ty}], found &[u8]")),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), old);
+    }
+}

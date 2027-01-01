@@ -27,6 +27,7 @@ fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
         Ty::Bool => "_Bool",
         Ty::Vector => "vela_rt_vec",
         Ty::Str => "vela_rt_str",
+        Ty::Slice(_) => "struct vela_rt_slice",
         Ty::Shared => "const vela_rt_vec *",
         Ty::Exclusive => "vela_rt_vec *",
     }
@@ -87,7 +88,7 @@ impl Program {
                     .iter()
                     .map(|v| v.ty)
                     .chain([f.ret])
-                    .any(|ty| ty == Ty::Vector || ty.is_borrow())
+                    .any(|ty| ty == Ty::Vector || ty.is_vector_borrow())
             {
                 return Err(Diagnostic::new(
                     f.pos,
@@ -118,6 +119,14 @@ impl Program {
             && (!self.records.is_empty() || !self.arrays.is_empty())
         {
             out.push_str(include_str!("native/record_copy.h"));
+        }
+        if self
+            .functions
+            .iter()
+            .any(|f| f.locals.iter().any(|l| matches!(l.ty, Ty::Slice(_))))
+            || !self.arrays.is_empty()
+        {
+            out.push_str("struct vela_rt_slice { const void *data; int64_t len; };\n");
         }
         self.declare_records(&mut out, false);
         for (id, function) in self.functions.iter().enumerate() {
@@ -366,9 +375,25 @@ impl Emitter<'_> {
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
             Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
+            Kind::View(view) => self.view(view, expr.pos)?,
             Kind::Length(base) => {
-                self.expr(base)?;
-                format!("INT64_C({})", base.ty.array().count)
+                let v = self.expr(base)?;
+                if matches!(base.ty, Ty::Slice(_)) {
+                    format!("({v}).len")
+                } else {
+                    format!("INT64_C({})", base.ty.array().count)
+                }
+            }
+            Kind::Index(base, index) if matches!(base.ty, Ty::Slice(_)) => {
+                let value = self.expr(base)?;
+                let i = self.expr(index)?;
+                let ty = c_type(self.program, expr.ty);
+                let result = self.temp();
+                self.line(format_args!("if ((uint64_t)({i}) >= (uint64_t)({value}).len) vela_rt_fail({}, \"array index out of bounds\");",expr.pos));
+                self.line(format_args!(
+                    "{ty} {result} = ((const {ty} *)({value}).data)[{i}];"
+                ));
+                result
             }
             Kind::Index(base, index) => {
                 let value = self.expr(base)?;

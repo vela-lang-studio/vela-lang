@@ -147,6 +147,43 @@ impl Emitter<'_> {
         Ok(result)
     }
 
+    pub(super) fn view(&mut self, view: &super::View, pos: usize) -> Result<String, Diagnostic> {
+        let ty = c_type(self.program, view.item());
+        let (data, len) = if let Ty::Array(a) = view.base.ty {
+            let data = if let super::Kind::Field(record, index) = &view.base.kind {
+                let field = self.program.record(record.ty).c_field(*index);
+                format!("{}.{field}", self.expr(record)?)
+            } else {
+                format!("{}.items", self.expr(&view.base)?)
+            };
+            (data, a.count.to_string())
+        } else {
+            let base = self.expr(&view.base)?;
+            (
+                format!("((const {ty} *){base}.data)"),
+                format!("{base}.len"),
+            )
+        };
+        let lo = if let Some(lo) = &view.start {
+            self.expr(lo)?
+        } else {
+            "0".into()
+        };
+        let hi = if let Some(hi) = &view.end {
+            self.expr(hi)?
+        } else {
+            len.clone()
+        };
+        if view.start.is_some() || view.end.is_some() {
+            self.line(format_args!("if ((uint64_t)({lo}) > (uint64_t)({hi}) || (uint64_t)({hi}) > (uint64_t)({len})) vela_rt_fail({pos}, \"slice out of bounds\");"));
+        }
+        let result = self.temp();
+        self.line(format_args!(
+            "struct vela_rt_slice {result} = {{ {data} + ({lo}), ({hi}) - ({lo}) }};"
+        ));
+        Ok(result)
+    }
+
     pub(super) fn array_index(
         &mut self,
         index: &Expr,
