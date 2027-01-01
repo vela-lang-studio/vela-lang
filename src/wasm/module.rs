@@ -194,6 +194,12 @@ impl Program {
 
         let decimal_id = imports.len() + self.functions.len() as u32;
         for (id, f) in self.functions.iter().enumerate() {
+            if f.params > 1_000 {
+                return Err(Diagnostic::new(
+                    f.pos,
+                    format!("Wasm function '{}' exceeds 1000 parameters", f.name),
+                ));
+            }
             functions.function(types.len());
             let params = &f.locals[..f.params];
             let result = (f.ret != Ty::Unit).then(|| value_type(f.ret));
@@ -217,8 +223,7 @@ impl Program {
             let temp = f.locals.len() as u32;
             let mut body = Body {
                 code: Vec::new(),
-                locals: locals.collect(),
-                params: f.params as u32,
+                locals: super::locals::Locals::new(f.params, locals.collect()),
                 records: &self.records,
                 ids: &ids,
                 temp,
@@ -231,7 +236,16 @@ impl Program {
                 strings: &mut strings,
             };
             body.generate(f, result)?;
-            let mut function = wasm::Function::new_with_locals_types(body.locals);
+            if f.params + body.locals.types.len() > 50_000 {
+                return Err(Diagnostic::new(
+                    f.pos,
+                    format!(
+                        "Wasm function '{}' exceeds 50000 locals including parameters",
+                        f.name
+                    ),
+                ));
+            }
+            let mut function = wasm::Function::new_with_locals_types(body.locals.types);
             function.raw(body.code);
             code.function(&function);
         }

@@ -1,5 +1,6 @@
 mod builtins;
 mod jit;
+mod locals;
 mod module;
 mod records;
 mod slices;
@@ -17,8 +18,7 @@ struct Body<'a> {
     errors: &'a mut Vec<&'static str>,
     strings: &'a mut Option<Vec<u8>>,
     code: Vec<u8>,
-    locals: Vec<ValType>,
-    params: u32,
+    locals: locals::Locals,
     records: &'a [Record],
     ids: &'a module::TypeIds,
     temp: u32,
@@ -210,6 +210,7 @@ impl Body<'_> {
 
     fn block(&mut self, block: &Block, depth: u32) -> Result<(), Diagnostic> {
         for stmt in &block.stmts {
+            let mark = self.locals.mark();
             match stmt {
                 Stmt::Return(value) => {
                     self.expr(value)?;
@@ -254,6 +255,7 @@ impl Body<'_> {
                 }
                 Stmt::Assert(value) => self.check(value, "assertion failed")?,
             }
+            self.locals.release(mark);
         }
         if !block.returns {
             for id in block.owned_vectors() {
@@ -276,6 +278,14 @@ impl Body<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        // Only the operand stack carries the result out of the expression.
+        let mark = self.locals.mark();
+        self.emit_expr(expr)?;
+        self.locals.release(mark);
+        Ok(())
+    }
+
+    fn emit_expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Array(elements) => {
                 for e in elements {

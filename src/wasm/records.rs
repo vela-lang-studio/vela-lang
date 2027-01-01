@@ -37,13 +37,6 @@ impl Body<'_> {
         self.ids.records[id].expect("live struct")
     }
 
-    pub(super) fn spill(&mut self, ty: Ty) -> u32 {
-        let slot = self.params + self.locals.len() as u32;
-        self.locals.push(self.ids.value(ty));
-        self.emit(I::LocalSet(slot));
-        slot
-    }
-
     pub(super) fn get_field(&mut self, ty: Ty, index: usize) {
         self.emit(I::StructGet {
             struct_type_index: self.record_index(ty),

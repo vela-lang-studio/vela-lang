@@ -8,7 +8,7 @@ impl Parser<'_, '_> {
         }
         self.at += 1;
         let count = n.integer(false, Ty::I64)?;
-        if count == 0 || count > 65536 / i64::from(element.bits() / 8) {
+        if count == 0 || count > Array::max_count(element) {
             return Err(Diagnostic::new(
                 n.pos,
                 "array size must be between 1 and 65536 bytes",

@@ -152,7 +152,13 @@ impl<'a> Proof<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty) {
         if ty == Ty::Vector || ty.is_borrow() {
-            self.declare_sequence(name, ty.sequence_element());
+            let element = ty.sequence_element();
+            self.declare_sequence(name, element);
+            if matches!(ty, Ty::Slice(_)) {
+                // Every source of a slice is currently bounded by an inline array.
+                let limit = scalar::literal(Ty::I64, Array::max_count(element));
+                writeln!(self.script, "(assert (bvule {name}_len {limit}))").unwrap();
+            }
             return;
         }
         writeln!(
