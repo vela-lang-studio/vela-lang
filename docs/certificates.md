@@ -26,7 +26,7 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 
 | 使用方式 | 功能契约和算术安全 | 独立 Lean 文件中的结论 |
 | --- | --- | --- |
-| 不提供 `--proof` | [IR 验证器](verification.md)和 Z3 检查全部义务 | `Preserves subject text` 证明给定字节保持模型语义，含陷阱 |
+| 不提供 `--proof` | [IR 验证器](verification.md)和 Z3 检查全部义务 | `Preserves subject text` 证明函数字节数的线性上界以及语义保持，含陷阱 |
 | 提供 `--proof` | Lean 检查手写的 `Meets subject`，无需调用 Z3 | `Certified subject text` 还证明满足前置条件时真实字节在模型中返回，且结果满足后置条件 |
 
 两种模式都需要 Lean。自动模式可以另外用 `vela verify "$src" --emit-smt "$out/check.smt2"` 导出 SMT 查询。库接口为 `certify(source, proof)` 和 `check_certificate(source, object, proof)`，成功返回 `Certificate { object, lean, symbol }`。
@@ -53,7 +53,8 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 3. [Lean 模型](../proof/Compiler.lean)独立地将 `subject` 降为指令列表，先检查 `text` 的每项均为 0 到 255 的自然数，再按小端格式解码。每个解码分支都要给出所消耗字节数等于指令宽度的证明，`skipping` 再证明前向跳转跨越整段代码时寄存器与栈不变。证明 `decode text = some (compile subject)` 必须由内核归约通过。错误寄存器、错误立即数或不支持的编码都会使核验失败。
 4. `expressionWith` 对表达式结构归纳。局部变量使用前端的唯一编号。高层模型独立保存变量值，机器按距离栈顶的字节偏移读取。声明变量时压入初值，赋值先求出右侧，再按偏移写回原位置。Lean 的 `Located` 关系要求每个有效位置都存在并持有当前值，`Distinct` 要求不同变量占用不同位置。`Located.write` 和 `writeWithinLocals` 证明写入不改变其他变量和调用者栈。模型要求从栈读取的偏移按 8 字节对齐，拒绝读出栈外。入口局部表为空，调用者的栈和返回地址不能被当作局部变量读取。
 5. `executeBlock` 区分陷阱、返回和继续执行。`blocks` 对语句块归纳，证明 `lowerBlock` 生成的指令保留这三种结果。分支后还有共同语句时，`R11` 在正常继续时为 0，在提前返回时为 1。局部作用域结束时保留这个标记并弹栈。`TEST` 和 `JNZ` 根据标记进入或跳过共享后续指令，提前返回也要检查后置条件。
-6. `bodyCorrect` 将上述证明应用于空局部环境，`predicates` 处理条件列表，`translation` 把它们与返回指令组合。对任意参数寄存器、初始临时寄存器、返回地址和调用者栈，执行结果与 `meaning` 一致。正常返回时要同时匹配 `RAX`、返回地址和弹出该地址后的栈。若模型语义失败，则观察到陷阱。手写模式再由 `link` 把该结论和 `Meets` 组合。
+6. `byteBound` 使用解码器给出的确切指令宽度，证明 `text.length ≤ 7 + 28 × N`。这里的 `N` 是 `subject` 的语句、表达式和契约条款的节点总数，顺序组合的后续语句只出现一次。上界只计算函数的机器指令，不含 ELF 元数据、证明文件和检查耗时。
+7. `bodyCorrect` 将上述证明应用于空局部环境，`predicates` 处理条件列表，`translation` 把它们与返回指令组合。对任意参数寄存器、初始临时寄存器、返回地址和调用者栈，执行结果与 `meaning` 一致。正常返回时要同时匹配 `RAX`、返回地址和弹出该地址后的栈。若模型语义失败，则观察到陷阱。手写模式再由 `link` 把该结论和 `Meets` 组合。
 
 单独重跑已导出的 Lean 文件只验证其中的定义和命题。重新绑定当前源码和当前对象时必须使用 `verify --object`，核验会重新生成并检查证明，不采信已有报告。
 

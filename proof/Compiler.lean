@@ -1183,13 +1183,137 @@ theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
       simp [saved, ready] at checks failed
       simp [ready, failed, checks]
 
+-- Count syntax nodes once, including a shared suffix exactly once at each sequence.
+def Expr.nodes : Expr → Nat
+  | .bind _ v next | .bin _ v next => 1 + v.nodes + next.nodes
+  | .choose c yes no => 1 + c.nodes + yes.nodes + no.nodes
+  | _ => 1
+
+def Block.nodes : Block → Nat
+  | .ret e => 1 + e.nodes
+  | .bind _ e next | .write _ e next => 1 + e.nodes + next.nodes
+  | .choose c yes no => 1 + c.nodes + yes.nodes + no.nodes
+  | .seq first next => 1 + first.nodes + next.nodes
+  | .trap | .fallthrough => 1
+
+def conditionNodes : List Expr → Nat
+  | [] => 0
+  | c :: rest => 1 + c.nodes + conditionNodes rest
+
+def Function.codeBound (f : Function) : Nat :=
+  7 + 28 * (conditionNodes f.pre + f.body.nodes + conditionNodes f.post)
+
+theorem spanAppend (a b : List Inst) : span (a ++ b) = span a + span b := by
+  induction a with
+  | nil => simp [span]
+  | cons _ _ ih => simp only [List.cons_append, span, ih, Nat.add_assoc]
+
+theorem spanBranch (yes no : List Inst) :
+    span (branch yes no) = 14 + span yes + span no := by
+  simp only [branch, span, spanAppend, Inst.width]
+  omega
+
+theorem spanOperation (op : Op) : span op.code ≤ 23 := by
+  cases op <;> rename_i kind <;> cases kind <;> decide
+
+theorem spanExpression (e : Expr) (slots : Bindings Nat) :
+    span (lower e slots) ≤ 28 * e.nodes := by
+  induction e generalizing slots with
+  | var id =>
+    cases loc : slots id <;> simp [lower, loc, span, Inst.width, Expr.nodes]
+  | bind id e next ihe ihn =>
+    specialize ihe slots
+    specialize ihn (update (raised slots) id 0)
+    simp only [lower, spanAppend, span, Inst.width, Expr.nodes]
+    omega
+  | trap | arg | result | lit => simp [lower, span, Inst.width, Expr.nodes]
+  | bin op l r ihl ihr =>
+    specialize ihl slots
+    specialize ihr (raised slots)
+    have limit := spanOperation op
+    simp only [lower, spanAppend, span, Inst.width, Expr.nodes]
+    omega
+  | choose c yes no ihc ihy ihn =>
+    specialize ihc slots
+    specialize ihy slots
+    specialize ihn slots
+    simp only [lower, spanAppend, spanBranch, Expr.nodes]
+    omega
+
+theorem spanBlock (b : Block) (tag : Bool) (slots : Bindings Nat) :
+    span (lowerBlock b tag slots) ≤ 28 * b.nodes := by
+  induction b generalizing tag slots with
+  | trap | fallthrough =>
+    cases tag <;> simp [lowerBlock, span, Inst.width, Block.nodes]
+  | ret e =>
+    have h := spanExpression e slots
+    cases tag <;> simp [lowerBlock, spanAppend, span, Inst.width, Block.nodes] <;> omega
+  | bind id e next ih =>
+    have h := spanExpression e slots
+    specialize ih tag (update (raised slots) id 0)
+    cases loc : slots id <;> cases tag <;>
+      simp [lowerBlock, loc, spanAppend, span, Inst.width, Block.nodes] at ih ⊢ <;> omega
+  | write id e next ih =>
+    have h := spanExpression e slots
+    specialize ih tag slots
+    cases loc : slots id <;>
+      simp [lowerBlock, loc, spanAppend, span, Inst.width, Block.nodes] <;> omega
+  | choose cond yes no ihy ihn =>
+    have h := spanExpression cond slots
+    specialize ihy tag slots
+    specialize ihn tag slots
+    simp only [lowerBlock, spanAppend, spanBranch, Block.nodes]
+    omega
+  | seq first next ihf ihn =>
+    specialize ihf true slots
+    specialize ihn tag slots
+    simp only [lowerBlock, spanAppend, span, Inst.width, Block.nodes]
+    omega
+
+theorem spanTests (cs : List Expr) : span (tests cs) ≤ 28 * conditionNodes cs := by
+  induction cs with
+  | nil => simp [tests, span, conditionNodes]
+  | cons c rest ih =>
+    have h := spanExpression c (fun _ => none)
+    simp only [tests, spanAppend, span, Inst.width, conditionNodes]
+    omega
+
+theorem spanFinish (post : List Expr) : span (finish post) ≤ 7 + 28 * conditionNodes post := by
+  have h := spanTests post
+  cases post with
+  | nil => simp [finish, span, Inst.width, conditionNodes]
+  | cons c rest =>
+    simp only [finish, span, spanAppend, Inst.width]
+    omega
+
+theorem byteBound (f : Function) (text : List Nat) (decoding : decode text = some (compile f)) :
+    text.length ≤ f.codeBound := by
+  have bytes : span (compile f) = text.length := by
+    unfold decode at decoding
+    split at decoding
+    · cases eq : decodeSized text with
+      | none => simp [eq] at decoding
+      | some code =>
+        simp [eq] at decoding
+        rw [← decoding]
+        exact code.property
+    · contradiction
+  have pre := spanTests f.pre
+  have main := spanBlock f.body false (fun _ => none)
+  have post := spanFinish f.post
+  rw [← bytes]
+  simp only [compile, spanAppend, bodyCode, Function.codeBound]
+  omega
+
 def Preserves (f : Function) (text : List Nat) : Prop :=
+  text.length ≤ f.codeBound ∧
   ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
     execute text {initial with args := a, stack := ra :: stack, skip := 0} =
       observation (meaning f a initial.r10) ra stack
 
 theorem translation (f : Function) (text : List Nat)
     (decoding : decode text = some (compile f)) : Preserves f text := by
+  refine ⟨byteBound f text decoding, ?_⟩
   intro a initial ra stack
   let s := {initial with args := a, stack := ra :: stack, skip := 0}
   have checks := predicates f.pre s rfl
@@ -1241,7 +1365,7 @@ theorem link {f : Function} {text : List Nat} (code : Preserves f text)
   intro a initial ra stack entry
   obtain ⟨v, body, post⟩ := ((proof.2 a initial.r10).2 entry).2
   refine ⟨v, ?_, post⟩
-  rw [code]
+  rw [code.2]
   simp only [meaning, entry, body, post, if_true, observation]
 
 -- Keep proof input in a single term. Command syntax and arbitrary tactic code

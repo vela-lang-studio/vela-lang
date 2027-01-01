@@ -85,3 +85,32 @@ fn manual_proof_checks_a_join_and_rejects_a_wrong_assignment() {
     let err = certify(&changed, Some(&proof)).unwrap_err();
     assert!(err.message.contains("Lean certificate rejected"), "{err:?}");
 }
+
+#[test]
+fn the_certificate_proves_a_linear_limit_for_repeated_joins() {
+    let step = "if x < 0 { v = v ^ 1; } else { v = v ^ 2; }\n";
+    let source = format!(
+        "pub extern \"C\" fn chain(x:i64) -> i64 ensures result == x; \
+         {{ let mut v = x; {} return v; }}",
+        step.repeat(10)
+    );
+    let cert = certify(&source, None).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let proof = cert.lean
+        + r#"
+example : Vela.text.length ≤ Vela.subject.codeBound := Vela.object_correct.1
+set_option maxRecDepth 8192 in
+example : Vela.text.length < 2000 := by decide
+"#;
+    fs::write(temp.path().join("Bound.lean"), proof).unwrap();
+    let lean = Command::new("lean")
+        .current_dir(temp.path())
+        .args(["-DwarningAsError=true", "Bound.lean"])
+        .output()
+        .unwrap();
+    assert!(
+        lean.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lean.stdout)
+    );
+}
