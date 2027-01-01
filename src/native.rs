@@ -330,7 +330,7 @@ impl Emitter<'_> {
             .enumerate()
             .map(|(i, arg)| {
                 let value = self.expr(arg)?;
-                if arg.snapshot_argument(self.function, i + 1 < args.len()) {
+                if arg.snapshot_argument(&args[i + 1..]) {
                     let snapshot = self.temp();
                     self.line(format_args!(
                         "{} {snapshot} = {value};",
