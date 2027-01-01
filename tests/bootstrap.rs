@@ -77,6 +77,19 @@ fn compiles_independent_programs() {
     let output = session.program("// answer\nfn main() -> i64 { return 0042; }", b"");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
+    #[cfg(target_os = "linux")]
+    {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let flush = Command::new(session.0.join("program"))
+            .stdout(full)
+            .output()
+            .unwrap();
+        assert_eq!(flush.status.code(), Some(1), "{flush:?}");
+        assert!(String::from_utf8_lossy(&flush.stderr).contains("output error"));
+    }
 
     session.reject(
         "fn main(){

@@ -1075,6 +1075,7 @@ fn main() {
         io::print(entry);
         io::println("();");
     }
+    io::println("if(fflush(stdout)==EOF)vela_rt_fail(0,\"output error\");");
     io::println("return 0;}");
     return;
 }
