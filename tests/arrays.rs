@@ -1,3 +1,7 @@
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "support/native_run.rs"]
+mod native_run;
+
 use vela::compile;
 
 #[test]
@@ -170,38 +174,12 @@ mod native {
     use super::*;
     use std::{
         fs,
-        io::Write,
         os::unix::fs::PermissionsExt,
-        process::{Command, Output, Stdio},
+        process::{Command, Output},
     };
-    use vela::NativeTarget;
 
     fn execute(source: &str, direct: bool) -> Output {
-        let p = compile(source).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("run");
-        if direct {
-            fs::write(&path, p.emit_elf().unwrap()).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        } else {
-            p.build_native(NativeTarget::Executable, &path, &[])
-                .unwrap();
-        }
-        let mut child = Command::new(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if source.contains("io::read") {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(&[10, 5, 12, 8])
-                .unwrap();
-        }
-        child.wait_with_output().unwrap()
+        native_run::execute(&compile(source).unwrap(), direct, &[10, 5, 12, 8])
     }
 
     fn values_and_errors(direct: bool) {
@@ -262,12 +240,63 @@ mod native {
              }}",
             "a=[u8(40);65536];".repeat(128)
         );
+        run_with_small_stack(&source);
+    }
+
+    #[test]
+    fn a_write_to_an_unrelated_array_does_not_force_a_copy_of_each_read_only_argument() {
+        let params = (0..16)
+            .map(|i| format!("a{i}:[u8;65536],"))
+            .collect::<String>();
+        let args = "a,".repeat(16);
+        run_with_small_stack(&format!(
+            "fn read({params} b:&mut [u8])->i64 {{
+                b[0]=u8(2);
+                return i64(a15[0])+i64(b[0]);
+            }}
+            fn main()->i64 {{
+                let mut a=[u8(40);65536];
+                let mut b=[u8(1)];
+                return read({args} &mut b);
+            }}"
+        ));
+    }
+
+    fn run_with_small_stack(source: &str) {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("run");
-        fs::write(&exe, compile(&source).unwrap().emit_elf().unwrap()).unwrap();
+        fs::write(&exe, compile(source).unwrap().emit_elf().unwrap()).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         let out = Command::new("sh")
             .args(["-c", r#"ulimit -c 0 && ulimit -S -s 1024 && exec "$0""#])
+            .arg(exe)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+
+    #[test]
+    fn native_indexing_of_inline_fields_keeps_only_the_selected_integer() {
+        let src = format!(
+            "struct P{{a:[i64;8192]}} fn main()->i64 {{
+                let p=P{{a:[io::read();8192]}};
+                return {}0{};
+            }}",
+            "p.a[".repeat(100),
+            "]".repeat(100)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("run");
+        compile(&src)
+            .unwrap()
+            .build_native(vela::NativeTarget::Executable, &exe, &[])
+            .unwrap();
+        let out = Command::new("sh")
+            .args([
+                "-c",
+                r#"ulimit -c 0 && ulimit -S -s 1024 && printf '*' | "$0""#,
+            ])
             .arg(exe)
             .output()
             .unwrap();

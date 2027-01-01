@@ -557,3 +557,62 @@ fn inline_arrays_invalidate_consumers_when_length_changes_within_padding() {
     package(root, "lib", "", &longer.replace("u8(13)", "u8(14)"));
     assert_eq!(build(root, 1, 1).stdout, b"43\n");
 }
+
+#[test]
+fn slice_element_types_invalidate_callers_even_when_descriptor_sizes_match() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let library = "pub fn word(data:&[u8])->i64 { return i64(bytes::load_u16_be(data)); }";
+    package(root, "lib", "", library);
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64 { let a=[u8(3),u8(0),u8(42)];return lib::word(&a[1..]); }",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    package(root, "lib", "", &library.replace("_be", "_le"));
+    assert_eq!(build(root, 1, 1).stdout, b"10752\n");
+    let output = root.join("app/.vela/app");
+    let old = fs::read(&output).unwrap();
+    for ty in ["u16", "i8"] {
+        package(
+            root,
+            "lib",
+            "",
+            &format!("pub fn word(data:&[{ty}])->i64 {{ return i64(data[0]); }}"),
+        );
+        let result = command(root).output().unwrap();
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stderr)
+                    .contains(&format!("expected &[{ty}], found &[u8]")),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), old);
+    }
+}
+
+#[test]
+fn a_change_to_exclusive_access_invalidates_callers_with_shared_views() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let shared = "pub fn pass(data:&[u8]) {assert data.len()>0;return;}";
+    let exclusive = "pub fn pass(data:&mut [u8]) {bytes::store_u16_be(data,u16(42));return;}";
+    let deps = "lib={path='../lib'}";
+    let app = "fn main()->i64 {let mut a=[u8(1);3];lib::pass(&a[1..]);return i64(a[2]);}";
+    package(root, "lib", "", shared);
+    package(root, "app", deps, app);
+    assert_eq!(build(root, 2, 0).stdout, b"1\n");
+    package(root, "lib", "", exclusive);
+    let out = command(root).output().unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("expected &mut [u8], found &[u8]"),
+        "{out:?}"
+    );
+    package(root, "app", deps, &app.replace("&a", "&mut a"));
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    package(root, "lib", "", &exclusive.replace("_be", "_le"));
+    assert_eq!(build(root, 1, 1).stdout, b"0\n");
+}

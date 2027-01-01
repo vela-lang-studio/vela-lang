@@ -48,6 +48,15 @@ impl Emitter<'_> {
         }
     }
 
+    pub(super) fn snapshot(&mut self, ty: Ty) -> Result<(), Diagnostic> {
+        let size = self.program.aggregate_size(ty).expect("aggregate argument");
+        let offset = self.storage(size)?;
+        self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi,rax
+        self.address(offset);
+        self.copy(size);
+        Ok(())
+    }
+
     fn copy(&mut self, size: u32) {
         self.bytes.extend([0x48, 0x89, 0xc7, 0xb9]); // mov rdi, rax / mov ecx, size
         self.bytes.extend(size.to_le_bytes());
@@ -137,6 +146,66 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    pub(super) fn view(&mut self, view: &super::View, pos: usize) -> Result<(), Diagnostic> {
+        let descriptor = self.storage(16)?;
+        self.expr(&view.base)?;
+        self.bytes.push(0x50);
+        if let Some(lo) = &view.start {
+            self.expr(lo)?;
+            self.bytes.push(0x50);
+        } else {
+            self.bytes.extend([0x6a, 0]);
+        }
+        if let Some(hi) = &view.end {
+            self.expr(hi)?;
+        } else if let Ty::Array(a) = view.base.ty {
+            self.immediate(0, i64::from(a.count));
+        } else {
+            self.bytes
+                .extend([0x48, 0x8b, 0x44, 0x24, 8, 0x48, 0x8b, 0x40, 8]); // length of the saved slice
+        }
+        self.bytes.extend([0x59, 0x5a]); // begin in rcx, base in rdx, end in rax
+        if view.start.is_some() || view.end.is_some() {
+            self.bytes.extend([0x48, 0x39, 0xc1]); // cmp rcx, rax
+            self.trap(0x87, pos, rt::SLICE_BOUNDS);
+            if let Ty::Array(a) = view.base.ty {
+                self.bytes.extend([0x48, 0x3d]);
+                self.bytes.extend(a.count.to_le_bytes());
+            } else {
+                self.bytes.extend([0x48, 0x3b, 0x42, 8]);
+            }
+            self.trap(0x87, pos, rt::SLICE_BOUNDS);
+        }
+        if matches!(view.base.ty, Ty::Slice(_)) {
+            self.bytes.extend([0x48, 0x8b, 0x12]); // data = base->data
+        }
+        let scale = (view.item().bits() / 8).trailing_zeros() as u8;
+        self.bytes.extend([0x48, 0x29, 0xc8]); // sub rax,rcx
+        self.bytes.extend([0x48, 0x8d, 0x14, (scale << 6) | 0x0a]); // lea rdx,[rdx+rcx*scale]
+        self.bytes.extend([0x48, 0x89, 0x95]);
+        self.bytes.extend(descriptor.to_le_bytes());
+        self.bytes.extend([0x48, 0x89, 0x85]);
+        self.bytes.extend((descriptor + 8).to_le_bytes());
+        self.address(descriptor);
+        Ok(())
+    }
+
+    pub(super) fn slice_address(
+        &mut self,
+        index: &Expr,
+        pos: usize,
+        element: Ty,
+    ) -> Result<(), Diagnostic> {
+        self.bytes.push(0x50);
+        self.expr(index)?;
+        self.bytes.extend([0x59, 0x48, 0x3b, 0x41, 8]); // pop rcx / cmp rax, [rcx + 8]
+        self.trap(0x83, pos, rt::ARRAY_BOUNDS);
+        let scale = (element.bits() / 8).trailing_zeros() as u8;
+        self.bytes
+            .extend([0x48, 0x8b, 0x09, 0x48, 0x8d, 0x04, (scale << 6) | 1]);
+        Ok(())
+    }
+
     pub(super) fn construct(&mut self, ty: Ty, fields: &[(usize, Expr)]) -> Result<(), Diagnostic> {
         let record = self.program.record(ty);
         let offset = self.storage(record.size)?;
@@ -161,7 +230,11 @@ impl Emitter<'_> {
             self.bytes.extend(path.offset.to_le_bytes());
         }
         if let Some(e) = &path.element {
-            self.index_address(&e.index, e.pos, e.array)?;
+            if let Ty::Array(array) = e.container {
+                self.index_address(&e.index, e.pos, array)?;
+            } else {
+                self.slice_address(&e.index, e.pos, value.ty)?;
+            }
         }
         self.bytes.push(0x50);
         self.expr(value)?;

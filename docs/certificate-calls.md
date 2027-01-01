@@ -34,6 +34,8 @@ python3 scripts/check-certificates.py "$vela"
 
 `Calls.link` 将以上结论与机器码精化合成 `Calls.Certified`。对任意合法输入、代码基址、临时寄存器、外层返回地址和调用者栈，得到满足入口后置的正常返回值，同时返回到原来的地址并保留外层栈。签发时检查固定定理 `Vela.object_correct` 的实际公理依赖。这个例子只用到 `propext`、`Classical.choice` 和 `Quot.sound`。
 
+[独立反证](../proof/examples/tail_room_scope.lean)分别证明四个变体的 `¬Calls.Meets`。它们在入口不会传入的参数上引入不安全的辅助前置条件，在辅助函数不会返回的结果上引入不安全的后置条件，交换调用实参，或把辅助承诺减弱为仅保证结果非负。这些反证直接否定对应命题，独立于原证明项是否还能通过。运行 `cargo test --locked --test certificate_calls manual_call_links` 会重放反证并逐项核对公理依赖。
+
 ## 从字节复核调用和返回
 
 [发射器](../src/certificate/amd64.rs) 把辅助函数置于入口的 `RET` 之后。两段合占一个 ELF 函数符号，不生成外部辅助函数符号或重定位项。Lean 按候选段长切分 `text`，要求每一段完整解码，所有字节、长度、寄存器和目标偏移都与独立生成的指令计划相符。它只接受建模的向前 `CALL rel32`。执行时使用实际解出的位移选取辅助函数的字节。
@@ -71,6 +73,6 @@ python3 scripts/check-certificates.py "$vela"
 
 ## 边界
 
-- 本路径接受一个 `pub extern "C"` 入口和一个同文件的 Vela 辅助函数，声明顺序任意。二者各有零到六个 `i64` 参数并返回 `i64`。辅助函数只供目标文件内部直接调用。入口函数体仅含一条 `return helper(...);`，辅助函数支持[原有标量语句](certificates.md)，包括局部、分支、断言及共同后续语句，沿用 256 个嵌套语句的预算。
+- 本路径接受一个 `pub extern "C"` 入口和一个同文件的 Vela 辅助函数，声明顺序任意。二者各有零到六个 `i64` 参数并返回 `i64`。辅助函数只供目标文件内部直接调用。本页讨论入口函数体仅含一条 `return helper(...);` 的情形。还可[保存返回值并继续执行](certificate-resume.md)。辅助函数支持[原有标量语句](certificates.md)，包括局部、分支、断言及共同后续语句，沿用 256 个嵌套语句的预算。
 - 嵌套调用、递归、外部 C 导入、标准库调用、在本路径中使用循环、函数级 `decreases`、`old` 和 `modifies` 都会被拒绝。已有[循环证书](certificate-loops.md)和[指令计数](certificate-steps.md)保留独立路径。本页没有给出调用的动态指令数或运行时间定理。
 - 沿用[证书可信基](certificates.md#支持范围与可信基)，包括前端及 IR 到 Lean 表达式的反映、ELF 封装和提取、Lean 工具链与标准公理、机器模型和真实 ISA 的对应。自动模式另信任 IR 验证器与 Z3。要求入口遵循 ABI，代码连续装入且地址有效，外层返回地址有效，栈空间充足且与代码分离，无异步干扰。链接后字节相同及 GDB 记录属于实测，链接器、装载器、硬件、外部实现和通用后端仍在定理之外。

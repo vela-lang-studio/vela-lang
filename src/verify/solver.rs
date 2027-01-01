@@ -151,7 +151,7 @@ fn model<'a>(
             let len = read(Ty::I64)?.parse::<u64>().map_err(|_| invalid())?;
             args.push(format!("len({name})={len}"));
             for index in 0..PREFIX {
-                let value = read(Ty::I64)?;
+                let value = read(ty.sequence_element())?;
                 if (index as u64) < len {
                     args.push(if ty == Ty::Str {
                         format!("byte({name}, {index})={value}")

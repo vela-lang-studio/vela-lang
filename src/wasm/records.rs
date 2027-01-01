@@ -1,13 +1,13 @@
 //! Wasm GC records are immutable. Copies can share a reference until an update.
-use super::{Body, Expr, I, Record, Ty, module::value_type, wasm};
+use super::{Body, Expr, I, Record, Ty, module::TypeIds, wasm};
 use crate::Diagnostic;
 
 pub(super) fn declare(
     types: &mut wasm::TypeSection,
     records: &[Record],
     live: Vec<bool>,
-) -> Result<Vec<Option<u32>>, Diagnostic> {
-    let mut ids = vec![None; records.len()];
+    ids: &mut TypeIds,
+) -> Result<(), Diagnostic> {
     for (id, record) in records.iter().enumerate() {
         if !live[id] {
             continue;
@@ -18,15 +18,15 @@ pub(super) fn declare(
                 record.name
             )));
         }
-        ids[id] = Some(types.len());
+        ids.records[id] = Some(types.len());
         types
             .ty()
             .struct_(record.fields.iter().map(|field| wasm::FieldType {
-                element_type: wasm::StorageType::Val(value_type(field.ty, &ids)),
+                element_type: wasm::StorageType::Val(ids.value(field.ty)),
                 mutable: false,
             }));
     }
-    Ok(ids)
+    Ok(())
 }
 
 impl Body<'_> {
@@ -34,14 +34,7 @@ impl Body<'_> {
         let Ty::Record(id) = ty else {
             unreachable!("expected struct")
         };
-        self.record_ids[id].expect("live struct")
-    }
-
-    fn spill(&mut self, ty: Ty) -> u32 {
-        let slot = self.params + self.locals.len() as u32;
-        self.locals.push(value_type(ty, self.record_ids));
-        self.emit(I::LocalSet(slot));
-        slot
+        self.ids.records[id].expect("live struct")
     }
 
     pub(super) fn get_field(&mut self, ty: Ty, index: usize) {
@@ -73,6 +66,51 @@ impl Body<'_> {
         Ok(())
     }
 
+    // Consume the old root, replace the selected field and rebuild its ancestors.
+    pub(super) fn replace(
+        &mut self,
+        ty: Ty,
+        path: &[usize],
+        write: &mut impl FnMut(&mut Self) -> Result<(), Diagnostic>,
+    ) -> Result<(), Diagnostic> {
+        let Some((&field, rest)) = path.split_first() else {
+            return write(self);
+        };
+        let Ty::Record(id) = ty else {
+            unreachable!("expected struct")
+        };
+        let old = self.spill(ty);
+        for i in 0..self.records[id].fields.len() {
+            self.emit(I::LocalGet(old));
+            self.get_field(ty, i);
+            if i == field {
+                self.replace(self.records[id].fields[i].ty, rest, write)?;
+            }
+        }
+        self.emit(I::StructNew(self.record_index(ty)));
+        Ok(())
+    }
+
+    pub(super) fn copy_array(&mut self, ty: Ty) -> u32 {
+        use super::vector::BUFFER;
+        let old = self.spill(ty);
+        let len = ty.array().count as i32;
+        self.seq(&[I::I32Const(len), I::ArrayNewDefault(BUFFER)]);
+        let new = self.spill(ty);
+        self.seq(&[
+            I::LocalGet(new),
+            I::I32Const(0),
+            I::LocalGet(old),
+            I::I32Const(0),
+            I::I32Const(len),
+            I::ArrayCopy {
+                array_type_index_dst: BUFFER,
+                array_type_index_src: BUFFER,
+            },
+        ]);
+        new
+    }
+
     pub(super) fn update(
         &mut self,
         ty: Ty,
@@ -80,45 +118,18 @@ impl Body<'_> {
         element: Option<&super::Element>,
         value: &Expr,
     ) -> Result<(), Diagnostic> {
-        let old = self.spill(ty);
-        if path.is_empty() {
-            use super::vector::BUFFER;
-            let e = element.expect("element update");
-            let len = e.array.count as i32;
-            self.seq(&[I::I32Const(len), I::ArrayNewDefault(BUFFER)]);
-            let new = self.spill(ty);
-            self.seq(&[
-                I::LocalGet(new),
-                I::I32Const(0),
-                I::LocalGet(old),
-                I::I32Const(0),
-                I::I32Const(len),
-                I::ArrayCopy {
-                    array_type_index_dst: BUFFER,
-                    array_type_index_src: BUFFER,
-                },
-                I::LocalGet(new),
-            ]);
-            self.array_index(&e.index, e.pos, e.array)?;
-            self.expr(value)?;
-            self.seq(&[I::ArraySet(BUFFER), I::LocalGet(new)]);
-            return Ok(());
-        }
-        let Ty::Record(id) = ty else {
-            unreachable!("expected struct")
-        };
-        for i in 0..self.records[id].fields.len() {
-            if i == path[0] && path.len() == 1 && element.is_none() {
-                self.expr(value)?;
-                continue;
+        self.replace(ty, path, &mut |body| {
+            if let Some(e) = element {
+                let new = body.copy_array(e.container);
+                body.emit(I::LocalGet(new));
+                body.array_index(&e.index, e.pos, e.container.array())?;
+                body.expr(value)?;
+                body.seq(&[I::ArraySet(super::vector::BUFFER), I::LocalGet(new)]);
+                Ok(())
+            } else {
+                body.emit(I::Drop);
+                body.expr(value)
             }
-            self.emit(I::LocalGet(old));
-            self.get_field(ty, i);
-            if i == path[0] {
-                self.update(self.records[id].fields[i].ty, &path[1..], element, value)?;
-            }
-        }
-        self.emit(I::StructNew(self.record_index(ty)));
-        Ok(())
+        })
     }
 }

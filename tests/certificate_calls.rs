@@ -3,6 +3,9 @@
 use std::{fs, process::Command};
 use vela::certify;
 
+#[path = "support/axioms.rs"]
+mod axioms;
+
 const SOURCE: &str = include_str!("../proof/examples/tail_room.vela");
 const PROOF: &str = include_str!("../proof/examples/tail_room.lean");
 
@@ -47,8 +50,9 @@ fn manual_call_links_the_leaf_contract_to_the_original_inputs() {
     assert!(cert.lean.contains("Calls.Certified subject text"));
     assert!(cert.lean.contains("Calls.Meets subject"));
     let replay = format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         cert.lean,
+        include_str!("../proof/examples/tail_room_scope.lean"),
         r#"
         namespace Vela
         set_option maxRecDepth 16384 in
@@ -64,10 +68,15 @@ fn manual_call_links_the_leaf_contract_to_the_original_inputs() {
         .args(["-DwarningAsError=true", "Replay.lean"])
         .output()
         .unwrap();
-    assert!(
-        checked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&checked.stdout)
+    axioms::check(
+        checked,
+        &[
+            "Vela.object_correct",
+            "Vela.cannotIgnoreUncalledInputs",
+            "Vela.cannotIgnoreUnreturnedResults",
+            "Vela.cannotIgnoreInvalidInput",
+            "Vela.cannotWeakenLeafContract",
+        ],
     );
 }
 

@@ -119,7 +119,9 @@ fn sort(records: &[Record], ty: Ty) -> std::borrow::Cow<'static, str> {
         Ty::I32 | Ty::U32 => "(_ BitVec 32)".into(),
         Ty::I64 | Ty::U64 => "(_ BitVec 64)".into(),
         Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))".into(),
-        Ty::Vector | Ty::Shared | Ty::Exclusive => unreachable!("vectors use indexed functions"),
+        Ty::Slice(_) | Ty::Vector | Ty::Shared | Ty::Exclusive => {
+            unreachable!("vectors use indexed functions")
+        }
         Ty::Unit => unreachable!("unit has no proof term"),
     }
 }
@@ -141,7 +143,13 @@ impl<'a> Proof<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty) {
         if ty == Ty::Vector || ty.is_borrow() {
-            self.declare_vector(name);
+            let element = ty.sequence_element();
+            self.declare_sequence(name, element);
+            if matches!(ty, Ty::Slice(_)) {
+                // Every source of a slice is currently bounded by an inline array.
+                let limit = scalar::literal(Ty::I64, Array::max_count(element));
+                writeln!(self.script, "(assert (bvule {name}_len {limit}))").unwrap();
+            }
             return;
         }
         writeln!(
@@ -236,7 +244,7 @@ impl<'a> Proof<'a> {
     fn freshen_outputs(&mut self, state: &mut State, f: &Function) {
         state.result = self.fresh(f.ret);
         for (id, param) in f.locals[..f.params].iter().enumerate() {
-            if param.ty == Ty::Exclusive {
+            if param.ty.is_exclusive() {
                 self.freshen(state, id, param.ty);
             }
         }
@@ -251,6 +259,10 @@ impl<'a> Proof<'a> {
                 }
                 Stmt::Let(i, expr) | Stmt::Assign(i, expr) => {
                     state.locals[*i] = self.expr(state, expr)?;
+                }
+                Stmt::Update(i, Ty::Slice(_), path, value) => {
+                    let e = path.element.as_ref().expect("slice store");
+                    self.slice_set(state, *i, e, value)?;
                 }
                 Stmt::Update(i, ty, path, value) => {
                     let original = state.locals[*i].clone();
@@ -353,8 +365,9 @@ impl<'a> Proof<'a> {
             if !x.is_empty() && !b.is_empty() && x != b {
                 let ty = f.locals[id].ty;
                 *b = if ty == Ty::Vector || ty.is_borrow() {
-                    self.vector(
+                    self.sequence(
                         &format!("(ite {cond} {x}_len {b}_len)"),
+                        ty.sequence_element(),
                         format!("(ite {cond} ({x} i) ({b} i))"),
                     )
                 } else {
@@ -426,9 +439,21 @@ impl<'a> Proof<'a> {
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
             Kind::Array(elements) => self.array(state, expr.ty, elements),
+            Kind::View(view) => Ok(self.view(state, view, expr.pos)?.0),
             Kind::Length(base) => {
-                self.expr(state, base)?;
-                Ok(scalar::literal(Ty::I64, i64::from(base.ty.array().count)))
+                let data = self.expr(state, base)?;
+                if matches!(base.ty, Ty::Slice(_)) {
+                    Ok(sequence::length(&data, base.ty))
+                } else {
+                    Ok(scalar::literal(Ty::I64, i64::from(base.ty.array().count)))
+                }
+            }
+            Kind::Index(base, i) if matches!(base.ty, Ty::Slice(_)) => {
+                let data = self.expr(state, base)?;
+                let i = self.expr(state, i)?;
+                let len = sequence::length(&data, base.ty);
+                self.index(state, expr.pos, "array index out of bounds", &i, &len);
+                Ok(self.bind(expr.ty, format!("({data} {i})")))
             }
             Kind::Index(base, i) => self.array_get(state, base, i, expr.pos),
             Kind::Record(fields) => self.construct(state, expr.ty, fields),
@@ -473,10 +498,7 @@ impl<'a> Proof<'a> {
             }
             Kind::Call(id, args) => {
                 let f = &self.program.functions[*id];
-                let mut locals = Vec::with_capacity(args.len());
-                for arg in args {
-                    locals.push(self.expr(state, arg)?);
-                }
+                let (locals, outputs) = self.arguments(state, f, args)?;
                 let mut call = State {
                     ranges: Vec::new(),
                     assume_defined: false,
@@ -509,10 +531,7 @@ impl<'a> Proof<'a> {
                     );
                 }
                 self.freshen_outputs(&mut call, f);
-                calls::updates(f, args, |i, slot| {
-                    self.check_forwarding(state, slot, &call, i, expr.pos);
-                    state.locals[slot] = call.locals[i].clone();
-                })?;
+                self.write_back(state, &mut call, outputs, expr.pos);
                 for cond in &f.ensures {
                     let post = self.expr(&mut call, cond)?;
                     self.assume(&mut call, &post);

@@ -1,5 +1,5 @@
 //! Find recursion and loop-carried writes, including effects in subexpressions.
-use super::{Block, Builtin, Diagnostic, Expr, Function, Kind, Stmt, Ty};
+use super::{Block, Builtin, Diagnostic, Expr, Function, Kind, Stmt};
 
 pub(super) enum Effect {
     Call(usize),
@@ -77,17 +77,11 @@ pub(super) fn borrow_slot(arg: &Expr) -> Result<usize, Diagnostic> {
 }
 
 // Use the formal mode: an exclusive argument may be passed to a read-only parameter.
-pub(super) fn updates(
-    f: &Function,
-    args: &[Expr],
-    mut visit: impl FnMut(usize, usize),
-) -> Result<(), Diagnostic> {
-    for (i, arg) in args.iter().enumerate() {
-        if f.locals[i].ty == Ty::Exclusive {
-            visit(i, borrow_slot(arg)?);
-        }
-    }
-    Ok(())
+pub(super) fn write_slot(f: &Function, index: usize, arg: &Expr) -> Option<usize> {
+    f.locals[index]
+        .ty
+        .is_exclusive()
+        .then(|| arg.owner().expect("exclusive parameter has an owner"))
 }
 
 pub(super) fn block(
@@ -132,7 +126,11 @@ pub(super) fn expression(
     let args = match &expr.kind {
         Kind::Call(id, args) => {
             visit(Effect::Call(*id));
-            updates(&functions[*id], args, |_, slot| visit(Effect::Write(slot)))?;
+            for (i, arg) in args.iter().enumerate() {
+                if let Some(slot) = write_slot(&functions[*id], i, arg) {
+                    visit(Effect::Write(slot));
+                }
+            }
             args
         }
         Kind::Builtin(op, args) => {
@@ -147,6 +145,12 @@ pub(super) fn expression(
         Kind::Record(fields) => {
             for (_, field) in fields {
                 expression(functions, field, visit)?;
+            }
+            return Ok(());
+        }
+        Kind::View(view) => {
+            for operand in view.operands() {
+                expression(functions, operand, visit)?;
             }
             return Ok(());
         }

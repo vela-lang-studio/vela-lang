@@ -1,0 +1,24 @@
+// A version byte, two-byte kind, four-byte flags, eight-byte serial and a trailer.
+fn write_fields(buf: &mut [u8], serial: u64) -> u64
+    requires buf.len() >= 16;
+    modifies buf[1..15];
+    ensures result == serial;
+{
+    bytes::store_u16_be(&mut buf[1..], u16(0x802a));
+    bytes::store_u32_le(&mut buf[3..], u32(0x89ab_cdef));
+    bytes::store_u64_be(&mut buf[7..], serial);
+    assert bytes::load_u16_le(&buf[1..]) == u16(0x2a80);
+    assert bytes::load_u32_be(&buf[3..]) == u32(0xefcd_ab89);
+    return bytes::load_u64_be(&buf[7..]);
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let mut frame = [u8(0); 16];
+    frame[0] = u8(1);
+    frame[15] = u8(0xff);
+    let serial = write_fields(&mut frame, u64(0x8877_6655_4433_002a));
+    assert frame[0] == u8(1) && frame[15] == u8(0xff);
+    return i64(serial & u64(0xff));
+}
