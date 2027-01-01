@@ -1,41 +1,8 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
-
-fn compare(source: &str, input: &[u8]) -> usize {
-    let program =
-        vela::compile(source).unwrap_or_else(|err| panic!("{}", err.render("test", source)));
-    let bytes = program.emit_elf().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("program");
-    let stdin = dir.path().join("input");
-    fs::write(&stdin, input).unwrap();
-    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let output = {
-        let _guard = SPAWN.lock().unwrap();
-        fs::write(&path, &bytes).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        Command::new(path)
-            .stdin(fs::File::open(stdin).unwrap())
-            .output()
-            .unwrap()
-    };
-    let mut expected = Vec::new();
-    let result = program.run(&mut &input[..], &mut expected);
-    assert_eq!(output.stdout, expected, "{source}");
-    let error = match result {
-        Ok(()) => {
-            assert!(output.status.success(), "{output:?}");
-            String::new()
-        }
-        Err(e) => {
-            assert_eq!(output.status.code(), Some(1), "{output:?}");
-            format!("error at byte {}: {}\n", e.offset.unwrap(), e.message)
-        }
-    };
-    assert_eq!(output.stderr, error.as_bytes(), "{source}");
-    bytes.len()
-}
+#[path = "support/direct_elf.rs"]
+mod direct_elf;
+use direct_elf::compare;
 
 #[test]
 fn comparing_a_local_to_a_small_bound_costs_no_more_than_a_boolean_test() {
