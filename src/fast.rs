@@ -425,7 +425,13 @@ impl<'a> Emitter<'a> {
             if let Kind::Int(n) = right.kind
                 && let Ok(n) = i32::try_from(n)
             {
-                self.signed_immediate(0x81, 0xc0 | mode, reg, n);
+                if value.ty == Ty::I64 && n == 1 {
+                    // INC/DEC set signed overflow but leave unsigned carry unchanged.
+                    let step = if *op == Op::Add { 0xc0 } else { 0xc8 };
+                    self.bytes.extend([0x48 | reg >> 3, 0xff, step | (reg & 7)]);
+                } else {
+                    self.signed_immediate(0x81, 0xc0 | mode, reg, n);
+                }
             } else {
                 self.expr(right)?;
                 self.bytes

@@ -399,3 +399,27 @@ fn descending_induction_uses_the_entry_ceiling_and_strict_lower_bound() {
         );
     }
 }
+
+#[test]
+fn signed_unit_steps_fit_three_bytes_and_still_detect_both_signed_extremes() {
+    for (test, op, start) in [("i<0", "+", i64::MAX), ("i>0", "-", i64::MIN)] {
+        let size = |step: &str| {
+            compare(
+                &format!("fn main()->i64{{let mut i=io::read();while {test}{{{step}}}return i;}}"),
+                &[0],
+            )
+        };
+        let growth = size(&format!("i=i{op}1;")) - size("");
+        assert!(growth <= 3, "signed unit step added {growth} bytes");
+        compare(
+            &format!("fn main()->i64{{let mut i={start};i=i{op}1;return i;}}"),
+            &[],
+        );
+    }
+    for stmt in [
+        "let mut i=u64(0);i=i-u64(1);",
+        "let mut i=u64(18446744073709551615);i=i+u64(1);",
+    ] {
+        compare(&format!("fn main(){{{stmt}return;}}"), &[]);
+    }
+}
