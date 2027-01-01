@@ -7,7 +7,7 @@ use vela::project::LockMode;
 const USAGE: &str = "usage: vela init [dir] [--name NAME]
        vela <lock|update|tree> [project]
        vela check [input]
-       vela build [input] [--emit wasm] [-o FILE]
+       vela build [input] [--release | --emit wasm] [-o FILE] [--allow-ffi --link PATH ...]
        vela run [input] [--jit]
        vela verify [input] [--emit-smt FILE]
 input: file.vela, project directory, or Vela.toml (default: current directory)

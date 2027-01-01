@@ -267,3 +267,51 @@ fn wasm_builds_and_runs_in_an_independent_process_for_files_and_projects() {
         .success()
     );
 }
+
+#[test]
+fn release_builds_and_c_linkage_require_explicit_trust() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for (file, data) in [
+        ("app.vela", include_str!("../examples/ffi/use_host.vela")),
+        ("host.c", include_str!("../examples/ffi/host.c")),
+        ("demo.vela", include_str!("../examples/count.vela")),
+    ] {
+        fs::write(dir.join(file), data).unwrap();
+    }
+    let answer = || Command::new(dir.join("app")).output().unwrap().stdout;
+    ok(dir, &["build", "demo.vela", "--release", "-o", "app"]);
+    assert_eq!(answer(), b"42\n");
+    let args = [
+        "build",
+        "app.vela",
+        "--release",
+        "-o",
+        "app",
+        "--link",
+        "host.c",
+    ];
+    let err = vela(dir, &args);
+    assert!(!err.status.success());
+    assert!(String::from_utf8_lossy(&err.stderr).contains("--allow-ffi"));
+    let mut trusted = args.to_vec();
+    trusted.push("--allow-ffi");
+    ok(dir, &trusted);
+    assert_eq!(answer(), b"42\n");
+    let mut invalid = trusted.clone();
+    invalid[4] = "host.c";
+    assert!(!vela(dir, &invalid).status.success());
+    assert!(
+        fs::read_to_string(dir.join("host.c"))
+            .unwrap()
+            .contains("c_add")
+    );
+    fs::write(dir.join("host.c"), "int c_add(void) {return 7;}").unwrap();
+    assert!(!vela(dir, &trusted).status.success());
+    assert_eq!(answer(), b"42\n");
+    assert!(
+        !vela(dir, &["build", "app.vela", "--emit", "wasm", "--release"])
+            .status
+            .success()
+    );
+}

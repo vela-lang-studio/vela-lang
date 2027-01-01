@@ -1,6 +1,7 @@
 use super::input::Input;
 use std::fs;
 use std::path::{Path, PathBuf};
+use vela::NativeTarget;
 
 fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
     let (root, name) = match input {
@@ -65,6 +66,7 @@ fn elf(_: &Input<'_>, _: &Path) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Development,
+    Release,
     Wasm,
 }
 
@@ -72,6 +74,8 @@ enum Target {
 pub struct Options {
     output: Option<PathBuf>,
     target: Option<Target>,
+    links: Vec<PathBuf>,
+    allow_ffi: bool,
 }
 
 impl Options {
@@ -88,6 +92,9 @@ impl Options {
         };
         match flag {
             "-o" if self.output.is_none() => self.output = Some(PathBuf::from(value()?)),
+            "--link" => self.links.push(PathBuf::from(value()?)),
+            "--allow-ffi" if !self.allow_ffi => self.allow_ffi = true,
+            "--release" if self.target.is_none() => self.target = Some(Target::Release),
             "--emit" | "--target" if self.target.is_none() => {
                 self.target = Some(match value()? {
                     "wasm" => Target::Wasm,
@@ -102,10 +109,22 @@ impl Options {
     pub fn run(&self, input: &Input<'_>) -> Result<(), String> {
         let target = self.target.unwrap_or(Target::Development);
         let (extension, key) = match target {
-            Target::Development => ("", "native"),
-            Target::Wasm => (".wasm", "wasm"),
+            Target::Development => ("", Some("native")),
+            Target::Wasm => (".wasm", Some("wasm")),
+            Target::Release => ("", None),
         };
+        if !self.links.is_empty() && target != Target::Release {
+            return Err("--link requires --release".into());
+        }
         let emit = |out: &Path| match target {
+            Target::Release => {
+                let p = input.compile()?;
+                if (p.has_c_imports() || !self.links.is_empty()) && !self.allow_ffi {
+                    return Err("C imports and link inputs require --allow-ffi".into());
+                }
+                p.build_native(NativeTarget::Executable, out, &self.links)
+                    .map_err(|err| input.render(err))
+            }
             Target::Development => elf(input, out),
             Target::Wasm => {
                 let bytes = input
@@ -120,7 +139,15 @@ impl Options {
             None => default_path(input, extension)?,
         };
         destination(input, &path)?;
-        let cached = if let Input::Project(project) = input {
+        if let Ok(existing) = path.canonicalize()
+            && self
+                .links
+                .iter()
+                .any(|link| link.canonicalize().as_ref().ok() == Some(&existing))
+        {
+            return Err("cannot overwrite a link input".into());
+        }
+        let cached = if let (Input::Project(project), Some(key)) = (input, key) {
             let artifact = project.build(key, b"", emit)?;
             publish(&path, |out| {
                 fs::copy(&artifact.path, out)
