@@ -181,6 +181,7 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 
 fn check_programs(session: Session) {
     functions_and_control_flow(&session);
+    fixed_width_integers(&session);
     scalar_expressions(&session);
     contracts(&session);
     vectors_and_borrows(&session);
@@ -673,4 +674,125 @@ fn text_and_byte_streams(session: &Session) {
         assert_eq!(flush.status.code(), Some(1), "{flush:?}");
         assert!(String::from_utf8_lossy(&flush.stderr).contains("output error"));
     }
+}
+
+fn fixed_width_integers(session: &Session) {
+    session.expect(
+        "fn copy(a:i8, b:u8, c:i16, d:u16, e:i32, f:u32, g:u64) -> u32 {
+            assert i64(a) == -128 && i64(b) == 255;
+            assert i64(c) == -32768 && i64(d) == 65535;
+            assert i64(e) == -2147483648 && i64(g) == 42;
+            return f;
+        }
+        fn main() -> i64 {
+            let mut n:u32 = u32(0);
+            n = copy(i8(-128), u8(255), i16(-32768), u16(65535), i32(-2147483648),
+                     u32(0xffff_ffff), u64(42));
+            return i64(n);
+        }",
+        b"",
+        b"4294967295\n",
+    );
+    for expr in [
+        "u8(-1)",
+        "u8(256)",
+        "i8(-129)",
+        "i8(u8(128))",
+        "u16(i8(-1))",
+        "u16(65536)",
+        "i16(-32769)",
+        "i16(32768)",
+        "u32(-1)",
+        "u32(4294967296)",
+        "i32(-2147483649)",
+        "i32(u32(2147483648))",
+        "u64(-1)",
+        "u64(i8(-1))",
+    ] {
+        session.trap(
+            &format!("fn main() {{let value = {expr}; return;}}"),
+            "integer overflow",
+        );
+    }
+    session.expect(
+        "fn main() {
+            let max:u64 = u64(18_446_744_073_709_551_615);
+            assert max == u64(0xffff_ffff_ffff_ffff);
+            assert max != u64(0);
+            return;
+        }",
+        b"",
+        b"",
+    );
+    session.expect(
+        "fn high(n:u64) -> u64
+            requires n > u64(0);
+            ensures result >= u64(0x8000_0000_0000_0000);
+        { return n; }
+        fn main() -> i64 {
+            let max = high(u64(0xffff_ffff_ffff_ffff));
+            assert u64(1) < max && u64(0) <= max;
+            assert i8(-1) < i8(127) && u8(255) > u8(127);
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+    for literal in [
+        "18446744073709551615",
+        "u64(18446744073709551616)",
+        "u64(0x1_0000_0000_0000_0000)",
+        "u64(9223372036854775808 + 0)",
+        "u64((9223372036854775808))",
+    ] {
+        session.reject(
+            &format!("fn main() {{ let n = {literal}; return; }}"),
+            "integer out of range",
+        );
+    }
+    for expr in [
+        "i8(u64(0xffff_ffff_ffff_ffff))",
+        "i64(u64(9223372036854775808))",
+        "u32(u64(4294967296))",
+    ] {
+        session.trap(
+            &format!("fn main() {{ let n = {expr}; return; }}"),
+            "integer overflow",
+        );
+    }
+    session.reject(
+        "fn main() {let n=u64(0x_1); return;}",
+        "invalid integer literal",
+    );
+    session.reject("fn main() {let n=u32(false); return;}", "expected integer");
+    session.reject(
+        "fn main() {let n:u16=u8(1); return;}",
+        "binding type mismatch",
+    );
+    session.reject(
+        "fn main() {let mut n:u8=u8(1); n=1; return;}",
+        "assignment type mismatch",
+    );
+    session.reject(
+        "fn main() {if i8(1)==u8(1) {} return;}",
+        "invalid comparison",
+    );
+    session.reject(
+        "fn main() {let x=u16(1); let y=&x; return;}",
+        "expected vector to borrow",
+    );
+    session.reject(
+        "fn main() {let n=vec::len(u8(1)); return;}",
+        "expected vector borrow",
+    );
+    session.reject("fn main() {io::print(u8(1)); return;}", "invalid arguments");
+    session.reject("fn main() -> i8 { return i8(42); }", "main must");
+    session.reject(
+        "fn f(n:u8){return;} fn main(){f(1);return;}",
+        "argument type mismatch",
+    );
+    session.reject(
+        "fn f()->i32{return 42;} fn main(){return;}",
+        "return type mismatch",
+    );
 }
