@@ -98,6 +98,13 @@ pub(super) fn block(
     for stmt in &body.stmts {
         let expr = match stmt {
             Stmt::Eval(e) | Stmt::Assert(e) | Stmt::Return(e) | Stmt::Let(_, e) => e,
+            Stmt::Update(id, _, path, value) => {
+                if let Some(e) = &path.element {
+                    expression(functions, &e.index, visit)?;
+                }
+                visit(Effect::Write(*id));
+                value
+            }
             Stmt::Assign(id, e) => {
                 visit(Effect::Write(*id));
                 e
@@ -150,7 +157,7 @@ pub(super) fn expression(
         | Kind::Not(arg) => {
             return expression(functions, arg, visit);
         }
-        Kind::Index(left, right) | Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
+        Kind::Index(left, right) | Kind::Binary(_, left, right) => {
             expression(functions, left, visit)?;
             return expression(functions, right, visit);
         }

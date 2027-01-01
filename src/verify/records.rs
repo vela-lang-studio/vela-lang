@@ -4,7 +4,7 @@ pub(super) fn select(field: &Field, record: &str) -> String {
     extract(record, field.offset, field.size)
 }
 
-fn extract(record: &str, offset: u32, size: u32) -> String {
+pub(super) fn extract(record: &str, offset: u32, size: u32) -> String {
     let low = offset * 8;
     let high = low + size * 8 - 1;
     format!("((_ extract {high} {low}) {record})")

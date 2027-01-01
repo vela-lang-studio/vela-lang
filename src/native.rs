@@ -237,6 +237,24 @@ impl Emitter<'_> {
                     self.line(format_args!("vela_rt_v{id} = {value};"));
                 }
                 Stmt::Let(id, expr) => self.declare_value(*id, expr)?,
+                Stmt::Update(id, root, path, value) => {
+                    let mut ty = *root;
+                    let mut target = format!("vela_rt_v{id}");
+                    for &index in &path.indices {
+                        let record = self.program.record(ty);
+                        write!(target, ".{}", record.c_field(index)).unwrap();
+                        ty = record.fields[index].ty;
+                    }
+                    if let Some(e) = &path.element {
+                        let index = self.array_index(&e.index, e.pos, e.array)?;
+                        if path.indices.is_empty() {
+                            target.push_str(".items");
+                        }
+                        write!(target, "[{index}]").unwrap();
+                    }
+                    let new = self.expr(value)?;
+                    self.assign_field(&target, value.ty, &new);
+                }
                 Stmt::Assign(id, expr) => {
                     let value = self.expr(expr)?;
                     if expr.ty == Ty::Vector {
@@ -372,24 +390,6 @@ impl Emitter<'_> {
                 let value = self.expr(base)?;
                 let member = format!("{value}.{}", self.program.record(base.ty).c_field(*index));
                 self.read_field(member, expr.ty)
-            }
-            Kind::Update(base, path, expr) => {
-                let original = self.expr(base)?;
-                let value = self.expr(expr)?;
-                let result = self.temp();
-                let mut ty = base.ty;
-                let mut target = result.clone();
-                for &index in &path.indices {
-                    let record = self.program.record(ty);
-                    write!(target, ".{}", record.c_field(index)).unwrap();
-                    ty = record.fields[index].ty;
-                }
-                self.line(format_args!(
-                    "{} {result} = {original};",
-                    c_type(self.program, base.ty)
-                ));
-                self.assign_field(&target, ty, &value);
-                result
             }
             Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),
             Kind::Result => "vela_rt_result".into(),

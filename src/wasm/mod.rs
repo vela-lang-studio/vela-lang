@@ -218,6 +218,11 @@ impl Body<'_> {
                     self.expr(value)?;
                     self.emit(I::LocalSet(*id as u32));
                 }
+                Stmt::Update(id, ty, path, value) => {
+                    self.emit(I::LocalGet(*id as u32));
+                    self.update(*ty, &path.indices, path.element.as_deref(), value)?;
+                    self.emit(I::LocalSet(*id as u32));
+                }
                 Stmt::Eval(value) => self.expr(value)?,
                 Stmt::If(cond, yes, no) => {
                     self.expr(cond)?;
@@ -291,10 +296,6 @@ impl Body<'_> {
             Kind::Field(base, index) => {
                 self.expr(base)?;
                 self.get_field(base.ty, *index);
-            }
-            Kind::Update(base, path, value) => {
-                self.expr(base)?;
-                self.update(base.ty, &path.indices, value)?;
             }
             Kind::Str(text) => {
                 let bytes = self.strings.get_or_insert_default();

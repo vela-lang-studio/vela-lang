@@ -252,6 +252,26 @@ impl<'a> Proof<'a> {
                 Stmt::Let(i, expr) | Stmt::Assign(i, expr) => {
                     state.locals[*i] = self.expr(state, expr)?;
                 }
+                Stmt::Update(i, ty, path, value) => {
+                    let original = state.locals[*i].clone();
+                    let replacement = if let Some(e) = &path.element {
+                        let data = records::extract(&original, path.offset, path.size);
+                        self.array_set(state, data, e, value)?
+                    } else {
+                        self.expr(state, value)?
+                    };
+                    let updated = match ty {
+                        Ty::Record(id) => records::replace(
+                            &self.program.records[*id],
+                            path,
+                            original,
+                            replacement,
+                        ),
+                        Ty::Array(_) => replacement,
+                        _ => unreachable!("type-checked aggregate"),
+                    };
+                    state.locals[*i] = self.bind(*ty, updated);
+                }
                 Stmt::Assert(cond) => {
                     let check = self.expr(state, cond)?;
                     self.prove(state, cond.pos, "assertion", &check);
@@ -411,12 +431,6 @@ impl<'a> Proof<'a> {
             }
             Kind::Index(base, i) => self.array_get(state, base, i, expr.pos),
             Kind::Record(fields) => self.construct(state, expr.ty, fields),
-            Kind::Update(base, path, value) => {
-                let original = self.expr(state, base)?;
-                let update = self.expr(state, value)?;
-                let record = self.program.record(base.ty);
-                Ok(self.bind(expr.ty, records::replace(record, path, original, update)))
-            }
             Kind::Field(base, index) => {
                 let value = self.expr(state, base)?;
                 let record = self.program.record(base.ty);

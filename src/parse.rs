@@ -970,11 +970,19 @@ impl<'s> Parser<'s, '_> {
                 let name = self.ident()?;
                 let id = self.local(name)?;
                 let ty = self.functions[self.current].locals[id].ty;
-                let field = if self.eat(".") {
-                    Some(self.field_path(ty)?)
+                let (mut path, mut expected) = if self.eat(".") {
+                    self.field_path(ty)?
                 } else {
-                    None
+                    (FieldPath::default(), ty)
                 };
+                let pos = self.peek().pos;
+                if self.eat("[") {
+                    self.remaining = 128;
+                    let (index, array) = self.index(expected, pos)?;
+                    path.element = Some(Box::new(Element { index, array, pos }));
+                    path.size = array.size();
+                    expected = array.element();
+                }
                 self.expect("=")?;
                 let value = self.expression()?;
                 if !self.functions[self.current].locals[id].mutable {
@@ -984,23 +992,12 @@ impl<'s> Parser<'s, '_> {
                     ));
                 }
                 self.expect(";")?;
-                let value = if let Some((path, expected)) = field {
-                    self.require(&value, expected)?;
-                    let base = Expr {
-                        kind: Kind::Local(id),
-                        ty,
-                        pos: name.pos,
-                    };
-                    Expr {
-                        kind: Kind::Update(Box::new(base), path, Box::new(value)),
-                        ty,
-                        pos: name.pos,
-                    }
+                self.require(&value, expected)?;
+                if path.indices.is_empty() && path.element.is_none() {
+                    Stmt::Assign(id, value)
                 } else {
-                    self.require(&value, ty)?;
-                    value
-                };
-                Stmt::Assign(id, value)
+                    Stmt::Update(id, ty, path, value)
+                }
             };
             block.stmts.push(statement);
         }

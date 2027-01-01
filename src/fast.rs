@@ -257,6 +257,7 @@ impl<'a> Emitter<'a> {
                 }
                 Stmt::Assert(test) => self.check(test, rt::ASSERTION)?,
                 Stmt::Eval(expr) => self.expr(expr)?,
+                Stmt::Update(id, _, path, value) => self.update(*id, path, value)?,
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
                     self.expr(value)?;
                     if value.ty == Ty::Vector && matches!(stmt, Stmt::Assign(..)) {
@@ -310,7 +311,6 @@ impl<'a> Emitter<'a> {
                 self.expr(base)?;
                 self.get_field(base.ty, *index);
             }
-            Kind::Update(base, path, value) => self.update(base, path, value)?,
             Kind::Str(text) => {
                 let site = self.branch(&[0x48, 0x8d, 0x05]); // lea rax, [rip + literal]
                 self.literals.push((site, text.clone()));

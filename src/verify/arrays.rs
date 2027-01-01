@@ -47,6 +47,24 @@ impl Proof<'_> {
         })
     }
 
+    pub(super) fn array_set(
+        &mut self,
+        state: &mut State,
+        data: String,
+        e: &super::Element,
+        value: &Expr,
+    ) -> Result<String, Diagnostic> {
+        let shift = self.shift(state, e.array, e.pos, &e.index)?;
+        let value = self.expr(state, value)?;
+        let bits = e.array.element().bits();
+        let pad = e.array.size() * 8 - bits;
+        let mask = format!("((_ zero_extend {pad}) (bvnot (_ bv0 {bits})))");
+        let part = format!("((_ zero_extend {pad}) {value})");
+        Ok(format!(
+            "(bvor (bvand {data} (bvnot (bvshl {mask} {shift}))) (bvshl {part} {shift}))"
+        ))
+    }
+
     pub(super) fn array_get(
         &mut self,
         state: &mut State,

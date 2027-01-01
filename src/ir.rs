@@ -175,8 +175,16 @@ pub struct Field {
 #[derive(Debug, Default)]
 pub struct FieldPath {
     pub indices: Vec<usize>,
+    pub element: Option<Box<Element>>,
     pub offset: u32,
     pub size: u32,
+}
+
+#[derive(Debug)]
+pub struct Element {
+    pub array: Array,
+    pub index: Expr,
+    pub pos: usize,
 }
 
 impl Record {
@@ -210,6 +218,7 @@ pub enum Stmt {
     Eval(Expr),
     Let(usize, Expr),
     Assign(usize, Expr),
+    Update(usize, Ty, FieldPath, Expr),
     While(Expr, Vec<Expr>, Block),
     Assert(Expr),
     Return(Expr),
@@ -244,7 +253,6 @@ pub enum Kind {
     Index(Box<Expr>, Box<Expr>),
     Length(Box<Expr>),
     Field(Box<Expr>, usize),
-    Update(Box<Expr>, FieldPath, Box<Expr>),
     Str(std::sync::Arc<str>),
     Result,
     Unit,
@@ -486,6 +494,12 @@ impl Block {
                 | Stmt::Return(e)
                 | Stmt::Let(_, e)
                 | Stmt::Assign(_, e) => e,
+                Stmt::Update(_, _, path, value) => {
+                    if let Some(e) = &mut path.element {
+                        e.index.call_targets(visit);
+                    }
+                    value
+                }
                 Stmt::If(test, yes, no) => {
                     yes.call_targets(visit);
                     no.call_targets(visit);
@@ -525,7 +539,7 @@ impl Expr {
             | Kind::Cast(arg)
             | Kind::Neg(arg)
             | Kind::Not(arg) => arg.call_targets(visit),
-            Kind::Index(lhs, rhs) | Kind::Update(lhs, _, rhs) | Kind::Binary(_, lhs, rhs) => {
+            Kind::Index(lhs, rhs) | Kind::Binary(_, lhs, rhs) => {
                 lhs.call_targets(visit);
                 rhs.call_targets(visit);
             }

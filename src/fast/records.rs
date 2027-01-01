@@ -149,19 +149,35 @@ impl Emitter<'_> {
 
     pub(super) fn update(
         &mut self,
-        base: &Expr,
+        id: usize,
         path: &FieldPath,
         value: &Expr,
     ) -> Result<(), Diagnostic> {
-        let record = self.program.record(base.ty);
-        let offset = self.storage(record.size)?;
-        self.expr(base)?;
-        self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
-        self.address(offset);
-        self.copy(record.size);
+        // Only mutable locals are writable. Each has its own frame storage.
+        self.slot(0x8b, id);
+        if path.offset != 0 {
+            self.bytes.extend([0x48, 0x05]); // add rax, field offset
+            self.bytes.extend(path.offset.to_le_bytes());
+        }
+        if let Some(e) = &path.element {
+            self.index_address(&e.index, e.pos, e.array)?;
+        }
+        self.bytes.push(0x50);
         self.expr(value)?;
-        self.set_field(offset + path.offset as i32, value.ty);
-        self.address(offset);
+        if let Some(size) = self.program.aggregate_size(value.ty) {
+            self.bytes.extend([0x48, 0x89, 0xc6, 0x58]); // mov rsi, rax / pop rax
+            self.copy(size);
+        } else {
+            self.bytes.push(0x59); // pop rcx
+            let store: &[u8] = match value.ty.bits() {
+                8 => &[0x88, 0x01],
+                16 => &[0x66, 0x89, 0x01],
+                32 => &[0x89, 0x01],
+                64 => &[0x48, 0x89, 0x01],
+                _ => unreachable!("expected integer field"),
+            };
+            self.bytes.extend(store);
+        }
         Ok(())
     }
 }

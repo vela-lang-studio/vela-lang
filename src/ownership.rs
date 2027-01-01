@@ -53,6 +53,12 @@ impl State<'_> {
                         self.path.written.insert(*id);
                     }
                 }
+                Stmt::Update(_, _, path, value) => {
+                    if let Some(e) = &path.element {
+                        self.expr(&e.index)?;
+                    }
+                    self.expr(value)?;
+                }
                 Stmt::If(test, yes, no) => {
                     self.expr(test)?;
                     let incoming = self.path.clone();
@@ -168,9 +174,7 @@ impl State<'_> {
             Kind::Length(v) | Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => {
                 self.expr(v)?
             }
-            Kind::Index(left, right)
-            | Kind::Update(left, _, right)
-            | Kind::Binary(_, left, right) => {
+            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;
             }

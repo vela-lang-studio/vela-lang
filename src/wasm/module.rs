@@ -41,6 +41,13 @@ impl Usage {
                 | Stmt::Return(value)
                 | Stmt::Assert(value)
                 | Stmt::Eval(value) => self.expr(value),
+                Stmt::Update(_, ty, path, value) => {
+                    self.ty(*ty);
+                    if let Some(e) = &path.element {
+                        self.expr(&e.index);
+                    }
+                    self.expr(value);
+                }
                 Stmt::If(condition, yes, no) => {
                     self.expr(condition);
                     self.block(yes);
@@ -79,9 +86,7 @@ impl Usage {
                     self.expr(value);
                 }
             }
-            Kind::Index(left, right)
-            | Kind::Update(left, _, right)
-            | Kind::Binary(_, left, right) => {
+            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
                 self.expr(left);
                 self.expr(right);
             }

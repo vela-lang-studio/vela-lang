@@ -249,6 +249,36 @@ mod native {
     }
 
     #[test]
+    fn indexed_assignment_preserves_other_elements_and_nested_copies() {
+        all_paths(
+            "struct Block { tag:u16, bytes:[u8;4] }
+            struct Outer { block:Block, tail:i64 }
+            fn replace(xs:[u8;4], i:i64, v:u8, j:i64)->[u8;4]
+                requires 0 <= i && i < xs.len();
+                requires 0 <= j && j < xs.len();
+                ensures result[i] == v;
+                ensures i == j || result[j] == xs[j];
+                ensures i == 1 || result[1] == xs[1];
+            {
+                let mut next = xs;
+                next[i] = v;
+                return next;
+            }
+            fn main()->i64 ensures result==42; {
+                let orig = [u8(0),u8(1),u8(2),u8(3)];
+                let changed = replace(orig, 2, u8(40), 3);
+                let mut p=Outer {block:Block {tag:u16(7), bytes:changed}, tail:-2};
+                let q=p;
+                p.block.bytes[i64(p.block.bytes[1])] = p.block.bytes[2];
+                assert changed[1] == u8(1) && q.block.bytes[1] == u8(1);
+                assert p.block.tag == u16(7) && p.tail == -2;
+                assert orig[2] == u8(2) && p.block.bytes[3] == u8(3);
+                return i64(p.block.bytes[1])+i64(orig[2]);
+            }",
+        );
+    }
+
+    #[test]
     fn whole_field_array_assignment_cannot_change_an_earlier_copy() {
         all_paths(
             "struct Block { tag:u16, bytes:[u8;3] }
