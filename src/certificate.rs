@@ -35,7 +35,7 @@ fn build(
     }
     let body = &function.body.stmts;
     let pre = reflect_predicates(&function.requires)?;
-    let term = reflect_block(body)?;
+    let term = reflect_block(body, 256)?;
     let post = reflect_predicates(&function.ensures)?;
     let mut code = Vec::new();
     encode_predicates(&function.requires, &mut code)?;
@@ -55,10 +55,13 @@ fn build(
     }
     let text = &bytes[elf::TEXT..elf::TEXT + code.len()];
     let theorem = if let Some(term) = proof {
-        let mut delimiter = String::from("#");
-        while term.contains(&format!("\"{delimiter}")) {
-            delimiter.push('#');
-        }
+        let longest = term
+            .split('"')
+            .skip(1)
+            .map(|s| s.bytes().take_while(|&ch| ch == b'#').count())
+            .max()
+            .unwrap_or(0);
+        let delimiter = "#".repeat(longest + 1);
         format!(
             r#"
 theorem user_contract : Meets subject := inputProof r{delimiter}"{term}"{delimiter}
@@ -105,7 +108,7 @@ fn check_lean(source: &str) -> Result<(), Diagnostic> {
                     .split(',')
                     .all(|n| matches!(n.trim(), "propext" | "Quot.sound" | "Classical.choice"))
             });
-    if !output.status.success() || !clean {
+    if !output.status.success() || !output.stderr.is_empty() || !clean {
         return Err(Diagnostic::tool(format!(
             "Lean certificate rejected: {stdout}{}",
             String::from_utf8_lossy(&output.stderr)
@@ -124,19 +127,22 @@ fn otherwise<'a>(block: &'a Block, rest: &'a [Stmt]) -> Result<&'a [Stmt], Diagn
     }
 }
 
-fn reflect_block(body: &[Stmt]) -> Result<String, Diagnostic> {
+fn reflect_block(body: &[Stmt], budget: usize) -> Result<String, Diagnostic> {
+    let next = budget
+        .checked_sub(1)
+        .ok_or_else(|| Diagnostic::tool("certificate statement depth exceeds 256"))?;
     match body {
         [Stmt::Return(v)] => reflect(v),
         [Stmt::Assert(c), rest @ ..] => Ok(format!(
             ".choose ({}) ({}) .trap",
             reflect(c)?,
-            reflect_block(rest)?
+            reflect_block(rest, next)?
         )),
         [Stmt::If(c, yes, no), rest @ ..] => Ok(format!(
             ".choose ({}) ({}) ({})",
             reflect(c)?,
-            reflect_block(&yes.stmts)?,
-            reflect_block(otherwise(no, rest)?)?
+            reflect_block(&yes.stmts, next)?,
+            reflect_block(otherwise(no, rest)?, next)?
         )),
         _ => Err(Diagnostic::tool("unsupported certified function body")),
     }
