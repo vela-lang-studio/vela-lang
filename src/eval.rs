@@ -237,6 +237,10 @@ impl Frame<'_, '_, '_> {
                         return Ok(Value::Number(i64::from(*byte)));
                     }
                     Builtin::Read => {
+                        self.io
+                            .output
+                            .flush()
+                            .map_err(|err| Diagnostic::new(expr.pos, err.to_string()))?;
                         let mut byte = [0u8];
                         return match self.io.input.read_exact(&mut byte) {
                             Ok(()) => Ok(Value::Number(i64::from(byte[0]))),
@@ -266,6 +270,14 @@ impl Frame<'_, '_, '_> {
                 let b = self.eval(right)?.number();
                 match op {
                     And | Or => Some(b),
+                    BitAnd => Some(a & b),
+                    BitOr => Some(a | b),
+                    BitXor => Some(a ^ b),
+                    Shl | Shr if !(0..64).contains(&b) => {
+                        return Err(Diagnostic::new(expr.pos, "shift count out of range"));
+                    }
+                    Shl => Some(a << b),
+                    Shr => Some(a >> b),
                     Eq => Some(i64::from(a == b)),
                     Ne => Some(i64::from(a != b)),
                     Lt => Some(i64::from(a < b)),

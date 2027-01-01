@@ -379,6 +379,11 @@ impl Emitter<'_> {
             Op::Mul => "mul",
             Op::Div => "/",
             Op::Rem => "%",
+            Op::BitAnd => "&",
+            Op::BitOr => "|",
+            Op::BitXor => "^",
+            Op::Shl => "vela_rt_shl",
+            Op::Shr => "vela_rt_shr",
             Op::Eq => "==",
             Op::Ne => "!=",
             Op::Lt => "<",
@@ -387,6 +392,9 @@ impl Emitter<'_> {
             Op::Ge => ">=",
         };
         let b = self.expr(right)?;
+        if matches!(op, Op::Shl | Op::Shr) {
+            return Ok(self.call(operation, &[a, b, pos.to_string()], Ty::I64));
+        }
         if matches!(op, Op::Add | Op::Sub | Op::Mul) {
             return Ok(self.checked(operation, &a, &b, pos));
         }
@@ -400,7 +408,17 @@ impl Emitter<'_> {
             self.line(format_args!(
                 "if ({a} == INT64_MIN && {divisor} == -1) vela_rt_fail({pos}, \"integer overflow\");"
             ));
-            self.line(format_args!("int64_t {value} = {a} {operation} {divisor};"));
+            // For nonnegative operands fitting u32, both signed i64 operations have
+            // exactly the unsigned 32-bit result. Keep constant divisors visible to C.
+            if matches!(right.kind, Kind::Int(_)) {
+                self.line(format_args!("int64_t {value} = {a} {operation} {divisor};"));
+            } else {
+                self.line(format_args!(
+                    "int64_t {value} = ((uint64_t){a} | (uint64_t){divisor}) <= UINT32_MAX ? (uint32_t){a} {operation} (uint32_t){divisor} : {a} {operation} {divisor};"
+                ));
+            }
+        } else if matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor) {
+            self.line(format_args!("int64_t {value} = {a} {operation} {b};"));
         } else {
             self.line(format_args!("_Bool {value} = {a} {operation} {b};"));
         }

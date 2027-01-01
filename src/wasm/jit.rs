@@ -62,6 +62,7 @@ fn drive(
         match code {
             0..=255 => output.write_all(&[code as u8]).map_err(io_error)?,
             256 => {
+                output.flush().map_err(io_error)?;
                 let mut byte = [0];
                 let n = match input.read_exact(&mut byte) {
                     Ok(()) => i16::from(byte[0]),
@@ -70,10 +71,14 @@ fn drive(
                 };
                 to.write_all(&n.to_le_bytes()).map_err(host_error)?;
             }
-            257 => {
+            257 | 259 => {
                 let mut reason = String::new();
                 from.read_to_string(&mut reason).map_err(host_error)?;
-                return Err(Diagnostic::new(pos, reason));
+                return Err(if code == 257 {
+                    Diagnostic::new(pos, reason)
+                } else {
+                    Diagnostic::tool(format!("Node.js Wasm JIT: {reason}"))
+                });
             }
             258 => return Ok(()),
             _ => return Err(Diagnostic::tool("invalid response from Wasm JIT")),

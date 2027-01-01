@@ -37,3 +37,11 @@ z3 clamp.smt2 > actual.txt && diff -u expected.txt actual.txt
 反例针对证明义务。抽象循环头和调用结果可能满足公开契约，却不能从给出的参数真实运行到达。需结合实际执行或加强不变式、后置条件判断。诊断中的参数是候选值。前置矛盾则直接报告，不伪造输入。
 
 此阶段信任前端、类型检查和 IR 语义、义务生成、SMT 编码、Z3 及其调用与结果解析。程序资源耗尽不在定理内。这里仅覆盖 `i64`、`bool`、无值返回和上述控制流，未证明堆内存、外部 C 代码、IO 或所有后端产物。断言和不变式能手工分解目标，重放仍依赖求解器。达到 [Rattle 的手工证明](https://github.com/anthropics/rattle/blob/main/rattle/docs/BY_HAND.md) 和 [产物精化](https://github.com/anthropics/rattle/blob/main/rattle/compiler/backend/refinement/README.md) 目标还需独立的证明项检查和相应目标模型上的语义保持定理。
+
+## 将证明作为构建条件
+
+使用 `vela build examples/offline --locked --verified` 可先检查整图中每个函数的义务。即使上一次编译命中了产物缓存，本次也先调用验证器。发现反例、遇到未建模操作、外部链接、求解器缺失或超时，均不发布本次产物。普通构建执行类型、所有权和返回路径检查，保留运行时断言、契约和算术检查。`--verified` 的证明范围限于本页给出的 IR 语义，不能由此推断任意优化器或链接器生成的字节正确。
+
+## 位操作和移位
+
+[替换某个字节](../examples/verified/bitfield.vela)的契约同时规定了新值和其他所有位保持不变。验证器使用和运行时一致的 64 位模式，按位操作编码为 `bvand`、`bvor` 和 `bvxor`。移位先证明计数按无符号比较满足 `bvult(count, 64)`。这项义务同时排除负数和超过 63 的计数，不允许借助机器对移位量取模。左移使用 `bvshl`，丢弃高位，右移采用算术右移 `bvashr`。

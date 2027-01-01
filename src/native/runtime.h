@@ -18,6 +18,7 @@ static _Noreturn void vela_rt_fail(size_t offset, const char *reason) {
 }
 
 static inline int64_t vela_rt_read(size_t offset) {
+    if (fflush(stdout) == EOF) vela_rt_fail(offset, "output error");
     int byte = fgetc(stdin);
     if (byte == EOF && ferror(stdin)) vela_rt_fail(offset, "input error");
     return byte == EOF ? -1 : byte;
@@ -91,6 +92,19 @@ static inline void vela_rt_vec_push(vela_rt_vec *v, int64_t value, size_t offset
     v->data[v->len++] = value;
 }
 #endif
+
+static inline int64_t vela_rt_shl(int64_t value, int64_t count, size_t offset) {
+    if ((uint64_t)count >= 64) vela_rt_fail(offset, "shift count out of range");
+    uint64_t bits = (uint64_t)value << count;
+    // Reconstruct the signed result without an out-of-range conversion.
+    return bits <= INT64_MAX ? (int64_t)bits : -1 - (int64_t)~bits;
+}
+
+static inline int64_t vela_rt_shr(int64_t value, int64_t count, size_t offset) {
+    if ((uint64_t)count >= 64) vela_rt_fail(offset, "shift count out of range");
+    // Shift only nonnegative operands, even for INT64_MIN.
+    return value < 0 ? -1 - ((-1 - value) >> count) : value >> count;
+}
 
 static inline int64_t vela_rt_text_byte(vela_rt_str text, int64_t index, size_t offset) {
     if (index < 0 || index >= text.len) vela_rt_fail(offset, "text index out of bounds");
