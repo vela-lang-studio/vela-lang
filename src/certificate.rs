@@ -92,11 +92,7 @@ theorem object_correct : {scope}Certified subject text :=
   {scope}link ({scope}translation subject text (by rfl)) user_contract"#
         )
     } else {
-        if loop_pos.is_some() {
-            program.verify_total()?;
-        } else {
-            program.verify()?;
-        }
+        program.verify_total()?;
         format!(
             "set_option maxRecDepth 8192 in
 theorem object_correct : {scope}Preserves subject text := {scope}translation subject text (by rfl)"
@@ -115,20 +111,49 @@ theorem object_correct : {scope}Preserves subject text := {scope}translation sub
 }
 
 fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diagnostic> {
+    let placement = || Diagnostic::new(pos, "unsupported certified loop placement");
     let [
-        Stmt::Let(slot, initial),
+        declarations @ ..,
         Stmt::While(test, invariants, inner),
         Stmt::Return(result),
     ] = body
     else {
-        return Err(Diagnostic::new(pos, "unsupported certified loop placement"));
+        return Err(placement());
     };
+    if body.len() + inner.stmts.len() > 256 {
+        return Err(Diagnostic::new(
+            pos,
+            "certificate statement depth exceeds 256",
+        ));
+    }
     let unsupported = || Diagnostic::new(test.pos, "unsupported certified loop body");
-    let [Stmt::Assign(id, value)] = &inner.stmts[..] else {
-        return Err(unsupported());
-    };
-    if slot != id || initial.ty != Ty::I64 {
-        return Err(unsupported());
+    let mut locals = String::new();
+    for declaration in declarations {
+        let Stmt::Let(id, value) = declaration else {
+            return Err(placement());
+        };
+        if value.ty != Ty::I64 {
+            return Err(unsupported());
+        }
+        let init = reflect(value, params)?;
+        locals = if locals.is_empty() {
+            format!(".first {id} ({init})")
+        } else {
+            format!(".more ({locals}) {id} ({init})")
+        };
+    }
+    if locals.is_empty() {
+        return Err(placement());
+    }
+    let mut changes = Vec::with_capacity(inner.stmts.len());
+    for assignment in &inner.stmts {
+        let Stmt::Assign(id, value) = assignment else {
+            return Err(unsupported());
+        };
+        if *id < params || value.ty != Ty::I64 {
+            return Err(unsupported());
+        }
+        changes.push(format!("({id}, {})", reflect(value, params)?));
     }
     if invariants.is_empty() {
         return Err(Diagnostic::new(
@@ -141,12 +166,11 @@ fn reflect_loop(body: &[Stmt], params: usize, pos: usize) -> Result<String, Diag
         .as_deref()
         .ok_or_else(|| Diagnostic::new(test.pos, "missing loop decreases clause"))?;
     Ok(format!(
-        "{slot}, ({}), [{}], ({}), ({}), ({}), ({})",
-        reflect(initial, params)?,
+        "({locals}), [{}], ({}), ({}), [{}], ({})",
         reflect_predicates(invariants, params)?,
         reflect(measure, params)?,
         reflect(test, params)?,
-        reflect(value, params)?,
+        changes.join(", "),
         reflect(result, params)?,
     ))
 }

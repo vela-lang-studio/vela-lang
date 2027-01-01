@@ -194,3 +194,26 @@ fn a_hand_proof_cannot_drop_the_ghost_decrease_or_repeat_the_same_state() {
         );
     }
 }
+
+#[test]
+fn later_initializers_and_assignments_read_the_current_value_of_earlier_slots() {
+    let source = include_str!("../proof/examples/advance_by.vela");
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t advance_by(int64_t, int64_t);
+        int main(void) {
+            if (advance_by(INT64_MAX, 0) != INT64_MAX) return 1;
+            if (advance_by(INT64_MAX - 1, 1) != INT64_MAX) return 2;
+            if (advance_by(INT64_MIN, 13) != INT64_MIN + 13) return 3;
+            if (advance_by(-90001, 100003) != 10002) return 4;
+            for (int64_t start = -10; start <= 10; ++start)
+                for (int64_t count = 0; count < 64; ++count)
+                    if (advance_by(start, count) != start + count) return 5;
+            return 0;
+        }
+    "#,
+    );
+}
