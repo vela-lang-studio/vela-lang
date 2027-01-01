@@ -4,7 +4,7 @@ pub(super) fn select(field: &Field, record: &str) -> String {
     extract(record, field.offset, field.size)
 }
 
-fn extract(record: &str, offset: u32, size: u32) -> String {
+pub(super) fn extract(record: &str, offset: u32, size: u32) -> String {
     let low = offset * 8;
     let high = low + size * 8 - 1;
     format!("((_ extract {high} {low}) {record})")
@@ -43,20 +43,21 @@ impl Proof<'_> {
 }
 
 pub(super) fn replace(
-    record: &super::Record,
-    path: &super::FieldPath,
+    size: u32,
+    offset: u32,
+    width: u32,
     original: String,
     mut update: String,
 ) -> String {
-    let low = path.offset * 8;
-    let high = low + path.size * 8;
+    let low = offset * 8;
+    let high = low + width * 8;
     if low > 0 {
         update = format!("(concat {update} ((_ extract {} 0) {original}))", low - 1);
     }
-    if high < record.size * 8 {
+    if high < size * 8 {
         update = format!(
             "(concat ((_ extract {} {high}) {original}) {update})",
-            record.size * 8 - 1
+            size * 8 - 1
         );
     }
     update
@@ -64,21 +65,38 @@ pub(super) fn replace(
 
 pub(super) fn inputs(
     records: &[super::Record],
-    id: usize,
+    ty: Ty,
     base: u32,
     prefix: &str,
     term: &str,
     out: &mut Vec<(String, Ty, String)>,
     remaining: &mut usize,
 ) -> bool {
+    if let Ty::Array(a) = ty {
+        for i in 0..a.count {
+            if *remaining == 0 {
+                return true;
+            }
+            *remaining -= 1;
+            out.push((
+                format!("{prefix}[{i}]"),
+                a.element(),
+                extract(term, base + i * a.align(), a.align()),
+            ));
+        }
+        return false;
+    }
+    let Ty::Record(id) = ty else {
+        unreachable!("expected aggregate")
+    };
     for field in &records[id].fields {
         if *remaining == 0 {
             return true;
         }
         let name = format!("{prefix}.{}", field.name);
         let offset = base + field.offset;
-        if let Ty::Record(child) = field.ty {
-            if inputs(records, child, offset, &name, term, out, remaining) {
+        if matches!(field.ty, Ty::Array(_) | Ty::Record(_)) {
+            if inputs(records, field.ty, offset, &name, term, out, remaining) {
                 return true;
             }
         } else {

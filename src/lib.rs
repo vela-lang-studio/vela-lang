@@ -72,6 +72,7 @@ impl Diagnostic {
 
 #[derive(Debug)]
 pub struct Program {
+    arrays: std::collections::BTreeSet<Array>,
     records: Vec<Record>,
     functions: Vec<Function>,
     main: Option<usize>,

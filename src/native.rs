@@ -14,6 +14,7 @@ pub enum NativeTarget {
 fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
     match ty {
         Ty::Record(id) => return program.records[id].c_type(id).into(),
+        Ty::Array(a) => return format!("struct vela_rt_{}_{}", a.element().name(), a.count).into(),
         Ty::Unit => "void",
         Ty::I8 => "int8_t",
         Ty::U8 => "uint8_t",
@@ -113,7 +114,9 @@ impl Program {
             out.push_str("#define vela_rt_freestanding 1\n");
         }
         out.push_str(include_str!("native/runtime.h"));
-        if target == NativeTarget::Freestanding && !self.records.is_empty() {
+        if target == NativeTarget::Freestanding
+            && (!self.records.is_empty() || !self.arrays.is_empty())
+        {
             out.push_str(include_str!("native/record_copy.h"));
         }
         self.declare_records(&mut out, false);
@@ -234,6 +237,24 @@ impl Emitter<'_> {
                     self.line(format_args!("vela_rt_v{id} = {value};"));
                 }
                 Stmt::Let(id, expr) => self.declare_value(*id, expr)?,
+                Stmt::Update(id, root, path, value) => {
+                    let mut ty = *root;
+                    let mut target = format!("vela_rt_v{id}");
+                    for &index in &path.indices {
+                        let record = self.program.record(ty);
+                        write!(target, ".{}", record.c_field(index)).unwrap();
+                        ty = record.fields[index].ty;
+                    }
+                    if let Some(e) = &path.element {
+                        let index = self.array_index(&e.index, e.pos, e.array)?;
+                        if path.indices.is_empty() {
+                            target.push_str(".items");
+                        }
+                        write!(target, "[{index}]").unwrap();
+                    }
+                    let new = self.expr(value)?;
+                    self.assign_field(&target, value.ty, &new);
+                }
                 Stmt::Assign(id, expr) => {
                     let value = self.expr(expr)?;
                     if expr.ty == Ty::Vector {
@@ -344,40 +365,31 @@ impl Emitter<'_> {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         Ok(match &expr.kind {
+            Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
+            Kind::Length(base) => {
+                self.expr(base)?;
+                format!("INT64_C({})", base.ty.array().count)
+            }
+            Kind::Index(base, index) => {
+                let value = self.expr(base)?;
+                let i = self.array_index(index, expr.pos, base.ty.array())?;
+                format!("{value}.items[{i}]")
+            }
             Kind::Record(fields) => {
                 let record = self.program.record(expr.ty);
                 let result = self.temp();
                 self.line(format_args!("{} {result};", c_type(self.program, expr.ty)));
                 for (index, field) in fields {
                     let value = self.expr(field)?;
-                    self.line(format_args!(
-                        "{result}.{} = {value};",
-                        record.c_field(*index)
-                    ));
+                    let member = format!("{result}.{}", record.c_field(*index));
+                    self.assign_field(&member, field.ty, &value);
                 }
                 result
             }
             Kind::Field(base, index) => {
                 let value = self.expr(base)?;
-                format!("{value}.{}", self.program.record(base.ty).c_field(*index))
-            }
-            Kind::Update(base, path, expr) => {
-                let original = self.expr(base)?;
-                let value = self.expr(expr)?;
-                let result = self.temp();
-                let mut ty = base.ty;
-                let mut target = result.clone();
-                for &index in &path.indices {
-                    let record = self.program.record(ty);
-                    write!(target, ".{}", record.c_field(index)).unwrap();
-                    ty = record.fields[index].ty;
-                }
-                self.line(format_args!(
-                    "{} {result} = {original};",
-                    c_type(self.program, base.ty)
-                ));
-                self.line(format_args!("{target} = {value};"));
-                result
+                let member = format!("{value}.{}", self.program.record(base.ty).c_field(*index));
+                self.read_field(member, expr.ty)
             }
             Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),
             Kind::Result => "vela_rt_result".into(),

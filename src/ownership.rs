@@ -53,6 +53,12 @@ impl State<'_> {
                         self.path.written.insert(*id);
                     }
                 }
+                Stmt::Update(_, _, path, value) => {
+                    if let Some(e) = &path.element {
+                        self.expr(&e.index)?;
+                    }
+                    self.expr(value)?;
+                }
                 Stmt::If(test, yes, no) => {
                     self.expr(test)?;
                     let incoming = self.path.clone();
@@ -153,7 +159,7 @@ impl State<'_> {
                     self.loans.push((*id, expr.ty));
                 }
             }
-            Kind::Call(_, args) | Kind::Builtin(_, args) => {
+            Kind::Call(_, args) | Kind::Builtin(_, args) | Kind::Array(args) => {
                 let base = self.loans.len();
                 for arg in args {
                     self.expr(arg)?;
@@ -165,8 +171,10 @@ impl State<'_> {
                     self.expr(field)?;
                 }
             }
-            Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => self.expr(v)?,
-            Kind::Update(left, _, right) | Kind::Binary(_, left, right) => {
+            Kind::Length(v) | Kind::Field(v, _) | Kind::Cast(v) | Kind::Neg(v) | Kind::Not(v) => {
+                self.expr(v)?
+            }
+            Kind::Index(left, right) | Kind::Binary(_, left, right) => {
                 self.expr(left)?;
                 self.expr(right)?;
             }

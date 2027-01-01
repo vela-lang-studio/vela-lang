@@ -28,6 +28,7 @@ impl Program {
         let mut code = Emitter {
             program: self,
             frame_size: 0,
+            peak: 0,
             bytes: vec![0; elf::PREFIX],
             function,
             calls: Vec::new(),
@@ -67,6 +68,7 @@ impl Program {
 struct Emitter<'a> {
     program: &'a Program,
     frame_size: u32,
+    peak: u32,
     function: &'a Function,
     calls: Vec<(usize, usize)>,
     literals: Vec<(usize, std::sync::Arc<str>)>,
@@ -189,15 +191,17 @@ impl<'a> Emitter<'a> {
     }
 
     fn test(&mut self, expr: &Expr) -> Result<usize, Diagnostic> {
+        let mark = self.frame_size;
         let branch = self.false_branch(expr)?;
+        self.frame_size = mark;
         Ok(self.branch(&[0x0f, branch]))
     }
 
     fn call(&mut self, id: usize, args: &[Expr]) -> Result<(), Diagnostic> {
         let mut slots = args.len();
-        if let Ty::Record(record) = self.program.functions[id].ret {
+        if let Some(size) = self.program.aggregate_size(self.program.functions[id].ret) {
             // The first push is the address of caller-owned return storage.
-            let target = self.storage(self.program.records[record].size)?;
+            let target = self.storage(size)?;
             self.address(target);
             self.bytes.push(0x50);
             slots += 1;
@@ -245,7 +249,9 @@ impl<'a> Emitter<'a> {
     }
 
     fn check(&mut self, expr: &Expr, handler: usize) -> Result<(), Diagnostic> {
+        let mark = self.frame_size;
         let branch = self.false_branch(expr)?;
+        self.frame_size = mark;
         self.trap(branch, expr.pos, handler);
         Ok(())
     }
@@ -259,8 +265,9 @@ impl<'a> Emitter<'a> {
         self.bytes.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp / mov rbp, rsp
         let slots = result - f.params + 1;
         self.frame_size = slots as u32 * 8;
+        self.peak = self.frame_size;
         let mut frame_count = None;
-        if slots <= 4 && !f.uses_records {
+        if slots <= 4 && !f.uses_aggregates {
             for _ in 0..slots {
                 self.bytes.extend([0x6a, 0]);
             }
@@ -271,7 +278,7 @@ impl<'a> Emitter<'a> {
             self.bytes
                 .extend([0x31, 0xc0, 0x50, 0xff, 0xc9, 0x75, 0xfb]); // zero and touch every slot
         }
-        if f.uses_records {
+        if f.uses_aggregates {
             self.record_slots()?;
         }
         let saved = (f.params..result)
@@ -287,9 +294,11 @@ impl<'a> Emitter<'a> {
         for condition in &f.requires {
             self.check(condition, rt::PRECONDITION)?;
         }
+        let fixed = self.frame_size;
         for (slot, expr) in f.entry_values() {
             self.expr(expr)?;
             self.store(slot, expr.ty);
+            self.frame_size = fixed;
         }
         self.block(&f.body)?;
         while let Some(site) = self.returns.pop() {
@@ -312,12 +321,15 @@ impl<'a> Emitter<'a> {
         }
         self.bytes.extend([0xc9, 0xc3]); // leave / ret
         if let Some(site) = frame_count {
-            self.bytes[site..site + 4].copy_from_slice(&(self.frame_size / 8).to_le_bytes());
+            self.bytes[site..site + 4].copy_from_slice(&(self.peak / 8).to_le_bytes());
         }
         Ok(())
     }
 
     fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
+        // Aggregate locals outlive their initializers. Temporary values, including
+        // call results, are live at most until the enclosing statement finishes.
+        let fixed = self.frame_size;
         for stmt in &block.stmts {
             match stmt {
                 Stmt::If(cond, yes, no) => {
@@ -336,6 +348,7 @@ impl<'a> Emitter<'a> {
                 }
                 Stmt::Assert(test) => self.check(test, rt::ASSERTION)?,
                 Stmt::Eval(expr) => self.expr(expr)?,
+                Stmt::Update(id, _, path, value) => self.update(*id, path, value)?,
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
                     self.expr(value)?;
                     if value.ty == Ty::Vector && matches!(stmt, Stmt::Assign(..)) {
@@ -357,6 +370,7 @@ impl<'a> Emitter<'a> {
                     self.patch(end, self.bytes.len());
                 }
             }
+            self.frame_size = fixed;
         }
         if !block.returns {
             for id in block.owned_vectors() {
@@ -373,12 +387,22 @@ impl<'a> Emitter<'a> {
 
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
+            Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
+            Kind::Length(base) => {
+                self.expr(base)?;
+                self.bytes.push(0xb8);
+                self.bytes.extend(base.ty.array().count.to_le_bytes());
+            }
+            Kind::Index(base, index) => {
+                self.expr(base)?;
+                self.index_address(index, expr.pos, base.ty.array())?;
+                self.load_at(expr.ty, 0);
+            }
             Kind::Record(fields) => self.construct(expr.ty, fields)?,
             Kind::Field(base, index) => {
                 self.expr(base)?;
                 self.get_field(base.ty, *index);
             }
-            Kind::Update(base, path, value) => self.update(base, path, value)?,
             Kind::Str(text) => {
                 let site = self.branch(&[0x48, 0x8d, 0x05]); // lea rax, [rip + literal]
                 self.literals.push((site, text.clone()));
