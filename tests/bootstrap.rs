@@ -234,7 +234,42 @@ fn array_layout(session: &Session) {
     );
 }
 
+fn array_types(session: &Session) {
+    for (from, to) in [("u8; 2", "u8; 3"), ("i8; 3", "u8; 3"), ("u32; 2", "u64; 1")] {
+        let src = format!("fn f(a:[{from}])->[{to}]{{return a;}} fn main(){{return;}}");
+        session.reject_at_seed_offset(&src, &format!("expected [{to}], found [{from}]"));
+    }
+    for (ty, reason) in [
+        ("[bool;1]", "expected an integer array element type"),
+        ("[Vec<i64>;1]", "expected an integer array element type"),
+        ("[[u8;2];2]", "expected an integer array element type"),
+        ("[u8;0]", "array size must be between 1 and 65536 bytes"),
+        ("[u8;-1]", "expected an array length literal"),
+        ("[u16;n]", "expected an array length literal"),
+        (
+            "[i64;0x7fff_ffff_ffff_ffff]",
+            "array size must be between 1 and 65536 bytes",
+        ),
+        (
+            "[i16;32769]",
+            "array size must be between 1 and 65536 bytes",
+        ),
+    ] {
+        let src = format!("fn f(x:{ty}){{return;}} fn main(){{return;}}");
+        session.reject_at_seed_offset(&src, reason);
+    }
+    session.reject_at_seed_offset(
+        "struct Oversized{a:[u8;65536],b:u8} fn main(){return;}",
+        "struct layout exceeds 65536 bytes",
+    );
+    session.reject_at_seed_offset(
+        "fn main()->i64{return mem::offset_of([i64;1],x);}",
+        "expected a struct for offset_of",
+    );
+}
+
 fn check_programs(session: Session) {
+    array_types(&session);
     array_layout(&session);
     functions_and_control_flow(&session);
     operand_diagnostics(&session);

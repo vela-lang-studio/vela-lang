@@ -440,8 +440,45 @@ fn write_name(s: &Vec<i64>, name: i64) {
     return;
 }
 
+fn write_kind(ty: i64) {
+    if is_array(ty) {
+        io::print("[");
+        write_kind(element_type(ty));
+        io::print("; ");
+        io::print(array_count(ty));
+        io::print("]");
+    } else {
+        if is_integer(ty) {
+            if is_signed(ty) { io::print("i"); } else { io::print("u"); }
+            io::print(width(ty));
+        }
+        if is_record(ty) { io::print("struct"); }
+        if ty == 0 { io::print("()"); }
+        if ty == 2 { io::print("bool"); }
+        if ty == 3 { io::print("str"); }
+        if ty == 4 { io::print("Vec<i64>"); }
+        if ty == 5 { io::print("&Vec<i64>"); }
+        if ty == 6 { io::print("&mut Vec<i64>"); }
+    }
+    return;
+}
+
+fn require_kind(actual: i64, wanted: i64, pos: i64) {
+    if actual != wanted {
+        error_prefix(pos);
+        io::print("expected ");
+        write_kind(wanted);
+        io::print(", found ");
+        write_kind(actual);
+        io::println("");
+        assert false;
+    }
+    return;
+}
+
 fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
     if actual == wanted || actual == 6 && wanted == 5 { return; }
+    if is_array(actual) || is_array(wanted) { require_kind(actual, wanted, pos); }
     if is_record(actual) && is_record(wanted) {
         error_prefix(pos);
         io::print("expected ");
