@@ -431,6 +431,8 @@ fn invalid_lock_files_are_never_replaced_even_by_update() {
     init(root, "demo").unwrap();
     let path = root.join("Vela.lock");
     for original in [
+        "format = 1\n[[package]]\nname='shared'\nversion='1.0.0'\nsource='path:shared'\ndependencies=[]\n[[package]]\nname='demo'\nversion='1.0.0'\nsource='.'\ndependencies=['shared','shared']",
+        "format = 1\n[[package]]\nname='shared'\nversion='1.0.0'\nsource='path:shared'\ndependencies=[]\n[[package]]\nname='demo'\nversion='1.0.0'\nsource='.'\ndependencies=[]",
         "do not replace me",
         "format = 42\npackage = []",
         "format = 1\n[[package]]\nname='demo'\nversion='1.0.0'\nsource='.'\ndependencies=['missing']",

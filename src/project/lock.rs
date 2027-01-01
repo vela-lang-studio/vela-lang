@@ -43,6 +43,7 @@ impl Lock {
             return Err(format!("{}: unsupported lock file", path.display()));
         }
         let mut seen = BTreeSet::new();
+        let mut referenced = BTreeSet::<&String>::new();
         for (index, p) in lock.package.iter().enumerate() {
             let valid_source = if index + 1 == lock.package.len() {
                 p.source == "." && p.checksum.is_none()
@@ -56,6 +57,7 @@ impl Lock {
             };
             if !valid_source
                 || validate_name(&p.name).is_err()
+                || p.dependencies.windows(2).any(|pair| pair[0] >= pair[1])
                 || p.dependencies.iter().any(|dep| !seen.contains(dep))
                 || !seen.insert(&p.name)
             {
@@ -65,6 +67,14 @@ impl Lock {
                     p.name
                 ));
             }
+            referenced.extend(&p.dependencies);
+        }
+        // Edges point strictly backwards, so only the last package can be unreferenced.
+        if referenced.len() + 1 != seen.len() {
+            return Err(format!(
+                "{}: unreachable package in lock file",
+                path.display()
+            ));
         }
         Ok(Some(lock))
     }
