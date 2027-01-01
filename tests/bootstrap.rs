@@ -516,7 +516,8 @@ fn record_limits(session: &Session) {
     for i in 1..=13 {
         let prev = i - 1;
         types += &format!("struct R{i}{{left:R{prev},right:R{prev}}}\n");
-        values += &format!("let r{i}=R{i}{{left:r{prev},right:r{prev}}};\n");
+        types += &format!("fn build{i}(x:R{prev})->R{i}{{return R{i}{{left:x,right:x}};}}\n");
+        values += &format!("let r{i}=build{i}(r{prev});\n");
     }
     let last = ".right".repeat(13) + ".value";
     let first = ".left".repeat(13) + ".value";

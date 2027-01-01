@@ -330,11 +330,11 @@ fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i
     return;
 }
 
-fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, field: i64, id: i64) {
+fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
     let size = vec::get(types, type_of(id));
     if type_of(id) >= 16 {
         let excess = words(types, type_of(base)) - words(types, type_of(id));
-        copy_stack(out, vec::get(types, field + 2), excess * 8, size);
+        copy_stack(out, vec::get(fields, 0), excess * 8, size);
         discard_slots(out, excess);
         return;
     }
@@ -342,7 +342,7 @@ fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, field: i64, id: i
     if size == 2 { machine(out, "668b8424"); }
     if size == 4 { machine(out, "8b8424"); }
     if size == 8 { machine(out, "488b8424"); }
-    dword(out, vec::get(types, field + 2));
+    dword(out, vec::get(fields, 0));
     extend(out, type_of(id));
     discard_slots(out, words(types, type_of(base)));
     return;

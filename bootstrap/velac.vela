@@ -345,6 +345,7 @@ fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64) -> 
     while more {
         let label = ident(s, state);
         let field = member(s, types, current, label);
+        vec::set(state, 4, label);
         vec::push(&mut fields, field);
         current = vec::get(types, field + 1);
         offset = offset + vec::get(types, field + 2);
@@ -1032,11 +1033,11 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     if matches(s, root, "(") {
         root = vec::get(state, 4);
     }
-    while eat(s, state, ".") {
-        root = ident(s, state);
-        let field = member(s, functions, type_of(left), root);
-        let id = fresh(state, vec::get(functions, field + 1));
-        if emit { emit_field(out, functions, left, field, id); }
+    if eat(s, state, ".") {
+        let fields = field_path(s, functions, state, type_of(left));
+        root = vec::get(state, 4);
+        let id = fresh(state, vec::get(&fields, 1));
+        if emit { emit_field(out, functions, left, &fields, id); }
         left = id;
     }
     let mut pos = cursor(state);
@@ -1802,7 +1803,7 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
     return;
 }
 
-fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+fn record_temp(id: i64) {
     write_type(type_of(id));
     io::print(" ");
     temp(id);
@@ -1810,27 +1811,76 @@ fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
     return;
 }
 
-fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
-    temp(id);
-    io::print(".m");
-    io::print(field);
-    io::print("=");
-    temp(item);
+fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    record_temp(id);
+    return;
+}
+
+// Materialized temporaries never alias their source or destination. A byte
+// copy avoids expanding a nested struct into thousands of scalar assignments.
+fn start_load(id: i64) {
+    if type_of(id) < 16 {
+        declare(id);
+    } else {
+        record_temp(id);
+        io::print("memcpy(&");
+        temp(id);
+        io::print(",&");
+    }
+    return;
+}
+
+fn finish_copy(id: i64) {
+    if type_of(id) >= 16 {
+        io::print(",sizeof ");
+        temp(id);
+        io::print(")");
+    }
     io::println(";");
     return;
 }
 
-fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, field: i64, id: i64) {
-    declare(id);
-    temp(base);
+fn start_store(id: i64) {
+    if type_of(id) >= 16 { io::print("memcpy(&"); }
+    return;
+}
+
+fn store_temp(id: i64) {
+    if type_of(id) >= 16 { io::print(",&"); } else { io::print("="); }
+    temp(id);
+    finish_copy(id);
+    return;
+}
+
+fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
+    start_store(item);
+    temp(id);
     io::print(".m");
     io::print(field);
-    io::println(";");
+    store_temp(item);
+    return;
+}
+
+fn write_path(fields: &Vec<i64>) {
+    let mut p = 2;
+    while p < vec::len(fields) {
+        io::print(".m");
+        io::print(vec::get(fields, p));
+        p = p + 1;
+    }
+    return;
+}
+
+fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
+    start_load(id);
+    temp(base);
+    write_path(fields);
+    finish_copy(id);
     return;
 }
 
 fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
-    declare(id);
+    start_load(id);
     let ty = type_of(id);
     let original = vec::get(state, i + 1);
     if ty == 4 {
@@ -1844,7 +1894,7 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
     if ty == 4 {
         io::print(")");
     }
-    io::println(";");
+    finish_copy(id);
     return;
 }
 
@@ -2007,9 +2057,10 @@ fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
 }
 
 fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
-    declare(id);
+    start_load(id);
     if type_of(id) == 5 { io::print("&"); }
-    io::println("returned;");
+    io::print("returned");
+    finish_copy(id);
     return;
 }
 
@@ -2041,17 +2092,11 @@ fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
 }
 
 fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, id: i64) {
+    start_store(id);
     io::print("x");
     io::print(vec::get(state, i));
-    let mut p = 2;
-    while p < vec::len(fields) {
-        io::print(".m");
-        io::print(vec::get(fields, p));
-        p = p + 1;
-    }
-    io::print("=");
-    temp(id);
-    io::println(";");
+    write_path(fields);
+    store_temp(id);
     return;
 }
 
@@ -2060,12 +2105,16 @@ fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaratio
     if declaration {
         write_type(type_of(id));
         io::print(" ");
+        if type_of(id) >= 16 {
+            io::print("x");
+            io::print(name);
+            io::println(";");
+        }
     }
+    start_store(id);
     io::print("x");
     io::print(name);
-    io::print("=");
-    temp(id);
-    io::println(";");
+    store_temp(id);
     return;
 }
 
@@ -2113,9 +2162,9 @@ fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
 }
 
 fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
-    io::print("returned=");
-    temp(id);
-    io::println(";");
+    start_store(id);
+    io::print("returned");
+    store_temp(id);
     return;
 }
 
@@ -2162,6 +2211,7 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 
 fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     io::println("#include \"runtime.h\"");
+    if vec::get(functions, 0) > 16 { io::println("#include <string.h>"); }
     let mut ty = 16;
     while ty < vec::get(functions, 0) {
         write_record(functions, ty);
