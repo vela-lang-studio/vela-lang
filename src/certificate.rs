@@ -135,6 +135,9 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
                 Op::Add => "arith .add",
                 Op::Sub => "arith .sub",
                 Op::Mul => "arith .mul",
+                Op::BitAnd => "logic .band",
+                Op::BitOr => "logic .bor",
+                Op::BitXor => "logic .bxor",
                 Op::Lt => "cmp .lt",
                 Op::Le => "cmp .le",
                 Op::Eq => "cmp .eq",
@@ -199,6 +202,15 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
                     bytes.extend([0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0]); // movabs rax, 0
                     bytes.extend([0x41, 0xbb, 1, 0, 0, 0]); // mov r11d, 1
                     bytes.extend([0x49, 0x0f, cmov, 0xc3]);
+                    return Ok(());
+                }
+                Op::BitAnd | Op::BitOr | Op::BitXor => {
+                    let opcode = match op {
+                        Op::BitAnd => 0x21,
+                        Op::BitOr => 0x09,
+                        _ => 0x31,
+                    };
+                    bytes.extend([0x4c, opcode, 0xd8]);
                     return Ok(());
                 }
                 Op::Add => bytes.extend([0x4c, 0x01, 0xd8]),

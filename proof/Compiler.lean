@@ -73,11 +73,21 @@ theorem compareCorrect (x y : Word) (c : CC) :
   cases c <;> simp only [CC.holds, CC.eval, h.1, h.2, eq] <;>
     apply Bool.eq_iff_iff.mpr <;> simp <;> omega
 
+inductive Logic where
+  | band | bor | bxor
+
+def Logic.eval (x y : Nat) : Logic → Nat
+  | .band => x &&& y
+  | .bor => x ||| y
+  | .bxor => x ^^^ y
+
 inductive Op where
   | arith (op : Bin)
+  | logic (op : Logic)
   | cmp (cc : CC)
 
 def Op.eval (x y : Word) : Op → Option Word
+  | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
   | .arith op => checked (op.math x.toInt y.toInt)
   | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
 
@@ -101,12 +111,14 @@ inductive Inst where
   | movabs (value : Word)
   | push | pop | saveRight
   | alu (op : Bin)
+  | logic (op : Logic)
   | cmp | one | cmov (cc : CC)
   | jno | ud2
   | saveResult | readResult | test | jnz
   | ret
 
 def Op.code : Op → List Inst
+  | .logic op => [.logic op]
   | .arith op => [.alu op, .jno, .ud2]
   | .cmp cc => [.cmp, .movabs 0, .one, .cmov cc]
 
@@ -136,6 +148,9 @@ def decode : List Nat → Option (List Inst)
   | 76 :: 1 :: 216 :: t => (.alu .add :: ·) <$> decode t
   | 76 :: 41 :: 216 :: t => (.alu .sub :: ·) <$> decode t
   | 73 :: 15 :: 175 :: 195 :: t => (.alu .mul :: ·) <$> decode t
+  | 76 :: 33 :: 216 :: t => (.logic .band :: ·) <$> decode t
+  | 76 :: 9 :: 216 :: t => (.logic .bor :: ·) <$> decode t
+  | 76 :: 49 :: 216 :: t => (.logic .bxor :: ·) <$> decode t
   | 76 :: 57 :: 216 :: t => (.cmp :: ·) <$> decode t
   | 65 :: 187 :: 1 :: 0 :: 0 :: 0 :: t => (.one :: ·) <$> decode t
   | 73 :: 15 :: 68 :: 195 :: t => (.cmov .eq :: ·) <$> decode t
@@ -171,6 +186,11 @@ def Bin.machine (x y : Word) : Bin → Word
   | .sub => x - y
   | .mul => x * y
 
+def Logic.machine (x y : Word) : Logic → Word
+  | .band => x &&& y
+  | .bor => x ||| y
+  | .bxor => x ^^^ y
+
 def perform (a : Inputs) (s : CPU) : Inst → Except Stop CPU
     | .loadArg r => .ok {s with rax := a r}
     | .movabs n => .ok {s with rax := n}
@@ -180,6 +200,9 @@ def perform (a : Inputs) (s : CPU) : Inst → Except Stop CPU
       | [] => .error .invalid
       | v :: rest => .ok {s with rax := v, stack := rest}
     | .saveRight => .ok {s with r11 := s.rax}
+    | .logic op =>
+      let result := op.machine s.rax s.r11
+      .ok {s with rax := result, flags := flagsAfter result result.toInt}
     | .alu op =>
       let result := op.machine s.rax s.r11
       let full := op.math s.rax.toInt s.r11.toInt
@@ -280,6 +303,12 @@ theorem operation (a : Inputs) (op : Op) (s : CPU) (ready : s.skip = false) :
     Computed s (op.eval s.rax s.r11) (run a op.code s) := by
   cases op with
   | arith op => exact arithmetic a op s ready
+  | logic op =>
+    let result := op.machine s.rax s.r11
+    have bits : result.toNat = op.eval s.rax.toNat s.r11.toNat := by
+      cases op <;> simp [result, Logic.machine, Logic.eval]
+    exact ⟨s.r11, flagsAfter result result.toInt,
+      by rw [← bits]; simp [Op.code, run, step, perform, ready, result]⟩
   | cmp cc =>
     exact ⟨1, flagsAfter (s.rax-s.r11) (s.rax.toInt-s.r11.toInt),
       by simp [Op.code, run, step, perform, ready, compareCorrect]⟩
