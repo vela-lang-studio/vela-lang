@@ -341,10 +341,13 @@ impl<'a> Proof<'a> {
     ) -> Result<(), Diagnostic> {
         let functions = &self.program.functions;
         let f = &functions[self.current];
+        let mut changed = vec![false; state.locals.len()];
         let mut freshen = |effect| {
             if let calls::Effect::Write(id) = effect
                 && !state.locals[id].is_empty()
+                && !changed[id]
             {
+                changed[id] = true;
                 self.freshen(state, id, f.locals[id].ty);
             }
         };
