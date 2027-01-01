@@ -25,8 +25,16 @@ impl Program {
             program: self,
             locals: args,
             depth,
+            result: 0,
         };
-        Ok(frame.run_block(&function.body)?.expect("checked return"))
+        for cond in &function.requires {
+            frame.check(cond, "precondition")?;
+        }
+        frame.result = frame.run_block(&function.body)?.expect("checked return");
+        for cond in &function.ensures {
+            frame.check(cond, "postcondition")?;
+        }
+        Ok(frame.result)
     }
 }
 
@@ -34,22 +42,35 @@ struct Frame<'p> {
     program: &'p Program,
     locals: Vec<i64>,
     depth: usize,
+    result: i64,
 }
 
 impl Frame<'_> {
+    fn check(&mut self, expr: &Expr, label: &str) -> Result<(), Diagnostic> {
+        if self.eval(expr)? == 0 {
+            return Err(Diagnostic::new(expr.pos, format!("{label} failed")));
+        }
+        Ok(())
+    }
+
     fn run_block(&mut self, block: &Block) -> Result<Option<i64>, Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let(id, value) | Stmt::Assign(id, value) => {
                     self.locals[*id] = self.eval(value)?
                 }
-                Stmt::While(cond, body) => {
-                    while self.eval(cond)? != 0 {
-                        if let Some(value) = self.run_block(body)? {
-                            return Ok(Some(value));
-                        }
+                Stmt::Assert(cond) => self.check(cond, "assertion")?,
+                Stmt::While(cond, invariants, body) => loop {
+                    for inv in invariants {
+                        self.check(inv, "loop invariant")?;
                     }
-                }
+                    if self.eval(cond)? == 0 {
+                        break;
+                    }
+                    if let Some(value) = self.run_block(body)? {
+                        return Ok(Some(value));
+                    }
+                },
                 Stmt::Eval(expr) => {
                     self.eval(expr)?;
                 }
@@ -68,6 +89,7 @@ impl Frame<'_> {
     fn eval(&mut self, expr: &Expr) -> Result<i64, Diagnostic> {
         use Op::*;
         match &expr.kind {
+            Kind::Result => Some(self.result),
             Kind::Unit => Some(0),
             Kind::Local(id) => Some(self.locals[*id]),
             Kind::Call(id, args) => {

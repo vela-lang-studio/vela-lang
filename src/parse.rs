@@ -44,7 +44,15 @@ fn lex(mut source: &str) -> Vec<Token<'_>> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Code,
+    Predicate,
+    Post,
+}
+
 struct Parser<'s> {
+    mode: Mode,
     tokens: Vec<Token<'s>>,
     at: usize,
     functions: Vec<Function>,
@@ -87,6 +95,7 @@ impl<'s> Parser<'s> {
                 | "extern"
                 | "requires"
                 | "ensures"
+                | "result"
                 | "invariant"
                 | "assert"
         ) {
@@ -146,9 +155,22 @@ impl<'s> Parser<'s> {
             params: locals.len(),
             ret,
             locals,
+            requires: Vec::new(),
+            ensures: Vec::new(),
             body: Block::default(),
         });
         let body = self.at;
+        while matches!(self.peek().text, "requires" | "ensures") {
+            while !self.eat(";") {
+                if matches!(self.peek().text, "" | "{" | "}") {
+                    return Err(Diagnostic::new(
+                        self.peek().pos,
+                        "expected ';' after contract",
+                    ));
+                }
+                self.at += 1;
+            }
+        }
         self.expect("{")?;
         let mut level = 1;
         while level > 0 {
@@ -176,6 +198,9 @@ impl<'s> Parser<'s> {
     fn named(&mut self) -> Result<Expr, Diagnostic> {
         let Token { text, pos } = self.ident()?;
         if self.eat("(") {
+            if self.mode != Mode::Code {
+                return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
+            }
             let id = *self
                 .ids
                 .get(text)
@@ -240,6 +265,16 @@ impl<'s> Parser<'s> {
                 }
             };
             Expr { kind, ty, pos }
+        } else if self.mode == Mode::Post && self.eat("result") {
+            let ty = self.functions[self.current].ret;
+            if ty == Ty::Unit {
+                return Err(Diagnostic::new(pos, "unit function has no result"));
+            }
+            Expr {
+                kind: Kind::Result,
+                ty,
+                pos,
+            }
         } else if self.eat("true") || self.eat("false") {
             Expr {
                 kind: Kind::Bool(first.text == "true"),
@@ -276,6 +311,15 @@ impl<'s> Parser<'s> {
         Ok(lhs)
     }
 
+    fn predicate(&mut self, mode: Mode) -> Result<Expr, Diagnostic> {
+        self.mode = mode;
+        let expr = self.expr(0)?;
+        expr.require(Ty::Bool)?;
+        self.expect(";")?;
+        self.mode = Mode::Code;
+        Ok(expr)
+    }
+
     fn block(&mut self) -> Result<Block, Diagnostic> {
         self.expect("{")?;
         let start = self.scope.len();
@@ -298,7 +342,13 @@ impl<'s> Parser<'s> {
             } else if self.eat("while") {
                 let test = self.expr(0)?;
                 test.require(Ty::Bool)?;
-                Stmt::While(test, self.block()?)
+                let mut invariants = Vec::new();
+                while self.eat("invariant") {
+                    invariants.push(self.predicate(Mode::Predicate)?);
+                }
+                Stmt::While(test, invariants, self.block()?)
+            } else if self.eat("assert") {
+                Stmt::Assert(self.predicate(Mode::Code)?)
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
                 let name = self.ident()?;
@@ -386,6 +436,7 @@ impl<'s> Parser<'s> {
 
 pub fn program(source: &str) -> Result<Program, Diagnostic> {
     let mut parser = Parser {
+        mode: Mode::Code,
         tokens: lex(source),
         at: 0,
         functions: Vec::new(),
@@ -405,6 +456,14 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
         parser.at = start;
         parser.scope.clear();
         parser.scope.extend(0..parser.functions[id].params);
+        while parser.eat("requires") {
+            let pre = parser.predicate(Mode::Predicate)?;
+            parser.functions[id].requires.push(pre);
+        }
+        while parser.eat("ensures") {
+            let post = parser.predicate(Mode::Post)?;
+            parser.functions[id].ensures.push(post);
+        }
         let body = parser.block()?;
         let function = &mut parser.functions[id];
         if !body.returns {

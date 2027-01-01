@@ -28,7 +28,8 @@ pub enum Stmt {
     Eval(Expr),
     Let(usize, Expr),
     Assign(usize, Expr),
-    While(Expr, Block),
+    While(Expr, Vec<Expr>, Block),
+    Assert(Expr),
     Return(Expr),
     If(Expr, Block, Block),
 }
@@ -54,6 +55,7 @@ impl Expr {
 
 #[derive(Debug)]
 pub enum Kind {
+    Result,
     Unit,
     Local(usize),
     Call(usize, Vec<Expr>),
@@ -132,5 +134,7 @@ pub struct Function {
     pub params: usize,
     pub ret: Ty,
     pub locals: Vec<Local>,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
     pub body: Block,
 }

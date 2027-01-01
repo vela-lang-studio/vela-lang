@@ -161,3 +161,32 @@ fn unit_functions_require_return_and_calls_end_in_semicolons() {
         assert!(compile(source).is_err(), "accepted {source}");
     }
 }
+
+#[test]
+fn contracts_and_invariants_follow_actual_control_flow() {
+    let source = "fn count(n: i64) -> i64
+        requires n >= 0;
+        ensures result == n;
+    {
+        let mut i = 0;
+        while i < n
+            invariant i >= 0 && i <= n;
+        { i = i + 1; }
+        assert i == n;
+        return i;
+    }
+    fn main() -> i64 { return count(42); }";
+    assert_eq!(output(source), "42\n");
+    for (before, after, message) in [
+        ("n >= 0", "n < 0", "precondition"),
+        ("result == n", "result < n", "postcondition"),
+        ("i <= n", "i < n", "invariant"),
+        ("assert i == n", "assert i != n", "assertion"),
+    ] {
+        let err = compile(&source.replace(before, after))
+            .unwrap()
+            .run(&mut &b""[..], &mut Vec::new())
+            .unwrap_err();
+        assert!(err.message.contains(message), "{err:?}");
+    }
+}
