@@ -13,12 +13,12 @@ impl Project {
         let cache = self.cache()?;
         self.check_cache(&cache)?;
         let compiler = compiler_id()?;
-        let mut fragments = Vec::new();
-        let mut sources = self.sources();
-        let (program, groups) = parse::bind(
+        parse::bind(
             self.modules(),
-            Some(&mut |functions, targets| {
-                let (base, package) = sources.next().unwrap();
+            Some(&mut |module, functions, targets| {
+                let (name, version) = module
+                    .package
+                    .expect("a resolved project supplies named modules");
                 let mut imports = Vec::new();
                 for &target in targets {
                     let f = &functions[target];
@@ -30,38 +30,16 @@ impl Project {
                 }
                 let key = digest([
                     compiler.as_bytes(),
-                    package.name.as_bytes(),
-                    package.version.as_bytes(),
-                    package.source.as_bytes(),
+                    name.as_bytes(),
+                    version.as_bytes(),
+                    module.source.as_bytes(),
                     &imports,
                 ]);
-                let fragment = Fragment::load(cache.join(format!("{key}.part")), base);
-                let hit = fragment.reused();
-                fragments.push(fragment);
-                hit
+                let fragment = Fragment::load(cache.join(format!("{key}.part")), module.base);
+                (fragment.reused(), fragment)
             }),
         )
-        .map_err(|err| self.render(&err))?;
-        crate::check(&program).map_err(|err| self.render(&err))?;
-        if program.has_c_imports() && !allow_ffi {
-            return Err("C imports and link inputs require --allow-ffi".into());
-        }
-        let mut checked_functions = 0;
-        let mut reused_packages = 0;
-        for (fragment, group) in fragments.iter().zip(&groups) {
-            if fragment.reused() {
-                reused_packages += 1;
-            } else {
-                checked_functions += group.range.len();
-            }
-        }
-        let bytes = program
-            .link(groups.into_iter().zip(fragments))
-            .map_err(|err| self.render(&err))?;
-        Ok(DevelopmentElf {
-            bytes,
-            reused_packages,
-            checked_functions,
-        })
+        .and_then(|plan| plan.emit(allow_ffi))
+        .map_err(|err| self.render(&err))
     }
 }

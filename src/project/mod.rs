@@ -101,7 +101,7 @@ impl Project {
 
     fn modules(&self) -> impl Iterator<Item = crate::parse::Module<'_>> {
         self.sources().map(|(base, package)| crate::parse::Module {
-            name: Some(&package.name),
+            package: Some((&package.name, &package.version)),
             dependencies: &package.dependencies,
             source: &package.source,
             base,

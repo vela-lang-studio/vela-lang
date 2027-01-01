@@ -201,7 +201,7 @@ enum Mode {
 }
 
 pub(super) struct Module<'s> {
-    pub name: Option<&'s str>,
+    pub package: Option<(&'s str, &'s str)>,
     pub dependencies: &'s [String],
     pub source: &'s str,
     pub base: usize,
@@ -869,7 +869,7 @@ fn definitions<'s>(
 pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
-    bind(modules, None).map(|(program, _)| program)
+    bind::<()>(modules, None).map(|plan| plan.program)
 }
 
 pub(super) struct Group {
@@ -877,14 +877,49 @@ pub(super) struct Group {
     pub imports: Vec<usize>,
 }
 
-type Reuse<'a> = dyn FnMut(&[Function], &[usize]) -> bool + 'a;
+type Reuse<'a, T> = dyn FnMut(&Module<'_>, &[Function], &[usize]) -> (bool, T) + 'a;
+
+pub(super) struct LinkPlan<T> {
+    program: Program,
+    groups: Vec<(Group, T)>,
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+impl LinkPlan<crate::fast::Fragment> {
+    pub(super) fn emit(
+        self,
+        allow_ffi: bool,
+    ) -> Result<crate::project::DevelopmentElf, Diagnostic> {
+        crate::check(&self.program)?;
+        if self.program.has_c_imports() && !allow_ffi {
+            return Err(Diagnostic::tool(
+                "C imports and link inputs require --allow-ffi",
+            ));
+        }
+        let mut checked_functions = 0;
+        let mut reused_packages = 0;
+        for (group, fragment) in &self.groups {
+            if fragment.reused() {
+                reused_packages += 1;
+            } else {
+                checked_functions += group.range.len();
+            }
+        }
+        let bytes = self.program.link(self.groups)?;
+        Ok(crate::project::DevelopmentElf {
+            bytes,
+            reused_packages,
+            checked_functions,
+        })
+    }
+}
 
 // Skipped bodies have a checked machine-code replacement. This partial program
 // is for development linking only, never for interpretation or verification.
-pub(super) fn bind<'s>(
+pub(super) fn bind<'s, T>(
     modules: impl IntoIterator<Item = Module<'s>>,
-    mut reuse: Option<&mut Reuse<'_>>,
-) -> Result<(Program, Vec<Group>), Diagnostic> {
+    mut reuse: Option<&mut Reuse<'_, T>>,
+) -> Result<LinkPlan<T>, Diagnostic> {
     let mut groups = Vec::new();
     let mut functions = Vec::new();
     let mut namespaces = HashMap::new();
@@ -923,16 +958,20 @@ pub(super) fn bind<'s>(
                 .filter(|binding| binding.public)
                 .map(|binding| binding.id)
                 .collect();
-            (reuse(&functions, &targets), Some(targets))
+            let (skip, artifact) = reuse(&module, &functions, &targets);
+            (skip, Some((targets, artifact)))
         } else {
             (false, None)
         };
         let ids = definitions(tokens, &mut functions, imports, skip)?;
-        if let Some(imports) = targets {
-            groups.push(Group {
-                range: first..functions.len(),
-                imports,
-            });
+        if let Some((imports, artifact)) = targets {
+            groups.push((
+                Group {
+                    range: first..functions.len(),
+                    imports,
+                },
+                artifact,
+            ));
         }
         main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
@@ -943,13 +982,13 @@ pub(super) fn bind<'s>(
                 "a library cannot define main",
             ));
         }
-        if modules.peek().is_none() && module.name.is_some() && main.is_none() {
+        if modules.peek().is_none() && module.package.is_some() && main.is_none() {
             return Err(Diagnostic::new(module.base, "missing main function"));
         }
         if ids.is_empty() {
             return Err(Diagnostic::new(module.base, "expected a function"));
         }
-        if let Some(name) = module.name {
+        if let Some((name, _)) = module.package {
             namespaces.insert(name, ids);
             if let Some(id) = main {
                 exported = id..id + 1;
@@ -972,5 +1011,5 @@ pub(super) fn bind<'s>(
                 .flat_map(|ns| ns.values().map(|item| item.id)),
         );
     }
-    Ok((program, groups))
+    Ok(LinkPlan { program, groups })
 }
