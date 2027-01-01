@@ -42,7 +42,11 @@ impl Session {
     }
 
     fn reject(&self, source: &str, reason: &str) {
-        let out = self.run("stage1", source.as_bytes());
+        self.reject_bytes(source.as_bytes(), reason);
+    }
+
+    fn reject_bytes(&self, source: &[u8], reason: &str) {
+        let out = self.run("stage1", source);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -73,6 +77,145 @@ fn compiles_independent_programs() {
     let output = session.program("// answer\nfn main() -> i64 { return 0042; }", b"");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
+
+    session.reject(
+        "fn main(){
+        let x=vec::new();
+        while vec::len(&x)==0 {let y=x;}
+        return;
+    }",
+        "previous iteration",
+    );
+    session.reject(
+        "fn main()->i64{
+        let mut x=vec::new(); let a=x;
+        while false {x=vec::new();}
+        return vec::len(&x);
+    }",
+        "moved vector",
+    );
+    session.reject(
+        "fn consume(v:Vec<i64>)->bool{return false;}
+        fn main()->i64 {let x=vec::new();assert true || consume(x);return vec::len(&x);}",
+        "moved vector",
+    );
+    let output = session.program(
+        "fn main()->i64 {
+        let mut x=vec::new();let mut i=0;
+        while i<2 {let moved=x;x=vec::new();vec::push(&mut x,i);i=i+1;}
+        return vec::get(&x,0);
+    }",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n");
+
+    let output = session.program(
+        "fn select(a:Vec<i64>, b:bool)->Vec<i64> {
+            if b { return a; }
+            let mut t=a;
+            vec::push(&mut t, 1);
+            return t;
+        }
+        fn main()->i64 {
+            let mut x=select(vec::new(), false);
+            if vec::len(&x)==1 { let p=x; x=select(p,true); }
+            else { let p=x; x=select(p,false); }
+            return vec::len(&x);
+        }",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n");
+    session.reject(
+        "fn main()->i64 {
+        let mut x=vec::new(); if true {let p=x;} else {x=vec::new();} return vec::len(&x);
+    }",
+        "moved vector",
+    );
+
+    let output = session.program(
+        "fn append(xs:&mut Vec<i64>, n:i64) {
+            vec::push(xs,n); vec::set(xs,0,n+1); return;
+        }
+        fn size(xs:Vec<i64>)->i64 {return vec::len(&xs);}
+        fn main()->i64 {
+            let mut x:Vec<i64>=vec::new();
+            append(&mut x,40);
+            let mut y=x;
+            x=vec::new();
+            append(&mut x,0);
+            return vec::pop(&mut y) + size(x);
+        }",
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"42\n");
+    session.reject(
+        "fn main(){let x=vec::new();let y=x;let z=x;return;}",
+        "moved vector",
+    );
+    session.reject(
+        "fn main(){let x=vec::new();let y=&x;return;}",
+        "store a borrow",
+    );
+    session.reject(
+        "fn bad(x:&Vec<i64>)->&Vec<i64>{return x;} fn main(){return;}",
+        "return a borrow",
+    );
+    session.reject(
+        "fn main(){let x=vec::new();vec::push(&mut x,0);return;}",
+        "mutable vector",
+    );
+    session.reject(
+        "fn main(){let mut x=vec::new();vec::push(&mut x,vec::len(&x));return;}",
+        "conflicting borrow",
+    );
+    session.reject(
+        "fn f(x:&Vec<i64>,y:Vec<i64>){return;}
+        fn main(){let x=vec::new();f(&x,x);return;}",
+        "conflicting borrow",
+    );
+
+    let bytes = [0, 255, 128, 2, 17, 0, 41, 12, 255, 4, 2, 3, 4, 5, 6, 7, 8];
+    let output = session.program(include_str!("../examples/bytes.vela"), &bytes);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, bytes.into_iter().rev().collect::<Vec<_>>());
+    for bytes in [
+        b"\xc0\x80".as_slice(),
+        b"\xed\xa0\x80",
+        b"\xf4\x90\x80\x80",
+        b"\xf0",
+        b"\x80",
+    ] {
+        let mut source = b"fn main(){return;} // ".to_vec();
+        source.extend(bytes);
+        session.reject_bytes(&source, "invalid UTF-8");
+    }
+
+    let output = session.program(
+        r#"
+        fn message()->str { return "π\0\n\r\t\"\\} //"; }
+        fn echo(text_value:str) {
+            io::println(text_value);
+            io::println(text::len(text_value));
+            io::print(text::byte(text_value, 1));
+            return;
+        }
+        fn main(){echo(message()); return;}"#,
+        b"",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, "π\0\n\r\t\"\\} //\n12\n128".as_bytes());
+    session.reject(
+        r#"fn main(){io::print("\q"); return;}"#,
+        "unknown string escape",
+    );
+    session.reject(r#"fn main(){io::print("); return;}"#, "unterminated string");
+    session.reject(
+        r#"fn main(){assert "a" == "a"; return;}"#,
+        "invalid comparison",
+    );
 
     let output = session.program(
         "fn pair(a:i64,b:i64)->i64 {
