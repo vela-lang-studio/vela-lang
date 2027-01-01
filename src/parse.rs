@@ -915,7 +915,7 @@ pub(super) fn bind<'s>(
         }
         imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
         let first = functions.len();
-        let skip = if let Some(reuse) = reuse.as_mut() {
+        let (skip, targets) = if let Some(reuse) = reuse.as_mut() {
             let targets: Vec<_> = tokens
                 .windows(3)
                 .filter(|w| w[1].text == "::")
@@ -923,18 +923,16 @@ pub(super) fn bind<'s>(
                 .filter(|binding| binding.public)
                 .map(|binding| binding.id)
                 .collect();
-            let hit = reuse(&functions, &targets);
-            groups.push(Group {
-                range: first..first,
-                imports: targets,
-            });
-            hit
+            (reuse(&functions, &targets), Some(targets))
         } else {
-            false
+            (false, None)
         };
         let ids = definitions(tokens, &mut functions, imports, skip)?;
-        if let Some(group) = groups.last_mut() {
-            group.range.end = functions.len();
+        if let Some(imports) = targets {
+            groups.push(Group {
+                range: first..functions.len(),
+                imports,
+            });
         }
         main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()

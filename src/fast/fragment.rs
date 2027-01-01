@@ -1,11 +1,10 @@
 use super::{Diagnostic, Emitter, Function};
+use crate::parse::Group;
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, ops::Range, path::PathBuf};
+use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
-pub(crate) struct Module {
-    pub range: Range<usize>,
+pub(crate) struct Fragment {
     base: usize,
-    pub targets: Vec<usize>,
     path: PathBuf,
     cached: Option<Vec<u8>>,
 }
@@ -24,13 +23,11 @@ fn put(data: &mut Vec<u8>, value: usize) {
     data.extend((value as u32).to_le_bytes());
 }
 
-impl Module {
+impl Fragment {
     pub(crate) fn load(path: PathBuf, base: usize) -> Self {
         let mut module = Self {
             path,
             base,
-            range: 0..0,
-            targets: Vec::new(),
             cached: None,
         };
         module.cached = module.read();
@@ -42,43 +39,47 @@ impl Module {
     }
 
     pub(super) fn emit<'a>(
-        &mut self,
+        &self,
         code: &mut Emitter<'a>,
         functions: &'a [Function],
         starts: &mut Vec<usize>,
+        group: &Group,
     ) -> Result<(), Diagnostic> {
         let base = code.bytes.len();
         let calls = code.calls.len();
         let literals = code.literals.len();
-        if let Some(cached) = self.cached.take() {
+        if let Some(cached) = &self.cached {
             return self
-                .restore(&cached[32..], code, starts)
+                .restore(&cached[32..], code, starts, group)
                 .ok_or_else(|| Diagnostic::tool("invalid cached package"));
         }
         code.relocations = Some(Relocations::default());
-        code.functions(functions, starts)?;
+        code.functions(&functions[group.range.clone()], starts)?;
         let sites = code.relocations.take().unwrap();
         if code.bytes.len() <= i32::MAX as usize {
             let mut data = Vec::new();
             put(&mut data, code.bytes.len() - base);
             data.extend_from_slice(&code.bytes[base..]);
-            for &start in &starts[self.range.clone()] {
+            for &start in &starts[group.range.clone()] {
                 put(&mut data, start - base);
             }
             // Store local calls by declaration order and imports by call order.
-            let mut slots = vec![0; self.range.end];
-            for (i, id) in self
-                .range
-                .clone()
-                .chain(self.targets.iter().copied())
+            let slots: HashMap<_, _> = group
+                .imports
+                .iter()
+                .copied()
                 .enumerate()
-            {
-                slots[id] = i;
-            }
+                .map(|(slot, id)| (id, slot + group.range.len()))
+                .collect();
             put(&mut data, code.calls.len() - calls);
             for &(site, id) in &code.calls[calls..] {
                 put(&mut data, site - base);
-                put(&mut data, slots[id]);
+                let slot = if group.range.contains(&id) {
+                    id - group.range.start
+                } else {
+                    slots[&id]
+                };
+                put(&mut data, slot);
             }
             put(&mut data, code.literals.len() - literals);
             for (site, text) in &code.literals[literals..] {
@@ -135,12 +136,13 @@ impl Module {
         mut bytes: &[u8],
         code: &mut Emitter<'_>,
         starts: &mut Vec<usize>,
+        group: &Group,
     ) -> Option<()> {
         let base = code.bytes.len();
         let len = number(&mut bytes)?;
         code.bytes.extend_from_slice(bytes.split_off(..len)?);
         let image = &mut code.bytes[base..];
-        for _ in self.range.clone() {
+        for _ in group.range.clone() {
             let start = number(&mut bytes)?;
             image.get(start)?;
             starts.push(base + start);
@@ -149,10 +151,10 @@ impl Module {
             let site = number(&mut bytes)?;
             image.get(site..site + 4)?;
             let slot = number(&mut bytes)?;
-            let id = if slot < self.range.len() {
-                self.range.start + slot
+            let id = if slot < group.range.len() {
+                group.range.start + slot
             } else {
-                *self.targets.get(slot - self.range.len())?
+                *group.imports.get(slot - group.range.len())?
             };
             code.calls.push((base + site, id));
         }

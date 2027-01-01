@@ -2,7 +2,7 @@
 mod elf;
 mod fragment;
 
-pub(crate) use fragment::Module;
+pub(crate) use fragment::Fragment;
 
 mod rt {
     include!(concat!(env!("OUT_DIR"), "/symbols.rs"));
@@ -13,10 +13,13 @@ use crate::{Diagnostic, Program, ir::*};
 
 impl Program {
     pub fn emit_elf(&self) -> Result<Vec<u8>, Diagnostic> {
-        self.link(&mut [])
+        self.link([])
     }
 
-    pub(crate) fn link(&self, modules: &mut [Module]) -> Result<Vec<u8>, Diagnostic> {
+    pub(crate) fn link(
+        &self,
+        modules: impl IntoIterator<Item = (crate::parse::Group, Fragment)>,
+    ) -> Result<Vec<u8>, Diagnostic> {
         self.require_vela_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
@@ -36,16 +39,12 @@ impl Program {
         code.bytes
             .extend([0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05]); // exit(0)
         let mut starts = Vec::with_capacity(self.functions.len());
-        for module in modules {
+        for (group, fragment) in modules {
             code.functions(
-                &self.functions[starts.len()..module.range.start],
+                &self.functions[starts.len()..group.range.start],
                 &mut starts,
             )?;
-            module.emit(
-                &mut code,
-                &self.functions[module.range.clone()],
-                &mut starts,
-            )?;
+            fragment.emit(&mut code, &self.functions, &mut starts, &group)?;
         }
         code.functions(&self.functions[starts.len()..], &mut starts)?;
         for (site, id) in std::mem::take(&mut code.calls) {

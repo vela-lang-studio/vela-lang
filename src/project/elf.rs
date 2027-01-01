@@ -1,5 +1,5 @@
 use super::{Project, build::compiler_id, digest};
-use crate::{fast::Module, parse};
+use crate::{fast::Fragment, parse};
 
 pub struct DevelopmentElf {
     pub bytes: Vec<u8>,
@@ -13,7 +13,7 @@ impl Project {
         let cache = self.cache()?;
         self.check_cache(&cache)?;
         let compiler = compiler_id()?;
-        let mut modules = Vec::new();
+        let mut fragments = Vec::new();
         let mut sources = self.sources();
         let (program, groups) = parse::bind(
             self.modules(),
@@ -35,9 +35,9 @@ impl Project {
                     package.source.as_bytes(),
                     &imports,
                 ]);
-                let module = Module::load(cache.join(format!("{key}.part")), base);
-                let hit = module.reused();
-                modules.push(module);
+                let fragment = Fragment::load(cache.join(format!("{key}.part")), base);
+                let hit = fragment.reused();
+                fragments.push(fragment);
                 hit
             }),
         )
@@ -48,17 +48,15 @@ impl Project {
         }
         let mut checked_functions = 0;
         let mut reused_packages = 0;
-        for (module, group) in modules.iter_mut().zip(groups) {
-            if module.reused() {
+        for (fragment, group) in fragments.iter().zip(&groups) {
+            if fragment.reused() {
                 reused_packages += 1;
             } else {
                 checked_functions += group.range.len();
             }
-            module.range = group.range;
-            module.targets = group.imports;
         }
         let bytes = program
-            .link(&mut modules)
+            .link(groups.into_iter().zip(fragments))
             .map_err(|err| self.render(&err))?;
         Ok(DevelopmentElf {
             bytes,

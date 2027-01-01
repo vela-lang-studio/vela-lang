@@ -272,3 +272,186 @@ fn a_damaged_or_symlinked_fragment_cannot_supply_machine_code() {
     assert_eq!(fs::read(other).unwrap(), b"keep");
     assert!(links.iter().all(|p| p.is_symlink()));
 }
+
+#[test]
+fn changing_a_return_type_rechecks_its_callers_even_for_an_identical_width() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    package(root, "lib", "", "pub fn value()->i8 { return i8(-1); }");
+    package(
+        root,
+        "app",
+        "lib={path='../lib'}",
+        "fn main()->i64 { return i64(lib::value() >> 1); }",
+    );
+    assert_eq!(build(root, 2, 0).stdout, b"-1\n");
+    package(root, "lib", "", "pub fn value()->u8 { return u8(255); }");
+    assert_eq!(build(root, 2, 0).stdout, b"127\n");
+    package(root, "lib", "", "pub fn value()->u8 { return u8(8); }");
+    assert_eq!(build(root, 1, 1).stdout, b"4\n");
+}
+
+#[test]
+fn verification_still_checks_uncalled_bodies_after_partial_and_complete_cache_hits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    package(root, "lib", "", "pub fn x()->i64 { return 42; }");
+    for (obligation, option, reason) in [
+        (
+            "fn unused()->i64 ensures result == 1; { return 0; }",
+            "--verified",
+            "counterexample",
+        ),
+        (
+            "fn unused(){ while true decreases 1; {} return; }",
+            "--total",
+            "loop decrease",
+        ),
+    ] {
+        let app = format!("{obligation} fn main()->i64 {{ return lib::x(); }}");
+        package(root, "app", "lib={path='../lib'}", &app);
+        let plain = command(root).output().unwrap();
+        assert!(plain.status.success(), "{plain:?}");
+        for extra in ["", "  "] {
+            package(
+                root,
+                "lib",
+                "",
+                &format!("pub fn x()->i64 {{ return 42; }}{extra}"),
+            );
+            let path = root.join("app/.vela/app");
+            let before = fs::read(&path).unwrap();
+            let out = command(root).arg("--locked").arg(option).output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains(reason) && err.contains("app/src/main.vela"),
+                "{err}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+        package(root, "lib", "", "pub fn x()->i64 { return 42; }");
+    }
+}
+
+#[test]
+fn vendor_updates_relink_callers_and_locked_builds_check_the_current_checksum() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let vendor = |version: &str, answer: u8| {
+        let path = root.join("app/vendor/lib").join(version);
+        fs::create_dir_all(path.join("src")).unwrap();
+        fs::write(
+            path.join("Vela.toml"),
+            format!("[package]\nname='lib'\nversion='{version}'"),
+        )
+        .unwrap();
+        fs::write(
+            path.join("src/lib.vela"),
+            format!("pub fn x()->i64 {{ return {answer}; }}"),
+        )
+        .unwrap();
+    };
+    package(
+        root,
+        "app",
+        "lib='^1.0'",
+        "fn main()->i64 { return lib::x(); }",
+    );
+    vendor("1.0.0", 42);
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    vendor("1.1.0", 43);
+    let locked = command(root).arg("--locked").output().unwrap();
+    assert!(
+        locked.status.success() && locked.stderr.starts_with(b"cached "),
+        "{locked:?}"
+    );
+    let file = root.join("app/.vela/app");
+    assert_eq!(Command::new(&file).output().unwrap().stdout, b"42\n");
+    resolve(&root.join("app/Vela.toml"), LockMode::Update).unwrap();
+    assert_eq!(build(root, 1, 1).stdout, b"43\n");
+    vendor("1.1.0", 44);
+    let invalid = command(root).arg("--locked").output().unwrap();
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("checksum mismatch"),
+        "{invalid:?}"
+    );
+    assert_eq!(Command::new(file).output().unwrap().stdout, b"43\n");
+}
+
+#[test]
+fn concurrent_builds_with_different_layouts_can_share_a_package_safely() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    let mut builds = Vec::new();
+    for i in 0..4 {
+        let root = temp.path().join(format!("run{i}"));
+        let lib = format!("{} pub fn x()->i64 {{ return {i}; }}", " ".repeat(i * 10));
+        package(&root, "lib", "", &lib);
+        package(
+            &root,
+            "app",
+            "lib={path='../lib'}",
+            r#"fn main()->i64 { io::print("answer "); return 42 + lib::x(); }"#,
+        );
+        let project = resolve(&root.join("app/Vela.toml"), LockMode::Default).unwrap();
+        let clean = project.compile().unwrap().emit_elf().unwrap();
+        let child = command(&root)
+            .arg("--locked")
+            .env("VELA_CACHE_DIR", &cache)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        builds.push((root, clean, child));
+    }
+    for (i, (root, clean, child)) in builds.into_iter().enumerate() {
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let file = root.join("app/.vela/app");
+        assert_eq!(fs::read(&file).unwrap(), clean);
+        let run = Command::new(file).output().unwrap();
+        assert_eq!(run.stdout, format!("answer {}\n", 42 + i).as_bytes());
+    }
+    package(temp.path(), "lib", "", "pub fn x()->i64 { return 5; }");
+    package(
+        temp.path(),
+        "app",
+        "lib={path='../lib'}",
+        r#"fn main()->i64 { io::print("answer "); return 42 + lib::x(); }"#,
+    );
+    assert_eq!(build(temp.path(), 1, 1).stdout, b"answer 47\n");
+}
+
+#[test]
+fn reused_vector_postconditions_and_checked_casts_track_the_new_offsets() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let src = r#"fn make()->Vec<i64>
+        ensures vec::len(&result) == 1;
+        ensures vec::get(&result, 0) == 42;
+    {
+        let mut v = vec::new();
+        vec::push(&mut v, i64(u8(lib::x())));
+        return v;
+    }
+    fn main()->i64 { let values = make(); return vec::get(&values, 0); }"#;
+    package(root, "app", "lib={path='../lib'}", src);
+    package(root, "lib", "", "pub fn x()->i64 { return 42; }");
+    assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    for (value, pos, reason) in [
+        (256, "u8(", "integer overflow"),
+        (5, "== 42", "postcondition"),
+    ] {
+        let lib = format!("// changed\npub fn x()->i64 {{ return {value}; }}");
+        package(root, "lib", "", &lib);
+        let out = build(root, 1, 1);
+        let at = lib.len() + 1 + src.find(pos).unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let diagnostic = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            diagnostic.contains(&format!("error at byte {at}: {reason}")),
+            "{out:?}"
+        );
+    }
+}
