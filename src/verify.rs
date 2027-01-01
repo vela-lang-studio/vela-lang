@@ -27,6 +27,7 @@ struct State {
 
 struct Proof<'a> {
     program: &'a Program,
+    total: bool,
     current: usize,
     next: usize,
     calls: Vec<Vec<usize>>,
@@ -35,7 +36,17 @@ struct Proof<'a> {
 }
 
 impl Program {
+    /// Prove scalar safety and partial correctness without requiring termination.
     pub fn verify(&self) -> Result<Verification, Diagnostic> {
+        self.verify_scalar(false)
+    }
+
+    /// Also prove termination under the scalar IR semantics, assuming sufficient resources.
+    pub fn verify_total(&self) -> Result<Verification, Diagnostic> {
+        self.verify_scalar(true)
+    }
+
+    fn verify_scalar(&self, total: bool) -> Result<Verification, Diagnostic> {
         if let Some(import) = self.first_c_import() {
             return Err(Diagnostic::new(
                 import.pos,
@@ -63,6 +74,7 @@ impl Program {
         }
         let mut proof = Proof {
             program: self,
+            total,
             current: 0,
             next: 0,
             calls: vec![vec![]; self.functions.len()],
@@ -132,6 +144,11 @@ impl<'a> Proof<'a> {
             self.assume(&mut state, &pre);
         }
         self.query(f.pos, "inconsistent preconditions", "sat", &state.path);
+        if self.total
+            && let Some(measure) = &f.body.decreases
+        {
+            self.measure(&mut state, measure)?;
+        }
         if !f.ensures.is_empty() {
             // Specifications must be safe for an arbitrary result, even if the body diverges.
             let mut spec = state.clone();
@@ -186,10 +203,29 @@ impl<'a> Proof<'a> {
                     state.path = self.bind(Ty::Bool, format!("(or {} {})", a.path, state.path));
                 }
                 Stmt::While(test, invariants, body) => {
+                    let measure = if self.total {
+                        Some(body.decreases.as_deref().ok_or_else(|| {
+                            Diagnostic::new(test.pos, "missing loop decreases clause")
+                        })?)
+                    } else {
+                        None
+                    };
                     self.invariants(state, invariants, Some("loop invariant initialization"))?;
+                    if let Some(expr) = measure {
+                        self.measure(state, expr)?;
+                    }
                     // An arbitrary iteration may start with any values for the written locals.
                     self.freshen_writes(state, body);
                     self.invariants(state, invariants, None)?;
+                    let rank = if let Some(expr) = measure {
+                        // Definedness and nonnegativity hold initially and on every back edge.
+                        state.assume_defined = true;
+                        let before = self.measure(state, expr)?;
+                        state.assume_defined = false;
+                        Some((expr, before))
+                    } else {
+                        None
+                    };
                     let test = self.expr(state, test)?;
                     let mut iteration = state.clone();
                     self.assume(&mut iteration, &test);
@@ -199,6 +235,15 @@ impl<'a> Proof<'a> {
                         invariants,
                         Some("loop invariant preservation"),
                     )?;
+                    if let Some((expr, before)) = rank {
+                        let after = self.measure(&mut iteration, expr)?;
+                        self.prove(
+                            &iteration,
+                            expr.pos,
+                            "loop decrease",
+                            &format!("(bvslt {after} {before})"),
+                        );
+                    }
                     self.assume(state, &format!("(not {test})"));
                 }
             }
@@ -220,6 +265,17 @@ impl<'a> Proof<'a> {
                 _ => {}
             }
         }
+    }
+
+    fn measure(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
+        let value = self.expr(state, expr)?;
+        self.arithmetic(
+            state,
+            expr.pos,
+            "nonnegative measure",
+            &format!("(bvsge {value} #x0000000000000000)"),
+        );
+        Ok(value)
     }
 
     fn invariants(

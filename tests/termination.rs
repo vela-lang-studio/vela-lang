@@ -34,3 +34,71 @@ fn a_measure_is_a_single_pure_integer_clause_before_the_body() {
         }
     }
 }
+
+#[test]
+fn only_total_verification_requires_a_measure_for_every_loop() {
+    let source = "fn spin() { while true {} return; }";
+    let program = compile(source).unwrap();
+    program.verify().unwrap();
+    let error = program.verify_total().unwrap_err();
+    assert_eq!(error.offset, source.find("true"));
+    assert!(
+        error.message.contains("missing loop decreases"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_function_measure_is_defined_and_nonnegative_under_its_preconditions() {
+    let source = "fn f(n: i64) requires n >= 0; decreases n; { return; }";
+    compile(source).unwrap().verify_total().unwrap();
+    for (measure, reason) in [
+        ("n - 1", "nonnegative measure"),
+        ("n + 1", "integer overflow"),
+        ("1 / n", "division by zero"),
+        ("1 << n", "shift count out of range"),
+    ] {
+        let bad = source.replace("decreases n;", &format!("decreases {measure};"));
+        let error = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(error.message.contains(reason), "{bad} => {error:?}");
+        assert!(error.message.contains("n="), "{error:?}");
+    }
+}
+
+#[test]
+fn loop_measures_are_defined_and_nonnegative_even_on_the_final_test() {
+    for (initial, next, measure, reason) in [
+        ("-1", "0", "i", "nonnegative measure"),
+        ("0", "0", "1 / i", "division by zero"),
+        ("1", "-1", "i", "nonnegative measure"),
+        ("1", "0", "1 / i", "division by zero"),
+        ("1", "9223372036854775807", "i + 1", "integer overflow"),
+    ] {
+        let source = format!(
+            "fn f() {{
+            let mut i = {initial};
+            while i == 1 decreases {measure}; {{ i = {next}; }}
+            return;
+        }}"
+        );
+        let error = compile(&source).unwrap().verify_total().unwrap_err();
+        assert!(error.message.contains(reason), "{source} => {error:?}");
+    }
+}
+
+#[test]
+fn every_back_edge_must_descend_from_its_own_loop_head() {
+    let source = "fn count(stall: bool) -> i64 ensures result == 0; {
+        let mut i = 3;
+        while i > 0 decreases i; {
+            if i > 1 || !stall { i = i - 1; }
+        }
+        return i;
+    }";
+    let error = compile(source).unwrap().verify_total().unwrap_err();
+    assert_eq!(error.offset, source.find("i; {"));
+    assert!(error.message.contains("loop decrease"), "{error:?}");
+    assert!(error.message.contains("stall=true"), "{error:?}");
+    let fixed = source.replace("i > 1", "i > 0");
+    compile(&fixed).unwrap().verify_total().unwrap();
+}
