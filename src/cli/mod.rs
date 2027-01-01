@@ -1,3 +1,4 @@
+mod build;
 mod input;
 use input::Input;
 use std::{fs, io, io::Write};
@@ -6,6 +7,7 @@ use vela::project::LockMode;
 const USAGE: &str = "usage: vela init [dir] [--name NAME]
        vela <lock|update|tree> [project]
        vela check [input]
+       vela build [input] [-o FILE]
        vela run [input] [--jit]
        vela verify [input] [--emit-smt FILE]
 input: file.vela, project directory, or Vela.toml (default: current directory)
@@ -19,10 +21,11 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let command = args[0].as_str();
     match command {
         "init" => return input::init(&args[1..]),
-        "check" | "run" | "verify" | "lock" | "update" | "tree" => {}
+        "build" | "check" | "run" | "verify" | "lock" | "update" | "tree" => {}
         _ => return Err(USAGE.into()),
     }
     let (mut path, mut smt) = (None, None);
+    let mut output = None;
     let mut jit = false;
     let mut mode = if command == "update" {
         LockMode::Update
@@ -34,6 +37,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         match flag {
             "--locked" if mode == LockMode::Default => mode = LockMode::Locked,
             "--offline" => (),
+            "-o" if command == "build" && output.is_none() => {
+                output = Some(flags.next().ok_or(USAGE)?)
+            }
             "--jit" if command == "run" && !jit => jit = true,
             "--emit-smt" if command == "verify" && smt.is_none() => {
                 smt = Some(flags.next().ok_or(USAGE)?)
@@ -58,6 +64,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             }
         }
         return Ok(());
+    }
+    if command == "build" {
+        return build::build(&input, output);
     }
     let report = |err| input.render(err);
     let program = input.compile()?;

@@ -129,3 +129,45 @@ fn jit_runs_project_code_and_never_silently_falls_back() {
     assert!(err.starts_with("error: Node.js Wasm JIT"), "{err}");
     assert!(!err.contains("units/1.2.0"));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn build_writes_a_runnable_program_and_preserves_inputs_on_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let src = dir.join("answer.vela");
+    let file = dir.join("answer");
+    let run = || Command::new(&file).output().unwrap().stdout;
+    let source = "fn main()->i64 { return 42; }";
+    fs::write(&src, source).unwrap();
+    ok(dir, &["build", "answer.vela", "-o", "answer"]);
+    assert_eq!(run(), b"42\n");
+    assert!(
+        !vela(dir, &["build", "answer.vela", "-o", "./answer.vela"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(&src).unwrap(), source);
+    let other = dir.join("also.vela");
+    fs::write(&other, "preserve").unwrap();
+    std::os::unix::fs::symlink(&other, dir.join("symlink")).unwrap();
+    for output in ["also.vela", "symlink", "Vela.toml", "Vela.lock"] {
+        assert!(
+            !vela(dir, &["build", "answer.vela", "-o", output])
+                .status
+                .success(),
+            "{output}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&other).unwrap(), "preserve");
+    fs::write(&src, "fn main()->i64 { return 99; }").unwrap();
+    ok(dir, &["build", "answer.vela", "-o", "answer"]);
+    assert_eq!(run(), b"99\n");
+    fs::write(&src, "not a program").unwrap();
+    assert!(
+        !vela(dir, &["build", "answer.vela", "-o", "answer"])
+            .status
+            .success()
+    );
+    assert_eq!(run(), b"99\n");
+}
