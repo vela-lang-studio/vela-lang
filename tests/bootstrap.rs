@@ -581,6 +581,18 @@ fn entry_order(session: &Session) {
 
 fn entry_scope(session: &Session) {
     session.expect(
+        "fn check(n:u64)->u64
+            ensures true || u64(1)/u64(0)==old(n);
+            ensures old(n)==result && ~result==u64(0);
+        {return n;}
+        fn main()->i64 {
+            assert check(u64(0xffff_ffff_ffff_ffff)) > u64(0);
+            return 42;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
         "fn preserve(xs:Vec<i64>, early:bool)->Vec<i64>
             ensures vec::len(&result)==old(vec::len(&xs));
             ensures old(vec::len(&xs)==0 || vec::get(&xs,0)==42);
@@ -650,6 +662,16 @@ fn entry_scope(session: &Session) {
 }
 
 fn entry_rejections(session: &Session) {
+    session.reject_at_seed_offset(
+        "fn main() ensures old(true) && old; {return;}",
+        "unknown local",
+    );
+    session.reject_at_seed_offset(
+        "fn f(xs:&mut Vec<i64>)
+            ensures old(vec::get(xs, vec::len(xs)-1));
+        {return;} fn main(){return;}",
+        "expected boolean",
+    );
     for (value, reason) in [
         ("&owned", "old needs a copyable value"),
         ("owned", "old needs a copyable value"),

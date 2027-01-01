@@ -544,9 +544,14 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
 }
 
 // State starts with cursor, temporary counter, expression budget, predicate mode,
-// root offset, end of the name index, newest borrowed local and next entry value.
+// root offset, end of the name index, newest borrowed local, next entry value
+// and first conflicting borrow in an entry observation.
 // Modes are -1 at entry, 0 in code, 1 in other contracts and 2 + return type
 // for postconditions. Add 16 when collecting entry values.
+fn buckets_start() -> i64 {
+    return 9;
+}
+
 fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
     let next = next_function(functions, f);
     let mut stop = vec::len(s);
@@ -557,10 +562,9 @@ fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i6
     while buckets < (stop - vec::get(functions, f)) / 16 {
         buckets = buckets * 2;
     }
-    vec::push(state, 8 + buckets);
-    vec::push(state, -1);
-    vec::push(state, -1);
-    while vec::len(state) < 8 + buckets {
+    let start = buckets_start() + buckets;
+    vec::push(state, start);
+    while vec::len(state) < start {
         vec::push(state, -1);
     }
     return;
@@ -571,14 +575,15 @@ fn locals_start(state: &Vec<i64>) -> i64 {
 }
 
 fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
-    let mask = locals_start(state) - 9;
+    let start = buckets_start();
+    let mask = locals_start(state) - start - 1;
     let mut hash = 0;
     let mut i = name;
     while letter(byte(s, i)) || digit(byte(s, i)) {
         hash = (hash * 31 + byte(s, i)) & mask;
         i = i + 1;
     }
-    return 8 + hash;
+    return start + hash;
 }
 
 // Local slots: name, type, mutability, moved, loan, previous bucket and loan,
@@ -650,12 +655,18 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64,
         check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
         ty = borrow;
     }
+    // A postcondition loan must not overlap an earlier entry observation.
+    if collecting(mode) { return fresh(state, ty); }
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
-    if collecting(mode) || mode != 0 && ty == 4 { return fresh(state, ty); }
+    if mode != 0 && ty == 4 { return fresh(state, ty); }
     check(vec::get(state, i + 3) == 0, pos, "use of moved vector");
     let loan = vec::get(state, i + 4);
-    check(loan == 0 || loan > 0 && ty == 5, pos, "conflicting borrow");
+    if loan != 0 && (loan < 0 || ty != 5) {
+        // Entry expressions run separately but the whole postcondition is typed first.
+        check(mode == -1, pos, "conflicting borrow");
+        if vec::get(state, 8) < 0 { vec::set(state, 8, pos); }
+    }
     if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
         vec::set(state, i + 7, pos);
     }
@@ -1161,10 +1172,12 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     while eat(s, &mut state, "ensures") {
         predicate(out, s, functions, &mut state, 18 + ret, 2);
     }
+    let conflict = vec::get(&state, 8);
+    check(conflict < 0, conflict, "conflicting borrow");
     measure(out, s, functions, &mut state);
     let complete = block(out, s, functions, &mut state, ret);
     check(complete, vec::get(functions, f), "expected explicit return");
-    // All returns converge after owner cleanup, with only parameters in scope.
+    // The return slot, parameters and hidden entry values survive owner cleanup.
     begin_postconditions(out);
     vec::set(&mut state, 0, post);
     while eat(s, &mut state, "ensures") {
