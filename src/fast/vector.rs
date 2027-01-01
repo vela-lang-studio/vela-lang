@@ -13,7 +13,9 @@ fn nonempty(test: &Expr) -> Option<usize> {
     }
 }
 
-// Only inline scalar expressions and a single mutation may use the live cursor.
+// R8 holds the mapping, R9 its length, and R10 its capacity on append.
+// Inline scalar emitters must leave them live. Never cross a call except
+// the append slow path, which reloads all three from the owner's slot.
 fn scan(expr: &Expr, action: &mut Option<(Builtin, usize)>) -> bool {
     match &expr.kind {
         Kind::Local(_) => expr.ty.is_integer() || expr.ty == super::Ty::Bool,

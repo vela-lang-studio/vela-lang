@@ -164,6 +164,35 @@ fn testing_a_vector_before_one_pop_shares_the_current_length() {
 }
 
 #[test]
+fn a_short_circuit_keeps_the_guarded_element_until_the_pop_executes() {
+    for decision in [
+        "let ok = i < 3 || vec::pop(v) == 42; assert ok;",
+        "let done = i >= 3 && vec::pop(v) == 42; assert done == (i == 3);",
+    ] {
+        compare(
+            &format!(
+                "fn drain(v:&mut Vec<i64>)->i64 {{
+                    let mut i=0;
+                    while vec::len(v)>0 {{
+                        i=i+1;
+                        assert i<=3;
+                        {decision}
+                    }}
+                    assert i==3;
+                    return i;
+                }}
+                fn main()->i64 {{
+                    let mut v=vec::new();
+                    vec::push(&mut v,42);
+                    return drain(&mut v);
+                }}"
+            ),
+            &[],
+        );
+    }
+}
+
+#[test]
 fn the_nonempty_guard_does_not_cover_two_pops_a_different_vector_or_a_call() {
     for action in [
         "s=vec::pop(v)+vec::pop(v);",
