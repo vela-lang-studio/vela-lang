@@ -18,7 +18,7 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 "$out/caller"
 ```
 
-也可运行 `python3 scripts/check-certificates.py target/debug/vela`。脚本用 GNU `objdump` 按符号取出目标文件和链接后可执行文件中 `successor` 的指令字节，逐一核对 Lean 中的 `text`。实测三者的 121 字节相同。[C 调用者](../proof/examples/caller.c)覆盖最小整数、负一、零、41 和最大整数减一。脚本还分别篡改指令、改写源程序、用 `by sorry` 替换证明，核对每种失败的退出状态和诊断。
+也可运行 `python3 scripts/check-certificates.py target/debug/vela`。脚本逐个构建、复核并在独立的 Lean 进程里重放三个例子，再用[同一个 C 调用者](../proof/examples/linked.c)把它们链接到一个可执行文件。用 GNU `objdump` 按符号取出链接前后的指令，逐一核对 Lean 中的 `text`。实测 `successor` 的 121 字节、`maximum` 的 242 字节和 `swap` 的 156 字节在三处均完全相同。脚本还分别篡改指令、改写源程序、用 `by sorry` 替换证明，核对每种失败的退出状态和诊断。
 
 导出证书时，`--emit-lean` 必须使用新文件。对象和证书不能指向同一路径或替换输入。对象通过同目录临时文件发布，若最后的重命名失败，将撤回本次创建的证书。进程被强制终止或文件系统故障仍可能打断两个文件的发布，使用前可用 `verify --object` 重新核对。`--verified` 用于普通构建。`certified-obj` 自带契约检查，拒绝叠加 `--verified` 或 `--allow-ffi`。
 
@@ -48,7 +48,7 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 
 1. [前端与证书入口](../src/certificate.rs)先检查 Vela 源码。由有类型的 IR 分别生成 Lean 的 `subject` 和 [AMD64 字节序列](../src/certificate/amd64.rs)。
 2. [目标文件写入器](../src/certificate/elf.rs)生成一个全局函数、一个无重定位的 `.text` 和空的 `.note.GNU-stack`，遵循 ELF [节表](https://gabi.xinuos.com/elf/03-sheader.html)和[符号表](https://gabi.xinuos.com/elf/05-symtab.html)格式。非装载节 `.vela.source` 保存原始源码的 SHA-256，注释变更也会使原件过期。核验时重新生成规范布局，逐字节比较整个输入对象，包括 ELF 头和符号信息，再从传入对象中读取函数字节。摘要只用于标识来源，不证明作者身份。
-3. [Lean 模型](../proof/Compiler.lean)独立地将 `subject` 降为指令列表，按小端格式解码 `text`。每个解码分支都要给出所消耗字节数等于指令宽度的证明，`skipping` 再证明前向跳转跨越整段代码时寄存器与栈不变。证明 `decode text = some (compile subject)` 必须由内核归约通过。错误寄存器、错误立即数或不支持的编码都会使核验失败。
+3. [Lean 模型](../proof/Compiler.lean)独立地将 `subject` 降为指令列表，先检查 `text` 的每项均为 0 到 255 的自然数，再按小端格式解码。每个解码分支都要给出所消耗字节数等于指令宽度的证明，`skipping` 再证明前向跳转跨越整段代码时寄存器与栈不变。证明 `decode text = some (compile subject)` 必须由内核归约通过。错误寄存器、错误立即数或不支持的编码都会使核验失败。
 4. `expressionWith` 对表达式结构归纳。局部变量使用前端的唯一编号。高层模型独立保存变量值，机器按距离栈顶的字节偏移读取。每条绑定或赋值先求出右侧，再为该编号压入新值。旧值保留到返回路径弹栈。Lean 的 `Located` 关系要求每个有效位置都存在并持有当前值，证明 `Located.push` 和 `Located.bind` 分别覆盖临时保存操作数与绑定新值。模型要求从栈读取的偏移按 8 字节对齐，拒绝读出栈外。入口局部表为空，调用者的栈和返回地址不能被当作局部变量读取。
 5. `expression` 将上述证明应用到入口，`predicates` 处理条件列表，`translation` 把它们与返回指令组合。对任意参数寄存器、初始临时寄存器、返回地址和调用者栈，执行结果与 `meaning` 一致。正常返回时要同时匹配 `RAX`、返回地址和弹出该地址后的栈。若模型语义失败，则观察到陷阱。手写模式再由 `link` 把该结论和 `Meets` 组合。
 
