@@ -256,3 +256,17 @@ fn vector_bounds_are_independent_of_element_updates_in_the_solver() {
     let err = compile(&bad).unwrap().verify_total().unwrap_err();
     assert!(err.message.contains("precondition"), "{err:?}");
 }
+
+#[test]
+fn clearing_a_payload_preserves_a_network_header_and_an_end_marker() {
+    let src = include_str!("../examples/verified/write_range.vela");
+    let valid = compile(src).unwrap();
+    valid.verify_total().unwrap();
+    let mut out = Vec::new();
+    valid.run(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+
+    let damaged = src.replace("2, 4);", "2, 5);");
+    let err = compile(&damaged).unwrap().verify_total().unwrap_err();
+    assert!(err.message.contains("assertion"), "{err:?}");
+}
