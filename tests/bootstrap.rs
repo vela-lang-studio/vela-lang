@@ -217,6 +217,8 @@ fn check_programs(session: Session) {
     record_declarations(&session);
     record_values(&session);
     record_calls(&session);
+    record_updates(&session);
+    record_contracts(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -367,6 +369,66 @@ fn record_calls(session: &Session) {
             let mut xs=vec::new();
             vec::push(&mut xs,2);
             return sum(11,items,xs,items,i8(11));
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn record_updates(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/packet.vela"),
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        include_str!("../examples/verified/counter.vela"),
+        b"",
+        b"42\n",
+    );
+}
+
+fn record_contracts(session: &Session) {
+    session.expect(
+        "struct Step{x:i64}
+        struct Limit{end:Step}
+        fn Step(i:i64)->i64{return i+1;}
+        fn main()->i64{
+            let mut i=40;
+            while Limit{end:Step{x:i}}.end.x<42
+                invariant Step{x:i}.x>=40;
+                decreases 42-Step{x:i}.x;
+            {i=Step(i);}
+            let mut Step=false;
+            while Step {Step=true;}
+            return i;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Pair{left:i64,right:i64}
+        struct Payload{data:Pair,flags:u16}
+        fn update(xs:&mut Vec<i64>, p:Payload)->Payload
+            requires vec::len(xs)==1;
+            modifies xs[Pair{left:0,right:1}.left..mem::size_of(u8)];
+            ensures result.data.left==old(p).data.left+1;
+            ensures result.data.right==old(p.data).right;
+            ensures old(Pair{left:vec::get(xs,0),right:0}).left==result.data.left;
+            ensures vec::get(xs,0)==old(p.data.left);
+        {
+            let mut copy=p;
+            copy.data.left=copy.data.left+1;
+            vec::set(xs,0,p.data.left);
+            return copy;
+        }
+        fn main()->i64 {
+            let mut v=vec::new();
+            vec::push(&mut v,42);
+            let p=Payload{flags:u16(7),data:Pair{left:41,right:1}};
+            let next=update(&mut v,p);
+            assert p.data.left==41 && next.data.right==1;
+            return next.data.left;
         }",
         b"",
         b"42\n",

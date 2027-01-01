@@ -264,11 +264,16 @@ fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) {
     return;
 }
 
-fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
+fn slot_offset(out: &Vec<i64>, state: &Vec<i64>, i: i64) -> i64 {
     let distance = vec::get(out, 2) - vec::get(state, i + 10);
     let mut offset = (distance - 1) * 8;
     if distance >= 0 { offset = (distance + 2) * 8; }
     check(offset >= -0x80000000 && offset <= 0x7fffffff, vec::get(state, i), "native frame too large");
+    return offset;
+}
+
+fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
+    let offset = slot_offset(out, state, i);
     vec::push(out, 0x48);
     vec::push(out, op);
     vec::push(out, 0x85);
@@ -359,6 +364,26 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
     } else {
         slot(out, state, i, 0x8b); // mov rax, [rbp+offset]
     }
+    return;
+}
+
+fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, id: i64) {
+    let offset = slot_offset(out, state, i) + vec::get(fields, 0);
+    let size = vec::get(types, type_of(id));
+    if type_of(id) >= 16 {
+        // Copy only the declared bytes. Word padding may overlap a sibling.
+        machine(out, "488dbd"); // lea rdi, [rbp+offset]
+        dword(out, offset);
+        machine(out, "4889e6"); // mov rsi, rsp
+        copy_bytes(out, size);
+        discard_slots(out, words(types, type_of(id)));
+        return;
+    }
+    if size == 1 { machine(out, "8885"); } // mov [rbp+offset], al
+    if size == 2 { machine(out, "668985"); }
+    if size == 4 { machine(out, "8985"); }
+    if size == 8 { machine(out, "488985"); }
+    dword(out, offset);
     return;
 }
 

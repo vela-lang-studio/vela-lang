@@ -298,6 +298,28 @@ fn member(s: &Vec<i64>, types: &Vec<i64>, ty: i64, name: i64) -> i64 {
     return i;
 }
 
+// A path carries the cumulative byte offset and leaf type, then the field
+// indices used to name the same members in C.
+fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64) -> Vec<i64> {
+    let mut fields = vec::new();
+    vec::push(&mut fields, 0);
+    vec::push(&mut fields, ty);
+    let mut more = true;
+    let mut current = ty;
+    let mut offset = 0;
+    while more {
+        let label = ident(s, state);
+        let field = member(s, types, current, label);
+        vec::push(&mut fields, field);
+        current = vec::get(types, field + 1);
+        offset = offset + vec::get(types, field + 2);
+        more = eat(s, state, ".");
+    }
+    vec::set(&mut fields, 0, offset);
+    vec::set(&mut fields, 1, current);
+    return fields;
+}
+
 fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if matches(s, cursor(state), "Vec") || matches(s, cursor(state), "&") {
         let mut ty = 4;
@@ -416,6 +438,11 @@ fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
             step(s, state);
         }
     }
+    skip_braces(s, state);
+    return;
+}
+
+fn skip_braces(s: &Vec<i64>, state: &mut Vec<i64>) {
     expect(s, state, "{");
     let mut depth = 1;
     while depth > 0 {
@@ -611,7 +638,7 @@ fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &m
         vec::set(state, 3, mode);
         expect(s, state, ")");
         let ty = type_of(id);
-        check(is_integer(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
+        check(ty >= 8 || ty == 2 || ty == 3, name, "old needs a copyable value");
         // A hidden local has no name lookup. Its bucket link holds the resume offset.
         let i = vec::len(state);
         let resume = cursor(state);
@@ -638,21 +665,15 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     if member >= 0 && matches(s, name, "mem") &&
         (matches(s, member, "size_of") || matches(s, member, "align_of") || matches(s, member, "offset_of")) {
         let pos = cursor(state);
-        let mut ty = parse_type(s, functions, state);
+        let ty = parse_type(s, functions, state);
         let offset = matches(s, member, "offset_of");
         check(ty >= 16 || is_integer(ty) && !offset, pos, "expected a type with the requested layout");
         let mut n = vec::get(functions, ty);
         if matches(s, member, "align_of") { n = alignment(functions, ty); }
         if offset {
             expect(s, state, ",");
-            n = 0;
-            let mut more = true;
-            while more {
-                let field = member(s, functions, ty, ident(s, state));
-                ty = vec::get(functions, field + 1);
-                n = n + vec::get(functions, field + 2);
-                more = eat(s, state, ".");
-            }
+            let fields = field_path(s, functions, state, ty);
+            n = vec::get(&fields, 0);
         }
         expect(s, state, ")");
         let id = fresh(state, 14);
@@ -1001,6 +1022,13 @@ fn literal(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     return id;
 }
 
+fn constructor_type(s: &Vec<i64>, functions: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
+    if matches(s, cursor(state), "{") && letter(byte(s, name)) && local(s, state, name) < 0 {
+        return record_type(s, functions, name);
+    }
+    return 0;
+}
+
 fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64) -> i64 {
     expect(s, state, "{");
     let id = fresh(state, ty);
@@ -1124,10 +1152,8 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         return id;
     }
     let name = ident(s, state);
-    if matches(s, cursor(state), "{") && local(s, state, name) < 0 {
-        let ty = record_type(s, functions, name);
-        if ty != 0 { return construct(out, s, functions, state, name, ty); }
-    }
+    let ty = constructor_type(s, functions, state, name);
+    if ty != 0 { return construct(out, s, functions, state, name, ty); }
     if eat(s, state, "::") {
         let member = ident(s, state);
         expect(s, state, "(");
@@ -1260,8 +1286,10 @@ fn loop_test(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     let start = cursor(state);
     while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "decreases") &&
         !matches(s, cursor(state), "{") {
-        check(cursor(state) < vec::len(s), cursor(state), "expected {");
+        let token = cursor(state);
+        check(token < vec::len(s), token, "expected {");
         step(s, state);
+        if constructor_type(s, functions, state, token) != 0 { skip_braces(s, state); }
     }
     let stop = cursor(state);
     while eat(s, state, "invariant") {
@@ -1344,24 +1372,34 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         expect(s, state, ";");
         return false;
     }
-    if letter(byte(s, pos)) && matches(s, skip(s, end(s, pos)), "=") {
+    let next = skip(s, end(s, pos));
+    if letter(byte(s, pos)) && (matches(s, next, "=") || matches(s, next, ".")) {
         let name = ident(s, state);
         let i = local(s, state, name);
         check(i >= 0, name, "unknown local");
-        check(vec::get(state, i + 2) == 1, name, "immutable local");
+        let mut target = vec::get(state, i + 1);
+        let mut fields = vec::new();
+        if eat(s, state, ".") {
+            fields = field_path(s, functions, state, target);
+            target = vec::get(&fields, 1);
+        }
         expect(s, state, "=");
         let id = value(out, s, functions, state);
-        check(type_of(id) == vec::get(state, i + 1), vec::get(state, 4), "assignment type mismatch");
+        check(vec::get(state, i + 2) == 1, name, "immutable local");
+        expect(s, state, ";");
+        check(type_of(id) == target, vec::get(state, 4), "assignment type mismatch");
+        if vec::len(&fields) > 0 {
+            emit_update(out, functions, state, i, &fields, id);
+            return false;
+        }
         if type_of(id) == 4 {
             emit_drop(out, state, i);
             vec::set(state, i + 3, 0);
             vec::set(state, i + 8, 1);
         }
         emit_assign(out, state, i, id, false);
-        expect(s, state, ";");
         return false;
     }
-    let next = skip(s, end(s, pos));
     if letter(byte(s, pos)) && (matches(s, next, "(") || matches(s, next, "::")) {
         let id = value(out, s, functions, state);
         check(id == 0, pos, "unused value");
@@ -1901,6 +1939,21 @@ fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
     declare(id);
     if is_integer(type_of(id)) { io::print("~"); } else { io::print("!"); }
     temp(operand);
+    io::println(";");
+    return;
+}
+
+fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, id: i64) {
+    io::print("x");
+    io::print(vec::get(state, i));
+    let mut p = 2;
+    while p < vec::len(fields) {
+        io::print(".m");
+        io::print(vec::get(fields, p));
+        p = p + 1;
+    }
+    io::print("=");
+    temp(id);
     io::println(";");
     return;
 }
