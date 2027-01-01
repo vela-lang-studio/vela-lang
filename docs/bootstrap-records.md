@@ -23,16 +23,17 @@ C 发射器用内部编号命名类型和成员，生成 `_Static_assert` 检查
 
 编译器本身仍采用上一代支持的语法，新增结构体语法只用于被编译的程序。直接路径沿用[原生自举](bootstrap-native.md)的运行时打包步骤。已有旧二代 ELF 和新版完整源码时，`./old < new.vela > upgraded && chmod +x upgraded` 即可升级。C 路径用旧二代编译新版 `bootstrap/velac.vela`，再用宿主 C 编译器生成可执行文件。
 
-复现时沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设置 `old=eb0689e`、`new=f887a5c`，把最后的示例循环改为 `for name in packet counter take; do`。用 `CC=gcc` 和 `CC=clang` 各运行一次。种子仅建立旧版第一代和新版的独立对照，升级前移除临时种子，Vela 编译器在 `PATH=/nonexistent` 下执行。
+复现时沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设置 `old=eb0689e`、`new=4d0b655`，把最后的示例循环改为 `for name in packet counter take; do`。用 `CC=gcc` 和 `CC=clang` 各运行一次。种子仅建立旧版第一代和新版的独立对照，升级前移除临时种子，Vela 编译器在 `PATH=/nonexistent` 下执行。
 
-两个旧二代直接编译 `packet.vela` 都在字节 0 报 `expected fn`。升级后两条路径的三个示例都输出 `42`。升级产物与自身重建结果、从种子独立产生的新版二代逐字节相同。以下是 Linux x86-64、Rust 1.99.1、GNU binutils 2.46 上的实测。工具链变化时应重做比较。
+两个旧二代直接编译 `packet.vela` 都在字节 0 报 `expected fn`。升级后两条路径的三个示例都输出 `42`。直接路径的过渡 ELF 沿用旧版 1,164 字节的固定运行时。新版运行时是 1,203 字节，增加 39 字节。用过渡 ELF 编译同一份源码得到新版，再编译一次，后两代与从种子独立产生的新版二代逐字节相同。C 路径生成的源码与独立重建结果逐字节相同，同一 C 工具链下的可执行文件也一致。以下是 Linux x86-64、Rust 1.99.1、GNU binutils 2.46 上的实测。工具链变化时应重做比较。
 
 | 产物 | 字节 | SHA-256 |
 | --- | ---: | --- |
-| 直接 ELF | 89,586 | `d30d70af59d3f405094c02bc876df0c0c6a0a9a21ab0512e32594afcca7ac135` |
-| 生成的 C 源码 | 261,362 | `2e35df1ff802fdf227204c46160646dd14c8cee3d56f2dd926b6960fc18ebd8f` |
-| GCC 15.2.0 编译的 C 发射器 | 88,600 | `78c357e0e22249f2ed09580ea4f48f5148d5fdb0c49fb882a7b2eda1e0aaf396` |
-| Clang 21.1.8 编译的 C 发射器 | 96,312 | `de6f038ad0e3d5a890dfa424af84f17e40f179cdaecfc5733745bb34b2fa5166` |
+| 过渡 ELF | 89,763 | `f739b9af832b0e6e98d96b64d963b0f966c31bc730b5a2b5b9a56abf6c108616` |
+| 直接 ELF 固定点 | 89,802 | `5db75d19d45317e19142d269ab3522884e7869c2d82a63b3b8ca9241b8fb930f` |
+| 生成的 C 源码 | 261,631 | `fda58d4442ee7aa3ca972383f02ebc3f8a5107003f117ed67b06152b3abc9362` |
+| GCC 15.2.0 编译的 C 发射器 | 88,560 | `05a0ca3e1c728731d5f6bcc572018fe4a8c414330a971e7ee9c039ea6f4cd33d` |
+| Clang 21.1.8 编译的 C 发射器 | 96,280 | `3ade80629ca18928f4c3bc5f1e17dd2ce13d933d859f88456b3370cc4dbb0f41` |
 
 ## 验证
 
