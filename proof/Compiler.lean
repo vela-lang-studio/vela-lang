@@ -36,9 +36,10 @@ structure Flags where
   overflow : Bool
   zero : Bool
   sign : Bool
+  carry : Bool
 
 def flagsAfter (r : Word) (full : Int) : Flags :=
-  ⟨decide (r.toInt ≠ full), decide (r.toInt = 0), decide (r.toInt < 0)⟩
+  ⟨decide (r.toInt ≠ full), decide (r.toInt = 0), decide (r.toInt < 0), false⟩
 
 def CC.holds (f : Flags) : CC → Bool
   | .eq => f.zero
@@ -81,12 +82,21 @@ def Logic.eval (x y : Nat) : Logic → Nat
   | .bor => x ||| y
   | .bxor => x ^^^ y
 
+inductive Shift where
+  | left | right
+
+def Shift.eval (x : Word) (n : Nat) : Shift → Word
+  | .left => BitVec.ofNat 64 (x.toNat <<< n)
+  | .right => BitVec.ofInt 64 (x.toInt >>> n)
+
 inductive Op where
   | arith (op : Bin)
+  | shift (op : Shift)
   | logic (op : Logic)
   | cmp (cc : CC)
 
 def Op.eval (x y : Word) : Op → Option Word
+  | .shift op => if y.toNat < 64 then some (op.eval x y.toNat) else none
   | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
   | .arith op => checked (op.math x.toInt y.toInt)
   | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
@@ -110,6 +120,7 @@ inductive Inst where
   | loadArg (reg : Arg)
   | movabs (value : Word)
   | push | pop | saveRight
+  | cmpCount | jb | pushCX | setCX | shift (op : Shift) | popCX
   | alu (op : Bin)
   | logic (op : Logic)
   | cmp | one | cmov (cc : CC)
@@ -118,6 +129,7 @@ inductive Inst where
   | ret
 
 def Op.code : Op → List Inst
+  | .shift op => [.cmpCount, .jb, .ud2, .pushCX, .setCX, .shift op, .popCX]
   | .logic op => [.logic op]
   | .arith op => [.alu op, .jno, .ud2]
   | .cmp cc => [.cmp, .movabs 0, .one, .cmov cc]
@@ -148,6 +160,13 @@ def decode : List Nat → Option (List Inst)
   | 76 :: 1 :: 216 :: t => (.alu .add :: ·) <$> decode t
   | 76 :: 41 :: 216 :: t => (.alu .sub :: ·) <$> decode t
   | 73 :: 15 :: 175 :: 195 :: t => (.alu .mul :: ·) <$> decode t
+  | 73 :: 131 :: 251 :: 64 :: t => (.cmpCount :: ·) <$> decode t
+  | 114 :: 2 :: t => (.jb :: ·) <$> decode t
+  | 81 :: t => (.pushCX :: ·) <$> decode t
+  | 76 :: 137 :: 217 :: t => (.setCX :: ·) <$> decode t
+  | 72 :: 211 :: 224 :: t => (.shift .left :: ·) <$> decode t
+  | 72 :: 211 :: 248 :: t => (.shift .right :: ·) <$> decode t
+  | 89 :: t => (.popCX :: ·) <$> decode t
   | 76 :: 33 :: 216 :: t => (.logic .band :: ·) <$> decode t
   | 76 :: 9 :: 216 :: t => (.logic .bor :: ·) <$> decode t
   | 76 :: 49 :: 216 :: t => (.logic .bxor :: ·) <$> decode t
@@ -169,6 +188,7 @@ def decode : List Nat → Option (List Inst)
   | _ => none
 
 structure CPU where
+  args : Inputs
   rax : Word
   r10 : Word
   r11 : Word
@@ -191,8 +211,24 @@ def Logic.machine (x y : Word) : Logic → Word
   | .bor => x ||| y
   | .bxor => x ^^^ y
 
-def perform (a : Inputs) (s : CPU) : Inst → Except Stop CPU
-    | .loadArg r => .ok {s with rax := a r}
+def Shift.machine (x : Word) (n : Nat) : Shift → Word
+  | .left => x <<< (n % 64)
+  | .right => x.sshiftRight (n % 64)
+
+def setCX (args : Inputs) (v : Word) : Inputs
+  | .rcx => v
+  | r => args r
+
+theorem restoreCX (args : Inputs) (v : Word) :
+    setCX (setCX args v) (args .rcx) = args := by
+  funext r
+  cases r <;> rfl
+
+def countFlags (n : Word) : Flags :=
+  {flagsAfter (n - 64) (n.toInt - 64) with carry := decide (n.toNat < 64)}
+
+def perform (s : CPU) : Inst → Except Stop CPU
+    | .loadArg r => .ok {s with rax := s.args r}
     | .movabs n => .ok {s with rax := n}
     | .push => .ok {s with stack := s.rax :: s.stack}
     | .pop =>
@@ -200,6 +236,15 @@ def perform (a : Inputs) (s : CPU) : Inst → Except Stop CPU
       | [] => .error .invalid
       | v :: rest => .ok {s with rax := v, stack := rest}
     | .saveRight => .ok {s with r11 := s.rax}
+    | .cmpCount => .ok {s with flags := countFlags s.r11}
+    | .jb => .ok {s with skip := s.flags.carry}
+    | .pushCX => .ok {s with stack := s.args .rcx :: s.stack}
+    | .setCX => .ok {s with args := setCX s.args s.r11}
+    | .shift op => .ok {s with rax := op.machine s.rax (s.args .rcx).toNat}
+    | .popCX =>
+      match s.stack with
+      | [] => .error .invalid
+      | v :: rest => .ok {s with args := setCX s.args v, stack := rest}
     | .logic op =>
       let result := op.machine s.rax s.r11
       .ok {s with rax := result, flags := flagsAfter result result.toInt}
@@ -221,26 +266,26 @@ def perform (a : Inputs) (s : CPU) : Inst → Except Stop CPU
       | [] => .error .invalid
       | ra :: rest => .error (.returned s.rax ra rest)
 
-def step (a : Inputs) (s : CPU) (i : Inst) : Except Stop CPU :=
+def step (s : CPU) (i : Inst) : Except Stop CPU :=
   if s.skip then
     -- The only supported jump skips the two bytes of the immediately following UD2.
     match i with
     | .ud2 => .ok {s with skip := false}
     | _ => .error .invalid
-  else perform a s i
+  else perform s i
 
-def run (a : Inputs) : List Inst → CPU → Except Stop CPU
+def run : List Inst → CPU → Except Stop CPU
   | [], s => .ok s
   | i :: is, s =>
-    match step a s i with
-    | .ok next => run a is next
+    match step s i with
+    | .ok next => run is next
     | .error stop => .error stop
 
-def execute (text : List Nat) (a : Inputs) (s : CPU) : Stop :=
+def execute (text : List Nat) (s : CPU) : Stop :=
   match decode text with
   | none => .invalid
   | some code =>
-    match run a code s with
+    match run code s with
     | .ok _ => .invalid
     | .error reason => reason
 
@@ -249,15 +294,15 @@ def observation (value : Option Word) (ra : Word) (stack : List Word) : Stop :=
   | none => .trap
   | some v => .returned v ra stack
 
-theorem sequence (a : Inputs) (i j : List Inst) (s : CPU) :
-    run a (i ++ j) s = match run a i s with
-      | .ok t => run a j t
+theorem sequence (i j : List Inst) (s : CPU) :
+    run (i ++ j) s = match run i s with
+      | .ok t => run j t
       | .error e => .error e := by
   induction i generalizing s with
   | nil => rfl
   | cons m ms ih =>
     simp only [List.cons_append, run]
-    cases step a s m with
+    cases step s m with
     | ok t => exact ih t
     | error => rfl
 
@@ -284,8 +329,8 @@ def Computed (s : CPU) (value : Option Word) (out : Except Stop CPU) : Prop :=
   | none => out = .error .trap
   | some v => ∃ scratch flags, out = .ok {s with rax := v, r11 := scratch, flags := flags, skip := false}
 
-theorem arithmetic (a : Inputs) (op : Bin) (s : CPU) (ready : s.skip = false) :
-    Computed s (checked (op.math s.rax.toInt s.r11.toInt)) (run a [.alu op, .jno, .ud2] s) := by
+theorem arithmetic (op : Bin) (s : CPU) (ready : s.skip = false) :
+    Computed s (checked (op.math s.rax.toInt s.r11.toInt)) (run [.alu op, .jno, .ud2] s) := by
   have same := signFits (op.math s.rax.toInt s.r11.toInt)
   rw [wrapped] at same
   unfold checked
@@ -299,10 +344,29 @@ theorem arithmetic (a : Inputs) (op : Bin) (s : CPU) (ready : s.skip = false) :
     have over := mt same.mp h
     simp [Computed, run, step, perform, ready, flagsAfter, over]
 
-theorem operation (a : Inputs) (op : Op) (s : CPU) (ready : s.skip = false) :
-    Computed s (op.eval s.rax s.r11) (run a op.code s) := by
+theorem shiftCorrect (op : Shift) (x : Word) (n : Nat) (valid : n < 64) :
+    op.machine x n = op.eval x n := by
   cases op with
-  | arith op => exact arithmetic a op s ready
+  | left =>
+    apply BitVec.eq_of_toNat_eq
+    simp [Shift.machine, Shift.eval, Nat.mod_eq_of_lt valid]
+  | right =>
+    simp [Shift.machine, Shift.eval, Nat.mod_eq_of_lt valid, BitVec.sshiftRight_eq]
+
+theorem operation (op : Op) (s : CPU) (ready : s.skip = false) :
+    Computed s (op.eval s.rax s.r11) (run op.code s) := by
+  cases op with
+  | arith op => exact arithmetic op s ready
+  | shift op =>
+    rw [Op.eval]
+    split
+    · rename_i valid
+      have rcx : setCX s.args s.r11 .rcx = s.r11 := rfl
+      exact ⟨s.r11, countFlags s.r11, by
+        simp [Op.code, run, step, perform, ready, countFlags, valid, rcx, restoreCX,
+          shiftCorrect op _ _ valid]⟩
+    · rename_i bad
+      simp [Op.code, Computed, run, step, perform, ready, countFlags, bad]
   | logic op =>
     let result := op.machine s.rax s.r11
     have bits : result.toNat = op.eval s.rax.toNat s.r11.toNat := by
@@ -313,8 +377,8 @@ theorem operation (a : Inputs) (op : Op) (s : CPU) (ready : s.skip = false) :
     exact ⟨1, flagsAfter (s.rax-s.r11) (s.rax.toInt-s.r11.toInt),
       by simp [Op.code, run, step, perform, ready, compareCorrect]⟩
 
-theorem expression (a : Inputs) (body : Expr) (s : CPU) (ready : s.skip = false) :
-    Computed s (eval a s.r10 body) (run a (lower body) s) := by
+theorem expression (body : Expr) (s : CPU) (ready : s.skip = false) :
+    Computed s (eval s.args s.r10 body) (run (lower body) s) := by
   induction body generalizing s with
   | result =>
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
@@ -326,7 +390,7 @@ theorem expression (a : Inputs) (body : Expr) (s : CPU) (ready : s.skip = false)
     have left := ihl s ready
     rw [eval, lower]
     simp only [List.append_assoc, sequence]
-    cases el : eval a s.r10 l with
+    cases el : eval s.args s.r10 l with
     | none =>
       simp [Computed, el] at left
       simp [left, Computed]
@@ -336,8 +400,8 @@ theorem expression (a : Inputs) (body : Expr) (s : CPU) (ready : s.skip = false)
       let pushed : CPU := {s with rax := x, r11 := tmp, flags := fl, skip := false,
                                     stack := x :: s.stack}
       have right := ihr pushed rfl
-      change Computed pushed (eval a s.r10 r) _ at right
-      cases er : eval a s.r10 r with
+      change Computed pushed (eval s.args s.r10 r) _ at right
+      cases er : eval s.args s.r10 r with
       | none =>
         simp [Computed, er] at right
         simp [hLeft, run, step, perform, Computed, pushed] at right ⊢
@@ -348,7 +412,7 @@ theorem expression (a : Inputs) (body : Expr) (s : CPU) (ready : s.skip = false)
         simp only [hLeft, run, step, Bool.false_eq_true, if_false, perform, Option.bind_eq_bind,
           Option.bind_some, List.singleton_append, sequence]
         rw [hRight]
-        exact operation a op {s with rax := x, r11 := y, flags := fl', skip := false} rfl
+        exact operation op {s with rax := x, r11 := y, flags := fl', skip := false} rfl
 
 
 structure Function where
@@ -386,16 +450,16 @@ def Tested (s : CPU) (v : Option Bool) (out : Except Stop CPU) : Prop :=
     ∃ x tmp flags, out = .ok {s with rax := x, r11 := tmp, flags := flags, skip := false}
   else out = .error .trap
 
-theorem predicates (a : Inputs) (cs : List Expr) (s : CPU) (ready : s.skip = false) :
-    Tested s (conditions a s.r10 cs) (run a (tests cs) s) := by
+theorem predicates (cs : List Expr) (s : CPU) (ready : s.skip = false) :
+    Tested s (conditions s.args s.r10 cs) (run (tests cs) s) := by
   induction cs generalizing s with
   | nil =>
     simp only [Tested, conditions, if_true]
     exact ⟨s.rax, s.r11, s.flags, by rw [← ready]; rfl⟩
   | cons c cs ih =>
-    have correct := expression a c s ready
+    have correct := expression c s ready
     rw [tests, conditions, sequence, sequence]
-    cases ev : eval a s.r10 c with
+    cases ev : eval s.args s.r10 c with
     | none =>
       simp [Computed, ev] at correct
       simp [correct, Tested]
@@ -409,16 +473,16 @@ theorem predicates (a : Inputs) (cs : List Expr) (s : CPU) (ready : s.skip = fal
         simpa [done, run, step, perform, flagsAfter, hz, Tested, next] using h
 
 
-theorem finish_correct (a : Inputs) (post : List Expr) (s : CPU) (ra : Word)
+theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
     (stack : List Word) (ready : s.skip = false) (frame : s.stack = ra :: stack) :
-    run a (finish post) s =
-      .error (if conditions a s.rax post = some true
+    run (finish post) s =
+      .error (if conditions s.args s.rax post = some true
               then .returned s.rax ra stack else .trap) := by
   cases post with
   | nil => simp [finish, run, step, perform, ready, frame, conditions]
   | cons c cs =>
     let saved := {s with r10 := s.rax}
-    have checks := predicates a (c :: cs) saved ready
+    have checks := predicates (c :: cs) saved ready
     simp only [Tested] at checks
     simp only [finish, run, step, ready, Bool.false_eq_true, if_false, perform, sequence]
     split at checks
@@ -432,21 +496,21 @@ theorem finish_correct (a : Inputs) (post : List Expr) (s : CPU) (ra : Word)
 
 def Preserves (f : Function) (text : List Nat) : Prop :=
   ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
-    execute text a {initial with stack := ra :: stack, skip := false} =
+    execute text {initial with args := a, stack := ra :: stack, skip := false} =
       observation (meaning f a initial.r10) ra stack
 
 theorem translation (f : Function) (text : List Nat)
     (decoding : decode text = some (compile f)) : Preserves f text := by
   intro a initial ra stack
-  let s := {initial with stack := ra :: stack, skip := false}
-  have checks := predicates a f.pre s rfl
+  let s := {initial with args := a, stack := ra :: stack, skip := false}
+  have checks := predicates f.pre s rfl
   simp only [Tested] at checks
   simp only [execute, decoding, compile, sequence, meaning]
   split at checks
   · rename_i passed
     obtain ⟨x, tmp, fl, start⟩ := checks
     let next := {s with rax := x, r11 := tmp, flags := fl, skip := false}
-    have e := expression a f.body next rfl
+    have e := expression f.body next rfl
     simp only [s] at passed start
     simp only [start, passed, if_true]
     cases ev : eval a initial.r10 f.body with
@@ -458,7 +522,7 @@ theorem translation (f : Function) (text : List Nat)
       simp only [Computed, next, s, ev] at e
       obtain ⟨tmp', fl', done⟩ := e
       let last := {s with rax := y, r11 := tmp', flags := fl'}
-      have exits := finish_correct a f.post last ra stack rfl rfl
+      have exits := finish_correct f.post last ra stack rfl rfl
       simp only [last, s] at exits
       simp only [done, exits]
       split <;> rfl
@@ -479,7 +543,7 @@ def Certified (f : Function) (text : List Nat) : Prop :=
   Preserves f text ∧ Meets f ∧
   ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
     conditions a initial.r10 f.pre = some true →
-    ∃ v, execute text a {initial with stack := ra :: stack, skip := false} =
+    ∃ v, execute text {initial with args := a, stack := ra :: stack, skip := false} =
            .returned v ra stack ∧ conditions a v f.post = some true
 
 theorem link {f : Function} {text : List Nat} (code : Preserves f text)

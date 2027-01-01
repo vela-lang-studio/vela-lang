@@ -273,3 +273,35 @@ fn logical_operations_preserve_the_full_twos_complement_word() {
         .unwrap();
     assert!(result.success());
 }
+
+#[test]
+fn shift_counts_are_checked_before_x86_masks_them_and_rcx_survives() {
+    use std::os::unix::process::ExitStatusExt;
+    let source = r#"pub extern "C" fn shift(x:i64, y:i64, n:i64, keep:i64) -> i64
+        requires n >= 0;
+        requires n < 64;
+    { return ((x << n) ^ (y >> n)) | keep; }"#;
+    let cert = certify(source, None).unwrap();
+    let dir = Build::new();
+    let mut run = dir.link(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t shift(int64_t,int64_t,int64_t,int64_t);
+        int main(int argc, char **argv) {
+            if (argc > 1) return shift(1,0,argv[argc-1][0]=='-' ? -1 : 64,0) != 0;
+            if (shift(1,0,63,3) != INT64_MIN + 3) return 1;
+            if (shift(INT64_MIN,-1,63,0) != -1) return 2;
+            if (shift(16,-32,2,16) != -72) return 3;
+            if (shift(4,2,0,1) != 7) return 4;
+            return 0;
+        }
+    "#,
+    );
+    assert!(run.status().unwrap().success());
+    for (n, guard) in [("64", "requires n < 64;"), ("-1", "requires n >= 0;")] {
+        assert_eq!(run.arg(n).status().unwrap().signal(), Some(4));
+        let err = certify(&source.replace(guard, ""), None).unwrap_err();
+        assert!(err.message.contains("shift"), "{err:?}");
+    }
+}
