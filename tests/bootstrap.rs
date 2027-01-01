@@ -213,12 +213,78 @@ fn check_programs(session: Session) {
     range_ownership(&session);
     range_diagnostics(&session);
     proof_measures_leave_no_instructions_or_literals(&session);
+    record_layout(&session);
+    record_declarations(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
     loop_ownership(&session);
     vectors_and_borrows(&session);
     text_and_byte_streams(&session);
+}
+
+fn record_layout(session: &Session) {
+    session.expect(
+        "pub struct Address { host:u32, port:u16, }
+        pub fn inspect(sender:Address){return;}
+        fn main()->i64
+            ensures result==42;
+        {
+            assert mem::align_of(Packet)==8 && mem::size_of(Address)==8;
+            assert mem::offset_of(Packet,to.port)==8;
+            assert mem::offset_of(Packet,length)==24;
+            return mem::size_of(Packet)+mem::offset_of(Packet,from)-2;
+        }
+        struct Packet { version:u8, to:Address, from:Address, length:u64 }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "fn main()->i64
+            requires mem::size_of(i8)==1;
+            ensures mem::align_of(u64)==8;
+        {
+            assert mem::size_of(i16)==2 && mem::align_of(u32)==4;
+            return mem::size_of(i64)*5+mem::align_of(u16);
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn record_declarations(session: &Session) {
+    for (declarations, reason) in [
+        (
+            "struct A{x:u32} pub fn f(a:A){return;}",
+            "public signature uses a private struct",
+        ),
+        (
+            "struct A{x:u32} pub fn f()->A{return A{x:u32(1)};}",
+            "public signature uses a private struct",
+        ),
+        (
+            "struct A{x:u32} pub struct B{a:A}",
+            "public field uses a private struct",
+        ),
+        ("struct A{}", "an empty struct has no C layout"),
+        ("struct A{x:i64,x:u64}", "duplicate field"),
+        ("struct A{x:i64}struct A{y:i64}", "duplicate struct"),
+        ("struct A{me:A}", "expected type"),
+        ("struct A{b:B}struct B{x:u8}", "expected type"),
+        ("fn f(a:A){return;} struct A{x:i64}", "expected type"),
+        ("struct A{struct:i64}", "expected identifier"),
+        ("struct A{bad:bool}", "expected an integer or struct field"),
+        (
+            "struct A{bad:Vec<i64>}",
+            "expected an integer or struct field",
+        ),
+        (
+            "struct A{bad:&Vec<i64>}",
+            "expected an integer or struct field",
+        ),
+    ] {
+        session.reject_at_seed_offset(&format!("{declarations} fn main(){{return;}}"), reason);
+    }
 }
 
 fn operand_diagnostics(session: &Session) {
