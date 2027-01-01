@@ -208,3 +208,72 @@ fn a_write_contract_covers_the_shifted_subrange_and_retains_its_neighbors() {
         assert!(err.message.contains(why), "{why}: {err:?}");
     }
 }
+
+#[test]
+fn both_effectful_endpoints_run_once_and_fresh_output_observes_the_selected_interval() {
+    let src = "fn tick(cell:&mut [i64])->i64
+        requires cell.len()==1 && 1<=cell[0] && cell[0]<=2;
+        ensures result==old(cell[0]) && cell[0]==result+1;
+    { let x=cell[0];cell[0]=x+1;return x; }
+    fn put(s:&mut [i64]) requires s.len()==1;ensures s[0]==42;
+    { s[0]=42; return; }
+    fn main()->i64 ensures result==42; {
+        let mut n=[1];
+        let mut a=[-1;4];
+        put(&mut a[tick(&mut n)..tick(&mut n)]);
+        assert n[0]==3;
+        assert a[0]==-1 && a[2]==-1 && a[3]==-1;
+        return a[1];
+    }";
+    check(src, b"42\n");
+    compile(src).unwrap().verify_total().unwrap();
+}
+
+#[test]
+fn the_whole_child_may_be_written_only_when_it_fits_its_parents_frame() {
+    let src = "fn update(a:&mut [i8]) { if a.len()>0 { a[0]=i8(42); } return; }
+    fn bounded(xs:&mut [i8])
+        requires xs.len()>=3;
+        modifies xs[1..2];
+        ensures xs[0]==old(xs[0]) && xs[2]==old(xs[2]);
+    {
+        update(&mut xs[0..0]);
+        update(&mut xs[1..2]);
+        return;
+    }";
+    compile(src).unwrap().verify_total().unwrap();
+    for wider in ["&mut xs[..2]", "&mut xs[1..]", "xs"] {
+        let bad = src.replace("&mut xs[1..2]", wider);
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("call outside modifies"), "{err:?}");
+    }
+}
+
+#[test]
+fn loop_havoc_and_short_circuit_merge_retain_the_slice_width_and_length() {
+    let src = "fn bump(xs:&mut [u8])->bool
+        requires xs.len()>0;
+        modifies xs[0..1];
+        ensures xs[0]==u8(42) && result;
+    {xs[0]=u8(42);return true;}
+    fn test(xs:&mut [u8], flag:bool)
+        requires xs.len()>=2;
+        modifies xs[0..1];
+        ensures xs[1]==old(xs[1]);
+    {
+        let first=xs[0];
+        let y=flag && bump(xs);
+        if y {assert xs[0]==u8(42);} else {assert xs[0]==first;}
+        let mut i=0;
+        while i<2 invariant 0<=i && i<=2; decreases 2-i; {
+            xs[0]=u8(i);
+            i=i+1;
+        }
+        assert xs.len()>=2;
+        return;
+    }";
+    compile(src).unwrap().verify_total().unwrap();
+    let wrong = src.replace("assert xs.len()>=2;", "assert xs[0]==first;");
+    let err = compile(&wrong).unwrap().verify_total().unwrap_err();
+    assert!(err.message.contains("assertion"), "{err:?}");
+}
