@@ -215,6 +215,8 @@ fn check_programs(session: Session) {
     proof_measures_leave_no_instructions_or_literals(&session);
     record_layout(&session);
     record_declarations(&session);
+    record_values(&session);
+    record_calls(&session);
     sequence_inputs(&session);
     returned_vector_contracts(&session);
     sequence_diagnostics(&session);
@@ -285,6 +287,90 @@ fn record_declarations(session: &Session) {
     ] {
         session.reject_at_seed_offset(&format!("{declarations} fn main(){{return;}}"), reason);
     }
+}
+
+fn record_values(session: &Session) {
+    session.expect(
+        "struct Pair { left:i64,right:i64 }
+        struct Triple { first:Pair, last:u8 }
+        fn main()->i64 {
+            let p=Pair{left:40,right:2};
+            let frame=Triple{first:p,last:u8(7)};
+            let mut copy=frame.first;
+            let mut i=0;
+            while i<3 {
+                let scratch=Pair{left:i,right:copy.left};
+                copy=scratch;
+                i=i+1;
+            }
+            assert i==3 && frame.last==u8(7) && frame.first.right==2;
+            return p.left+copy.left;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Entry { a:u8, b:i16 }
+        struct Packet { tag:i32, entry:Entry, next:i64 }
+        fn main()->i64
+            requires Packet{tag:i32(2),entry:Entry{b:i16(42),a:u8(7)},next:9}.entry.a==u8(7);
+        {
+            return -i64(Packet{next:1,entry:Entry{a:u8(0),b:i16(-42)},tag:i32(0)}.entry.b);
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Pair { left:i64, right:i8 }
+        fn main()->i64 {
+            let n=Pair{right:i8(io::read()),left:io::read()}.left;
+            assert io::read()==-1;
+            return n+i64(Pair{left:n,right:i8(-2)}.right);
+        }",
+        &[2, 44],
+        b"42\n",
+    );
+}
+
+fn record_calls(session: &Session) {
+    session.expect(
+        "struct Msg { marker:u8, value:i64, next:i64 }
+        fn make(x:i64)->Msg
+            ensures result.value==x;
+        {return Msg{value:x,marker:u8(5),next:-1};}
+        fn relay(m:Msg,n:i64)->Msg
+            ensures result.marker==m.marker && result.next==m.next;
+        {
+            if n==0 {return m;}
+            return relay(m,n-1);
+        }
+        fn main()->i64 {
+            let pair=relay(make(40),4);
+            assert pair.value==40;
+            return pair.value+relay(make(2),3).value;
+        }",
+        b"",
+        b"42\n",
+    );
+    session.expect(
+        "struct Items { first:u8, value:i64, last:i16 }
+        fn sum(x:i64,items:Items, data:Vec<i64>, more:Items, y:i8)->i64
+            requires items.first==u8(1);
+            ensures result==items.value+more.value+old(vec::get(&data,0));
+        {
+            let moved=data;
+            assert x==11 && i64(y)==x && items.last==i16(-1);
+            return items.value+more.value+vec::get(&moved,0);
+        }
+        fn main()->i64 {
+            let items=Items{last:i16(-1),first:u8(1),value:20};
+            let mut xs=vec::new();
+            vec::push(&mut xs,2);
+            return sum(11,items,xs,items,i8(11));
+        }",
+        b"",
+        b"42\n",
+    );
 }
 
 fn operand_diagnostics(session: &Session) {

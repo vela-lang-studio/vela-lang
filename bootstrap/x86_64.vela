@@ -1,5 +1,5 @@
 // Linux x86-64 static PIE emitter.
-// Before the ELF bytes, out holds the ELF start, return label, parameter count,
+// Before the ELF bytes, out holds the ELF start, return label, argument words,
 // then a label per function indexed by the front end's signature offset.
 
 fn machine(out: &mut Vec<i64>, hex: str) {
@@ -158,17 +158,28 @@ fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     return;
 }
 
-// The caller pushes arguments left to right. The callee reserves [rbp-8]
-// for its result, then pushes each local as its declaration executes.
-fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
+// The caller reserves space for a struct result above all arguments, then
+// pushes arguments left to right. A scalar result stays in [rbp-8].
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
     define(out, 3 + f);
     vec::set(out, 1, 0);
-    vec::set(out, 2, vec::get(functions, f + 3));
+    check(params * 8 + 16 <= 0x7fff_ffff, vec::get(functions, f), "native frame too large");
+    vec::set(out, 2, params);
     machine(out, "554889e56a00"); // push rbp / mov rbp, rsp / push 0
     return;
 }
 
-fn emit_return_value(out: &mut Vec<i64>, id: i64) {
+fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    if type_of(id) >= 16 {
+        let count = words(types, type_of(id));
+        let offset = 16 + vec::get(out, 2) * 8;
+        machine(out, "488dbd"); // lea rdi, [rbp+offset]
+        dword(out, offset);
+        machine(out, "4889e6"); // mov rsi, rsp
+        copy_bytes(out, count * 8);
+        discard_slots(out, count);
+        return;
+    }
     machine(out, "488945f8"); // mov [rbp-8], rax
     return;
 }
@@ -183,7 +194,14 @@ fn begin_postconditions(out: &mut Vec<i64>) {
     return;
 }
 
-fn emit_result(out: &mut Vec<i64>, id: i64) {
+fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    if type_of(id) >= 16 {
+        let offset = 16 + vec::get(out, 2) * 8;
+        machine(out, "488db5"); // lea rsi, [rbp+offset]
+        dword(out, offset);
+        push_copy(out, words(types, type_of(id)));
+        return;
+    }
     if type_of(id) == 5 {
         machine(out, "488d45f8"); // lea rax, [rbp-8]
     } else {
@@ -193,7 +211,7 @@ fn emit_result(out: &mut Vec<i64>, id: i64) {
 }
 
 fn end_function(out: &mut Vec<i64>, ret: i64) {
-    if ret != 0 { emit_result(out, 0); }
+    if ret != 0 && ret < 16 { machine(out, "488b45f8"); } // mov rax, [rbp-8]
     machine(out, "c9c3"); // leave / ret
     return;
 }
@@ -212,9 +230,28 @@ fn discard_slots(out: &mut Vec<i64>, count: i64) {
     return;
 }
 
-fn emit_call(out: &mut Vec<i64>, f: i64, args: &Vec<i64>, id: i64) {
+fn reserve_result(out: &mut Vec<i64>, count: i64) {
+    machine(out, "4881ec"); // sub rsp, count * 8
+    dword(out, count * 8);
+    return;
+}
+
+fn push_copy(out: &mut Vec<i64>, count: i64) {
+    reserve_result(out, count);
+    machine(out, "4889e7"); // mov rdi, rsp
+    copy_bytes(out, count * 8);
+    return;
+}
+
+fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64) {
     reference(out, 0xe8, 3 + f);
-    discard_slots(out, vec::len(args));
+    let mut count = 0;
+    let mut i = 0;
+    while i < vec::len(args) {
+        count = count + words(types, type_of(vec::get(args, i)));
+        i = i + 1;
+    }
+    discard_slots(out, count);
     return;
 }
 
@@ -228,10 +265,9 @@ fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) {
 }
 
 fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
-    let index = (i - locals_start(state)) / local_size();
-    let distance = vec::get(out, 2) - index;
-    let mut offset = (distance - 2) * 8;
-    if distance > 0 { offset = (distance + 1) * 8; }
+    let distance = vec::get(out, 2) - vec::get(state, i + 10);
+    let mut offset = (distance - 1) * 8;
+    if distance >= 0 { offset = (distance + 2) * 8; }
     check(offset >= -0x80000000 && offset <= 0x7fffffff, vec::get(state, i), "native frame too large");
     vec::push(out, 0x48);
     vec::push(out, op);
@@ -240,7 +276,80 @@ fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
     return;
 }
 
+// Struct expressions leave their value inline on the stack, padded to words.
+fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    let count = words(types, type_of(id));
+    reserve_result(out, count);
+    machine(out, "4889e731c0b9"); // mov rdi, rsp / xor eax, eax / mov ecx, count
+    dword(out, count);
+    machine(out, "f348ab"); // rep stosq
+    return;
+}
+
+fn copy_bytes(out: &mut Vec<i64>, size: i64) {
+    vec::push(out, 0xb9); // mov ecx, size
+    dword(out, size);
+    machine(out, "f3a4"); // rep movsb
+    return;
+}
+
+// Extracting a nested value can move it within its parent's stack space.
+fn copy_stack(out: &mut Vec<i64>, src: i64, dst: i64, size: i64) {
+    if src == dst { return; }
+    let backwards = src < dst && dst < src + size;
+    let mut last = 0;
+    if backwards { last = size - 1; }
+    machine(out, "488db424"); // lea rsi, [rsp+src]
+    dword(out, src + last);
+    machine(out, "488dbc24"); // lea rdi, [rsp+dst]
+    dword(out, dst + last);
+    if backwards { vec::push(out, 0xfd); } // std
+    copy_bytes(out, size);
+    if backwards { vec::push(out, 0xfc); } // cld
+    return;
+}
+
+fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
+    let size = vec::get(types, type_of(item));
+    if type_of(item) >= 16 {
+        let count = words(types, type_of(item));
+        copy_stack(out, 0, count * 8 + vec::get(types, field + 2), size);
+        discard_slots(out, count);
+        return;
+    }
+    if size == 1 { machine(out, "888424"); } // mov [rsp+offset], al
+    if size == 2 { machine(out, "66898424"); }
+    if size == 4 { machine(out, "898424"); }
+    if size == 8 { machine(out, "48898424"); }
+    dword(out, vec::get(types, field + 2));
+    return;
+}
+
+fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, field: i64, id: i64) {
+    let size = vec::get(types, type_of(id));
+    if type_of(id) >= 16 {
+        let excess = words(types, type_of(base)) - words(types, type_of(id));
+        copy_stack(out, vec::get(types, field + 2), excess * 8, size);
+        discard_slots(out, excess);
+        return;
+    }
+    if size == 1 { machine(out, "8a8424"); } // mov al, [rsp+offset]
+    if size == 2 { machine(out, "668b8424"); }
+    if size == 4 { machine(out, "8b8424"); }
+    if size == 8 { machine(out, "488b8424"); }
+    dword(out, vec::get(types, field + 2));
+    extend(out, type_of(id));
+    discard_slots(out, words(types, type_of(base)));
+    return;
+}
+
 fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
+    if type_of(id) >= 16 {
+        slot(out, state, i, 0x8d);
+        machine(out, "4889c6"); // mov rsi, rax
+        push_copy(out, vec::get(state, i + 10) - words_before(state, i));
+        return;
+    }
     if vec::get(state, i + 1) == 4 {
         slot(out, state, i, 0x8d); // lea rax, [rbp+offset]
         if type_of(id) == 4 {
@@ -254,6 +363,17 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
 }
 
 fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
+    if type_of(id) >= 16 {
+        // A declaration keeps the full expression result in its stack slot.
+        if !declaration {
+            let count = vec::get(state, i + 10) - words_before(state, i);
+            slot(out, state, i, 0x8d);
+            machine(out, "4889c74889e6"); // mov rdi, rax / mov rsi, rsp
+            copy_bytes(out, count * 8);
+            discard_slots(out, count);
+        }
+        return;
+    }
     if declaration {
         save_operand(out);
     } else {
