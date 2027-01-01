@@ -249,6 +249,53 @@ mod native {
     }
 
     #[test]
+    fn a_network_field_round_trips_while_unrelated_octets_stay_unchanged() {
+        let src = fs::read_to_string("examples/verified/inline_frame.vela").unwrap();
+        all_paths(&src);
+        let bad = src.replace("    return next;", "    next.data[0] = u8(0); return next;");
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("postcondition"), "{err:?}");
+    }
+
+    #[test]
+    fn assignment_checks_the_index_before_evaluating_the_right_hand_side() {
+        let code = "fn tap(c:i64,x:i64)->i64 {io::write(c);return x;}
+            fn main()->i64 {
+                let mut a = [11,12];
+                a[tap(65,1)] = tap(66,a[1]+30);
+                return a[1];
+            }";
+        for i in [1, -1, 2, 1i64 << 32, i64::MAX] {
+            let src = code.replace("65,1", &format!("65,{i}"));
+            let p = compile(&src).unwrap();
+            let offset = src.find("[tap").unwrap();
+            let expected: &[u8] = if i == 1 { b"AB42\n" } else { b"A" };
+            for run in [vela::Program::run, vela::Program::run_jit] {
+                let mut out = vec![];
+                let result = run(&p, &mut &b""[..], &mut out);
+                assert_eq!(result.is_ok(), i == 1, "{result:?}");
+                if let Err(err) = result {
+                    assert_eq!(err.message, "array index out of bounds");
+                    assert_eq!(err.offset, Some(offset));
+                }
+                assert_eq!(out, expected);
+            }
+            for direct in [true, false] {
+                let out = execute(&src, direct);
+                assert_eq!(out.status.code(), Some(i32::from(i != 1)), "{out:?}");
+                if i != 1 {
+                    assert!(
+                        String::from_utf8_lossy(&out.stderr)
+                            .contains(&format!("byte {offset}: array index out of bounds")),
+                        "{out:?}"
+                    );
+                }
+                assert_eq!(out.stdout, expected);
+            }
+        }
+    }
+
+    #[test]
     fn indexed_assignment_preserves_other_elements_and_nested_copies() {
         all_paths(
             "struct Block { tag:u16, bytes:[u8;4] }
@@ -296,4 +343,57 @@ mod native {
             }",
         );
     }
+}
+
+#[test]
+fn an_index_cannot_bypass_move_mutability_or_call_checks() {
+    for (src, expected) in [
+        ("fn bad(a:[i64;1]) { a[0]=0;return; }", "immutable"),
+        (
+            "fn bad() { let mut a=[0];a[u8(0)]=0;return; }",
+            "expected i64",
+        ),
+        (
+            "fn bad() { let mut a=[u8(0)];a[0]=0;return; }",
+            "expected u8",
+        ),
+        (
+            "fn bad() { let mut a=0;a[0]=0;return; }",
+            "expected a fixed array",
+        ),
+        (
+            "fn take(v:Vec<i64>)->i64 {return vec::len(&v);}
+          fn bad() { let x=vec::new();let mut a=[0];a[take(x)]=vec::len(&x);return; }",
+            "moved",
+        ),
+        (
+            "fn bad() { let mut v=vec::new();let mut a=[0];let b=v;a[vec::len(&v)]=0;return; }",
+            "moved",
+        ),
+    ] {
+        let err = compile(src).unwrap_err();
+        assert!(err.message.contains(expected), "{src}: {err:?}");
+    }
+    let src = "fn repeat()->i64 {let mut a=[0];a[repeat()]=0;return a[0];}";
+    let err = compile(src).unwrap().verify_total().unwrap_err();
+    assert!(err.message.contains("missing decreases"), "{err:?}");
+}
+
+#[test]
+fn stores_are_obligations_at_the_index_even_if_the_right_hand_side_would_fail() {
+    let src = "fn f(i:i64) requires i == 4294967296; {
+        let mut a=[0;3];
+        a[i]=1/0;
+        return;
+    }";
+    let err = compile(src).unwrap().verify_total().unwrap_err();
+    assert_eq!(err.offset, src.find("[i]"));
+    assert!(
+        err.message.contains("array index out of bounds")
+            && err.message.contains("index=4294967296, length=3"),
+        "{err:?}"
+    );
+    let src = r#"pub extern "C" fn peek(i:i64)->i64 { let a=[1,2];return a[i]; }"#;
+    let err = vela::certify(src, None).unwrap_err();
+    assert!(err.message.contains("unsupported"), "{err:?}");
 }
