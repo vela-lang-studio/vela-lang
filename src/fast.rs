@@ -3,6 +3,7 @@ mod division;
 mod elf;
 mod fragment;
 mod records;
+mod vector;
 
 pub(crate) use fragment::Fragment;
 
@@ -495,25 +496,7 @@ impl<'a> Emitter<'a> {
                 self.bytes.extend([0x0f, 0xb6, 0x44, 0x01, 8]); // movzx eax, [rcx+rax+8]
             }
             VecNew => self.bytes.extend([0x31, 0xc0]),
-            VecLen | VecPop | VecPush | VecGet | VecSet => {
-                for arg in args {
-                    self.expr(arg)?;
-                    self.bytes.push(0x50);
-                }
-                // Restore arguments into rdi, rsi, rdx in reverse order.
-                self.bytes
-                    .extend([0x5f, 0x5e, 0x5a][..args.len()].iter().rev());
-                self.bytes.push(0xb9);
-                self.source_position(pos);
-                self.runtime(match builtin {
-                    VecLen => rt::VEC_LEN,
-                    VecPop => rt::VEC_POP,
-                    VecPush => rt::VEC_PUSH,
-                    VecGet => rt::VEC_GET,
-                    VecSet => rt::VEC_SET,
-                    _ => unreachable!(),
-                });
-            }
+            VecLen | VecPop | VecPush | VecGet | VecSet => self.vector(builtin, args, pos)?,
         }
         Ok(())
     }

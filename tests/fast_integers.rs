@@ -219,3 +219,52 @@ fn positive_literal_divisors_are_compact_and_round_towards_zero() {
         assert!(growth <= 56, "{expr} added {growth} bytes");
     }
 }
+
+#[test]
+fn reading_a_local_vectors_length_is_compact_even_after_growth_and_move() {
+    let size = |expr: &str| {
+        compare(
+            &format!(
+                "fn main()->i64 {{
+            let mut xs=vec::new(); assert vec::len(&xs)==0;
+            let mut i=0;
+            while i<1600 {{vec::push(&mut xs,i); i=i+1;}}
+            let ys=xs;
+            return {expr};
+        }}"
+            ),
+            b"",
+        )
+    };
+    let growth = size("vec::len(&ys)") - size("1600");
+    assert!(
+        growth <= 8,
+        "reading the length added {growth} bytes over the literal"
+    );
+}
+
+#[test]
+fn vector_append_and_pop_preserve_effects_and_bounds_across_growth() {
+    let source = "fn number(k:i64)->i64 {return k * 3 + io::read();}
+        fn indirect(v:&mut Vec<i64>)->i64 {return vec::pop(v);}
+        fn main()->i64 {
+            let mut v=vec::new(); let mut i=0;
+            while i<2050 {vec::push(&mut v,number(i)); i=i+1;}
+            let mut total=indirect(&mut v);
+            while vec::len(&v)>0 {total=total+vec::pop(&mut v);}
+            io::println(total);
+            return vec::pop(&mut v);
+        }";
+    compare(
+        source,
+        &(0..2050).map(|i| (i % 251) as u8).collect::<Vec<_>>(),
+    );
+    compare(
+        "fn main(){
+        let mut x=vec::new();
+        vec::push(&mut x,io::read()+9223372036854775807);
+        return;
+    }",
+        &[1],
+    );
+}
