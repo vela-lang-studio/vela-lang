@@ -15,6 +15,8 @@ tempfile = "3"
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+toml_edit = "0.25"
+toml_parser = "1"
 sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
