@@ -37,6 +37,7 @@ impl Program {
             literals: Vec::new(),
             returns: Vec::new(),
             ranges: ranges::Ranges::default(),
+            cursor: None,
         };
         code.bytes.extend_from_slice(rt::CODE);
         let entry = code.bytes.len();
@@ -76,6 +77,7 @@ struct Emitter<'a> {
     literals: Vec<(usize, std::sync::Arc<str>)>,
     returns: Vec<usize>,
     ranges: ranges::Ranges,
+    cursor: Option<usize>,
     bytes: Vec<u8>,
     relocations: Option<fragment::Relocations>,
 }
@@ -377,6 +379,9 @@ impl<'a> Emitter<'a> {
                     self.ranges.forget(*id);
                 }
                 Stmt::While(cond, invariants, body) => {
+                    if invariants.is_empty() {
+                        self.vector_loop(cond, body);
+                    }
                     // Enter at the test, then take only one branch per iteration.
                     let enter = self.branch(&[0xe9]);
                     let start = self.bytes.len();
@@ -388,6 +393,7 @@ impl<'a> Emitter<'a> {
                         self.check(inv, rt::INVARIANT)?;
                     }
                     let repeat = self.false_branch(cond)? ^ 1;
+                    self.cursor = None;
                     let distance = start as i64 - self.bytes.len() as i64 - 2;
                     if let Ok(short) = i8::try_from(distance) {
                         self.bytes.extend([repeat - 0x10, short as u8]);

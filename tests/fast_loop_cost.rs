@@ -135,3 +135,69 @@ fn guards_do_not_escape_loops_or_assume_unchecked_casts_and_back_edges() {
         compare(&format!("fn main()->i64{{{body}}}"), &[]);
     }
 }
+
+#[test]
+fn testing_a_vector_before_one_pop_shares_the_current_length() {
+    let bytes = |body: &str| {
+        compare(
+            &format!(
+                "fn drain(v:&mut Vec<i64>)->i64 {{
+                let mut sum=0;
+                {body}
+                return sum;
+            }}
+            fn main()->i64 {{
+                let mut data=vec::new();
+                let empty=drain(&mut data);
+                vec::push(&mut data,23); vec::push(&mut data,19);
+                return empty+drain(&mut data);
+            }}"
+            ),
+            &[],
+        )
+    };
+    let base = bytes("");
+    for cond in ["vec::len(v)>0", "vec::len(v)!=0"] {
+        let extra = bytes(&format!("while {cond} {{sum=sum+vec::pop(v);}}")) - base;
+        assert!(extra <= 62, "a checked drain loop added {extra} bytes");
+    }
+}
+
+#[test]
+fn the_nonempty_guard_does_not_cover_two_pops_a_different_vector_or_a_call() {
+    for action in [
+        "s=vec::pop(v)+vec::pop(v);",
+        "s=vec::pop(other);",
+        "s=take(v)+vec::pop(v);",
+        "s=vec::pop(v); io::println(s); s=vec::pop(v);",
+    ] {
+        compare(
+            &format!(
+                "fn take(v:&mut Vec<i64>)->i64{{return vec::pop(v);}}
+                fn drain(v:&mut Vec<i64>,other:&mut Vec<i64>)->i64 {{
+                    let mut s=0;
+                    while vec::len(v)>0 {{{action}}}
+                    return s;
+                }}
+                fn main()->i64 {{
+                    let mut a=vec::new(); let mut b=vec::new();
+                    vec::push(&mut a,42);
+                    return drain(&mut a,&mut b);
+                }}"
+            ),
+            &[],
+        );
+    }
+    compare(
+        "fn main()->i64 {
+            let mut v=vec::new();
+            vec::push(&mut v,0); vec::push(&mut v,1);
+            let mut s=0;
+            while vec::len(&v)>0 {
+                s=s+vec::len(&v)+vec::pop(&mut v)+vec::len(&v);
+            }
+            return s;
+        }",
+        &[],
+    );
+}
