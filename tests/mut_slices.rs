@@ -277,3 +277,48 @@ fn loop_havoc_and_short_circuit_merge_retain_the_slice_width_and_length() {
     let err = compile(&wrong).unwrap().verify_total().unwrap_err();
     assert!(err.message.contains("assertion"), "{err:?}");
 }
+
+#[test]
+fn a_network_word_can_be_stored_in_a_packed_array_without_changing_neighbors() {
+    let src = "fn main()->i64 ensures result==42; {
+        let mut a=[u8(0xa5);4];
+        bytes::store_u16_be(&mut a[1..],u16(0x802a));
+        assert a[0]==u8(0xa5) && a[3]==u8(0xa5);
+        assert a[1]==u8(0x80);
+        return i64(a[2]);
+    }";
+    check(src, b"42\n");
+    compile(src).unwrap().verify_total().unwrap();
+}
+
+#[test]
+fn every_packed_store_roundtrips_arbitrary_bits_and_preserves_unrelated_bytes() {
+    for order in ["be", "le"] {
+        for (ty, width) in [("u16", 2), ("u32", 4), ("u64", 8)] {
+            let src = format!(
+                "fn roundtrip(buf:&mut [u8], at:i64, other:i64, value:{ty}) -> {ty}
+                requires 0<=at && at<=buf.len()-{width};
+                requires 0<=other && other<buf.len();
+                modifies buf[at..at+{width}];
+                ensures result==value;
+                ensures (other>=at && other<at+{width}) || buf[other]==old(buf[other]);
+            {{
+                bytes::store_{ty}_{order}(&mut buf[at..],value);
+                return bytes::load_{ty}_{order}(&buf[at..]);
+            }}"
+            );
+            compile(&src).unwrap().verify_total().unwrap();
+            let short = format!(
+                "fn main(){{let mut buf=[u8(0);{}];
+                bytes::store_{ty}_{order}(&mut buf,{ty}(42)); return;}}",
+                width - 1
+            );
+            let p = compile(&short).unwrap();
+            let err = p.run(&mut &b""[..], &mut Vec::new()).unwrap_err();
+            assert_eq!(err.message, "precondition failed");
+            let err = p.verify_total().unwrap_err();
+            assert_eq!(err.offset, short.find("bytes::"));
+            assert!(err.message.contains("call precondition"), "{err:?}");
+        }
+    }
+}
