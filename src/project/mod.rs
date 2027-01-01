@@ -17,22 +17,37 @@ fn create(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
+    const RESERVED: &[&str] = &[
+        "fn",
+        "pub",
+        "let",
+        "mut",
+        "if",
+        "else",
+        "while",
+        "return",
+        "true",
+        "false",
+        "extern",
+        "io",
+        "vec",
+        "text",
+        "math",
+        "std",
+        "i64",
+        "bool",
+        "str",
+        "Vec",
+        "requires",
+        "ensures",
+        "result",
+        "invariant",
+        "assert",
+    ];
     if name.is_empty()
         || name.as_bytes()[0].is_ascii_digit()
         || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        || matches!(
-            name,
-            "fn" | "pub"
-                | "let"
-                | "mut"
-                | "if"
-                | "else"
-                | "while"
-                | "return"
-                | "true"
-                | "false"
-                | "extern"
-        )
+        || RESERVED.contains(&name)
     {
         return Err(format!("invalid package name {name:?}"));
     }

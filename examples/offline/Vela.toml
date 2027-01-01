@@ -1,0 +1,7 @@
+[package]
+name = "answer"
+version = "0.1.0"
+
+[dependencies]
+scale = { path = "scale", version = "^1.0" }
+units = "^1.0"

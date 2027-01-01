@@ -202,13 +202,13 @@ fn path_dependency_must_match_the_declared_name_and_version() {
         root,
         "app",
         "0.1.0",
-        "math = { path = 'lib', version = '^1.1' }",
+        "calc = { path = 'lib', version = '^1.1' }",
         "app",
     );
-    for (name, version) in [("wrong", "1.2.0"), ("math", "2.0.0")] {
+    for (name, version) in [("wrong", "1.2.0"), ("calc", "2.0.0")] {
         package(&root.join("lib"), name, version, "", "lib");
         let error = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap_err();
-        assert!(error.contains("math") && error.contains("app"), "{error}");
+        assert!(error.contains("calc") && error.contains("app"), "{error}");
         assert!(!root.join("Vela.lock").exists());
     }
 }
@@ -229,14 +229,14 @@ fn one_name_cannot_refer_to_two_path_sources() {
             &root.join(name),
             name,
             "1.0.0",
-            "math = { path = 'math' }",
+            "calc = { path = 'calc' }",
             "lib",
         );
-        package(&root.join(name).join("math"), "math", "1.0.0", "", "lib");
+        package(&root.join(name).join("calc"), "calc", "1.0.0", "", "lib");
     }
     let error = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap_err();
     assert!(
-        error.contains("math") && error.contains("left") && error.contains("right"),
+        error.contains("calc") && error.contains("left") && error.contains("right"),
         "{error}"
     );
     assert!(!root.join("Vela.lock").exists());
@@ -256,15 +256,15 @@ fn vendor(root: &Path, name: &str, version: &str, deps: &str) {
 fn vendor_prefers_the_highest_compatible_semantic_version_offline() {
     let temp = tempdir().unwrap();
     let root = temp.path();
-    package(root, "app", "0.1.0", "math = '^1.1'", "app");
+    package(root, "app", "0.1.0", "calc = '^1.1'", "app");
     for version in ["1.9.0", "1.10.0", "1.11.0-rc.1", "2.0.0"] {
-        vendor(root, "math", version, "");
+        vendor(root, "calc", version, "");
     }
     let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
     assert_eq!(project.packages[0].version, "1.10.0");
-    assert_eq!(project.app().dependencies, ["math"]);
+    assert_eq!(project.app().dependencies, ["calc"]);
     let lock = fs::read_to_string(root.join("Vela.lock")).unwrap();
-    assert!(lock.contains("vendor:math/1.10.0"), "{lock}");
+    assert!(lock.contains("vendor:calc/1.10.0"), "{lock}");
 }
 
 #[test]
@@ -294,12 +294,12 @@ fn a_pinned_vendor_graph_changes_only_on_update() {
     let root = temp.path();
     let manifest = root.join("Vela.toml");
     let lock = root.join("Vela.lock");
-    package(root, "app", "0.1.0", "math = '1'", "app");
-    vendor(root, "math", "1.0.0", "units = '2'");
+    package(root, "app", "0.1.0", "calc = '1'", "app");
+    vendor(root, "calc", "1.0.0", "units = '2'");
     vendor(root, "units", "2.0.0", "");
     resolve(&manifest, LockMode::Default).unwrap();
     let original = fs::read(&lock).unwrap();
-    vendor(root, "math", "1.2.0", "units = '2'");
+    vendor(root, "calc", "1.2.0", "units = '2'");
     vendor(root, "units", "2.2.0", "");
     for mode in [LockMode::Default, LockMode::Locked] {
         let p = resolve(&manifest, mode).unwrap();
@@ -318,20 +318,20 @@ fn a_pinned_vendor_graph_changes_only_on_update() {
 fn vendor_manifest_and_source_edits_need_an_explicit_update() {
     let temp = tempdir().unwrap();
     let root = temp.path();
-    package(root, "app", "0.1.0", "math = '1'", "app");
-    vendor(root, "math", "1.0.0", "");
+    package(root, "app", "0.1.0", "calc = '1'", "app");
+    vendor(root, "calc", "1.0.0", "");
     let manifest = root.join("Vela.toml");
     let lock = root.join("Vela.lock");
     resolve(&manifest, LockMode::Default).unwrap();
     for file in ["src/lib.vela", "Vela.toml"] {
-        let path = root.join("vendor/math/1.0.0").join(file);
+        let path = root.join("vendor/calc/1.0.0").join(file);
         let original = fs::read(&lock).unwrap();
         let changed = fs::read_to_string(&path).unwrap() + "\n";
         fs::write(&path, changed).unwrap();
         for mode in [LockMode::Default, LockMode::Locked] {
             let error = resolve(&manifest, mode).unwrap_err();
             assert!(
-                error.contains("math") && error.contains("checksum"),
+                error.contains("calc") && error.contains("checksum"),
                 "{error}"
             );
             assert_eq!(fs::read(&lock).unwrap(), original);
@@ -346,16 +346,16 @@ fn vendor_manifest_and_source_edits_need_an_explicit_update() {
 fn changed_vendor_edges_cannot_silently_select_an_older_release() {
     let temp = tempdir().unwrap();
     let root = temp.path();
-    package(root, "app", "0.1.0", "math = '1'", "app");
-    vendor(root, "math", "1.0.0", "");
-    vendor(root, "math", "1.1.0", "");
+    package(root, "app", "0.1.0", "calc = '1'", "app");
+    vendor(root, "calc", "1.0.0", "");
+    vendor(root, "calc", "1.1.0", "");
     let manifest = root.join("Vela.toml");
     resolve(&manifest, LockMode::Default).unwrap();
     let lock = fs::read(root.join("Vela.lock")).unwrap();
-    vendor(root, "math", "1.1.0", "unavailable = '1'");
+    vendor(root, "calc", "1.1.0", "unavailable = '1'");
     let error = resolve(&manifest, LockMode::Default).unwrap_err();
     assert!(
-        error.contains("checksum") && error.contains("math"),
+        error.contains("checksum") && error.contains("calc"),
         "{error}"
     );
     assert_eq!(fs::read(root.join("Vela.lock")).unwrap(), lock);
@@ -680,4 +680,49 @@ fn build_changes_with_target_options_or_transitive_source_and_reuses_previous_in
     );
     fs::write(&src, original).unwrap();
     assert_eq!(build("wasm", b"debug").path, first.path);
+}
+
+#[test]
+fn language_keywords_types_and_builtin_names_cannot_shadow_packages() {
+    for reserved in [
+        "io",
+        "vec",
+        "text",
+        "math",
+        "std",
+        "i64",
+        "bool",
+        "str",
+        "Vec",
+        "requires",
+        "ensures",
+        "result",
+        "invariant",
+        "assert",
+    ] {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let err = init(root, reserved).unwrap_err();
+        assert!(
+            err.contains("package name") && err.contains(reserved),
+            "{err}"
+        );
+        package(root, "demo", "1.0.0", &format!("{reserved} = '1'"), "app");
+        let error = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap_err();
+        assert!(
+            error.contains("package name") && error.contains(reserved),
+            "{error}"
+        );
+        assert!(!root.join("Vela.lock").exists());
+    }
+}
+
+#[test]
+fn offline_example_is_self_contained_and_uses_its_checked_in_lock() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/offline/Vela.toml");
+    let project = resolve(&manifest, LockMode::Locked).unwrap();
+    let names: Vec<_> = project.packages.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["units", "scale", "answer"]);
+    assert_eq!(project.app().dependencies, ["scale", "units"]);
+    assert_eq!(project.packages[1].dependencies, ["units"]);
 }
