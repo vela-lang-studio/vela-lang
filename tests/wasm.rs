@@ -40,6 +40,27 @@ fn standalone_main_returns_a_signed_i64_without_host_imports() {
 }
 
 #[test]
+fn wasm_uses_signed_shifts_and_traps_before_the_engine_can_mask_a_count() {
+    in_engine(
+        include_str!("../examples/verified/bitfield.vela"),
+        "assert.equal(api.main(), 42n);
+         assert.equal(api.replace_byte(0n, 7n, 128n), -9223372036854775808n);
+         assert.equal(api.replace_byte(-1n, 0n, 0n), -256n);",
+    );
+    in_engine(
+        "fn left(x:i64, n:i64)->i64 { return x << n; }
+         fn right(x:i64, n:i64)->i64 { return x >> n; }",
+        "assert.equal(api.left(-1n, 63n), -9223372036854775808n);
+         assert.equal(api.right(-3n, 1n), -2n);
+         for (const op of [api.left, api.right]) {
+             assert.equal(op(-42n, 0n), -42n);
+             for (const n of [-1n, 64n, 4294967296n, -9223372036854775808n])
+                 assert.throws(() => op(1n, n), WebAssembly.RuntimeError);
+         }",
+    );
+}
+
+#[test]
 fn scalar_calls_accept_runtime_arguments_and_preserve_unit_results() {
     in_engine(
         "fn main() { noop(); return; }
@@ -155,6 +176,7 @@ fn contracts_guard_every_return_and_loop_test() {
 fn jit_runs_main_and_preserves_the_interpreter_entry_convention() {
     for (source, expected) in [
         ("fn main() -> i64 { return 7 * 6; }", "42\n"),
+        (include_str!("../examples/verified/bitfield.vela"), "42\n"),
         ("fn main() { return; }", ""),
     ] {
         let mut output = Vec::new();
@@ -195,6 +217,10 @@ fn jit_reports_the_failing_operator_or_contract_with_its_source_offset() {
         ("return -9223372036854775808 * -1;", "integer overflow"),
         ("return -1 * -9223372036854775808;", "integer overflow"),
         ("return -(-9223372036854775808);", "integer overflow"),
+        ("return 1 << -1;", "shift count out of range"),
+        ("return 1 >> 64;", "shift count out of range"),
+        ("return 1 << 0x1_0000_0000;", "shift count out of range"),
+        ("return 1 >> -0x8000_0000_0000;", "shift count out of range"),
         ("assert false; return 0;", "assertion failed"),
         (
             "while false invariant false; {} return 1;",

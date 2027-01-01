@@ -71,6 +71,40 @@ struct Token<'s> {
     pos: usize,
 }
 
+impl Token<'_> {
+    fn is_number(self) -> bool {
+        self.text.starts_with(|c: char| c.is_ascii_digit())
+    }
+
+    fn integer(self, negative: bool) -> Result<i64, Diagnostic> {
+        let (digits, base) = if let Some(s) = self.text.strip_prefix("0x") {
+            (s, 16)
+        } else if let Some(s) = self.text.strip_prefix("0b") {
+            (s, 2)
+        } else {
+            (self.text, 10)
+        };
+        let invalid = || Diagnostic::new(self.pos, "invalid integer literal");
+        let mut value = 0i64;
+        for group in digits.split('_') {
+            if group.is_empty() {
+                return Err(invalid());
+            }
+            for c in group.chars() {
+                let digit = i64::from(c.to_digit(base).ok_or_else(invalid)?);
+                // Accumulate negative literals directly so i64::MIN fits.
+                value = value
+                    .checked_mul(i64::from(base))
+                    .and_then(|n| n.checked_add(if negative { -digit } else { digit }))
+                    .ok_or_else(|| {
+                        Diagnostic::new(self.pos, "integer literal outside i64 range")
+                    })?;
+            }
+        }
+        Ok(value)
+    }
+}
+
 fn string_length(source: &str, pos: usize) -> Result<usize, Diagnostic> {
     let mut chars = source.char_indices().skip(1);
     while let Some((i, ch)) = chars.next() {
@@ -124,16 +158,14 @@ fn lex(mut source: &str, base: usize) -> Result<Vec<Token<'_>>, Diagnostic> {
         };
         let len = if first == '"' {
             string_length(source, pos)?
-        } else if first.is_ascii_alphabetic() || first == '_' {
+        } else if first.is_ascii_alphanumeric() || first == '_' {
             source
                 .bytes()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
                 .count()
-        } else if first.is_ascii_digit() {
-            source.bytes().take_while(u8::is_ascii_digit).count()
         } else if matches!(
             source.get(..2),
-            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
+            Some("::" | "->" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "<<" | ">>")
         ) {
             2
         } else {
@@ -494,21 +526,33 @@ impl<'s> Parser<'s, '_> {
                 ty: if exclusive { Ty::Exclusive } else { Ty::Shared },
                 pos,
             }
-        } else if self.eat("-") || self.eat("!") {
-            let (kind, ty) = if first.text == "-"
-                && self.peek().text.trim_start_matches('0') == "9223372036854775808"
-            {
-                self.at += 1;
-                (Kind::Int(i64::MIN), Ty::I64)
+        } else if first.is_number() || (first.text == "-" && self.tokens[self.at + 1].is_number()) {
+            let negative = self.eat("-");
+            let value = self.peek().integer(negative)?;
+            self.at += 1;
+            Expr {
+                kind: Kind::Int(value),
+                ty: Ty::I64,
+                pos,
+            }
+        } else if self.eat("-") || self.eat("!") || self.eat("~") {
+            let inner = Box::new(self.expr(u8::MAX)?);
+            let (kind, ty) = if first.text == "!" {
+                inner.require(Ty::Bool)?;
+                (Kind::Not(inner), Ty::Bool)
             } else {
-                let inner = Box::new(self.expr(7)?);
-                if first.text == "-" {
-                    inner.require(Ty::I64)?;
-                    (Kind::Neg(inner), Ty::I64)
+                inner.require(Ty::I64)?;
+                let kind = if first.text == "~" {
+                    let ones = Expr {
+                        kind: Kind::Int(-1),
+                        ty: Ty::I64,
+                        pos,
+                    };
+                    Kind::Binary(Op::BitXor, inner, Box::new(ones))
                 } else {
-                    inner.require(Ty::Bool)?;
-                    (Kind::Not(inner), Ty::Bool)
-                }
+                    Kind::Neg(inner)
+                };
+                (kind, Ty::I64)
             };
             Expr { kind, ty, pos }
         } else if first.text.starts_with('"') {
@@ -534,19 +578,8 @@ impl<'s> Parser<'s, '_> {
                 ty: Ty::Bool,
                 pos,
             }
-        } else if !first.text.starts_with(|c: char| c.is_ascii_digit()) {
-            self.named()?
         } else {
-            let n = first
-                .text
-                .parse()
-                .map_err(|_| Diagnostic::new(pos, "integer literal outside i64 range"))?;
-            self.at += 1;
-            Expr {
-                kind: Kind::Int(n),
-                ty: Ty::I64,
-                pos,
-            }
+            self.named()?
         };
         while let Some((op, precedence)) = Op::parse(self.peek().text) {
             if precedence < min {
