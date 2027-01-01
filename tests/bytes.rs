@@ -192,3 +192,29 @@ fn adjacent_fields_keep_their_sentinels_and_wire_bytes_on_each_backend() {
         assert_eq!(run("./dev", &[]), expected);
     }
 }
+
+#[test]
+fn the_eight_observed_bytes_uniquely_determine_the_word_in_both_orders() {
+    for order in ["be", "le"] {
+        let mut contract = String::new();
+        for i in 0..8 {
+            let shift = 8 * if order == "be" { 7 - i } else { i };
+            contract.push_str(&format!(
+                "requires i64(word >> {shift} & u64(0xff)) == vec::get(buf, at + {i});\n"
+            ));
+        }
+        let source = format!(
+            "fn decode(buf: &Vec<i64>, at: i64, word: u64) -> u64
+                requires 0 <= at && at <= vec::len(buf) - 8;
+                {contract}
+                ensures result == word;
+            {{
+                return bytes::read_u64_{order}(buf, at);
+            }}"
+        );
+        let bad = source.replace(">> 56", ">> 57");
+        let err = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert!(err.message.contains("postcondition"), "{err:?}");
+        compile(&source).unwrap().verify_total().unwrap();
+    }
+}
