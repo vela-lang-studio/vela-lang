@@ -221,6 +221,20 @@ fn functions_and_control_flow(session: &Session) {
 }
 
 fn scalar_expressions(session: &Session) {
+    session.expect(
+        include_str!("../examples/verified/bitfield.vela"),
+        b"",
+        b"42\n",
+    );
+    for expr in ["1 << -1", "-1 >> 64"] {
+        session.trap(
+            &format!("fn main()->i64 {{return {expr};}}"),
+            "shift count out of range",
+        );
+    }
+    session.expect("fn main()->i64 {assert 1 | 2 ^ 3 & 1 == 3; assert ~-1 == 0; assert -1 << 64 - 1 == -0x8000000000000000; return 2 + 19 * 1 << 1;}", b"", b"42\n");
+    session.reject("fn main() {let x = ~true;return;}", "expected integer");
+    session.reject("fn main() {let x = 1 & true;return;}", "expected integer");
     session.expect("fn main()->i64 { assert -0x8000_0000_0000_0000 == -9223372036854775808; return 0b10_1010 + 0x2_A - 4_2; }", b"", b"42\n");
     for bad in ["0x", "0b12", "12_", "1__0", "0x_ff", "1a"] {
         session.reject(
