@@ -55,7 +55,8 @@ fn render(doc: &DocumentMut, original: &str) -> String {
         text.pop();
     }
     if original.contains("\r\n") {
-        text = text.replace('\n', "\r\n");
+        // Multiline string tokens can retain CRLF even when table separators use LF.
+        text = text.replace("\r\n", "\n").replace('\n', "\r\n");
     }
     text
 }

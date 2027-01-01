@@ -577,3 +577,32 @@ fn a_required_upgrade_skips_intervening_siblings_in_either_choice_order() {
         "{tree}"
     );
 }
+
+#[test]
+fn editing_a_crlf_manifest_preserves_a_continued_requirement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--name", "app"]);
+    for name in ["units", "scale"] {
+        library(
+            &root.join("vendor").join(name).join("1.0.0"),
+            name,
+            "1.0.0",
+            "",
+        );
+    }
+    let path = root.join("Vela.toml");
+    for bom in ["", "\u{feff}"] {
+        for ending in ["", "\r\n"] {
+            let text = format!(
+                "{bom}[package]\r\nname='app'\r\nversion='0.1.0'\r\n[dependencies]\r\nunits=\"\"\"\\\r\n   1\"\"\" # hello{ending}"
+            );
+            fs::write(&path, &text).unwrap();
+            ok(root, &["lock"]);
+            ok(root, &["add", "scale@1"]);
+            ok(root, &["tree", "--locked"]);
+            ok(root, &["remove", "scale"]);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+}
