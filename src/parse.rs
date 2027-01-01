@@ -54,16 +54,18 @@ pub(super) fn is_identifier(name: &str) -> bool {
         "decreases",
         "assert",
     ];
+    identifier_spelling(name) && !KEYWORDS.contains(&name) && Ty::integer(name).is_none()
+}
+
+pub(super) fn identifier_spelling(name: &str) -> bool {
     matches!(
         name.as_bytes().first(),
         Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
     ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        && !KEYWORDS.contains(&name)
-        && Ty::integer(name).is_none()
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {
-    matches!(name, "io" | "vec" | "text" | "math" | "std")
+    matches!(name, "io" | "vec" | "text" | "std") || crate::stdlib::reserved(name)
 }
 
 #[derive(Clone, Copy)]
@@ -413,7 +415,12 @@ impl<'s> Parser<'s, '_> {
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            if self.mode != Mode::Code {
+            let observation = module
+                && matches!(
+                    (text, name),
+                    ("vec", "len" | "get") | ("text", "len" | "byte")
+                );
+            if self.mode != Mode::Code && !observation {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
             let mut args = Vec::new();
@@ -441,7 +448,7 @@ impl<'s> Parser<'s, '_> {
                     ),
                 ))
             };
-            if module && builtin_module(text) {
+            if module && builtin_module(text) && !self.imports.contains_key(text) {
                 let (builtin, params, ty) =
                     Builtin::lookup(text, name, &args).ok_or_else(|| {
                         Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
@@ -520,6 +527,19 @@ impl<'s> Parser<'s, '_> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
+        } else if self.mode == Mode::Post
+            && first.text == "&"
+            && self.tokens[self.at + 1].text == "result"
+        {
+            if self.functions[self.current].ret != Ty::Vector {
+                return Err(Diagnostic::new(pos, "expected a returned vector to borrow"));
+            }
+            self.at += 2;
+            Expr {
+                kind: Kind::Result,
+                ty: Ty::Shared,
+                pos,
+            }
         } else if self.eat("&") {
             let exclusive = self.eat("mut");
             let name = self.ident()?;
@@ -527,6 +547,12 @@ impl<'s> Parser<'s, '_> {
             let local = &self.functions[self.current].locals[id];
             if local.ty != Ty::Vector && !local.ty.is_borrow() {
                 return Err(Diagnostic::new(pos, "expected vector to borrow"));
+            }
+            if self.mode == Mode::Post && local.ty == Ty::Vector {
+                return Err(Diagnostic::new(
+                    pos,
+                    "postconditions cannot borrow owned vector parameters",
+                ));
             }
             if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
                 return Err(Diagnostic::new(
@@ -783,12 +809,69 @@ impl<'s> Parser<'s, '_> {
     }
 }
 
+fn definitions<'s>(
+    tokens: Vec<Token<'s>>,
+    functions: &mut Vec<Function>,
+    imports: HashMap<&'s str, &Namespace<'s>>,
+) -> Result<Namespace<'s>, Diagnostic> {
+    let first = functions.len();
+    let mut parser = Parser {
+        mode: Mode::Code,
+        remaining: 0,
+        tokens,
+        at: 0,
+        functions,
+        ids: HashMap::new(),
+        imports,
+        current: first,
+        scope: HashMap::new(),
+    };
+    let mut starts = Vec::new();
+    while !parser.peek().text.is_empty() {
+        starts.push(parser.header()?);
+    }
+    for (offset, start) in starts.into_iter().enumerate() {
+        let id = first + offset;
+        if parser.functions[id].abi == Abi::ImportC {
+            continue;
+        }
+        parser.current = id;
+        parser.at = start;
+        parser.scope.clear();
+        for (id, local) in parser.functions[id].locals.iter().enumerate() {
+            parser.scope.insert(local.name.clone(), id);
+        }
+        while parser.eat("requires") {
+            let pre = parser.clause(Mode::Spec, Ty::Bool)?;
+            parser.functions[id].requires.push(pre);
+        }
+        while parser.eat("ensures") {
+            let post = parser.clause(Mode::Post, Ty::Bool)?;
+            parser.functions[id].ensures.push(post);
+        }
+        let body = parser.ranked_block()?;
+        let function = &mut parser.functions[id];
+        if !body.returns {
+            return Err(Diagnostic::new(
+                function.pos,
+                "missing explicit return on some paths",
+            ));
+        }
+        function.body = body;
+    }
+    Ok(parser.ids)
+}
+
 pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
     let mut functions = Vec::new();
     let mut namespaces = HashMap::new();
     let mut main = None;
+    let mut exported = 0..0;
+    let mut loaded = HashMap::new();
+    let modules: Vec<_> = modules.into_iter().collect();
+    let std_base = modules.last().map_or(0, |m| m.base + m.source.len() + 1);
     let mut modules = modules.into_iter().peekable();
     while let Some(module) = modules.next() {
         let mut imports = HashMap::new();
@@ -798,73 +881,56 @@ pub(super) fn program<'s>(
             })?;
             imports.insert(name.as_str(), namespace);
         }
-        let first = functions.len();
-        let mut parser = Parser {
-            mode: Mode::Code,
-            remaining: 0,
-            tokens: lex(module.source, module.base)?,
-            at: 0,
-            functions: &mut functions,
-            ids: HashMap::new(),
-            imports,
-            current: first,
-            scope: HashMap::new(),
-        };
-        let mut starts = Vec::new();
-        while !parser.peek().text.is_empty() {
-            starts.push(parser.header()?);
+        let tokens = lex(module.source, module.base)?;
+        for (base, lib) in crate::stdlib::sources(std_base) {
+            if !loaded.contains_key(lib.name)
+                && tokens
+                    .windows(2)
+                    .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
+            {
+                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new())?;
+                loaded.insert(lib.name, ids);
+            }
         }
-        main = parser.ids.get("main").map(|binding| binding.id);
+        imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
+        let first = functions.len();
+        let ids = definitions(tokens, &mut functions, imports)?;
+        main = ids.get("main").map(|binding| binding.id);
         if modules.peek().is_some()
             && let Some(id) = main
         {
             return Err(Diagnostic::new(
-                parser.functions[id].pos,
+                functions[id].pos,
                 "a library cannot define main",
             ));
         }
         if modules.peek().is_none() && module.name.is_some() && main.is_none() {
             return Err(Diagnostic::new(module.base, "missing main function"));
         }
-        if starts.is_empty() {
+        if ids.is_empty() {
             return Err(Diagnostic::new(module.base, "expected a function"));
         }
-        for (offset, start) in starts.into_iter().enumerate() {
-            let id = first + offset;
-            if parser.functions[id].abi == Abi::ImportC {
-                continue;
-            }
-            parser.current = id;
-            parser.at = start;
-            parser.scope.clear();
-            for (id, local) in parser.functions[id].locals.iter().enumerate() {
-                parser.scope.insert(local.name.clone(), id);
-            }
-            while parser.eat("requires") {
-                let pre = parser.clause(Mode::Spec, Ty::Bool)?;
-                parser.functions[id].requires.push(pre);
-            }
-            while parser.eat("ensures") {
-                let post = parser.clause(Mode::Post, Ty::Bool)?;
-                parser.functions[id].ensures.push(post);
-            }
-            let body = parser.ranked_block()?;
-            let function = &mut parser.functions[id];
-            if !body.returns {
-                return Err(Diagnostic::new(
-                    function.pos,
-                    "missing explicit return on some paths",
-                ));
-            }
-            function.body = body;
-        }
         if let Some(name) = module.name {
-            namespaces.insert(name, parser.ids);
+            namespaces.insert(name, ids);
+            if let Some(id) = main {
+                exported = id..id + 1;
+            }
+        } else {
+            exported = first..functions.len();
         }
     }
-    Ok(Program {
+    let mut program = Program {
         main,
         functions,
-        is_project: !namespaces.is_empty(),
-    })
+        exported,
+    };
+    if !loaded.is_empty() {
+        crate::stdlib::link(
+            &mut program,
+            loaded
+                .values()
+                .flat_map(|ns| ns.values().map(|item| item.id)),
+        );
+    }
+    Ok(program)
 }

@@ -1,0 +1,15 @@
+fn singleton(value: i64) -> Vec<i64>
+    ensures vec::len(&result) == 1;
+    ensures vec::get(&result, 0) == value;
+{
+    let mut values = vec::new();
+    vec::push(&mut values, value);
+    return values;
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let owned = singleton(42);
+    return vec::get(&owned, 0);
+}

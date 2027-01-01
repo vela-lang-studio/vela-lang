@@ -378,3 +378,17 @@ fn unsigned_operations_use_the_high_bit_for_magnitude() {
         );
     }
 }
+
+#[test]
+fn result_contracts_borrow_the_return_slot_without_consuming_it() {
+    let src = include_str!("../examples/verified/returned.vela");
+    let got = execute(src, b"");
+    assert!(got.status.success(), "{got:?}");
+    assert_eq!(got.stdout, b"42\n");
+    let bad = execute(&src.replace("values, value", "values, 0"), b"");
+    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("postcondition failed"),
+        "{bad:?}"
+    );
+}

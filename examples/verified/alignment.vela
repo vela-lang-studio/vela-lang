@@ -1,0 +1,9 @@
+// Reserve an eight-byte-aligned region after a header, then count two payload bytes.
+fn main() -> i64
+    ensures result == 42;
+{
+    let header_end = math::clamp(37, 0, 64);
+    let payload_start = mem::align_up(header_end, 8);
+    assert mem::align_down(payload_start, 8) == payload_start;
+    return payload_start + math::abs(-2);
+}

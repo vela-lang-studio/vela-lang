@@ -28,7 +28,7 @@ fn build(
     proof: Option<&str>,
 ) -> Result<Certificate, Diagnostic> {
     let program = compile(source)?;
-    let [function] = &program.functions[..] else {
+    let [function] = &program.functions[program.exported.clone()] else {
         return Err(Diagnostic::tool("expected one function"));
     };
     let unsupported = || Diagnostic::new(function.pos, "unsupported certified function");

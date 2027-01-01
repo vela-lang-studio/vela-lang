@@ -279,6 +279,7 @@ impl Emitter<'_> {
                 let owner = self.function.locals[*id].ty == Ty::Vector;
                 self.slot(if owner { 0x8d } else { 0x8b }, *id);
             }
+            Kind::Result if expr.ty == Ty::Shared => self.slot(0x8d, self.function.locals.len()),
             Kind::Result => self.slot(0x8b, self.function.locals.len()),
         }
         Ok(())

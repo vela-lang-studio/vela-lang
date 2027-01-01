@@ -6,7 +6,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use super::{LockMode, read_text, reject_link, validate_name};
+use super::{LockMode, read_text, reject_link};
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,8 @@ impl Lock {
                         .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             };
             if !valid_source
-                || validate_name(&p.name).is_err()
+                // An old lock may predate a newly reserved word. The live manifest is stricter.
+                || !crate::parse::identifier_spelling(&p.name)
                 || p.dependencies.windows(2).any(|pair| pair[0] >= pair[1])
                 || p.dependencies.iter().any(|dep| !seen.contains(dep))
                 || !seen.insert(&p.name)
