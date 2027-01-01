@@ -674,3 +674,16 @@ fn text_and_byte_streams(session: &Session) {
         assert!(String::from_utf8_lossy(&flush.stderr).contains("output error"));
     }
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn the_c_backend_built_by_stage_two_reconstructs_the_native_fixed_point() {
+    let output = Command::new("scripts/bootstrap-native.sh")
+        .arg("--cross")
+        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("C and direct ELF paths agree"), "{stdout}");
+}

@@ -50,10 +50,13 @@ python3 scripts/check-certificates.py target/release/vela
 ## 复现自举
 
 ```sh
-VELA="$PWD/target/release/vela" scripts/bootstrap.sh
+export VELA="$PWD/target/release/vela"
+scripts/bootstrap-native.sh
+scripts/bootstrap.sh
+scripts/bootstrap-native.sh --cross
 ```
 
-用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。脚本比较第二代和第三代的 C 文件及 ELF，并运行新程序和反例。自举子集使用宿主 C 工具链，项目管理、多后端和静态验证仍由 Rust 种子提供。
+用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
 
 ## 文档
 
