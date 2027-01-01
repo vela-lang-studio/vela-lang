@@ -268,6 +268,7 @@ impl<'s> Parser<'s, '_> {
         }
         if matches!(self.peek().text, "Vec" | "&") {
             let ty = if self.eat("&") {
+                let exclusive = self.eat("mut");
                 if self.eat("[") {
                     let Some(Ty::Int(item)) = Ty::integer(self.peek().text) else {
                         return Err(Diagnostic::new(
@@ -277,13 +278,9 @@ impl<'s> Parser<'s, '_> {
                     };
                     self.at += 1;
                     self.expect("]")?;
-                    return Ok(Ty::Slice(item));
+                    return Ok(Ty::Slice(Slice { item, exclusive }));
                 }
-                if self.eat("mut") {
-                    Ty::Exclusive
-                } else {
-                    Ty::Shared
-                }
+                if exclusive { Ty::Exclusive } else { Ty::Shared }
             } else {
                 Ty::Vector
             };
@@ -792,7 +789,7 @@ impl<'s> Parser<'s, '_> {
             if self.eat("[") {
                 let ty = match lhs.ty {
                     Ty::Array(a) => a.element(),
-                    Ty::Slice(item) => Ty::Int(item),
+                    Ty::Slice(s) => Ty::Int(s.item),
                     _ => {
                         return Err(Diagnostic::new(
                             pos,

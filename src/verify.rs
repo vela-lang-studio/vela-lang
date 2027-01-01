@@ -143,12 +143,7 @@ impl<'a> Proof<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty) {
         if ty == Ty::Vector || ty.is_borrow() {
-            let element = if let Ty::Slice(item) = ty {
-                Ty::Int(item)
-            } else {
-                Ty::I64
-            };
-            self.declare_sequence(name, element);
+            self.declare_sequence(name, ty.sequence_element());
             return;
         }
         writeln!(

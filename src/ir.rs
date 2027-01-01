@@ -10,7 +10,7 @@ pub enum Ty {
     Unit,
     Int(Integer),
     Array(Array),
-    Slice(Integer),
+    Slice(Slice),
     Bool,
 }
 
@@ -24,6 +24,12 @@ pub enum Integer {
     U32,
     I64,
     U64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Slice {
+    pub item: Integer,
+    pub exclusive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -116,6 +122,25 @@ impl Ty {
         (self == Ty::U64 && source.signed()) || (source == Ty::U64 && self.signed())
     }
 
+    pub fn is_exclusive(self) -> bool {
+        matches!(
+            self,
+            Self::Exclusive
+                | Self::Slice(Slice {
+                    exclusive: true,
+                    ..
+                })
+        )
+    }
+
+    pub fn sequence_element(self) -> Self {
+        match self {
+            Self::Slice(s) => Self::Int(s.item),
+            Self::Vector | Self::Shared | Self::Exclusive | Self::Str => Self::I64,
+            _ => unreachable!("expected a logical sequence"),
+        }
+    }
+
     pub fn is_borrow(self) -> bool {
         self.is_vector_borrow() || matches!(self, Self::Slice(_))
     }
@@ -150,7 +175,10 @@ impl Ty {
 impl std::fmt::Display for Ty {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Ty::Slice(item) => write!(out, "&[{}]", Ty::Int(*item).name()),
+            Ty::Slice(s) => {
+                let mode = if s.exclusive { "mut " } else { "" };
+                write!(out, "&{mode}[{}]", Ty::Int(s.item).name())
+            }
             Ty::Array(a) => write!(out, "[{}; {}]", a.element().name(), a.count),
             ty => out.write_str(ty.name()),
         }
@@ -240,6 +268,16 @@ pub struct Expr {
 }
 
 impl Expr {
+    // Array places consist of a binding followed by zero or more field selections.
+    pub fn owner(&self) -> Option<usize> {
+        match &self.kind {
+            Kind::Local(id) | Kind::Borrow(id) => Some(*id),
+            Kind::Field(base, _) => base.owner(),
+            Kind::View(view) => view.base.owner(),
+            _ => None,
+        }
+    }
+
     pub fn require(&self, ty: Ty) -> Result<(), Diagnostic> {
         if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
             return Err(Diagnostic::new(
@@ -268,7 +306,7 @@ impl View {
     pub fn item(&self) -> Ty {
         match self.base.ty {
             Ty::Array(a) => a.element(),
-            Ty::Slice(item) => Ty::Int(item),
+            Ty::Slice(s) => Ty::Int(s.item),
             _ => unreachable!("type-checked slice"),
         }
     }
