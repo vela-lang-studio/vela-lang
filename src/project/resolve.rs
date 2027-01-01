@@ -34,7 +34,7 @@ enum Dependency {
     },
 }
 
-fn relative(root: &Path, dir: &Path) -> Result<String, String> {
+pub(super) fn relative(root: &Path, dir: &Path) -> Result<String, String> {
     let mut prefix = String::new();
     for parent in root.ancestors() {
         if let Ok(suffix) = dir.strip_prefix(parent) {
@@ -49,7 +49,7 @@ fn relative(root: &Path, dir: &Path) -> Result<String, String> {
     Err(format!("{} is not on the project volume", dir.display()))
 }
 
-fn directory(path: &Path) -> Result<PathBuf, String> {
+pub(super) fn directory(path: &Path) -> Result<PathBuf, String> {
     reject_link(path)?;
     path.canonicalize()
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -71,7 +71,11 @@ struct Node {
 
 fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<Node, String> {
     let manifest_path = dir.join("Vela.toml");
-    let raw = read_text(&manifest_path)?;
+    let raw = if dir == root {
+        choices.root_manifest.to_owned()
+    } else {
+        read_text(&manifest_path)?
+    };
     let src = dir.join("src");
     reject_link(&src)?;
     let file = if dir == root { "main.vela" } else { "lib.vela" };
@@ -143,6 +147,7 @@ struct Choice {
 }
 
 struct Choices<'a> {
+    root_manifest: &'a str,
     previous: Option<&'a Lock>,
     mode: LockMode,
     picks: Vec<Choice>,
@@ -230,8 +235,14 @@ impl Choices<'_> {
     }
 }
 
-fn select(root: &Path, previous: Option<&Lock>, mode: LockMode) -> Result<Vec<Node>, String> {
+fn select(
+    root: &Path,
+    root_manifest: &str,
+    previous: Option<&Lock>,
+    mode: LockMode,
+) -> Result<Vec<Node>, String> {
     let mut choices = Choices {
+        root_manifest,
         previous,
         mode,
         picks: Vec::new(),
@@ -337,7 +348,7 @@ fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
         .collect())
 }
 
-pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
+pub(super) fn project_root(manifest: &Path) -> Result<PathBuf, String> {
     if manifest.file_name() != Some("Vela.toml".as_ref()) {
         return Err(format!("{}: expected Vela.toml", manifest.display()));
     }
@@ -345,9 +356,25 @@ pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let root = directory(dir)?;
+    directory(dir)
+}
+
+pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
+    let root = project_root(manifest)?;
     let lock_path = root.join("Vela.lock");
     let previous = Lock::read(&lock_path, mode)?;
+    let text = read_text(&root.join("Vela.toml"))?;
+    let (project, lock) = plan(&root, &text, previous.as_ref(), mode)?;
+    lock.commit(&lock_path, previous.as_ref(), mode)?;
+    Ok(project)
+}
+
+pub(super) fn plan(
+    root: &Path,
+    text: &str,
+    previous: Option<&Lock>,
+    mode: LockMode,
+) -> Result<(Project, Lock), String> {
     let mut packages = Vec::new();
     let mut fingerprints: BTreeMap<String, String> = BTreeMap::new();
     let mut lock = Lock {
@@ -361,7 +388,7 @@ pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
         text,
         content,
         ..
-    } in select(&root, previous.as_ref(), mode)?
+    } in select(root, text, previous, mode)?
     {
         let Identity { name, version } = manifest.package;
         let dependencies: Vec<_> = manifest.dependencies.into_keys().collect();
@@ -389,6 +416,11 @@ pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
             dependencies,
         });
     }
-    lock.commit(&lock_path, previous.as_ref(), mode)?;
-    Ok(Project { root, packages })
+    Ok((
+        Project {
+            root: root.to_owned(),
+            packages,
+        },
+        lock,
+    ))
 }

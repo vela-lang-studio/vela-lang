@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 mod build;
+mod edit;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod elf;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -12,6 +13,7 @@ mod lock;
 mod resolve;
 
 pub use build::Artifact;
+pub use edit::add_path;
 pub use resolve::resolve;
 
 fn create(path: &Path, contents: &str) -> Result<(), String> {

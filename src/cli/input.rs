@@ -60,3 +60,21 @@ pub fn init(args: &[String]) -> Result<(), String> {
     project::resolve(&root.join("Vela.toml"), LockMode::Default)?;
     Ok(())
 }
+
+pub fn add(args: &[String]) -> Result<(), String> {
+    let (mut name, mut path) = (None, None);
+    let mut flags = args.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        match flag {
+            "--path" if path.is_none() => path = Some(Path::new(super::value(flag, &mut flags)?)),
+            "--offline" => (),
+            arg if !arg.starts_with('-') && name.is_none() => name = Some(arg),
+            _ => return Err(format!("unexpected argument '{flag}'\n{USAGE}")),
+        }
+    }
+    project::add_path(
+        Path::new("Vela.toml"),
+        name.ok_or(USAGE)?,
+        path.ok_or(USAGE)?,
+    )
+}

@@ -7,6 +7,7 @@ use std::{io, io::Write, path::Path};
 use vela::project::LockMode;
 
 const USAGE: &str = "usage: vela init [dir] [--name NAME]
+       vela add NAME --path DIR [--offline]
        vela <lock|update|tree> [project]
        vela check [input]
        vela build [input] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
@@ -31,6 +32,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let command = args[0].as_str();
     match command {
         "init" => return input::init(&args[1..]),
+        "add" => return input::add(&args[1..]),
         "build" | "check" | "run" | "verify" | "lock" | "update" | "tree" => {}
         _ => return Err(USAGE.into()),
     }
