@@ -75,7 +75,11 @@ impl Project {
         })
     }
 
+    /// Compile the resolved snapshot in dependency order. Only the root supplies main.
     pub fn compile(&self) -> Result<crate::Program, crate::Diagnostic> {
+        if self.packages.is_empty() {
+            return Err(crate::Diagnostic::new(0, "missing main function"));
+        }
         crate::compile_modules(self.sources().map(|(base, package)| crate::parse::Module {
             name: Some(&package.name),
             dependencies: &package.dependencies,
@@ -84,6 +88,7 @@ impl Project {
         }))
     }
 
+    /// Interpret a diagnostic offset against the same snapshot used for compilation.
     pub fn render(&self, err: &crate::Diagnostic) -> String {
         let Some((base, package)) = self
             .sources()

@@ -324,21 +324,29 @@ impl<'s> Parser<'s, '_> {
                     break;
                 }
             }
+            let check_arity = |expected: usize| {
+                if args.len() == expected {
+                    return Ok(());
+                }
+                let label = if module {
+                    format!("{text}::{name}")
+                } else {
+                    name.to_owned()
+                };
+                Err(Diagnostic::new(
+                    pos,
+                    format!(
+                        "'{label}' expects {expected} arguments, found {}",
+                        args.len()
+                    ),
+                ))
+            };
             if module && builtin_module(text) {
                 let (builtin, params, ty) =
                     Builtin::lookup(text, name, &args).ok_or_else(|| {
                         Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
                     })?;
-                if args.len() != params.len() {
-                    return Err(Diagnostic::new(
-                        pos,
-                        format!(
-                            "'{text}::{name}' expects {} arguments, found {}",
-                            params.len(),
-                            args.len()
-                        ),
-                    ));
-                }
+                check_arity(params.len())?;
                 for (arg, &ty) in args.iter().zip(params) {
                     arg.require(ty)?;
                 }
@@ -369,17 +377,7 @@ impl<'s> Parser<'s, '_> {
                     .id
             };
             let function = &self.functions[id];
-            if args.len() != function.params {
-                return Err(Diagnostic::new(
-                    pos,
-                    format!(
-                        "'{}' expects {} arguments, found {}",
-                        function.name,
-                        function.params,
-                        args.len()
-                    ),
-                ));
-            }
+            check_arity(function.params)?;
             for (arg, param) in args.iter().zip(&function.locals) {
                 arg.require(param.ty)?;
             }

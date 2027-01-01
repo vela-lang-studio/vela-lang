@@ -235,3 +235,74 @@ fn vector_ownership_is_checked_across_imported_signatures() {
         "{rendered}"
     );
 }
+
+#[test]
+fn same_named_functions_keep_distinct_contracts_across_shared_imports() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dependencies = "alpha = {path='../alpha'}\nbeta = {path='../beta'}";
+    for (name, deps, source) in [
+        (
+            "alpha",
+            "",
+            "pub fn value() -> i64 ensures result == 17; { return 17; }",
+        ),
+        (
+            "beta",
+            "",
+            "pub fn value() -> i64 ensures result == 4; { return 4; }",
+        ),
+        (
+            "left",
+            dependencies,
+            "pub fn value() -> i64 ensures result == 13; { return alpha::value() - beta::value(); }",
+        ),
+        (
+            "right",
+            dependencies,
+            "pub fn value() -> i64 ensures result == 21; { return alpha::value() + beta::value(); }",
+        ),
+        (
+            "app",
+            "left = {path='../left'}\nright = {path='../right'}",
+            "fn main() -> i64 ensures result == 8; { return right::value() - left::value(); }",
+        ),
+    ] {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Vela.toml"),
+            format!("[package]\nname = '{name}'\nversion = '1.0.0'\n[dependencies]\n{deps}\n"),
+        )
+        .unwrap();
+        let entry = if name == "app" { "main" } else { "lib" };
+        fs::write(dir.join(format!("src/{entry}.vela")), source).unwrap();
+    }
+    let project = resolve(&root.join("app/Vela.toml"), LockMode::Default).unwrap();
+    assert_eq!(output(&project), b"8\n");
+    project.compile().unwrap().verify().unwrap();
+}
+
+#[test]
+fn a_project_with_no_entry_package_fails_before_execution() {
+    let mut project = offline();
+    project.packages.clear();
+    let error = project.compile().unwrap_err();
+    assert!(project.render(&error).contains("missing main function"));
+}
+
+#[test]
+fn imported_arity_errors_identify_the_function_and_call_site() {
+    let project = packages(
+        UNITS,
+        CALC,
+        "fn main() -> i64 {\n    return calc::value(1);\n}",
+    );
+    let rendered = project.render(&project.compile().unwrap_err());
+    assert!(
+        rendered.contains("src/main.vela:2:12")
+            && rendered.contains("'calc::value' expects 0 arguments, found 1"),
+        "{rendered}"
+    );
+}
