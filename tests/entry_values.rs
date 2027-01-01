@@ -83,25 +83,32 @@ fn entry_observations_allow_moving_the_original_afterwards() {
 
 #[test]
 fn snapshots_must_be_pure_and_cannot_capture_borrows_result_or_a_previous_snapshot() {
-    for value in [
-        "&owned",
-        "owned",
-        "xs",
-        "result",
-        "&result",
-        "vec::pop(xs)",
-        "io::read()",
-        "old(1)",
+    for (value, message) in [
+        ("&owned", "copyable value"),
+        ("owned", "copyable value"),
+        ("xs", "copyable value"),
+        ("result", "result is unavailable at entry"),
+        ("&result", "result is unavailable at entry"),
+        ("vec::pop(xs)", "calls are not allowed"),
+        ("io::read()", "calls are not allowed"),
+        ("old(1)", "only allowed in a postcondition"),
+        ("vec::get(xs, vec::len(xs) - 1)", "conflicting borrow"),
     ] {
         let source = format!(
             "fn f(xs:&mut Vec<i64>, owned:Vec<i64>)->i64
            ensures old({value}) == 1;
            {{ return 1; }}"
         );
-        assert!(compile(&source).is_err(), "accepted {source}");
+        let err = compile(&source).unwrap_err();
+        assert!(err.message.contains(message), "{source}: {err:?}");
     }
     let outside = "fn f(n:i64) requires old(n) >= 0; { return; }";
-    assert!(compile(outside).is_err());
+    assert!(
+        compile(outside)
+            .unwrap_err()
+            .message
+            .contains("only allowed in a postcondition")
+    );
     let outside = "fn old(n:i64)->i64 { return n; } fn main()->i64 { return old(42); }";
     compile(outside).unwrap().verify_total().unwrap();
 }
@@ -115,5 +122,31 @@ fn a_certified_function_must_not_discard_an_unmodeled_entry_obligation() {
     for proof in [None, Some("by rfl")] {
         let err = vela::certify(source, proof).unwrap_err();
         assert!(err.message.contains("old"), "{err:?}");
+    }
+}
+
+#[test]
+fn a_guard_inside_old_short_circuits_for_an_empty_input() {
+    let source = "fn was_empty_or_zero(xs: &mut Vec<i64>) -> bool
+        requires vec::len(xs) <= 1;
+        ensures result == old(vec::len(xs) == 0 || vec::get(xs, 0) == 0);
+        ensures vec::len(xs) == 1;
+    {
+        let empty = vec::len(xs) == 0;
+        let zero = empty || vec::get(xs, 0) == 0;
+        if empty { vec::push(xs, 42); }
+        return zero;
+    }
+    fn main()->i64 ensures result == 42; {
+        let mut xs = vec::new();
+        assert was_empty_or_zero(&mut xs);
+        return 42;
+    }";
+    let program = compile(source).unwrap();
+    program.verify_total().unwrap();
+    for run in [vela::Program::run, vela::Program::run_jit] {
+        let mut out = Vec::new();
+        run(&program, &mut &b""[..], &mut out).unwrap();
+        assert_eq!(out, b"42\n");
     }
 }

@@ -203,6 +203,7 @@ enum Mode {
     Code,
     Spec,
     Post,
+    Entry,
 }
 
 struct Binding {
@@ -463,7 +464,7 @@ impl<'s> Parser<'s, '_> {
     }
 
     fn capture(&mut self, pos: usize) -> Result<Expr, Diagnostic> {
-        self.mode = Mode::Spec;
+        self.mode = Mode::Entry;
         let expr = self.expr(0)?;
         self.mode = Mode::Post;
         self.expect(")")?;
@@ -502,7 +503,13 @@ impl<'s> Parser<'s, '_> {
         }
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            if !module && text == "old" && self.mode == Mode::Post {
+            if !module && text == "old" && self.mode != Mode::Code {
+                if self.mode != Mode::Post {
+                    return Err(Diagnostic::new(
+                        pos,
+                        "old is only allowed in a postcondition",
+                    ));
+                }
                 return self.capture(pos);
             }
             if module && text == "mem" && matches!(name, "size_of" | "align_of" | "offset_of") {
@@ -617,6 +624,12 @@ impl<'s> Parser<'s, '_> {
         self.remaining -= 1;
         let first = self.peek();
         let pos = first.pos;
+        if self.mode == Mode::Entry
+            && (first.text == "result"
+                || first.text == "&" && self.tokens[self.at + 1].text == "result")
+        {
+            return Err(Diagnostic::new(pos, "result is unavailable at entry"));
+        }
         let mut lhs = if self.eat("(") {
             let inner = self.expr(0)?;
             self.expect(")")?;
