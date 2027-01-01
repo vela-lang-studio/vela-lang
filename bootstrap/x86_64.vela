@@ -326,11 +326,37 @@ fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i
 }
 
 // Stack descriptors contain the data address and length in that order.
-fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, ty: i64, id: i64) {
+fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
     vec::push(out, 0x68); // push count
     dword(out, array_count(ty));
-    slot(out, state, binding, 0x8d);
+    let mut offset = slot_offset(out, state, binding);
+    if vec::len(fields) > 0 { offset = offset + vec::get(fields, 0); }
+    machine(out, "488d85"); // lea rax, [rbp+offset]
+    dword(out, offset);
     save_operand(out);
+    return;
+}
+
+fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
+    if start != 0 { vec::push(out, 0x59); } // pop rcx
+    if stop != 0 {
+        machine(out, "483b442408"); // cmp rax, [rsp+8]
+        trap(out, 0x87, pos, rt_slice_bounds());
+    } else {
+        machine(out, "488b442408"); // mov rax, [rsp+8]
+    }
+    if start != 0 {
+        machine(out, "4839c1"); // cmp rcx, rax
+        trap(out, 0x87, pos, rt_slice_bounds());
+        machine(out, "4829c8"); // sub rax, rcx
+        let scale = (element_type(type_of(id)) - 8) / 2;
+        if scale != 0 {
+            machine(out, "48c1e1"); // shl rcx, log2(element size)
+            vec::push(out, scale);
+        }
+        machine(out, "48010c24"); // add [rsp], rcx
+    }
+    machine(out, "4889442408"); // mov [rsp+8], rax
     return;
 }
 

@@ -393,7 +393,7 @@ fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64, rea
         vec::push(&mut fields, field);
         current = vec::get(types, field + 1);
         offset = offset + vec::get(types, field + 2);
-        more = (!read || !is_array(current)) && eat(s, state, ".");
+        more = (!read || is_record(current)) && eat(s, state, ".");
     }
     vec::set(&mut fields, 0, offset);
     vec::set(&mut fields, 1, current);
@@ -1039,18 +1039,57 @@ fn postfix(s: &Vec<i64>, state: &Vec<i64>) -> bool {
     return matches(s, cursor(state), "[") || matches(s, cursor(state), ".");
 }
 
-fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> Operand {
+fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, binding: i64, pos: i64) -> Operand {
+    let mut ty = vec::get(state, binding + 1);
+    let mut fields = vec::new();
+    if is_record(ty) && eat(s, state, ".") {
+        fields = field_path(s, functions, state, ty, true);
+        ty = vec::get(&fields, 1);
+    }
+    check(is_array(ty) || is_slice(ty), pos, "expected an array to borrow");
+    let emit = emitting(vec::get(state, 3));
+    let id = fresh(state, slice_type(element_type(ty)));
+    if emit {
+        if is_slice(ty) {
+            emit_local(out, state, binding, id);
+        } else {
+            emit_view(out, state, binding, &fields, ty, id);
+        }
+    }
+    let bracket = cursor(state);
+    if eat(s, state, "[") {
+        let mut start = 0;
+        let mut stop = 0;
+        if !matches(s, cursor(state), "..") {
+            start = expression(out, s, functions, state, 1);
+            require_kind(type_of(start), 14, vec::get(state, 4));
+            if emit { save_operand(out); }
+        }
+        expect(s, state, "..");
+        if !matches(s, cursor(state), "]") {
+            stop = expression(out, s, functions, state, 1);
+            require_kind(type_of(stop), 14, vec::get(state, 4));
+        }
+        expect(s, state, "]");
+        if emit && (start != 0 || stop != 0) {
+            emit_window(out, id, start, stop, bracket);
+        }
+        vec::set(state, 4, bracket);
+    } else {
+        vec::set(state, 4, pos);
+    }
+    return evaluated(id);
+}
+
+fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> Operand {
     let i = local(s, state, name);
     check(i >= 0, name, "unknown local");
     let original = vec::get(state, i + 1);
     let mode = vec::get(state, 3);
     let mut ty = original;
-    if borrow != 0 && is_array(original) {
+    if borrow != 0 && original >= 16 {
         check(borrow == 5, pos, "expected a shared array borrow");
-        check(!matches(s, cursor(state), "["), cursor(state), "expected ..");
-        let id = fresh(state, slice_type(element_type(original)));
-        if emitting(mode) { emit_view(out, state, i, original, id); }
-        return evaluated(id);
+        return view(out, s, functions, state, i, pos);
     }
     if borrow != 0 {
         check(original == 4 || is_vector_borrow(original), pos, "expected vector to borrow");
@@ -1166,7 +1205,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     let mut left = first.id;
     let mut binding = first.binding;
     let mut fields = vec::new();
-    if matches(s, root, "(") {
+    if matches(s, root, "(") || matches(s, root, "&") && is_slice(type_of(left)) {
         root = vec::get(state, 4);
     }
     while postfix(s, state) {
@@ -1386,7 +1425,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
             borrow = 6;
         }
         let name = ident(s, state);
-        return read_local(out, s, state, name, pos, borrow);
+        return read_local(out, s, functions, state, name, pos, borrow);
     }
     if byte(s, pos) == 34 {
         return evaluated(literal(out, s, state));
@@ -1464,7 +1503,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     if eat(s, state, "(") {
         return evaluated(call(out, s, functions, state, name, -1));
     }
-    return read_local(out, s, state, name, name, 0);
+    return read_local(out, s, functions, state, name, name, 0);
 }
 
 // Only vector owners have move and initialization state at control-flow joins.
@@ -2131,15 +2170,57 @@ fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i
     return;
 }
 
-fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, ty: i64, id: i64) {
+fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
     aggregate_temp(out, id);
     temp(id);
     io::print(".items=x");
     io::print(vec::get(state, binding));
+    write_path(fields);
     io::println(".items;");
     temp(id);
     io::print(".len=");
     io::print(array_count(ty));
+    io::println(";");
+    return;
+}
+
+fn write_stop(id: i64, stop: i64) {
+    if stop == 0 {
+        temp(id);
+        io::print(".len");
+    } else {
+        temp(stop);
+    }
+    return;
+}
+
+fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
+    if stop != 0 {
+        io::print("if((uint64_t)");
+        temp(stop);
+        io::print(">(uint64_t)");
+        temp(id);
+        io::print(".len");
+        trap(pos, "slice out of bounds");
+    }
+    if start != 0 {
+        io::print("if((uint64_t)");
+        temp(start);
+        io::print(">(uint64_t)");
+        write_stop(id, stop);
+        trap(pos, "slice out of bounds");
+        temp(id);
+        io::print(".items+=");
+        temp(start);
+        io::println(";");
+    }
+    temp(id);
+    io::print(".len=");
+    write_stop(id, stop);
+    if start != 0 {
+        io::print("-");
+        temp(start);
+    }
     io::println(";");
     return;
 }

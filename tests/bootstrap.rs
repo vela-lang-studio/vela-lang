@@ -238,6 +238,8 @@ fn check_programs(session: Session) {
     record_limits(&session);
     slice_lengths(&session);
     slice_reads(&session);
+    slice_fields(&session);
+    slice_windows(&session);
     array_layout(&session);
     array_types(&session);
     array_lengths(&session);
@@ -287,6 +289,48 @@ fn slice_reads(session: &Session) {
             "array index out of bounds",
         );
     }
+}
+
+fn slice_fields(session: &Session) {
+    session.expect(
+        "struct Block{bytes:[u8;5],tail:u16}
+        struct Frame { tag:u8, data:Block, more:[u8;2] }
+        fn combine(x:&[u8],y:&[u8])->i64 {
+            return i64(x[x.len()-1])+i64(y[0]);
+        }
+        fn pass(s:&[u8],p:Frame)->i64 {
+            assert (&p.data.bytes).len()==5 && (&p.more)[0]==u8(2);
+            return combine(&s,&p.more);
+        }
+        fn main()->i64 {
+            let frame=Frame{tag:u8(1),data:Block{tail:u16(7),bytes:[u8(40);5]},more:[u8(2);2]};
+            return pass(&frame.data.bytes,frame);
+        }",
+        b"",
+        b"42\n",
+    );
+}
+
+fn slice_windows(session: &Session) {
+    session.expect(
+        "fn size(s:&[u8])->i64 {return s.len();}
+        fn head(s:&[u8])->u8 {return s[0];}
+        fn pick(s:&[u8],n:i64)->u8
+            requires 0<=n && n<s.len();
+            ensures result==old((&s[n..])[0]);
+        {
+            assert size(&s[..n])==n;
+            assert size(&s[n..n])==0;
+            return head(&s[n..]);
+        }
+        fn main()->i64 {
+            let a=[u8(7),u8(8),u8(42),u8(9)];
+            assert size(&a[..])==4 && size(&a[4..])==0;
+            return i64(pick(&a[1..3],1));
+        }",
+        b"",
+        b"42\n",
+    );
 }
 
 fn array_layout(session: &Session) {
@@ -1051,7 +1095,7 @@ fn record_diagnostics(session: &Session) {
         ),
         ("assert p==p;", "invalid comparison"),
         ("let n=u64(p);", "expected integer"),
-        ("let n=&p;", "expected vector to borrow"),
+        ("let n=&p;", "expected an array to borrow"),
     ] {
         let src =
             format!("struct Pair{{x:i64,y:u8}} fn f(p:Pair){{{body}return;}} fn main(){{return;}}");
