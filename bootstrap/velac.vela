@@ -165,6 +165,7 @@ fn number(s: &Vec<i64>, state: &mut Vec<i64>, negative: bool) -> i64 {
         n = n * 10 - d;
         i = i + 1;
     }
+    check(!letter(byte(s, i)), cursor(state), "invalid integer literal");
     step(s, state);
     if negative {
         return n;
