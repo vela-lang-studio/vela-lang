@@ -11,5 +11,47 @@ fn output(source: &str) -> String {
 
 #[test]
 fn main_returns_an_integer() {
-    assert_eq!(output("fn main() -> i64 { 42 }"), "42\n");
+    assert_eq!(output("fn main() -> i64 { return 42; }"), "42\n");
+}
+
+#[test]
+fn arithmetic_obeys_precedence_and_left_associativity() {
+    assert_eq!(
+        output("fn main()->i64 { return (9 - 3 - 2) * 10 + 14 / 3 % 3 - -1; }"),
+        "42\n"
+    );
+}
+
+#[test]
+fn signed_arithmetic_traps_at_the_operator_in_every_profile() {
+    for (expression, op, reason) in [
+        ("1 / 0", '/', "division by zero"),
+        ("-9223372036854775808 % -1", '%', "integer overflow"),
+        ("9223372036854775807 + 1", '+', "integer overflow"),
+        ("-(-9223372036854775808)", '-', "integer overflow"),
+        ("-9223372036854775808 / -1", '/', "integer overflow"),
+    ] {
+        let source = format!("fn main() -> i64 {{ return {expression}; }}");
+        let err = compile(&source)
+            .unwrap()
+            .run(&mut &b""[..], &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(err.message, reason);
+        assert_eq!(
+            err.offset,
+            source.find(expression).unwrap() + expression.find(op).unwrap()
+        );
+    }
+}
+
+#[test]
+fn implicit_returns_and_missing_semicolons_are_rejected() {
+    for source in [
+        "fn main()->i64 { 42 }",
+        "fn main()->i64 { 42; }",
+        "fn main()->i64 { return 42 }",
+        "fn main()->i64 {}",
+    ] {
+        assert!(compile(source).is_err(), "accepted {source}");
+    }
 }

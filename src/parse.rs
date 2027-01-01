@@ -1,4 +1,4 @@
-use super::{Diagnostic, Program};
+use super::{Diagnostic, Program, ir::*};
 
 #[derive(Clone, Copy)]
 struct Token<'s> {
@@ -46,6 +46,54 @@ impl<'s> Parser<'s> {
         self.tokens[self.at]
     }
 
+    fn eat(&mut self, text: &str) -> bool {
+        if self.peek().text != text {
+            return false;
+        }
+        self.at += 1;
+        true
+    }
+
+    fn expr(&mut self, min: u8) -> Result<Expr, Diagnostic> {
+        let first = self.peek();
+        let pos = first.pos;
+        let mut lhs = if self.eat("(") {
+            let inner = self.expr(0)?;
+            self.expect(")")?;
+            inner
+        } else if self.eat("-") {
+            let kind = if self.eat("9223372036854775808") {
+                Kind::Int(i64::MIN)
+            } else {
+                Kind::Neg(Box::new(self.expr(7)?))
+            };
+            Expr { kind, pos }
+        } else {
+            let n = first
+                .text
+                .parse()
+                .map_err(|_| Diagnostic::new(pos, "expected i64 literal"))?;
+            self.at += 1;
+            Expr {
+                kind: Kind::Int(n),
+                pos,
+            }
+        };
+        while let Some((op, precedence)) = Op::parse(self.peek().text) {
+            if precedence < min {
+                break;
+            }
+            let pos = self.peek().pos;
+            self.at += 1;
+            let rhs = self.expr(precedence + 1)?;
+            lhs = Expr {
+                kind: Kind::Binary(op, Box::new(lhs), Box::new(rhs)),
+                pos,
+            };
+        }
+        Ok(lhs)
+    }
+
     fn expect(&mut self, expected: &str) -> Result<(), Diagnostic> {
         let token = self.peek();
         if token.text != expected {
@@ -64,15 +112,11 @@ pub fn program(source: &str) -> Result<Program, Diagnostic> {
         tokens: lex(source),
         at: 0,
     };
-    for part in ["fn", "main", "(", ")", "->", "i64", "{"] {
+    for part in ["fn", "main", "(", ")", "->", "i64", "{", "return"] {
         parser.expect(part)?;
     }
-    let value = parser.peek();
-    let body = value
-        .text
-        .parse()
-        .map_err(|_| Diagnostic::new(value.pos, "expected i64 literal"))?;
-    parser.at += 1;
+    let body = parser.expr(0)?;
+    parser.expect(";")?;
     parser.expect("}")?;
     parser.expect("")?;
     Ok(Program { body })

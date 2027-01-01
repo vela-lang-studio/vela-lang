@@ -1,7 +1,8 @@
 //! The checked program is the common input to all Vela execution modes.
+mod eval;
+mod ir;
 mod parse;
-
-use std::io::{Read, Write};
+use ir::*;
 
 #[derive(Debug)]
 pub struct Diagnostic {
@@ -20,15 +21,9 @@ impl Diagnostic {
 
 #[derive(Debug)]
 pub struct Program {
-    body: i64,
+    body: Expr,
 }
 
 pub fn compile(source: &str) -> Result<Program, Diagnostic> {
     parse::program(source)
-}
-
-impl Program {
-    pub fn run(&self, _input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
-        writeln!(output, "{}", self.body).map_err(|err| Diagnostic::new(0, err.to_string()))
-    }
 }
