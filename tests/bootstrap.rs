@@ -240,6 +240,9 @@ fn check_programs(session: Session) {
     slice_reads(&session);
     slice_fields(&session);
     slice_windows(&session);
+    slice_diagnostics(&session);
+    slice_widths(&session);
+    slice_inputs(&session);
     array_layout(&session);
     array_types(&session);
     array_lengths(&session);
@@ -331,6 +334,167 @@ fn slice_windows(session: &Session) {
         b"",
         b"42\n",
     );
+}
+
+fn slice_diagnostics(session: &Session) {
+    for (bad, reason) in [
+        (
+            "fn f(a:&[i8]){return;} fn g(){let a=[u8(1)]; f(&a[..]);return;}",
+            "expected &[i8], found &[u8]",
+        ),
+        ("fn f(a:&[i8])->&[i8]{return a;}", "cannot return a borrow"),
+        ("fn f(a:&[i8]){let b=a;return;}", "cannot store a borrow"),
+        (
+            "fn f(a:&[i8]){let b=&a[0..1];return;}",
+            "cannot store a borrow",
+        ),
+        (
+            "fn f(a:&[i8]){let b=vec::len(a);return;}",
+            "expected vector borrow",
+        ),
+        ("fn f(a:&[i8]){let b=&a[0];return;}", "expected .."),
+        (
+            "fn f(a:&[i8]){let b=(&a[false..]).len();return;}",
+            "expected i64, found bool",
+        ),
+        (
+            "fn f(a:&[i8]){let b=(&a[..u8(0)]).len();return;}",
+            "expected i64, found u8",
+        ),
+        (
+            "fn f(a:&[i8]){a[0]=i8(0);return;}",
+            "expected a fixed array",
+        ),
+        (
+            "fn f(a:&[i8]) ensures old(a).len()==1;{return;}",
+            "old needs a copyable value",
+        ),
+        (
+            "fn f(a:&[i8]) ensures old(&a[0..1]).len()==1;{return;}",
+            "old needs a copyable value",
+        ),
+        (
+            "fn f(a:&[i8]) requires (&a[0..io::read()]).len()==1;{return;}",
+            "calls are not allowed",
+        ),
+        (
+            "fn f(a:&[i8]) requires a[false]==i8(0);{return;}",
+            "expected i64, found bool",
+        ),
+        (
+            "fn f(a:&[bool]){return;}",
+            "expected an integer slice element type",
+        ),
+        (
+            "fn f(a:&[u8]){let n=mem::size_of(&[u8]);return;}",
+            "expected a type with the requested layout",
+        ),
+        (
+            "struct Hidden{data:&[u8]}",
+            "expected an integer or struct field",
+        ),
+    ] {
+        session.reject_at_seed_offset(&format!("{bad} fn main(){{return;}}"), reason);
+    }
+}
+
+fn slice_widths(session: &Session) {
+    let mut source = String::new();
+    let mut main = String::from("fn main()->i64 {");
+    for (ty, edge) in [
+        ("i8", "-128"),
+        ("u8", "255"),
+        ("i16", "-32768"),
+        ("u16", "65535"),
+        ("i32", "-2147483648"),
+        ("u32", "4294967295"),
+        ("i64", "-9223372036854775808"),
+        ("u64", "0xffffffffffffffff"),
+    ] {
+        source += &format!(
+            "struct M_{ty}{{tag:u8,a:[{ty};5],tail:u8}}
+            struct P_{ty}{{tag:u8,m:M_{ty}}}
+            fn read_{ty}(a:&[{ty}],b:&[{ty}],i:i64)->{ty}
+                requires a.len()==1 && 0<=i && i<b.len();
+                ensures result==old(b[i]);
+            {{
+                assert a[0]=={ty}(1);
+                return b[i];
+            }}
+            fn forward_{ty}(x:&[{ty}])->{ty}
+                requires x.len()==3;
+                ensures result==(&x[1..])[1];
+            {{
+                return read_{ty}(&x[..1],&x[1..],1);
+            }}
+            fn run_{ty}(){{
+                let a=[{ty}(0),{ty}(1),{ty}(2),{ty}({edge}),{ty}(4)];
+                let p=P_{ty}{{tag:u8(3),m:M_{ty}{{tag:u8(8),a:a,tail:u8(7)}}}};
+                assert forward_{ty}(&p.m.a[1..4])=={ty}({edge});
+                assert read_{ty}(&a[1..2],&p.m.a,4)=={ty}(4);
+                return;
+            }}"
+        );
+        main += &format!("run_{ty}();");
+    }
+    source += &main;
+    source += "return 42;}";
+    session.expect(&source, b"", b"42\n");
+}
+
+fn slice_inputs(session: &Session) {
+    let src = "fn mark(c:i64,n:i64)->i64{io::write(c);return n;}
+        fn bound(raw:i64)->i64{
+            if raw==200{return 4294967296;}
+            if raw==201{return 9223372036854775807;}
+            if raw==202{return -9223372036854775808;}
+            return raw-1;
+        }
+        fn read(a:&[u16],i:i64)->i64{
+            io::write(67);
+            return i64(a[i]);
+        }
+        fn sub(a:&[u16],lo:i64,hi:i64,i:i64)->i64 {
+            return read(&a[mark(65,lo)..mark(66,hi)],i);
+        }
+        fn main()->i64 {
+            let a=[u16(99),u16(40),u16(41),u16(42),u16(98)];
+            return sub(&a[1..4],bound(io::read()),bound(io::read()),bound(io::read()));
+        }";
+    let program = session.compile_program(src);
+    let mut inputs = Vec::new();
+    for start in 0..=4 {
+        for stop in 0..=5 {
+            for index in 0..=4 {
+                inputs.push([start, stop, index]);
+            }
+        }
+    }
+    for large in [200, 201, 202] {
+        inputs.extend([
+            [large, 4, 1],
+            [1, large, 1],
+            [large, large, 1],
+            [1, 4, large],
+        ]);
+    }
+    for input in inputs {
+        let [lo, hi, i] = input;
+        let out = session.compare(src, &program, &input);
+        let (reason, expected) = if lo == 0 || hi > 4 || lo > hi {
+            ("slice out of bounds", String::from("AB"))
+        } else if i == 0 || i > hi - lo {
+            ("array index out of bounds", String::from("ABC"))
+        } else {
+            ("", format!("ABC{}\n", 38 + lo + i))
+        };
+        assert_eq!(out.stdout, expected.as_bytes(), "{input:?}");
+        assert_eq!(out.status.success(), reason.is_empty(), "{input:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
 }
 
 fn array_layout(session: &Session) {

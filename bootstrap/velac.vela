@@ -297,6 +297,10 @@ fn is_slice(ty: i64) -> bool {
     return ty >= 0x9000_0000;
 }
 
+fn is_indexed(ty: i64) -> bool {
+    return is_array(ty) || is_slice(ty);
+}
+
 fn slice_type(element: i64) -> i64 {
     return 0x9000_0000 + element;
 }
@@ -460,11 +464,14 @@ fn write_name(s: &Vec<i64>, name: i64) {
 }
 
 fn write_kind(ty: i64) {
-    if is_array(ty) {
+    if is_indexed(ty) {
+        if is_slice(ty) { io::print("&"); }
         io::print("[");
         write_kind(element_type(ty));
-        io::print("; ");
-        io::print(array_count(ty));
+        if is_array(ty) {
+            io::print("; ");
+            io::print(array_count(ty));
+        }
         io::print("]");
     } else {
         if is_integer(ty) {
@@ -497,7 +504,7 @@ fn require_kind(actual: i64, wanted: i64, pos: i64) {
 
 fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
     if actual == wanted || actual == 6 && wanted == 5 { return; }
-    if is_array(actual) || is_array(wanted) { require_kind(actual, wanted, pos); }
+    if is_indexed(actual) || is_indexed(wanted) { require_kind(actual, wanted, pos); }
     if is_record(actual) && is_record(wanted) {
         error_prefix(pos);
         io::print("expected ");
@@ -1046,7 +1053,7 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         fields = field_path(s, functions, state, ty, true);
         ty = vec::get(&fields, 1);
     }
-    check(is_array(ty) || is_slice(ty), pos, "expected an array to borrow");
+    check(is_indexed(ty), pos, "expected an array to borrow");
     let emit = emitting(vec::get(state, 3));
     let id = fresh(state, slice_type(element_type(ty)));
     if emit {
@@ -1226,7 +1233,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
         } else {
             step(s, state);
             root = cursor(state);
-            if (is_array(ty) || is_slice(ty)) && eat(s, state, "len") {
+            if is_indexed(ty) && eat(s, state, "len") {
                 expect(s, state, "(");
                 expect(s, state, ")");
                 let id = fresh(state, 14);
@@ -1945,7 +1952,7 @@ fn declared_sequence(out: &Vec<i64>, ty: i64) -> bool {
 }
 
 fn declare_sequence(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
-    if (is_array(ty) || is_slice(ty)) && !declared_sequence(out, ty) {
+    if is_indexed(ty) && !declared_sequence(out, ty) {
         vec::push(out, ty);
         write_type(ty);
         sequence_body(ty);
@@ -2114,7 +2121,7 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
 // A shape used only inside function bodies has no file-scope declaration.
 // Its anonymous values cross storage boundaries only through byte copies.
 fn write_storage(out: &Vec<i64>, ty: i64) {
-    if (is_array(ty) || is_slice(ty)) && !declared_sequence(out, ty) {
+    if is_indexed(ty) && !declared_sequence(out, ty) {
         io::print("struct");
         sequence_body(ty);
     } else {
