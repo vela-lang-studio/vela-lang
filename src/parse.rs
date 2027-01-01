@@ -404,7 +404,12 @@ impl<'s> Parser<'s, '_> {
         let name = if module { self.ident()?.text } else { text };
         if module || self.peek().text == "(" {
             self.expect("(")?;
-            if self.mode != Mode::Code {
+            let observation = module
+                && matches!(
+                    (text, name),
+                    ("vec", "len" | "get") | ("text", "len" | "byte")
+                );
+            if self.mode != Mode::Code && !observation {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
             let mut args = Vec::new();
@@ -511,6 +516,19 @@ impl<'s> Parser<'s, '_> {
             let inner = self.expr(0)?;
             self.expect(")")?;
             inner
+        } else if self.mode == Mode::Post
+            && first.text == "&"
+            && self.tokens[self.at + 1].text == "result"
+        {
+            if self.functions[self.current].ret != Ty::Vector {
+                return Err(Diagnostic::new(pos, "expected a returned vector to borrow"));
+            }
+            self.at += 2;
+            Expr {
+                kind: Kind::Result,
+                ty: Ty::Shared,
+                pos,
+            }
         } else if self.eat("&") {
             let exclusive = self.eat("mut");
             let name = self.ident()?;
@@ -518,6 +536,12 @@ impl<'s> Parser<'s, '_> {
             let local = &self.functions[self.current].locals[id];
             if local.ty != Ty::Vector && !local.ty.is_borrow() {
                 return Err(Diagnostic::new(pos, "expected vector to borrow"));
+            }
+            if self.mode == Mode::Post && local.ty == Ty::Vector {
+                return Err(Diagnostic::new(
+                    pos,
+                    "postconditions cannot borrow owned vector parameters",
+                ));
             }
             if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
                 return Err(Diagnostic::new(
