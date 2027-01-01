@@ -38,10 +38,14 @@ pub(super) fn check(script: &str, goals: &[Goal<'_>]) -> Result<(), Diagnostic> 
             Some("unsat") => format!("{} in {}", goal.label, goal.function.name),
             Some("sat") => {
                 let args = model(&script[..goal.end], goal, answers.lines().take(index + 1))?;
-                format!(
+                let mut message = format!(
                     "{} obligation counterexample in {}({args})",
                     goal.label, goal.function.name
-                )
+                );
+                if let Some(callee) = goal.callee {
+                    write!(message, " while calling '{callee}'").unwrap();
+                }
+                message
             }
             Some("unknown") => {
                 let mut prefix = script[..goal.end].to_owned();

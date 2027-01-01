@@ -222,3 +222,49 @@ fn a_total_proof_replays_the_decrease_only_on_the_taken_short_circuit_path() {
     assert!(error.message.contains("call precondition"), "{error:?}");
     assert!(error.message.contains("n=0"), "{error:?}");
 }
+
+#[test]
+fn a_failed_callee_measure_identifies_both_the_clause_and_the_calling_inputs() {
+    let source = "fn caller(k: i64) requires k == 1; decreases k; {
+        callee(k - 1);
+        return;
+    }
+    fn callee(n: i64) requires n >= 0; decreases 1 / n; {
+        if n > 1 { caller(1); }
+        return;
+    }";
+    let error = compile(source).unwrap().verify_total().unwrap_err();
+    assert_eq!(error.offset, source.find('/'));
+    assert!(error.message.contains("division by zero"), "{error:?}");
+    assert!(error.message.contains("caller(k=1)"), "{error:?}");
+    assert!(error.message.contains("callee"), "{error:?}");
+}
+
+#[test]
+fn either_nested_back_edge_can_stall_independently() {
+    let source = "fn count() {
+        let mut outer = 2;
+        while outer > 0 decreases outer; {
+            let mut inner = 2;
+            while inner > 0 decreases inner; { inner = inner - 1; }
+            outer = outer - 1;
+        }
+        return;
+    }";
+    compile(source).unwrap().verify_total().unwrap();
+    for binding in ["inner", "outer"] {
+        let bad = source.replace(&format!("{binding} = {binding} - 1;"), "");
+        let error = compile(&bad).unwrap().verify_total().unwrap_err();
+        assert_eq!(error.offset, bad.find(&format!("{binding}; {{")));
+        assert!(error.message.contains("loop decrease"), "{error:?}");
+    }
+}
+
+#[test]
+fn a_single_missing_measure_invalidates_an_entire_recursive_cycle() {
+    let source = "fn first(n: i64) decreases n; { second(n); return; }
+        fn second(n: i64) { if n > 0 { first(n - 1); } return; }";
+    let error = compile(source).unwrap().verify_total().unwrap_err();
+    assert!(error.message.contains("missing decreases"), "{error:?}");
+    assert!(error.message.contains("second"), "{error:?}");
+}

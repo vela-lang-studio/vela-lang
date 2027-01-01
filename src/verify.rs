@@ -12,6 +12,7 @@ pub struct Verification {
 
 struct Goal<'a> {
     function: &'a Function,
+    callee: Option<&'a str>,
     pos: usize,
     label: &'static str,
     expected: &'static str,
@@ -418,6 +419,7 @@ impl<'a> Proof<'a> {
                     locals,
                     result: self.fresh(f.ret),
                 };
+                let first_clause = self.goals.len();
                 for cond in &f.requires {
                     let pre = self.expr(&mut call, cond)?;
                     self.prove(&call, expr.pos, "call precondition", &pre);
@@ -442,6 +444,9 @@ impl<'a> Proof<'a> {
                 for cond in &f.ensures {
                     let post = self.expr(&mut call, cond)?;
                     self.assume(&mut call, &post);
+                }
+                for goal in &mut self.goals[first_clause..] {
+                    goal.callee = Some(&f.name);
                 }
                 state.path = call.path;
                 Ok(call.result)
@@ -476,6 +481,7 @@ impl<'a> Proof<'a> {
         .unwrap();
         self.goals.push(Goal {
             function,
+            callee: None,
             pos,
             label,
             expected,
