@@ -418,12 +418,18 @@ impl<'s> Parser<'s, '_> {
             return Ok(body);
         }
         while matches!(self.peek().text, "requires" | "ensures" | "decreases") {
-            while !self.eat(";") {
-                if matches!(self.peek().text, "" | "{" | "}") {
-                    return Err(Diagnostic::new(
-                        self.peek().pos,
-                        "expected ';' after contract",
-                    ));
+            let mut braces = 0;
+            while braces != 0 || !self.eat(";") {
+                match self.peek().text {
+                    "{" => braces += 1,
+                    "}" if braces > 0 => braces -= 1,
+                    "" | ";" | "}" => {
+                        return Err(Diagnostic::new(
+                            self.peek().pos,
+                            "expected ';' after contract",
+                        ));
+                    }
+                    _ => {}
                 }
                 self.at += 1;
             }

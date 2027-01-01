@@ -209,9 +209,7 @@ impl<'s> Parser<'s, '_> {
             pos,
         })
     }
-}
 
-impl Parser<'_, '_> {
     pub(super) fn expose_record(&mut self, id: usize, pos: usize) -> Result<(), Diagnostic> {
         let record = &self.records[id];
         if record.c_abi {

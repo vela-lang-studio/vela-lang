@@ -232,3 +232,22 @@ fn record_depth_and_layout_growth_are_checked_before_creating_a_frame() {
         assert!(err.message.contains(diagnostic), "{err:?}");
     }
 }
+
+#[test]
+fn a_pure_constructor_is_valid_in_an_entry_or_exit_condition() {
+    let source = "struct Entry { value:i64 } struct Outer { nested:Entry }
+        fn positive(n:i64)->i64
+            requires Outer { nested: Entry { value:n } }.nested.value >= 0;
+            ensures result == Entry { value:n }.value;
+        { return n; }
+        fn main()->i64 { return positive(42); }";
+    let program = compile(source).unwrap();
+    program.verify_total().unwrap();
+    let mut out = Vec::new();
+    program.run_jit(&mut &b""[..], &mut out).unwrap();
+    assert_eq!(out, b"42\n");
+    let effect = source.replace("value:n", "value:io::read()");
+    assert!(compile(&effect).unwrap_err().message.contains("contracts"));
+    let missing = source.replace(".value;\n", ".value\n");
+    assert!(compile(&missing).unwrap_err().message.contains("';'"));
+}
