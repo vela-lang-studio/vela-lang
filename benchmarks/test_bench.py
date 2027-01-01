@@ -47,6 +47,11 @@ class BenchTests(unittest.TestCase):
             self.assertEqual(len(row[stage + "_ms"]), 1)
             self.assertGreater(row["median_ms"][stage], 0)
 
+    def test_each_seed_occurs_in_both_measurement_orders(self):
+        data = self.invoke("--samples", "4", "run", "--scale", "1")
+        pairs = {(sample["seed"],sample["first"]) for sample in data["order"]}
+        self.assertEqual(pairs,{(seed,lang) for seed in (17,59) for lang in ("rust","vela")})
+
 
 if __name__ == "__main__":
     unittest.main()

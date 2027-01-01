@@ -189,6 +189,11 @@ def workloads(scale):
     yield "vector", n, sources, expected
 
 
+def execution_order(opts):
+    for i, (timed, names) in enumerate(orders(opts, ["vela", "rust"]), -opts.warmups):
+        yield timed, names, (i // 2) % len(SEEDS)
+
+
 def runtime_case(opts, n, sources, expected):
     rows = {lang: {"iterations": n} for lang in sources}
     with tempfile.TemporaryDirectory() as folder:
@@ -205,8 +210,7 @@ def runtime_case(opts, n, sources, expected):
                     execute(exe, seed, value)
                 rows[lang]["outputs"] = expected
                 rows[lang]["binary_bytes"] = exe.stat().st_size
-        for index, (timed, names) in enumerate(orders(opts, list(sources))):
-            slot = index % len(SEEDS)
+        for timed, names, slot in execution_order(opts):
             for lang in names:
                 elapsed = execute(root / lang, SEEDS[slot], expected[slot])
                 record(rows[lang], "execute", elapsed, timed)
@@ -347,6 +351,8 @@ def main():
     elif opts.mode == "stages":
         data["results"] = stage_cases(opts)
     elif opts.mode == "run":
+        data["order"] = [{"first": names[0], "seed": SEEDS[slot]}
+                         for timed, names, slot in execution_order(opts) if timed]
         data["results"] = {name: runtime_case(opts, n, src, expected)
                            for name, n, src, expected in workloads(opts.scale)}
     print(json.dumps(data, indent=2))
