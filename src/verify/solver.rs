@@ -1,4 +1,4 @@
-use super::{Diagnostic, Goal, Ty, sequence::LENGTH};
+use super::{Diagnostic, Goal, Ty, sequence::length};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -112,14 +112,10 @@ fn model<'a>(
         if ty.is_integer() || *ty == Ty::Bool {
             terms.push(term.clone());
         } else {
-            terms.push(format!("(select {term} {LENGTH})"));
-            let access = if *ty == Ty::Str {
-                "text_byte"
-            } else {
-                "select"
-            };
+            terms.push(length(term, *ty));
+            let access = if *ty == Ty::Str { "text_byte " } else { "" };
             for index in 0..PREFIX {
-                terms.push(format!("({access} {term} #x{index:016x})"));
+                terms.push(format!("({access}{term} #x{index:016x})"));
             }
         }
     }

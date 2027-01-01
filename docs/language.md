@@ -67,7 +67,7 @@ fn main() -> i64 {
 
 ## 契约
 
-`requires predicate;` 写在函数签名和函数体之间。前置条件只能涉及参数。随后可以写 `ensures predicate;`，在有值函数中用 `result` 表示正常返回值。每个条件必须是布尔表达式。函数契约、循环不变量和终止度量可以使用 `vec::len`、`vec::get`、`text::len`、`text::byte` 四个只读操作，禁止调用普通函数或有副作用的内建操作。返回向量的后置条件可以只读借用 `&result`。[`old(expr)`](entry-values.md) 在所有前置通过后、函数体开始前保存可复制的观察值，供后置条件读取。即使后置在返回时短路，也会先保存该值。见[序列契约和证明](heap-proof.md)。
+`requires predicate;` 写在函数签名和函数体之间。前置条件只能涉及参数。随后可用 [`modifies xs[first..end];`](write-ranges.md) 限制独占向量形参的写入范围，静态验证时证明边界、每次写入和转交，运行时不求值。之后可以写 `ensures predicate;`，在有值函数中用 `result` 表示正常返回值。每个条件必须是布尔表达式。函数契约、循环不变量和终止度量可以使用 `vec::len`、`vec::get`、`text::len`、`text::byte` 四个只读操作，禁止调用普通函数或有副作用的内建操作。返回向量的后置条件可以只读借用 `&result`。[`old(expr)`](entry-values.md) 在所有前置通过后、函数体开始前保存可复制的观察值，供后置条件读取。即使后置在返回时短路，也会先保存该值。见[序列契约和证明](heap-proof.md)。
 
 `while condition` 后、循环体前可写多条 `invariant predicate;`。每次求值循环条件前，包括第一次和最后一次，均检查不变量。`assert predicate;` 在当前位置检查断言。解释执行只检查实际经过的路径。静态证明和运行时检查分开报告。完整循环见 [count.vela](../examples/count.vela)。
 
