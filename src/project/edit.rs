@@ -120,7 +120,7 @@ pub fn edit_dependency(
     replacement.publish()?;
     if let Err(error) = lock.publish() {
         backup
-            .publish()
+            .restore()
             .map_err(|e| format!("{error}, cannot restore manifest: {e}"))?;
         return Err(error);
     }

@@ -38,15 +38,32 @@ impl<'a> Change<'a> {
     }
 
     pub fn publish(self) -> Result<(), String> {
+        self.commit().map_err(|(error, _)| error)
+    }
+
+    pub fn restore(self) -> Result<(), String> {
+        self.commit()
+            .map_err(|(error, backup)| match backup.keep() {
+                Ok((_, path)) => format!("{error}, original manifest saved to {}", path.display()),
+                Err(e) => format!("{error}, failed to preserve backup: {e}"),
+            })
+    }
+
+    fn commit(self) -> Result<(), (String, NamedTempFile)> {
         if let Some(original) = self.expected {
-            if read_text(self.path)? != original {
-                return Err(format!("{} changed during resolution", self.path.display()));
+            match read_text(self.path) {
+                Ok(text) if text == original => (),
+                Ok(_) => {
+                    let error = format!("{} changed during resolution", self.path.display());
+                    return Err((error, self.staged));
+                }
+                Err(error) => return Err((error, self.staged)),
             }
             self.staged.persist(self.path)
         } else {
             self.staged.persist_noclobber(self.path)
         }
-        .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        .map_err(|e| (format!("{}: {e}", self.path.display()), e.file))?;
         Ok(())
     }
 }
