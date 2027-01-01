@@ -424,3 +424,15 @@ fn stores_are_obligations_at_the_index_even_if_the_right_hand_side_would_fail() 
     let err = vela::certify(src, None).unwrap_err();
     assert!(err.message.contains("unsupported"), "{err:?}");
 }
+
+#[test]
+fn constant_addresses_need_no_array_wide_shifts_in_a_proof() {
+    let src = "fn f(a:[u8;32])->u8 ensures result==u8(42); {
+        let mut b=a;
+        b[31]=u8(42);
+        assert a[0]==b[0];
+        return b[31];
+    }";
+    let proof = compile(src).unwrap().verify_total().unwrap();
+    assert!(!proof.smt2.contains("bvshl") && !proof.smt2.contains("bvlshr"));
+}

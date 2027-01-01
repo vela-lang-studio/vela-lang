@@ -262,8 +262,9 @@ impl<'a> Proof<'a> {
                     };
                     let updated = match ty {
                         Ty::Record(id) => records::replace(
-                            &self.program.records[*id],
-                            path,
+                            self.program.records[*id].size,
+                            path.offset,
+                            path.size,
                             original,
                             replacement,
                         ),

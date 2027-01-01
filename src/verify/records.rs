@@ -43,20 +43,21 @@ impl Proof<'_> {
 }
 
 pub(super) fn replace(
-    record: &super::Record,
-    path: &super::FieldPath,
+    size: u32,
+    offset: u32,
+    width: u32,
     original: String,
     mut update: String,
 ) -> String {
-    let low = path.offset * 8;
-    let high = low + path.size * 8;
+    let low = offset * 8;
+    let high = low + width * 8;
     if low > 0 {
         update = format!("(concat {update} ((_ extract {} 0) {original}))", low - 1);
     }
-    if high < record.size * 8 {
+    if high < size * 8 {
         update = format!(
             "(concat ((_ extract {} {high}) {original}) {update})",
-            record.size * 8 - 1
+            size * 8 - 1
         );
     }
     update
