@@ -63,7 +63,7 @@ pub(super) fn is_identifier(name: &str) -> bool {
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {
-    matches!(name, "io" | "vec" | "text" | "math" | "std")
+    matches!(name, "io" | "vec" | "text" | "std") || crate::stdlib::reserved(name)
 }
 
 #[derive(Clone, Copy)]
@@ -800,8 +800,6 @@ fn definitions<'s>(
     Ok(parser.ids)
 }
 
-pub(super) const MATH: &str = include_str!("../std/math.vela");
-
 pub(super) fn program<'s>(
     modules: impl IntoIterator<Item = Module<'s>>,
 ) -> Result<Program, Diagnostic> {
@@ -809,7 +807,7 @@ pub(super) fn program<'s>(
     let mut namespaces = HashMap::new();
     let mut main = None;
     let mut exported = 0..0;
-    let mut math = None;
+    let mut loaded = HashMap::new();
     let modules: Vec<_> = modules.into_iter().collect();
     let std_base = modules.last().map_or(0, |m| m.base + m.source.len() + 1);
     let mut modules = modules.into_iter().peekable();
@@ -822,19 +820,17 @@ pub(super) fn program<'s>(
             imports.insert(name.as_str(), namespace);
         }
         let tokens = lex(module.source, module.base)?;
-        if tokens
-            .windows(2)
-            .any(|pair| pair[0].text == "math" && pair[1].text == "::")
-        {
-            if math.is_none() {
-                math = Some(definitions(
-                    lex(MATH, std_base)?,
-                    &mut functions,
-                    HashMap::new(),
-                )?);
+        for (base, lib) in crate::stdlib::sources(std_base) {
+            if !loaded.contains_key(lib.name)
+                && tokens
+                    .windows(2)
+                    .any(|pair| pair[0].text == lib.name && pair[1].text == "::")
+            {
+                let ids = definitions(lex(lib.text, base)?, &mut functions, HashMap::new())?;
+                loaded.insert(lib.name, ids);
             }
-            imports.insert("math", math.as_ref().unwrap());
         }
+        imports.extend(loaded.iter().map(|(&name, ids)| (name, ids)));
         let first = functions.len();
         let ids = definitions(tokens, &mut functions, imports)?;
         main = ids.get("main").map(|binding| binding.id);

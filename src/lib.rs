@@ -9,6 +9,7 @@ mod native;
 mod ownership;
 mod parse;
 pub mod project;
+mod stdlib;
 mod verify;
 mod wasm;
 use ir::*;
@@ -30,13 +31,14 @@ impl Diagnostic {
     }
 
     fn render_at(&self, file: &str, source: &str, offset: usize) -> String {
-        // Embedded modules follow the final user file and its EOF position.
-        let (file, source, offset) =
-            if offset > source.len() && offset - source.len() <= parse::MATH.len() + 1 {
-                ("std/math.vela", parse::MATH, offset - source.len() - 1)
-            } else {
-                (file, source, offset)
-            };
+        let (file, source, offset) = if offset > source.len()
+            && let Some((base, lib)) = stdlib::sources(source.len() + 1)
+                .find(|(base, lib)| (*base..=*base + lib.text.len()).contains(&offset))
+        {
+            (lib.path, lib.text, offset - base)
+        } else {
+            (file, source, offset)
+        };
         let at = source.floor_char_boundary(offset.min(source.len()));
         let prefix = &source[..at];
         let number = prefix.bytes().filter(|&c| c == b'\n').count() + 1;

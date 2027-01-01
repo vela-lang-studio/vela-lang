@@ -1,0 +1,22 @@
+pub fn align_up(offset: i64, alignment: i64) -> i64
+    requires offset >= 0 && alignment > 0;
+    requires alignment & (alignment - 1) == 0;
+    requires offset <= 9223372036854775807 - (alignment - 1);
+    ensures result >= offset;
+    ensures result - offset < alignment;
+    ensures result & (alignment - 1) == 0;
+{
+    let mask = alignment - 1;
+    let padding = -offset & mask;
+    return offset + padding;
+}
+
+pub fn align_down(offset: i64, alignment: i64) -> i64
+    requires offset >= 0 && alignment > 0;
+    requires alignment & (alignment - 1) == 0;
+    ensures result >= 0 && result <= offset;
+    ensures offset - result < alignment;
+    ensures result & (alignment - 1) == 0;
+{
+    return offset & ~(alignment - 1);
+}

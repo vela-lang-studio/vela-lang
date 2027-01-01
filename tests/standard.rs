@@ -183,3 +183,47 @@ fn clamp_obeys_the_closed_interval_and_requires_ordered_bounds() {
     assert_eq!(err.offset, bad.find("math::clamp"));
     assert!(err.message.contains("call precondition"), "{err:?}");
 }
+
+#[test]
+fn power_of_two_alignment_never_wraps_or_rounds_the_wrong_way() {
+    let source = "fn block(n:i64) -> i64
+        requires n>=0 && n<=9223372036854771712;
+        ensures result >= n;
+        ensures result - n < 4096;
+        ensures result & 4095 == 0;
+    { return mem::align_up(n, 4096); }
+    fn main() -> i64 {
+        assert block(1) == 4096;
+        assert block(0) == 0;
+        assert block(4096) == 4096;
+        assert block(9223372036854771712) == 9223372036854771712;
+        assert mem::align_up(9223372036854775807, 1) == 9223372036854775807;
+        return mem::align_up(41, 2);
+    }";
+    assert_eq!(execute(source, b"").unwrap(), b"42\n");
+    compile(source).unwrap().verify_total().unwrap();
+    for args in ["-1, 2", "0, 0", "1, 3", "1, -8", "9223372036854775807, 2"] {
+        let src = format!("fn main() -> i64 {{ return mem::align_up({args}); }}");
+        assert!(
+            execute(&src, b"")
+                .unwrap_err()
+                .contains("precondition failed")
+        );
+        let err = compile(&src).unwrap().verify().unwrap_err();
+        assert_eq!(err.offset, src.find("mem::align_up"));
+        assert!(err.message.contains("call precondition"), "{err:?}");
+    }
+}
+
+#[test]
+fn aligned_ranges_fit_around_a_payload_without_affecting_neighboring_pages() {
+    let source = "fn main() -> i64 ensures result == 42; {
+        assert mem::align_down(9223372036854775807, 4096) == 9223372036854771712;
+        assert mem::align_down(0, 1) == 0;
+        assert mem::align_down(42, 8) == 40;
+        assert mem::align_down(48, 8) == 48;
+        return mem::align_down(43, 2);
+    }";
+    assert_eq!(execute(source, b"").unwrap(), b"42\n");
+    compile(source).unwrap().verify_total().unwrap();
+}
