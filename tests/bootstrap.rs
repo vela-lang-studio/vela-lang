@@ -873,6 +873,13 @@ fn fixed_width_bits(session: &Session) {
         b"65535\n",
     );
     session.expect(include_str!("../examples/integers.vela"), b"", b"42\n");
+    let dynamic = "fn main() -> i64 {
+        let high = u64(io::read()) << 63;
+        let low = u8(io::read());
+        return i64(high >> 63) + i64(low);
+    }";
+    session.expect(dynamic, &[1, 41], b"42\n");
+    session.trap(dynamic, "integer overflow");
     session.expect(
         "fn main()->i64 {
             assert i8(1) << 7 == i8(-128);
