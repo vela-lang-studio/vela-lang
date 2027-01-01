@@ -108,6 +108,7 @@ impl Ty {
 pub struct Record {
     pub name: String,
     pub public: bool,
+    pub c_abi: bool,
     pub fields: Vec<Field>,
     pub size: u32,
     pub align: u32,

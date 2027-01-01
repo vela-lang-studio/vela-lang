@@ -1,0 +1,74 @@
+use super::{Program, Record, c_type};
+use std::fmt::Write;
+
+impl Record {
+    pub(super) fn c_type(&self, id: usize) -> String {
+        if self.c_abi {
+            format!("struct {}", self.name)
+        } else {
+            format!("struct vela_rt_s{id}")
+        }
+    }
+
+    pub(super) fn c_field(&self, index: usize) -> String {
+        if self.c_abi {
+            self.fields[index].name.clone()
+        } else {
+            format!("vela_rt_m{index}")
+        }
+    }
+}
+
+impl Program {
+    pub(super) fn declare_records(&self, out: &mut String, exported_only: bool) {
+        for (id, record) in self.records.iter().enumerate() {
+            if exported_only && !record.c_abi {
+                continue;
+            }
+            let ty = record.c_type(id);
+            // Linked C sources can see this declaration through both a generated
+            // header and the driver's implicit include.
+            if record.c_abi {
+                let guard = format!("vela_rt_decl_{}", record.name);
+                writeln!(out, "#ifndef {guard}\n#define {guard}").unwrap();
+            }
+            writeln!(out, "{ty} {{").unwrap();
+            for (index, field) in record.fields.iter().enumerate() {
+                writeln!(
+                    out,
+                    "    {} {};",
+                    c_type(self, field.ty),
+                    record.c_field(index)
+                )
+                .unwrap();
+            }
+            writeln!(out, "}};").unwrap();
+            if record.c_abi {
+                out.push_str("#endif\n");
+            }
+            writeln!(
+                out,
+                "_Static_assert(sizeof({ty}) == {}, \"{ty} size\");",
+                record.size
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "_Static_assert(_Alignof({ty}) == {}, \"{ty} alignment\");",
+                record.align
+            )
+            .unwrap();
+            for (index, field) in record.fields.iter().enumerate() {
+                let member = record.c_field(index);
+                let expected = c_type(self, field.ty);
+                writeln!(out, "_Static_assert(_Generic((({ty} *)0)->{member}, {expected}: 1, default: 0), \"{ty}.{member} type\");").unwrap();
+                writeln!(
+                    out,
+                    "_Static_assert(offsetof({ty}, {member}) == {}, \"{ty}.{member} offset\");",
+                    field.offset
+                )
+                .unwrap();
+            }
+        }
+    }
+}

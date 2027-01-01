@@ -354,13 +354,20 @@ impl<'s> Parser<'s, '_> {
                 "public signature uses a private struct",
             ));
         }
-        if abi != Abi::Vela
-            && ((ret != Ty::Unit && !ret.is_integer()) || locals.iter().any(|p| !p.ty.is_integer()))
-        {
-            return Err(Diagnostic::new(
-                name.pos,
-                "C ABI requires integer parameters and an integer or unit return",
-            ));
+        if abi != Abi::Vela {
+            for ty in locals.iter().map(|p| p.ty).chain([ret]) {
+                match ty {
+                    Ty::Record(id) => self.expose_record(id, name.pos)?,
+                    Ty::Unit => {}
+                    t if t.is_integer() => {}
+                    _ => {
+                        return Err(Diagnostic::new(
+                            name.pos,
+                            "C ABI requires integer parameters or public structs and a compatible or unit return",
+                        ));
+                    }
+                }
+            }
         }
         if ret.is_borrow() {
             return Err(Diagnostic::new(

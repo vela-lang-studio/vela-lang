@@ -48,6 +48,7 @@ impl<'s> Parser<'s, '_> {
         self.records.push(Record {
             name: name.text.into(),
             public,
+            c_abi: false,
             fields,
             size: size.next_multiple_of(align),
             align,
@@ -130,5 +131,37 @@ impl<'s> Parser<'s, '_> {
             ty: Ty::I64,
             pos,
         })
+    }
+}
+
+impl Parser<'_, '_> {
+    pub(super) fn expose_record(&mut self, id: usize, pos: usize) -> Result<(), Diagnostic> {
+        let record = &self.records[id];
+        if record.c_abi {
+            return Ok(());
+        }
+        if !record.public {
+            return Err(Diagnostic::new(pos, "C ABI requires a public struct"));
+        }
+        for name in std::iter::once(&record.name).chain(record.fields.iter().map(|f| &f.name)) {
+            if reserved_c_symbol(name) {
+                return Err(Diagnostic::new(
+                    pos,
+                    format!("reserved C symbol '{name}' in struct"),
+                ));
+            }
+        }
+        if self
+            .records
+            .iter()
+            .any(|r| r.c_abi && r.name == record.name)
+        {
+            return Err(Diagnostic::new(
+                pos,
+                format!("duplicate C struct tag '{}'", record.name),
+            ));
+        }
+        self.records[id].c_abi = true;
+        Ok(())
     }
 }

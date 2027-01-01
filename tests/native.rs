@@ -1118,3 +1118,96 @@ fn a_returned_owner_is_still_live_when_its_contract_reads_the_vector() {
         "{bad:?}"
     );
 }
+
+#[test]
+fn small_and_large_records_cross_the_c_boundary_in_both_directions() {
+    let dir = ArtifactDir::new();
+    let program = compile(include_str!("../examples/ffi/records.vela")).unwrap();
+    let object = dir.0.join("records.o");
+    program
+        .build_native(NativeTarget::Object, &object, &[])
+        .unwrap();
+    fs::write(dir.0.join("records.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        include_str!("../examples/ffi/records.c"),
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11",
+        "-O3",
+        "-Wall",
+        "-Werror",
+        "client.c",
+        "records.o",
+        "-o",
+        "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}
+
+#[test]
+fn a_linked_c_source_sees_the_public_record_once() {
+    let dir = ArtifactDir::new();
+    let program = compile(
+        r#"pub struct Pixel { red:u8, green:u8, blue:u8 }
+        extern "C" fn c_tint(p:Pixel) -> Pixel;
+        fn main() -> i64 {
+            let p = Pixel { blue: u8(2), red: u8(40), green: u8(3) };
+            return i64(c_tint(p).red);
+        }"#,
+    )
+    .unwrap();
+    let source = dir.0.join("tint.c");
+    fs::write(
+        &source,
+        "struct Pixel c_tint(struct Pixel p) { p.red += p.blue; return p; }",
+    )
+    .unwrap();
+    let exe = dir.0.join("tinted");
+    program
+        .build_native(NativeTarget::Executable, &exe, &[source])
+        .unwrap();
+    let result = success(&mut Command::new(&exe));
+    assert_eq!(result.stdout, b"42\n");
+}
+
+#[test]
+fn a_freestanding_record_return_uses_no_runtime_symbols() {
+    let dir = ArtifactDir::new();
+    let program = compile(
+        r#"pub struct Frame { seq:u64, code:i8, value:i64 }
+        pub extern "C" fn step(f:Frame) -> Frame
+            requires f.seq < ~u64(0);
+            ensures result.seq == f.seq + u64(1);
+            ensures result.code == f.code && result.value == f.value;
+        {
+            let mut next = f;
+            next.seq = f.seq + u64(1);
+            return next;
+        }"#,
+    )
+    .unwrap();
+    program.verify_total().unwrap();
+    let object = dir.0.join("step.o");
+    program
+        .build_native(NativeTarget::Freestanding, &object, &[])
+        .unwrap();
+    let undefined = success(Command::new("nm").arg("-u").arg(&object));
+    assert!(undefined.stdout.is_empty(), "{undefined:?}");
+    fs::write(dir.0.join("api.h"), program.c_header()).unwrap();
+    fs::write(
+        dir.0.join("client.c"),
+        r#"#include "api.h"
+        #include "api.h"
+        int main(void) {
+            struct Frame f = step((struct Frame){UINT64_MAX-1,-128,INT64_MIN});
+            return f.seq == UINT64_MAX && f.code == -128 && f.value == INT64_MIN ? 0 : 1;
+        }"#,
+    )
+    .unwrap();
+    success(Command::new("cc").current_dir(&dir.0).args([
+        "-std=c11", "-O3", "-Wall", "-Werror", "client.c", "step.o", "-o", "client",
+    ]));
+    success(&mut Command::new(dir.0.join("client")));
+}
