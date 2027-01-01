@@ -137,3 +137,53 @@ fn total_builds_run_the_verified_example_and_distinguish_unsupported_modes() {
         "{err}"
     );
 }
+
+#[test]
+fn callers_see_sequence_coverage_when_a_proof_depends_on_the_heap_model() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("text_bytes.vela"),
+        include_str!("../examples/verified/text_bytes.vela"),
+    )
+    .unwrap();
+    let verify = vela(
+        dir,
+        &[
+            "verify",
+            "text_bytes.vela",
+            "--total",
+            "--emit-smt",
+            "sequence.smt2",
+        ],
+    );
+    assert!(verify.status.success(), "{verify:?}");
+    let report = String::from_utf8(verify.stdout).unwrap();
+    assert!(
+        report.contains("scalar and sequence IR") && report.contains("total correctness"),
+        "{report}"
+    );
+    let smt = fs::read_to_string(dir.join("sequence.smt2")).unwrap();
+    assert!(
+        smt.contains("(set-logic QF_AUFBV)")
+            && smt.contains("total correctness of scalar and sequence IR")
+    );
+    let build = vela(
+        dir,
+        &[
+            "build",
+            "text_bytes.vela",
+            "--verified",
+            "--emit",
+            "wasm",
+            "-o",
+            "sequence.wasm",
+        ],
+    );
+    assert!(build.status.success(), "{build:?}");
+    let report = String::from_utf8(build.stderr).unwrap();
+    assert!(
+        report.contains("scalar and sequence IR") && report.contains("partial correctness"),
+        "{report}"
+    );
+}

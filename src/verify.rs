@@ -13,6 +13,20 @@ pub struct Verification {
     pub uses_sequences: bool,
 }
 
+impl Verification {
+    pub fn scope(&self) -> &'static str {
+        Self::model(self.uses_sequences).1
+    }
+
+    fn model(sequences: bool) -> (&'static str, &'static str) {
+        if sequences {
+            ("QF_AUFBV", "scalar and sequence IR")
+        } else {
+            ("QF_BV", "scalar IR")
+        }
+    }
+}
+
 struct Goal<'a> {
     function: &'a Function,
     callee: Option<&'a str>,
@@ -513,11 +527,7 @@ impl<'a> Proof<'a> {
     }
 
     fn check(mut self) -> Result<Verification, Diagnostic> {
-        let (logic, scope) = if self.uses_sequences {
-            ("QF_AUFBV", "scalar and sequence IR")
-        } else {
-            ("QF_BV", "scalar IR")
-        };
+        let (logic, scope) = Verification::model(self.uses_sequences);
         let mut prelude = format!("(set-logic {logic})\n(set-option :produce-models true)\n");
         if self.total {
             writeln!(prelude, "; total correctness of {scope}").unwrap();

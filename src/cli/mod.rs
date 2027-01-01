@@ -136,7 +136,8 @@ fn verify_ir(
     };
     let proof = proof.map_err(|err| input.render(err))?;
     let summary = format!(
-        "verified scalar IR, {} queries ({scope} correctness)",
+        "verified {}, {} queries ({scope} correctness)",
+        proof.scope(),
         proof.obligations
     );
     Ok((proof, summary))
