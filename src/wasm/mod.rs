@@ -88,7 +88,7 @@ impl Body<'_> {
             Ty::I16 => self.emit(I64Extend16S),
             Ty::I32 => self.emit(I64Extend32S),
             Ty::U8 | Ty::U16 | Ty::U32 => self.seq(&[I64Const(ty.max() as i64), I64And]),
-            Ty::I64 => {}
+            Ty::I64 | Ty::U64 => {}
             _ => unreachable!("expected integer type"),
         }
     }
@@ -134,11 +134,17 @@ impl Body<'_> {
                     if add { I64Add } else { I64Sub },
                     LocalSet(result),
                 ]);
-                // Addition overflows when both input signs differ from the result.
-                // Subtraction needs opposite input signs and a sign change from a.
-                self.seq(&[LocalGet(a), LocalGet(if add { result } else { b }), I64Xor]);
-                self.seq(&[LocalGet(if add { b } else { a }), LocalGet(result), I64Xor]);
-                self.seq(&[I64And, I64Const(0), I64LtS]);
+                if ty.signed() {
+                    // Addition overflows when both input signs differ from the result.
+                    // Subtraction needs opposite input signs and a sign change from a.
+                    self.seq(&[LocalGet(a), LocalGet(if add { result } else { b }), I64Xor]);
+                    self.seq(&[LocalGet(if add { b } else { a }), LocalGet(result), I64Xor]);
+                    self.seq(&[I64And, I64Const(0), I64LtS]);
+                } else if add {
+                    self.seq(&[LocalGet(result), LocalGet(a), I64LtU]);
+                } else {
+                    self.seq(&[LocalGet(a), LocalGet(b), I64LtU]);
+                }
                 self.trap_if(pos, "integer overflow");
                 self.emit(LocalGet(result));
             }
@@ -146,29 +152,37 @@ impl Body<'_> {
                 self.seq(&[LocalGet(a), LocalGet(b), I64Mul, LocalSet(result)]);
                 self.seq(&[LocalGet(b), I64Const(0), I64Ne, If(Empty)]);
                 // Divide the wrapped product back, guarding MIN / -1 before the hardware trap.
-                self.check_division_overflow(result, b, ty, pos);
-                self.seq(&[LocalGet(result), LocalGet(b), I64DivS, LocalGet(a), I64Ne]);
+                if ty.signed() {
+                    self.check_division_overflow(result, b, ty, pos);
+                }
+                let div = if ty.signed() { I64DivS } else { I64DivU };
+                self.seq(&[LocalGet(result), LocalGet(b), div, LocalGet(a), I64Ne]);
                 self.trap_if(pos, "integer overflow");
                 self.seq(&[End, LocalGet(result)]);
             }
             Op::Div | Op::Rem => {
                 self.seq(&[LocalGet(b), I64Eqz]);
                 self.trap_if(pos, "division by zero");
-                self.check_division_overflow(a, b, ty, pos);
-                self.seq(&[
-                    LocalGet(a),
-                    LocalGet(b),
-                    if op == Op::Div { I64DivS } else { I64RemS },
-                ]);
+                if ty.signed() {
+                    self.check_division_overflow(a, b, ty, pos);
+                }
+                let instruction = match (op == Op::Div, ty.signed()) {
+                    (true, true) => I64DivS,
+                    (true, false) => I64DivU,
+                    (false, true) => I64RemS,
+                    (false, false) => I64RemU,
+                };
+                self.seq(&[LocalGet(a), LocalGet(b), instruction]);
             }
             Op::Shl | Op::Shr => {
                 self.seq(&[LocalGet(b), I64Const(i64::from(ty.bits())), I64GeU]);
                 self.trap_if(pos, "shift count out of range");
-                self.seq(&[
-                    LocalGet(a),
-                    LocalGet(b),
-                    if op == Op::Shl { I64Shl } else { I64ShrS },
-                ]);
+                let shift = match op {
+                    Op::Shl => I64Shl,
+                    _ if ty.signed() => I64ShrS,
+                    _ => I64ShrU,
+                };
+                self.seq(&[LocalGet(a), LocalGet(b), shift]);
                 if op == Op::Shl {
                     self.extend(ty);
                 }
@@ -246,6 +260,11 @@ impl Body<'_> {
             }
             Kind::Cast(inner) => {
                 self.expr(inner)?;
+                if expr.ty.needs_sign_check(inner.ty) {
+                    self.seq(&[I::LocalTee(self.temp), I::I64Const(0), I::I64LtS]);
+                    self.trap_if(expr.pos, "integer overflow");
+                    self.emit(I::LocalGet(self.temp));
+                }
                 self.check_width(expr.ty, expr.pos);
             }
             Kind::Int(n) => self.emit(I::I64Const(*n)),
@@ -297,6 +316,10 @@ impl Body<'_> {
                     Op::Ne if a.ty == Ty::Bool => I::I32Ne,
                     Op::Eq => I::I64Eq,
                     Op::Ne => I::I64Ne,
+                    Op::Lt if !a.ty.signed() => I::I64LtU,
+                    Op::Gt if !a.ty.signed() => I::I64GtU,
+                    Op::Le if !a.ty.signed() => I::I64LeU,
+                    Op::Ge if !a.ty.signed() => I::I64GeU,
                     Op::Lt => I::I64LtS,
                     Op::Gt => I::I64GtS,
                     Op::Le => I::I64LeS,

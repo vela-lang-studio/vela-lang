@@ -4,7 +4,9 @@ use crate::{Diagnostic, Program, ir::*};
 fn value_type(ty: Ty) -> ValType {
     match ty {
         Ty::Bool => I32,
-        Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::Str => I64,
+        Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Str => {
+            I64
+        }
         Ty::Vector | Ty::Shared | Ty::Exclusive => vector::VECTOR_TYPE,
         Ty::Unit => unreachable!("unit has no Wasm value"),
     }

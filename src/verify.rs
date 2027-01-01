@@ -316,11 +316,11 @@ impl<'a> Proof<'a> {
                 let term = self.expr(state, inner)?;
                 Ok(self.bind(Ty::Bool, format!("(not {term})")))
             }
-            Kind::Cast(_) => Err(Diagnostic::new(
+            Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!("#x{n:016x}")),
+            Kind::Cast(_) | Kind::Int(_) => Err(Diagnostic::new(
                 expr.pos,
-                "unsupported integer conversion in verification",
+                "unsupported integer expression in verification",
             )),
-            Kind::Int(n) => Ok(format!("#x{n:016x}")),
             Kind::Local(i) => Ok(state.locals[*i].clone()),
             Kind::Result => Ok(state.result.clone()),
             Kind::Neg(inner) => {

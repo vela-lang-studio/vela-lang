@@ -342,3 +342,39 @@ fn fixed_width_shifts_discard_high_bits_and_check_counts_before_shifting() {
         );
     }
 }
+
+#[test]
+fn unsigned_operations_use_the_high_bit_for_magnitude() {
+    result(
+        "fn main()->i64 {
+        let hi = u64(1) << 63;
+        let max = ~u64(0);
+        assert hi > u64(0) && hi >= u64(1);
+        assert u64(0) < hi && hi <= max;
+        assert hi - u64(1) + u64(1) == hi;
+        assert hi * u64(1) == hi;
+        assert max / hi == u64(1) && u64(0) % max == u64(0);
+        assert max >> 1 == u64(9223372036854775807);
+        return i64(max % hi);
+    }",
+        b"",
+        b"9223372036854775807\n",
+    );
+    for expr in [
+        "u64(-1)",
+        "i64(~u64(0))",
+        "i8(~u64(0))",
+        "-u64(1)",
+        "u64(0) - u64(1)",
+        "~u64(0) + u64(1)",
+        "u64(2) * (u64(1) << 63)",
+    ] {
+        let source = format!("fn main() {{ let n = {expr}; return; }}");
+        let out = execute(&source, b"");
+        assert_eq!(out.status.code(), Some(1), "{source}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).ends_with("integer overflow\n"),
+            "{out:?}"
+        );
+    }
+}

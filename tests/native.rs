@@ -370,6 +370,13 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         ("i64(i16(-32768) / i16(-1))", "integer overflow"),
         ("i64(i32(-2147483648) % i32(-1))", "integer overflow"),
         ("i64(u32(4294967295) / u32(0))", "division by zero"),
+        ("i64(u64(-1))", "integer overflow"),
+        ("i64(i8(~u64(0)))", "integer overflow"),
+        ("i64(u64(1) << 63)", "integer overflow"),
+        ("i64(-u64(1))", "integer overflow"),
+        ("i64(~u64(0) + u64(1))", "integer overflow"),
+        ("i64(u64(0) - u64(1))", "integer overflow"),
+        ("i64((u64(1) << 63) * u64(2))", "integer overflow"),
         ("-3 << -1", "shift count out of range"),
         ("i64(u8(0) << 8)", "shift count out of range"),
         ("i64(i16(-1) >> 16)", "shift count out of range"),
@@ -1056,4 +1063,44 @@ fn mixed_width_c_calls_round_trip_through_registers_and_the_stack() {
         .build_native(NativeTarget::Executable, &exe, &[api])
         .unwrap();
     assert_eq!(success(&mut Command::new(exe)).stdout, b"42\n");
+}
+
+#[test]
+fn unsigned_literals_and_results_keep_their_full_range_across_c_calls() {
+    let source = r#"
+        extern "C" fn send(n:u64)->u64;
+        pub extern "C" fn invert(n:u64)->u64 { return ~n; }
+        fn main()->i64 {
+            assert u64(0xffff_ffff_ffff_ffff) > u64(0);
+            assert u64(1) << 63 == u64(9223372036854775808);
+            let high = send(u64(18446744073709551615));
+            assert high == u64(0x8000_0000_0000_0000);
+            assert high - u64(1) + u64(1) == high;
+            assert u64(0xffff_ffff_ffff_ffff) / high == u64(1);
+            assert high * u64(1) >> 63 == u64(1);
+            return i64(~u64(0) % high);
+        }
+    "#;
+    let dir = ArtifactDir::new();
+    let c = dir.0.join("host.c");
+    fs::write(
+        &c,
+        r#"
+        #include <stdint.h>
+        uint64_t send(uint64_t n) {
+            if (n != UINT64_MAX || invert(n) != 0 || invert(0) != UINT64_MAX) return 0;
+            return UINT64_C(1) << 63;
+        }
+    "#,
+    )
+    .unwrap();
+    let exe = dir.0.join("run");
+    compile(source)
+        .unwrap()
+        .build_native(NativeTarget::Executable, &exe, &[c])
+        .unwrap();
+    assert_eq!(
+        success(&mut Command::new(exe)).stdout,
+        b"9223372036854775807\n"
+    );
 }

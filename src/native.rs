@@ -20,6 +20,7 @@ fn c_type(ty: Ty) -> &'static str {
         Ty::I32 => "int32_t",
         Ty::U32 => "uint32_t",
         Ty::I64 => "int64_t",
+        Ty::U64 => "uint64_t",
         Ty::Bool => "_Bool",
         Ty::Vector => "vela_rt_vec",
         Ty::Str => "vela_rt_str",
@@ -337,6 +338,7 @@ impl Emitter<'_> {
                 // Addition with zero checks representability in the destination type.
                 self.checked("add", &input, "0", expr.ty, expr.pos)
             }
+            Kind::Int(n) if expr.ty == Ty::U64 => format!("UINT64_C({})", *n as u64),
             Kind::Int(i64::MIN) => "INT64_MIN".into(),
             Kind::Int(n) => format!("INT64_C({n})"),
             Kind::Bool(b) => u8::from(*b).to_string(),

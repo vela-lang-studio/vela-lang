@@ -593,3 +593,65 @@ fn wasm_shifts_and_masks_preserve_narrow_operand_widths() {
          assert.throws(() => api.right(1n, 32n), WebAssembly.RuntimeError);",
     );
 }
+
+#[test]
+fn wasm_checks_the_sign_when_converting_to_or_from_u64() {
+    in_engine(
+        "fn as_unsigned(x:i64)->u64 { return u64(x); }
+         fn as_signed(x:u64)->i64 { return i64(x); }
+         fn narrow(x:u64)->i8 { return i8(x); }
+         fn unsigned(x:u64)->u64 { return u64(x); }",
+        "const high = 1n<<63n, max = 2n*high - 1n;
+         assert.equal(api.as_unsigned(high-1n), high-1n);
+         assert.equal(api.as_signed(high-1n), high-1n);
+         assert.equal(api.narrow(127n), 127n);
+         assert.equal(BigInt.asUintN(64, api.unsigned(max)), max);
+         assert.throws(() => api.as_unsigned(-1n), WebAssembly.RuntimeError);
+         assert.throws(() => api.as_signed(high), WebAssembly.RuntimeError);
+         assert.throws(() => api.narrow(max), WebAssembly.RuntimeError);",
+    );
+}
+
+#[test]
+fn unsigned_wasm_operations_match_unbounded_arithmetic() {
+    in_engine(
+        "fn add(a:u64,b:u64)->u64 { return a + b; }
+         fn sub(a:u64,b:u64)->u64 { return a - b; }
+         fn mul(a:u64,b:u64)->u64 { return a * b; }
+         fn div(a:u64,b:u64)->u64 { return a / b; }
+         fn rem(a:u64,b:u64)->u64 { return a % b; }
+         fn neg(a:u64)->u64 { return -a; }
+         fn shr(a:u64,b:i64)->u64 { return a >> b; }
+         fn shl(a:u64,b:i64)->u64 { return a << b; }
+         fn lt(a:u64,b:u64)->bool { return a < b; }
+         fn le(a:u64,b:u64)->bool { return a <= b; }
+         fn gt(a:u64,b:u64)->bool { return a > b; }
+         fn ge(a:u64,b:u64)->bool { return a >= b; }",
+        "const hi = 1n<<63n, max = 2n*hi - 1n;
+         function check(run, expected) {
+             if (expected < 0n || expected > max)
+                 assert.throws(run, WebAssembly.RuntimeError);
+             else
+                 assert.equal(BigInt.asUintN(64, run()), expected);
+         }
+         const values = [0n, 1n, 2n, 65535n, 1n<<32n, hi-1n, hi, hi+1n, max-1n, max];
+         for (const a of values) {
+             check(() => api.neg(a), -a);
+             for (const n of [0n, 1n, 32n, 63n]) {
+                 check(() => api.shr(a,n), a >> n);
+                 check(() => api.shl(a,n), (a << n) & max);
+             }
+             for (const b of values) {
+                 assert.equal(api.lt(a,b), Number(a < b));
+                 assert.equal(api.le(a,b), Number(a <= b));
+                 assert.equal(api.gt(a,b), Number(a > b));
+                 assert.equal(api.ge(a,b), Number(a >= b));
+                 check(() => api.add(a,b), a+b);
+                 check(() => api.sub(a,b), a-b);
+                 check(() => api.mul(a,b), a*b);
+                 check(() => api.div(a,b), b ? a/b : -1n);
+                 check(() => api.rem(a,b), b ? a%b : -1n);
+             }
+         }",
+    );
+}

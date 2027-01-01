@@ -233,6 +233,10 @@ impl Emitter<'_> {
             Kind::Builtin(builtin, args) => self.builtin(*builtin, args, expr.pos)?,
             Kind::Cast(inner) => {
                 self.expr(inner)?;
+                if expr.ty.needs_sign_check(inner.ty) {
+                    self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
+                    self.trap(0x88, expr.pos, rt::OVERFLOW); // js
+                }
                 self.check_width(expr.ty, expr.pos);
             }
             Kind::Int(value) => {
@@ -261,8 +265,7 @@ impl Emitter<'_> {
             Kind::Neg(value) => {
                 self.expr(value)?;
                 self.bytes.extend([0x48, 0xf7, 0xd8]); // neg rax
-                self.trap(0x80, expr.pos, rt::OVERFLOW);
-                self.check_width(expr.ty, expr.pos);
+                self.check_arithmetic(expr.ty, expr.pos);
             }
             Kind::Unit => self.bytes.extend([0x31, 0xc0]),
             Kind::Call(id, args) => self.call(*id, args)?,
@@ -347,7 +350,7 @@ impl Emitter<'_> {
             Ty::U8 => &[0x0f, 0xb6, 0xc0],        // movzx eax, al
             Ty::U16 => &[0x0f, 0xb7, 0xc0],       // movzx eax, ax
             Ty::U32 => &[0x89, 0xc0],             // mov eax, eax
-            Ty::I64 => &[],
+            Ty::I64 | Ty::U64 => &[],
             _ => unreachable!("expected integer type"),
         });
     }
@@ -361,6 +364,12 @@ impl Emitter<'_> {
         }
     }
 
+    fn check_arithmetic(&mut self, ty: Ty, pos: usize) {
+        // Signed operations set overflow, unsigned operations set carry.
+        self.trap(if ty.signed() { 0x80 } else { 0x82 }, pos, rt::OVERFLOW);
+        self.check_width(ty, pos);
+    }
+
     fn binary(&mut self, op: Op, ty: Ty, pos: usize) {
         use Op::*;
         match op {
@@ -370,7 +379,11 @@ impl Emitter<'_> {
             Shl | Shr => {
                 self.bytes.extend([0x48, 0x83, 0xf9, ty.bits() as u8]); // cmp rcx, width
                 self.trap(0x83, pos, rt::SHIFT_RANGE); // jae rejects negative counts too
-                let shift = if op == Shl { 0xe0 } else { 0xf8 }; // shl/sar rax, cl
+                let shift = match op {
+                    Shl => 0xe0,              // shl rax, cl
+                    _ if ty.signed() => 0xf8, // sar rax, cl
+                    _ => 0xe8,                // shr rax, cl
+                };
                 self.bytes.extend([0x48, 0xd3, shift]);
                 if op == Shl {
                     self.extend(ty);
@@ -379,18 +392,23 @@ impl Emitter<'_> {
             }
             Add => self.bytes.extend([0x48, 0x01, 0xc8]),
             Sub => self.bytes.extend([0x48, 0x29, 0xc8]),
-            Mul => self.bytes.extend([0x48, 0x0f, 0xaf, 0xc1]),
+            Mul if ty.signed() => self.bytes.extend([0x48, 0x0f, 0xaf, 0xc1]), // imul rax, rcx
+            Mul => self.bytes.extend([0x48, 0xf7, 0xe1]),                      // mul rcx
             Div | Rem => {
                 self.bytes.extend([0x48, 0x85, 0xc9]); // test rcx, rcx
                 self.trap(0x84, pos, rt::ZERO);
-                self.bytes.extend([0x48, 0x83, 0xf9, 0xff]); // cmp rcx, -1
-                let divide = self.branch(&[0x0f, 0x85]);
-                self.bytes.extend([0x48, 0xba]);
-                self.bytes.extend((ty.min() as i64).to_le_bytes());
-                self.bytes.extend([0x48, 0x39, 0xd0]); // cmp rax, rdx
-                self.trap(0x84, pos, rt::OVERFLOW);
-                self.patch(divide, self.bytes.len());
-                self.bytes.extend([0x48, 0x99, 0x48, 0xf7, 0xf9]); // cqo / idiv rcx
+                if ty.signed() {
+                    self.bytes.extend([0x48, 0x83, 0xf9, 0xff]); // cmp rcx, -1
+                    let divide = self.branch(&[0x0f, 0x85]);
+                    self.bytes.extend([0x48, 0xba]);
+                    self.bytes.extend((ty.min() as i64).to_le_bytes());
+                    self.bytes.extend([0x48, 0x39, 0xd0]); // cmp rax, rdx
+                    self.trap(0x84, pos, rt::OVERFLOW);
+                    self.patch(divide, self.bytes.len());
+                    self.bytes.extend([0x48, 0x99, 0x48, 0xf7, 0xf9]); // cqo / idiv rcx
+                } else {
+                    self.bytes.extend([0x31, 0xd2, 0x48, 0xf7, 0xf1]); // xor edx, edx / div rcx
+                }
                 if op == Rem {
                     self.bytes.extend([0x48, 0x89, 0xd0]);
                 }
@@ -400,6 +418,10 @@ impl Emitter<'_> {
                 let set = match op {
                     Eq => 0x94,
                     Ne => 0x95,
+                    Lt if !ty.signed() => 0x92,
+                    Le if !ty.signed() => 0x96,
+                    Gt if !ty.signed() => 0x97,
+                    Ge if !ty.signed() => 0x93,
                     Lt => 0x9c,
                     Le => 0x9e,
                     Gt => 0x9f,
@@ -412,7 +434,6 @@ impl Emitter<'_> {
             }
             And | Or => unreachable!("short circuit"),
         }
-        self.trap(0x80, pos, rt::OVERFLOW);
-        self.check_width(ty, pos);
+        self.check_arithmetic(ty, pos);
     }
 }

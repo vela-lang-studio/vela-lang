@@ -258,10 +258,16 @@ impl Frame<'_, '_, '_> {
                 }
                 Some(0)
             }
-            Kind::Cast(inner) => Some(self.eval(inner)?.number()),
+            Kind::Cast(inner) => {
+                let n = self.eval(inner)?.number();
+                (n >= 0 || !expr.ty.needs_sign_check(inner.ty)).then_some(n)
+            }
             Kind::Int(value) => Some(*value),
             Kind::Bool(value) => Some(i64::from(*value)),
             Kind::Not(inner) => Some(i64::from(self.eval(inner)?.number() == 0)),
+            Kind::Neg(inner) if expr.ty == Ty::U64 => {
+                (self.eval(inner)?.number() == 0).then_some(0)
+            }
             Kind::Neg(inner) => self.eval(inner)?.number().checked_neg(),
             Kind::Binary(op, left, right) => {
                 let a = self.eval(left)?.number();
@@ -269,6 +275,9 @@ impl Frame<'_, '_, '_> {
                     return Ok(Value::Number(a));
                 }
                 let b = self.eval(right)?.number();
+                let unsigned = left.ty == Ty::U64;
+                let (u, v) = (a as u64, b as u64);
+                let order = if unsigned { u.cmp(&v) } else { a.cmp(&b) };
                 match op {
                     And | Or => Some(b),
                     BitAnd => Some(a & b),
@@ -286,19 +295,25 @@ impl Frame<'_, '_, '_> {
                             ((bits as u64) >> padding) as i64
                         })
                     }
+                    Shr if unsigned => Some((u >> b) as i64),
                     Shr => Some(a >> b),
                     Eq => Some(i64::from(a == b)),
                     Ne => Some(i64::from(a != b)),
-                    Lt => Some(i64::from(a < b)),
-                    Le => Some(i64::from(a <= b)),
-                    Gt => Some(i64::from(a > b)),
-                    Ge => Some(i64::from(a >= b)),
+                    Lt => Some(i64::from(order.is_lt())),
+                    Le => Some(i64::from(order.is_le())),
+                    Gt => Some(i64::from(order.is_gt())),
+                    Ge => Some(i64::from(order.is_ge())),
+                    Add if unsigned => u.checked_add(v).map(|n| n as i64),
+                    Sub if unsigned => u.checked_sub(v).map(|n| n as i64),
+                    Mul if unsigned => u.checked_mul(v).map(|n| n as i64),
                     Add => a.checked_add(b),
                     Sub => a.checked_sub(b),
                     Mul => a.checked_mul(b),
                     Div | Rem if b == 0 => {
                         return Err(Diagnostic::new(expr.pos, "division by zero"));
                     }
+                    Div if unsigned => Some((u / v) as i64),
+                    Rem if unsigned => Some((u % v) as i64),
                     Div | Rem if b == -1 && i128::from(a) == left.ty.min() => None,
                     Div => a.checked_div(b),
                     Rem => a.checked_rem(b),

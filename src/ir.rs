@@ -14,6 +14,7 @@ pub enum Ty {
     I32,
     U32,
     I64,
+    U64,
     Bool,
 }
 
@@ -27,6 +28,7 @@ impl Ty {
             "i32" => Self::I32,
             "u32" => Self::U32,
             "i64" => Self::I64,
+            "u64" => Self::U64,
             _ => return None,
         })
     }
@@ -34,7 +36,14 @@ impl Ty {
     pub fn is_integer(self) -> bool {
         matches!(
             self,
-            Self::I8 | Self::U8 | Self::I16 | Self::U16 | Self::I32 | Self::U32 | Self::I64
+            Self::I8
+                | Self::U8
+                | Self::I16
+                | Self::U16
+                | Self::I32
+                | Self::U32
+                | Self::I64
+                | Self::U64
         )
     }
 
@@ -43,7 +52,7 @@ impl Ty {
             Self::I8 | Self::U8 => 8,
             Self::I16 | Self::U16 => 16,
             Self::I32 | Self::U32 => 32,
-            Self::I64 => 64,
+            Self::I64 | Self::U64 => 64,
             _ => unreachable!("expected integer type"),
         }
     }
@@ -64,6 +73,11 @@ impl Ty {
         (1 << (self.bits() - u32::from(self.signed()))) - 1
     }
 
+    // For these casts, a set high bit changes the sign even when all 64 bits fit.
+    pub fn needs_sign_check(self, source: Ty) -> bool {
+        (self == Ty::U64 && source.signed()) || (source == Ty::U64 && self.signed())
+    }
+
     pub fn is_borrow(self) -> bool {
         matches!(self, Self::Shared | Self::Exclusive)
     }
@@ -82,6 +96,7 @@ impl Ty {
             Self::I32 => "i32",
             Self::U32 => "u32",
             Self::I64 => "i64",
+            Self::U64 => "u64",
             Self::Bool => "bool",
         }
     }
@@ -143,6 +158,7 @@ pub enum Kind {
     Borrow(usize),
     Call(usize, Vec<Expr>),
     Builtin(Builtin, Vec<Expr>),
+    // A u64 literal keeps its full bit pattern in the same slot as signed values.
     Int(i64),
     Bool(bool),
     Cast(Box<Expr>),

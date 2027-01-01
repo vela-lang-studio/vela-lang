@@ -183,3 +183,91 @@ fn shifts_check_the_full_count_against_the_left_operands_width() {
         }
     }
 }
+
+#[test]
+fn an_explicit_u64_literal_can_set_the_high_bit() {
+    let program = compile(
+        "fn main() {
+        let max:u64 = u64(18_446_744_073_709_551_615);
+        assert max == u64(0xffff_ffff_ffff_ffff);
+        assert max == ~u64(0);
+        assert u64(0x8000_0000_0000_0000) == u64(1) << 63;
+        return;
+    }",
+    )
+    .unwrap();
+    program.run(&mut &b""[..], &mut Vec::new()).unwrap();
+    for (expr, reason) in [
+        ("18446744073709551615", "outside i64 range"),
+        ("u64(18446744073709551616)", "outside u64 range"),
+        ("u64(0x1_0000_0000_0000_0000)", "outside u64 range"),
+        ("u64(0x_1)", "invalid integer literal"),
+        ("u64(9223372036854775808 + 0)", "outside i64 range"),
+    ] {
+        let source = format!("fn main() {{ let n = {expr}; return; }}");
+        let error = compile(&source).unwrap_err();
+        assert!(error.message.contains(reason), "{expr}: {error:?}");
+        assert_eq!(
+            error.offset,
+            source.find(expr.strip_prefix("u64(").unwrap_or(expr))
+        );
+    }
+}
+
+#[test]
+fn proofs_do_not_silently_reinterpret_unsigned_literals_as_signed() {
+    let source = "fn main() { assert u64(0xffff_ffff_ffff_ffff) < u64(1); return; }";
+    let program = compile(source).unwrap();
+    let error = program.verify().unwrap_err();
+    assert!(error.message.contains("unsupported"), "{error:?}");
+    assert_eq!(error.offset, source.find("u64"));
+}
+
+#[test]
+fn unsigned_arithmetic_preserves_the_high_bit() {
+    let source = "fn main()->i64 {
+        let high = u64(1) << 63;
+        let max = ~u64(0);
+        assert high > u64(0) && max >= high;
+        assert u64(0) < high && high <= max;
+        assert u64(9223372036854775807) + u64(1) == high;
+        assert high - u64(1) == u64(9223372036854775807);
+        assert u64(1) << 62 == high / u64(2);
+        assert high * u64(1) == high;
+        assert max / high == u64(1);
+        assert max % high == u64(9223372036854775807);
+        assert max >> 63 == u64(1);
+        return i64(max >> 1);
+    }";
+    let mut bytes = Vec::new();
+    compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"9223372036854775807\n");
+}
+
+#[test]
+fn unsigned_operations_trap_on_overflow_including_signed_conversions() {
+    for expr in [
+        "u64(-1)",
+        "u64(i8(-1))",
+        "i64(~u64(0))",
+        "i8(~u64(0))",
+        "u32(~u64(0))",
+        "i64(u64(1) << 63)",
+        "~u64(0) + u64(1)",
+        "u64(0) - u64(1)",
+        "u64(2) * (u64(1) << 63)",
+        "-u64(1)",
+        "-u64(0xffff_ffff_ffff_ffff)",
+    ] {
+        let source = format!("fn main() {{ let n = {expr}; return; }}");
+        let error = compile(&source)
+            .unwrap()
+            .run(&mut &b""[..], &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(error.message, "integer overflow", "{expr}");
+        assert!(error.offset.is_some());
+    }
+}

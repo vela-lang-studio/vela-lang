@@ -76,7 +76,7 @@ impl Token<'_> {
         self.text.starts_with(|c: char| c.is_ascii_digit())
     }
 
-    fn integer(self, negative: bool) -> Result<i64, Diagnostic> {
+    fn integer(self, negative: bool, ty: Ty) -> Result<i64, Diagnostic> {
         let (digits, base) = if let Some(s) = self.text.strip_prefix("0x") {
             (s, 16)
         } else if let Some(s) = self.text.strip_prefix("0b") {
@@ -85,23 +85,34 @@ impl Token<'_> {
             (self.text, 10)
         };
         let invalid = || Diagnostic::new(self.pos, "invalid integer literal");
-        let mut value = 0i64;
+        let overflow = || {
+            Diagnostic::new(
+                self.pos,
+                format!("integer literal outside {} range", ty.name()),
+            )
+        };
+        let mut value = 0u64;
         for group in digits.split('_') {
             if group.is_empty() {
                 return Err(invalid());
             }
             for c in group.chars() {
-                let digit = i64::from(c.to_digit(base).ok_or_else(invalid)?);
-                // Accumulate negative literals directly so i64::MIN fits.
+                let digit = u64::from(c.to_digit(base).ok_or_else(invalid)?);
                 value = value
-                    .checked_mul(i64::from(base))
-                    .and_then(|n| n.checked_add(if negative { -digit } else { digit }))
-                    .ok_or_else(|| {
-                        Diagnostic::new(self.pos, "integer literal outside i64 range")
-                    })?;
+                    .checked_mul(u64::from(base))
+                    .and_then(|n| n.checked_add(digit))
+                    .ok_or_else(overflow)?;
             }
         }
-        Ok(value)
+        let n = if negative {
+            -i128::from(value)
+        } else {
+            i128::from(value)
+        };
+        if !(ty.min()..=ty.max()).contains(&n) {
+            return Err(overflow());
+        }
+        Ok(n as i64)
     }
 }
 
@@ -529,7 +540,7 @@ impl<'s> Parser<'s, '_> {
             }
         } else if first.is_number() || (first.text == "-" && self.tokens[self.at + 1].is_number()) {
             let negative = self.eat("-");
-            let value = self.peek().integer(negative)?;
+            let value = self.peek().integer(negative, Ty::I64)?;
             self.at += 1;
             Expr {
                 kind: Kind::Int(value),
@@ -539,19 +550,24 @@ impl<'s> Parser<'s, '_> {
         } else if let Some(ty) = Ty::integer(first.text) {
             self.at += 1;
             self.expect("(")?;
-            let inner = self.expr(0)?;
-            if !inner.ty.is_integer() {
-                return Err(Diagnostic::new(
-                    inner.pos,
-                    format!("expected integer, found {}", inner.ty.name()),
-                ));
-            }
+            let kind =
+                if ty == Ty::U64 && self.peek().is_number() && self.tokens[self.at + 1].text == ")"
+                {
+                    let value = self.peek().integer(false, ty)?;
+                    self.at += 1;
+                    Kind::Int(value)
+                } else {
+                    let inner = self.expr(0)?;
+                    if !inner.ty.is_integer() {
+                        return Err(Diagnostic::new(
+                            inner.pos,
+                            format!("expected integer, found {}", inner.ty.name()),
+                        ));
+                    }
+                    Kind::Cast(Box::new(inner))
+                };
             self.expect(")")?;
-            Expr {
-                kind: Kind::Cast(Box::new(inner)),
-                ty,
-                pos,
-            }
+            Expr { kind, ty, pos }
         } else if self.eat("-") || self.eat("!") || self.eat("~") {
             let inner = Box::new(self.expr(u8::MAX)?);
             let (kind, ty) = if first.text == "!" {

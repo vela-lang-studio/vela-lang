@@ -172,7 +172,7 @@ fn reflect(expr: &Expr) -> Result<String, Diagnostic> {
             ["rdi", "rsi", "rdx", "rcx", "r8", "r9"][*id]
         )),
         Kind::Result => Ok(".result".into()),
-        Kind::Int(n) => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
         Kind::Neg(v) => Ok(format!(".bin (.arith .sub) (.lit 0) ({})", reflect(v)?)),
         Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v)?)),
@@ -260,7 +260,7 @@ fn encode(expr: &Expr, bytes: &mut Vec<u8>) -> Result<(), Diagnostic> {
             ]);
         }
         Kind::Result => bytes.extend([0x4c, 0x89, 0xd0]),
-        Kind::Int(n) => immediate(*n, bytes),
+        Kind::Int(n) if expr.ty == Ty::I64 => immediate(*n, bytes),
         Kind::Bool(value) => immediate(i64::from(*value), bytes),
         Kind::Neg(v) | Kind::Not(v) => {
             immediate(0, bytes);
