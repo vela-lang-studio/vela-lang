@@ -1,0 +1,486 @@
+import Std
+import Lean.Elab.Term
+
+namespace Vela
+
+abbrev Word := BitVec 64
+
+inductive Arg where
+  | rdi | rsi | rdx | rcx | r8 | r9
+
+abbrev Inputs := Arg → Word
+
+inductive Bin where
+  | add | sub | mul
+
+def Bin.math (x y : Int) : Bin → Int
+  | .add => x + y
+  | .sub => x - y
+  | .mul => x * y
+
+def checked (z : Int) : Option Word :=
+  if -2^63 ≤ z ∧ z < 2^63 then some (BitVec.ofInt 64 z) else none
+
+inductive CC where
+  | eq | ne | lt | le | gt | ge
+
+def CC.eval (x y : Int) : CC → Bool
+  | .eq => decide (x = y)
+  | .ne => decide (x ≠ y)
+  | .lt => decide (x < y)
+  | .le => decide (x ≤ y)
+  | .gt => decide (x > y)
+  | .ge => decide (x ≥ y)
+
+structure Flags where
+  overflow : Bool
+  zero : Bool
+  sign : Bool
+
+def flagsAfter (r : Word) (full : Int) : Flags :=
+  ⟨decide (r.toInt ≠ full), decide (r.toInt = 0), decide (r.toInt < 0)⟩
+
+def CC.holds (f : Flags) : CC → Bool
+  | .eq => f.zero
+  | .ne => !f.zero
+  | .lt => f.sign != f.overflow
+  | .le => f.zero || (f.sign != f.overflow)
+  | .gt => !f.zero && (f.sign == f.overflow)
+  | .ge => f.sign == f.overflow
+
+theorem compareFlags (x y : Word) :
+    let f := flagsAfter (x-y) (x.toInt-y.toInt)
+    f.zero = decide (x.toInt = y.toInt) ∧ (f.sign != f.overflow) = decide (x.toInt < y.toInt) := by
+  have xl := BitVec.le_toInt x
+  have xh := BitVec.toInt_lt (x := x)
+  have yl := BitVec.le_toInt y
+  have yh := BitVec.toInt_lt (x := y)
+  simp only [flagsAfter, BitVec.toInt_sub, Int.bmod_def]
+  split <;> constructor <;> apply Bool.eq_iff_iff.mpr <;> simp <;> omega
+
+theorem compareCorrect (x y : Word) (c : CC) :
+    c.holds (flagsAfter (x-y) (x.toInt-y.toInt)) = c.eval x.toInt y.toInt := by
+  have h := compareFlags x y
+  let f := flagsAfter (x-y) (x.toInt-y.toInt)
+  have eq : (f.sign == f.overflow) = decide (x.toInt ≥ y.toInt) := by
+    have notNe : (f.sign == f.overflow) = (!(f.sign != f.overflow)) := by
+      cases f.sign <;> cases f.overflow <;> rfl
+    have lt : (f.sign != f.overflow) = decide (x.toInt < y.toInt) := h.2
+    rw [notNe, lt]
+    apply Bool.eq_iff_iff.mpr
+    simp
+  dsimp [f] at eq
+  cases c <;> simp only [CC.holds, CC.eval, h.1, h.2, eq] <;>
+    apply Bool.eq_iff_iff.mpr <;> simp <;> omega
+
+inductive Op where
+  | arith (op : Bin)
+  | cmp (cc : CC)
+
+def Op.eval (x y : Word) : Op → Option Word
+  | .arith op => checked (op.math x.toInt y.toInt)
+  | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
+
+inductive Expr where
+  | arg (reg : Arg)
+  | result
+  | lit (value : Word)
+  | bin (op : Op) (left right : Expr)
+
+def eval (a : Inputs) (result : Word) : Expr → Option Word
+  | .arg r => some (a r)
+  | .result => some result
+  | .lit n => some n
+  | .bin op l r => do
+    let x ← eval a result l
+    let y ← eval a result r
+    op.eval x y
+
+inductive Inst where
+  | loadArg (reg : Arg)
+  | movabs (value : Word)
+  | push | pop | saveRight
+  | alu (op : Bin)
+  | cmp | one | cmov (cc : CC)
+  | jno | ud2
+  | saveResult | readResult | test | jnz
+  | ret
+
+def Op.code : Op → List Inst
+  | .arith op => [.alu op, .jno, .ud2]
+  | .cmp cc => [.cmp, .movabs 0, .one, .cmov cc]
+
+def lower : Expr → List Inst
+  | .arg r => [.loadArg r]
+  | .result => [.readResult]
+  | .lit n => [.movabs n]
+  | .bin op l r =>
+    lower l ++ [.push] ++ lower r ++ (.saveRight :: .pop :: op.code)
+
+def littleEndian (bytes : List Nat) : Word :=
+  BitVec.ofNat 64 (bytes.foldr (fun b n => b + 256 * n) 0)
+
+def decode : List Nat → Option (List Inst)
+  | [] => some []
+  | 72 :: 184 :: a :: b :: c :: d :: e :: f :: g :: h :: t =>
+    (.movabs (littleEndian [a,b,c,d,e,f,g,h]) :: ·) <$> decode t
+  | 72 :: 137 :: 248 :: t => (.loadArg .rdi :: ·) <$> decode t
+  | 72 :: 137 :: 240 :: t => (.loadArg .rsi :: ·) <$> decode t
+  | 72 :: 137 :: 208 :: t => (.loadArg .rdx :: ·) <$> decode t
+  | 72 :: 137 :: 200 :: t => (.loadArg .rcx :: ·) <$> decode t
+  | 76 :: 137 :: 192 :: t => (.loadArg .r8 :: ·) <$> decode t
+  | 76 :: 137 :: 200 :: t => (.loadArg .r9 :: ·) <$> decode t
+  | 80 :: t => (.push :: ·) <$> decode t
+  | 88 :: t => (.pop :: ·) <$> decode t
+  | 73 :: 137 :: 195 :: t => (.saveRight :: ·) <$> decode t
+  | 76 :: 1 :: 216 :: t => (.alu .add :: ·) <$> decode t
+  | 76 :: 41 :: 216 :: t => (.alu .sub :: ·) <$> decode t
+  | 73 :: 15 :: 175 :: 195 :: t => (.alu .mul :: ·) <$> decode t
+  | 76 :: 57 :: 216 :: t => (.cmp :: ·) <$> decode t
+  | 65 :: 187 :: 1 :: 0 :: 0 :: 0 :: t => (.one :: ·) <$> decode t
+  | 73 :: 15 :: 68 :: 195 :: t => (.cmov .eq :: ·) <$> decode t
+  | 73 :: 15 :: 69 :: 195 :: t => (.cmov .ne :: ·) <$> decode t
+  | 73 :: 15 :: 76 :: 195 :: t => (.cmov .lt :: ·) <$> decode t
+  | 73 :: 15 :: 78 :: 195 :: t => (.cmov .le :: ·) <$> decode t
+  | 73 :: 15 :: 79 :: 195 :: t => (.cmov .gt :: ·) <$> decode t
+  | 73 :: 15 :: 77 :: 195 :: t => (.cmov .ge :: ·) <$> decode t
+  | 73 :: 137 :: 194 :: t => (.saveResult :: ·) <$> decode t
+  | 76 :: 137 :: 208 :: t => (.readResult :: ·) <$> decode t
+  | 72 :: 133 :: 192 :: t => (.test :: ·) <$> decode t
+  | 117 :: 2 :: t => (.jnz :: ·) <$> decode t
+  | 113 :: 2 :: t => (.jno :: ·) <$> decode t
+  | 15 :: 11 :: t => (.ud2 :: ·) <$> decode t
+  | 195 :: t => (.ret :: ·) <$> decode t
+  | _ => none
+
+structure CPU where
+  rax : Word
+  r10 : Word
+  r11 : Word
+  flags : Flags
+  stack : List Word
+  skip : Bool
+
+inductive Stop where
+  | invalid
+  | trap
+  | returned (value returnAddress : Word) (stack : List Word)
+
+def Bin.machine (x y : Word) : Bin → Word
+  | .add => x + y
+  | .sub => x - y
+  | .mul => x * y
+
+def perform (a : Inputs) (s : CPU) : Inst → Except Stop CPU
+    | .loadArg r => .ok {s with rax := a r}
+    | .movabs n => .ok {s with rax := n}
+    | .push => .ok {s with stack := s.rax :: s.stack}
+    | .pop =>
+      match s.stack with
+      | [] => .error .invalid
+      | v :: rest => .ok {s with rax := v, stack := rest}
+    | .saveRight => .ok {s with r11 := s.rax}
+    | .alu op =>
+      let result := op.machine s.rax s.r11
+      let full := op.math s.rax.toInt s.r11.toInt
+      .ok {s with rax := result, flags := flagsAfter result full}
+    | .cmp => .ok {s with flags := flagsAfter (s.rax - s.r11) (s.rax.toInt - s.r11.toInt)}
+    | .one => .ok {s with r11 := 1}
+    | .cmov c => .ok {s with rax := if c.holds s.flags then s.r11 else s.rax}
+    | .saveResult => .ok {s with r10 := s.rax}
+    | .readResult => .ok {s with rax := s.r10}
+    | .test => .ok {s with flags := flagsAfter s.rax s.rax.toInt}
+    | .jnz => .ok {s with skip := !s.flags.zero}
+    | .jno => .ok {s with skip := !s.flags.overflow}
+    | .ud2 => .error .trap
+    | .ret =>
+      match s.stack with
+      | [] => .error .invalid
+      | ra :: rest => .error (.returned s.rax ra rest)
+
+def step (a : Inputs) (s : CPU) (i : Inst) : Except Stop CPU :=
+  if s.skip then
+    -- The only supported jump skips the two bytes of the immediately following UD2.
+    match i with
+    | .ud2 => .ok {s with skip := false}
+    | _ => .error .invalid
+  else perform a s i
+
+def run (a : Inputs) : List Inst → CPU → Except Stop CPU
+  | [], s => .ok s
+  | i :: is, s =>
+    match step a s i with
+    | .ok next => run a is next
+    | .error stop => .error stop
+
+def execute (text : List Nat) (a : Inputs) (s : CPU) : Stop :=
+  match decode text with
+  | none => .invalid
+  | some code =>
+    match run a code s with
+    | .ok _ => .invalid
+    | .error reason => reason
+
+def observation (value : Option Word) (ra : Word) (stack : List Word) : Stop :=
+  match value with
+  | none => .trap
+  | some v => .returned v ra stack
+
+theorem sequence (a : Inputs) (i j : List Inst) (s : CPU) :
+    run a (i ++ j) s = match run a i s with
+      | .ok t => run a j t
+      | .error e => .error e := by
+  induction i generalizing s with
+  | nil => rfl
+  | cons m ms ih =>
+    simp only [List.cons_append, run]
+    cases step a s m with
+    | ok t => exact ih t
+    | error => rfl
+
+theorem wrapped (op : Bin) (x y : Word) :
+    BitVec.ofInt 64 (op.math x.toInt y.toInt) = op.machine x y := by
+  have h : (BitVec.ofInt 64 (op.math x.toInt y.toInt)).toInt = (op.machine x y).toInt := by
+    cases op <;> simp only [Bin.math, Bin.machine, BitVec.toInt_ofInt, BitVec.toInt_add,
+      BitVec.toInt_sub, BitVec.toInt_mul]
+  simpa only [BitVec.ofInt_toInt] using congrArg (BitVec.ofInt 64) h
+
+theorem signFits (z : Int) :
+    (BitVec.ofInt 64 z).toInt = z ↔ -2^63 ≤ z ∧ z < 2^63 := by
+  constructor
+  · intro hz
+    have lo := BitVec.le_toInt (BitVec.ofInt 64 z)
+    have hi := BitVec.toInt_lt (x := BitVec.ofInt 64 z)
+    rw [hz] at lo hi
+    exact ⟨lo, hi⟩
+  · intro h
+    exact BitVec.toInt_ofInt_eq_self (by decide) h.1 h.2
+
+def Computed (s : CPU) (value : Option Word) (out : Except Stop CPU) : Prop :=
+  match value with
+  | none => out = .error .trap
+  | some v => ∃ scratch flags, out = .ok {s with rax := v, r11 := scratch, flags := flags, skip := false}
+
+theorem arithmetic (a : Inputs) (op : Bin) (s : CPU) (ready : s.skip = false) :
+    Computed s (checked (op.math s.rax.toInt s.r11.toInt)) (run a [.alu op, .jno, .ud2] s) := by
+  have same := signFits (op.math s.rax.toInt s.r11.toInt)
+  rw [wrapped] at same
+  unfold checked
+  split
+  · rename_i h
+    have fits := same.mpr h
+    rw [wrapped]
+    exact ⟨s.r11, flagsAfter (op.machine s.rax s.r11) (op.math s.rax.toInt s.r11.toInt),
+        by simp [run, step, perform, ready, flagsAfter, fits]⟩
+  · rename_i h
+    have over := mt same.mp h
+    simp [Computed, run, step, perform, ready, flagsAfter, over]
+
+theorem operation (a : Inputs) (op : Op) (s : CPU) (ready : s.skip = false) :
+    Computed s (op.eval s.rax s.r11) (run a op.code s) := by
+  cases op with
+  | arith op => exact arithmetic a op s ready
+  | cmp cc =>
+    exact ⟨1, flagsAfter (s.rax-s.r11) (s.rax.toInt-s.r11.toInt),
+      by simp [Op.code, run, step, perform, ready, compareCorrect]⟩
+
+theorem expression (a : Inputs) (body : Expr) (s : CPU) (ready : s.skip = false) :
+    Computed s (eval a s.r10 body) (run a (lower body) s) := by
+  induction body generalizing s with
+  | result =>
+    exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
+  | arg r =>
+    exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
+  | lit n =>
+    exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
+  | bin op l r ihl ihr =>
+    have left := ihl s ready
+    rw [eval, lower]
+    simp only [List.append_assoc, sequence]
+    cases el : eval a s.r10 l with
+    | none =>
+      simp [Computed, el] at left
+      simp [left, Computed]
+    | some x =>
+      simp only [Computed, el] at left
+      obtain ⟨tmp, fl, hLeft⟩ := left
+      let pushed : CPU := {s with rax := x, r11 := tmp, flags := fl, skip := false,
+                                    stack := x :: s.stack}
+      have right := ihr pushed rfl
+      change Computed pushed (eval a s.r10 r) _ at right
+      cases er : eval a s.r10 r with
+      | none =>
+        simp [Computed, er] at right
+        simp [hLeft, run, step, perform, Computed, pushed] at right ⊢
+        rw [right]
+      | some y =>
+        simp only [Computed, er] at right
+        obtain ⟨tmp', fl', hRight⟩ := right
+        simp only [hLeft, run, step, Bool.false_eq_true, if_false, perform, Option.bind_eq_bind,
+          Option.bind_some, List.singleton_append, sequence]
+        rw [hRight]
+        exact operation a op {s with rax := x, r11 := y, flags := fl', skip := false} rfl
+
+
+structure Function where
+  pre : List Expr
+  body : Expr
+  post : List Expr
+
+def conditions (a : Inputs) (result : Word) : List Expr → Option Bool
+  | [] => some true
+  | c :: rest =>
+    match eval a result c with
+    | none => none
+    | some v => if v.toInt = 0 then some false else conditions a result rest
+
+def meaning (f : Function) (a : Inputs) (old : Word) : Option Word :=
+  if conditions a old f.pre = some true then
+    match eval a old f.body with
+    | none => none
+    | some v => if conditions a v f.post = some true then some v else none
+  else none
+
+def tests : List Expr → List Inst
+  | [] => []
+  | c :: rest => lower c ++ [.test, .jnz, .ud2] ++ tests rest
+
+def finish : List Expr → List Inst
+  | [] => [.ret]
+  | c :: cs => .saveResult :: (tests (c :: cs) ++ [.readResult, .ret])
+
+def compile (f : Function) : List Inst :=
+  tests f.pre ++ lower f.body ++ finish f.post
+
+def Tested (s : CPU) (v : Option Bool) (out : Except Stop CPU) : Prop :=
+  if v = some true then
+    ∃ x tmp flags, out = .ok {s with rax := x, r11 := tmp, flags := flags, skip := false}
+  else out = .error .trap
+
+theorem predicates (a : Inputs) (cs : List Expr) (s : CPU) (ready : s.skip = false) :
+    Tested s (conditions a s.r10 cs) (run a (tests cs) s) := by
+  induction cs generalizing s with
+  | nil =>
+    simp only [Tested, conditions, if_true]
+    exact ⟨s.rax, s.r11, s.flags, by rw [← ready]; rfl⟩
+  | cons c cs ih =>
+    have correct := expression a c s ready
+    rw [tests, conditions, sequence, sequence]
+    cases ev : eval a s.r10 c with
+    | none =>
+      simp [Computed, ev] at correct
+      simp [correct, Tested]
+    | some v =>
+      simp only [Computed, ev] at correct
+      obtain ⟨tmp, fl, done⟩ := correct
+      by_cases hz : v.toInt = 0
+      · simp [done, run, step, perform, flagsAfter, hz, Tested]
+      · let next := {s with rax := v, r11 := tmp, flags := flagsAfter v v.toInt, skip := false}
+        have h := ih next rfl
+        simpa [done, run, step, perform, flagsAfter, hz, Tested, next] using h
+
+
+theorem finish_correct (a : Inputs) (post : List Expr) (s : CPU) (ra : Word)
+    (stack : List Word) (ready : s.skip = false) (frame : s.stack = ra :: stack) :
+    run a (finish post) s =
+      .error (if conditions a s.rax post = some true
+              then .returned s.rax ra stack else .trap) := by
+  cases post with
+  | nil => simp [finish, run, step, perform, ready, frame, conditions]
+  | cons c cs =>
+    let saved := {s with r10 := s.rax}
+    have checks := predicates a (c :: cs) saved ready
+    simp only [Tested] at checks
+    simp only [finish, run, step, ready, Bool.false_eq_true, if_false, perform, sequence]
+    split at checks
+    · rename_i passed
+      obtain ⟨x, tmp, fl, success⟩ := checks
+      simp [saved, ready, frame] at success passed
+      simp [run, step, perform, frame, ready, passed, success]
+    · rename_i failed
+      simp [saved, ready] at checks failed
+      simp [ready, failed, checks]
+
+def Preserves (f : Function) (text : List Nat) : Prop :=
+  ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
+    execute text a {initial with stack := ra :: stack, skip := false} =
+      observation (meaning f a initial.r10) ra stack
+
+theorem translation (f : Function) (text : List Nat)
+    (decoding : decode text = some (compile f)) : Preserves f text := by
+  intro a initial ra stack
+  let s := {initial with stack := ra :: stack, skip := false}
+  have checks := predicates a f.pre s rfl
+  simp only [Tested] at checks
+  simp only [execute, decoding, compile, sequence, meaning]
+  split at checks
+  · rename_i passed
+    obtain ⟨x, tmp, fl, start⟩ := checks
+    let next := {s with rax := x, r11 := tmp, flags := fl, skip := false}
+    have e := expression a f.body next rfl
+    simp only [s] at passed start
+    simp only [start, passed, if_true]
+    cases ev : eval a initial.r10 f.body with
+    | none =>
+      simp [Computed, next, s, ev] at e
+      rw [e]
+      rfl
+    | some y =>
+      simp only [Computed, next, s, ev] at e
+      obtain ⟨tmp', fl', done⟩ := e
+      let last := {s with rax := y, r11 := tmp', flags := fl'}
+      have exits := finish_correct a f.post last ra stack rfl rfl
+      simp only [last, s] at exits
+      simp only [done, exits]
+      split <;> rfl
+  · rename_i failed
+    simp [s] at failed checks
+    simp [checks, failed, observation]
+
+
+def Meets (f : Function) : Prop :=
+  (∃ a, conditions a 0 f.pre = some true) ∧
+  ∀ a old,
+    conditions a old f.pre ≠ none ∧
+    (conditions a old f.pre = some true →
+      (∀ v, conditions a v f.post ≠ none) ∧
+      ∃ value, eval a old f.body = some value ∧ conditions a value f.post = some true)
+
+def Certified (f : Function) (text : List Nat) : Prop :=
+  Preserves f text ∧ Meets f ∧
+  ∀ (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word),
+    conditions a initial.r10 f.pre = some true →
+    ∃ v, execute text a {initial with stack := ra :: stack, skip := false} =
+           .returned v ra stack ∧ conditions a v f.post = some true
+
+theorem link {f : Function} {text : List Nat} (code : Preserves f text)
+    (proof : Meets f) : Certified f text := by
+  refine ⟨code, proof, ?_⟩
+  intro a initial ra stack entry
+  obtain ⟨v, body, post⟩ := ((proof.2 a initial.r10).2 entry).2
+  refine ⟨v, ?_, post⟩
+  rw [code]
+  simp [meaning, entry, body, post, observation]
+
+-- Keep proof input in a single term. Command syntax and arbitrary tactic code
+-- must not be able to replace the generated subject, target or theorem.
+private def proofSyntax (node : Lean.Syntax) : Bool :=
+  let kind := node.getKind
+  if Lean.Name.isPrefixOf `Lean.Parser.Tactic kind then
+    [`tacticSeq, `tacticSeq1Indented, `tacticSeqBracketed, `constructor, `exact, `intro,
+     `intros, `obtain, `rcases, `rcasesPatMed, `rcasesPat.tuple, `rcasesPatLo,
+     `rcasesPat.one, `tacticHave_, `omega, `optConfig, `location, `locationHyp,
+     `locationType, `elimTarget, `rwSeq, `rwRuleSeq, `rwRule, `cases, `apply,
+     `renameI, `refine, `decide, `contradiction, `tacticRfl, `simp, `simpAll,
+     `simpLemma, `simpa, `split, `«tactic_<;>_», `unfold, `change,
+     `specialize, `assumption, `left, `right].any fun n =>
+       kind == Lean.Name.append `Lean.Parser.Tactic n
+  else
+    ![`str, `Lean.Parser.Term.runElab, `Lean.Parser.Term.sorry, `Lean.Parser.Term.do].contains kind
+
+open Lean Elab Term in
+elab "inputProof " proof:str : term <= expected => do
+  let syn ← ofExcept <| Parser.runParserCategory (← getEnv) `term proof.getString
+  if let some bad := syn.find? (fun node => !proofSyntax node) then
+    throwError "unsupported proof syntax {bad.getKind}"
+  elabTermEnsuringType syn expected
