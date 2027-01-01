@@ -277,6 +277,34 @@ mod native {
     }
 
     #[test]
+    fn native_indexing_of_inline_fields_keeps_only_the_selected_integer() {
+        let src = format!(
+            "struct P{{a:[i64;8192]}} fn main()->i64 {{
+                let p=P{{a:[io::read();8192]}};
+                return {}0{};
+            }}",
+            "p.a[".repeat(100),
+            "]".repeat(100)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("run");
+        compile(&src)
+            .unwrap()
+            .build_native(vela::NativeTarget::Executable, &exe, &[])
+            .unwrap();
+        let out = Command::new("sh")
+            .args([
+                "-c",
+                r#"ulimit -c 0 && ulimit -S -s 1024 && printf '*' | "$0""#,
+            ])
+            .arg(exe)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+
+    #[test]
     fn a_network_field_round_trips_while_unrelated_octets_stay_unchanged() {
         let src = fs::read_to_string("examples/verified/inline_frame.vela").unwrap();
         all_paths(&src);

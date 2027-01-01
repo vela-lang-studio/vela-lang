@@ -398,10 +398,11 @@ impl Emitter<'_> {
             Kind::Array(elements) => self.array(expr.ty.array(), elements)?,
             Kind::View(view) => self.view(view, expr.ty, expr.pos)?,
             Kind::Length(base) => {
-                let v = self.expr(base)?;
                 if matches!(base.ty, Ty::Slice(_)) {
+                    let v = self.expr(base)?;
                     format!("({v}).len")
                 } else {
+                    self.array_items(base)?;
                     format!("INT64_C({})", base.ty.array().count)
                 }
             }
@@ -414,11 +415,11 @@ impl Emitter<'_> {
                 result
             }
             Kind::Index(base, index) => {
-                let value = self.expr(base)?;
+                let value = self.array_items(base)?;
                 let i = self.array_index(index, expr.pos, base.ty.array())?;
                 let result = self.temp();
                 self.line(format_args!(
-                    "{} {result} = {value}.items[{i}];",
+                    "{} {result} = {value}[{i}];",
                     c_type(self.program, expr.ty)
                 ));
                 result
