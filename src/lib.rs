@@ -1,0 +1,54 @@
+//! The checked program is the common input to all Vela execution modes.
+mod eval;
+mod ir;
+mod parse;
+use ir::*;
+
+#[derive(Debug)]
+pub struct Diagnostic {
+    pub offset: usize,
+    pub message: String,
+}
+
+impl Diagnostic {
+    pub fn render(&self, file: &str, source: &str) -> String {
+        let at = source.floor_char_boundary(self.offset.min(source.len()));
+        let prefix = &source[..at];
+        let number = prefix.bytes().filter(|&c| c == b'\n').count() + 1;
+        let start = prefix.rfind('\n').map_or(0, |i| i + 1);
+        let line = source[start..].lines().next().unwrap_or("");
+        let indent: String = source[start..at]
+            .chars()
+            .map(|c| if c == '\t' { c } else { ' ' })
+            .collect();
+        let column = indent.len() + 1;
+        format!(
+            "{file}:{number}:{column}: error: {}\n{line}\n{indent}^",
+            self.message
+        )
+    }
+
+    fn new(offset: usize, message: impl Into<String>) -> Self {
+        Self {
+            offset,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Program {
+    functions: Vec<Function>,
+    main: Option<usize>,
+}
+
+impl Program {
+    fn entry(&self) -> Result<usize, Diagnostic> {
+        self.main
+            .ok_or_else(|| Diagnostic::new(0, "missing main function"))
+    }
+}
+
+pub fn compile(source: &str) -> Result<Program, Diagnostic> {
+    parse::program(source)
+}

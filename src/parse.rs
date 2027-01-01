@@ -1,0 +1,507 @@
+use super::{Diagnostic, Program, ir::*};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy)]
+struct Token<'s> {
+    text: &'s str,
+    pos: usize,
+}
+
+fn lex(mut source: &str) -> Vec<Token<'_>> {
+    let size = source.len();
+    let mut tokens = Vec::new();
+    loop {
+        source = source.trim_start();
+        if source.starts_with("//") {
+            source = source.split_once('\n').map_or("", |(_, rest)| rest);
+            continue;
+        }
+        let pos = size - source.len();
+        let Some(first) = source.chars().next() else {
+            tokens.push(Token { text: "", pos });
+            return tokens;
+        };
+        let len = if first.is_ascii_alphabetic() || first == '_' {
+            source
+                .bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                .count()
+        } else if first.is_ascii_digit() {
+            source.bytes().take_while(u8::is_ascii_digit).count()
+        } else if matches!(
+            source.get(..2),
+            Some("->" | "==" | "!=" | "<=" | ">=" | "&&" | "||")
+        ) {
+            2
+        } else {
+            first.len_utf8()
+        };
+        tokens.push(Token {
+            text: &source[..len],
+            pos,
+        });
+        source = &source[len..];
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Code,
+    Predicate,
+    Post,
+}
+
+struct Parser<'s> {
+    mode: Mode,
+    remaining: usize,
+    tokens: Vec<Token<'s>>,
+    at: usize,
+    functions: Vec<Function>,
+    ids: HashMap<&'s str, usize>,
+    current: usize,
+    scope: HashMap<String, usize>,
+}
+
+impl<'s> Parser<'s> {
+    fn peek(&self) -> Token<'s> {
+        self.tokens[self.at]
+    }
+
+    fn eat(&mut self, text: &str) -> bool {
+        if self.peek().text != text {
+            return false;
+        }
+        self.at += 1;
+        true
+    }
+
+    fn ident(&mut self) -> Result<Token<'s>, Diagnostic> {
+        let token = self.peek();
+        if !matches!(
+            token.text.as_bytes().first(),
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
+        ) || matches!(
+            token.text,
+            "fn" | "return"
+                | "if"
+                | "else"
+                | "true"
+                | "false"
+                | "let"
+                | "mut"
+                | "while"
+                | "i64"
+                | "bool"
+                | "pub"
+                | "extern"
+                | "requires"
+                | "ensures"
+                | "result"
+                | "invariant"
+                | "assert"
+        ) {
+            return Err(Diagnostic::new(token.pos, "expected identifier"));
+        }
+        self.at += 1;
+        Ok(token)
+    }
+
+    fn ty(&mut self) -> Result<Ty, Diagnostic> {
+        if self.eat("i64") {
+            Ok(Ty::I64)
+        } else if self.eat("bool") {
+            Ok(Ty::Bool)
+        } else {
+            Err(Diagnostic::new(self.peek().pos, "expected type"))
+        }
+    }
+
+    fn header(&mut self) -> Result<usize, Diagnostic> {
+        self.expect("fn")?;
+        let name = self.ident()?;
+        if self.ids.insert(name.text, self.functions.len()).is_some() {
+            return Err(Diagnostic::new(
+                name.pos,
+                format!("duplicate function '{}'", name.text),
+            ));
+        }
+        self.expect("(")?;
+        let mut locals = Vec::new();
+        let mut names = HashSet::new();
+        while !self.eat(")") {
+            let param = self.ident()?;
+            if !names.insert(param.text) {
+                return Err(Diagnostic::new(param.pos, "duplicate parameter"));
+            }
+            self.expect(":")?;
+            locals.push(Local {
+                mutable: false,
+                name: param.text.into(),
+                ty: self.ty()?,
+            });
+            if !self.eat(",") {
+                self.expect(")")?;
+                break;
+            }
+        }
+        let ret = if self.eat("->") { self.ty()? } else { Ty::Unit };
+        if name.text == "main" && (!locals.is_empty() || !matches!(ret, Ty::I64 | Ty::Unit)) {
+            return Err(Diagnostic::new(
+                name.pos,
+                "expected fn main() or fn main() -> i64",
+            ));
+        }
+        self.functions.push(Function {
+            name: name.text.into(),
+            pos: name.pos,
+            params: locals.len(),
+            ret,
+            locals,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            body: Block::default(),
+        });
+        let body = self.at;
+        while matches!(self.peek().text, "requires" | "ensures") {
+            while !self.eat(";") {
+                if matches!(self.peek().text, "" | "{" | "}") {
+                    return Err(Diagnostic::new(
+                        self.peek().pos,
+                        "expected ';' after contract",
+                    ));
+                }
+                self.at += 1;
+            }
+        }
+        self.expect("{")?;
+        let mut level = 1;
+        while level > 0 {
+            match self.peek().text {
+                "{" if level >= 64 => {
+                    return Err(Diagnostic::new(
+                        self.peek().pos,
+                        "block nesting limit exceeded",
+                    ));
+                }
+                "{" => level += 1,
+                "}" => level -= 1,
+                "" => return Err(Diagnostic::new(self.peek().pos, "expected '}'")),
+                _ => {}
+            }
+            self.at += 1;
+        }
+        Ok(body)
+    }
+
+    fn local(&self, token: Token) -> Result<usize, Diagnostic> {
+        self.scope
+            .get(token.text)
+            .copied()
+            .ok_or_else(|| Diagnostic::new(token.pos, format!("unknown binding '{}'", token.text)))
+    }
+
+    fn named(&mut self) -> Result<Expr, Diagnostic> {
+        let Token { text, pos } = self.ident()?;
+        if self.eat("(") {
+            if self.mode != Mode::Code {
+                return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
+            }
+            let id = *self
+                .ids
+                .get(text)
+                .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?;
+            let mut args = Vec::new();
+            while !self.eat(")") {
+                args.push(self.expr(0)?);
+                if !self.eat(",") {
+                    self.expect(")")?;
+                    break;
+                }
+            }
+            let function = &self.functions[id];
+            if args.len() != function.params {
+                return Err(Diagnostic::new(
+                    pos,
+                    format!(
+                        "'{}' expects {} arguments, found {}",
+                        function.name,
+                        function.params,
+                        args.len()
+                    ),
+                ));
+            }
+            for (arg, param) in args.iter().zip(&function.locals) {
+                arg.require(param.ty)?;
+            }
+            Ok(Expr {
+                kind: Kind::Call(id, args),
+                ty: function.ret,
+                pos,
+            })
+        } else {
+            let locals = &self.functions[self.current].locals;
+            let id = self.local(Token { text, pos })?;
+            Ok(Expr {
+                kind: Kind::Local(id),
+                ty: locals[id].ty,
+                pos,
+            })
+        }
+    }
+
+    fn expression(&mut self) -> Result<Expr, Diagnostic> {
+        self.remaining = 128;
+        self.expr(0)
+    }
+
+    fn expr(&mut self, min: u8) -> Result<Expr, Diagnostic> {
+        if self.remaining == 0 {
+            return Err(Diagnostic::new(
+                self.peek().pos,
+                "expression complexity limit exceeded",
+            ));
+        }
+        self.remaining -= 1;
+        let first = self.peek();
+        let pos = first.pos;
+        let mut lhs = if self.eat("(") {
+            let inner = self.expr(0)?;
+            self.expect(")")?;
+            inner
+        } else if self.eat("-") || self.eat("!") {
+            let (kind, ty) = if first.text == "-"
+                && self.peek().text.trim_start_matches('0') == "9223372036854775808"
+            {
+                self.at += 1;
+                (Kind::Int(i64::MIN), Ty::I64)
+            } else {
+                let inner = Box::new(self.expr(7)?);
+                if first.text == "-" {
+                    inner.require(Ty::I64)?;
+                    (Kind::Neg(inner), Ty::I64)
+                } else {
+                    inner.require(Ty::Bool)?;
+                    (Kind::Not(inner), Ty::Bool)
+                }
+            };
+            Expr { kind, ty, pos }
+        } else if self.mode == Mode::Post && self.eat("result") {
+            let ty = self.functions[self.current].ret;
+            if ty == Ty::Unit {
+                return Err(Diagnostic::new(pos, "unit function has no result"));
+            }
+            Expr {
+                kind: Kind::Result,
+                ty,
+                pos,
+            }
+        } else if self.eat("true") || self.eat("false") {
+            Expr {
+                kind: Kind::Bool(first.text == "true"),
+                ty: Ty::Bool,
+                pos,
+            }
+        } else if !first.text.starts_with(|c: char| c.is_ascii_digit()) {
+            self.named()?
+        } else {
+            let n = first
+                .text
+                .parse()
+                .map_err(|_| Diagnostic::new(pos, "integer literal outside i64 range"))?;
+            self.at += 1;
+            Expr {
+                kind: Kind::Int(n),
+                ty: Ty::I64,
+                pos,
+            }
+        };
+        while let Some((op, precedence)) = Op::parse(self.peek().text) {
+            if precedence < min {
+                break;
+            }
+            let pos = self.peek().pos;
+            self.at += 1;
+            let rhs = self.expr(precedence + 1)?;
+            lhs = Expr {
+                ty: op.check(&lhs, &rhs)?,
+                kind: Kind::Binary(op, Box::new(lhs), Box::new(rhs)),
+                pos,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn predicate(&mut self, mode: Mode) -> Result<Expr, Diagnostic> {
+        self.mode = mode;
+        let expr = self.expression()?;
+        expr.require(Ty::Bool)?;
+        self.expect(";")?;
+        self.mode = Mode::Code;
+        Ok(expr)
+    }
+
+    fn block(&mut self) -> Result<Block, Diagnostic> {
+        self.expect("{")?;
+        let mut introduced = Vec::new();
+        let mut block = Block::default();
+        while !self.eat("}") {
+            if block.returns {
+                return Err(Diagnostic::new(self.peek().pos, "unreachable statement"));
+            }
+            let statement = if self.eat("if") {
+                let condition = self.expression()?;
+                condition.require(Ty::Bool)?;
+                let yes = self.block()?;
+                let no = if self.eat("else") {
+                    self.block()?
+                } else {
+                    Block::default()
+                };
+                block.returns = yes.returns && no.returns;
+                Stmt::If(condition, yes, no)
+            } else if self.eat("while") {
+                let test = self.expression()?;
+                test.require(Ty::Bool)?;
+                let mut invariants = Vec::new();
+                while self.eat("invariant") {
+                    invariants.push(self.predicate(Mode::Predicate)?);
+                }
+                Stmt::While(test, invariants, self.block()?)
+            } else if self.eat("assert") {
+                Stmt::Assert(self.predicate(Mode::Code)?)
+            } else if self.eat("let") {
+                let mutable = self.eat("mut");
+                let name = self.ident()?;
+                if self.scope.contains_key(name.text) {
+                    return Err(Diagnostic::new(name.pos, "binding already in scope"));
+                }
+                let annotation = if self.eat(":") {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.expect("=")?;
+                let value = self.expression()?;
+                if value.ty == Ty::Unit {
+                    return Err(Diagnostic::new(value.pos, "cannot bind a unit result"));
+                }
+                if let Some(ty) = annotation {
+                    value.require(ty)?;
+                }
+                self.expect(";")?;
+                let locals = &mut self.functions[self.current].locals;
+                let id = locals.len();
+                locals.push(Local {
+                    name: name.text.into(),
+                    ty: value.ty,
+                    mutable,
+                });
+                self.scope.insert(name.text.to_owned(), id);
+                introduced.push(name.text);
+                Stmt::Let(id, value)
+            } else if self.eat("return") {
+                let ret = self.functions[self.current].ret;
+                let value = if ret == Ty::Unit {
+                    Expr {
+                        kind: Kind::Unit,
+                        ty: ret,
+                        pos: self.peek().pos,
+                    }
+                } else {
+                    let value = self.expression()?;
+                    value.require(ret)?;
+                    value
+                };
+                self.expect(";")?;
+                block.returns = true;
+                Stmt::Return(value)
+            } else if self.tokens.get(self.at + 1).is_some_and(|t| t.text == "(") {
+                let value = self.expression()?;
+                value.require(Ty::Unit)?;
+                self.expect(";")?;
+                Stmt::Eval(value)
+            } else {
+                let name = self.ident()?;
+                let id = self.local(name)?;
+                self.expect("=")?;
+                let value = self.expression()?;
+                let binding = &self.functions[self.current].locals[id];
+                if !binding.mutable {
+                    return Err(Diagnostic::new(
+                        name.pos,
+                        "cannot assign to immutable binding",
+                    ));
+                }
+                value.require(binding.ty)?;
+                self.expect(";")?;
+                Stmt::Assign(id, value)
+            };
+            block.stmts.push(statement);
+        }
+        for name in introduced {
+            self.scope.remove(name);
+        }
+        Ok(block)
+    }
+
+    fn expect(&mut self, expected: &str) -> Result<(), Diagnostic> {
+        let token = self.peek();
+        if token.text != expected {
+            return Err(Diagnostic::new(
+                token.pos,
+                format!("expected '{expected}', found '{}'", token.text),
+            ));
+        }
+        self.at += 1;
+        Ok(())
+    }
+}
+
+pub fn program(source: &str) -> Result<Program, Diagnostic> {
+    let mut parser = Parser {
+        mode: Mode::Code,
+        remaining: 0,
+        tokens: lex(source),
+        at: 0,
+        functions: Vec::new(),
+        ids: HashMap::new(),
+        current: 0,
+        scope: HashMap::new(),
+    };
+    let mut starts = Vec::new();
+    while !parser.peek().text.is_empty() {
+        starts.push(parser.header()?);
+    }
+    if starts.is_empty() {
+        return Err(Diagnostic::new(0, "expected a function"));
+    }
+    for (id, start) in starts.into_iter().enumerate() {
+        parser.current = id;
+        parser.at = start;
+        parser.scope.clear();
+        for (id, local) in parser.functions[id].locals.iter().enumerate() {
+            parser.scope.insert(local.name.clone(), id);
+        }
+        while parser.eat("requires") {
+            let pre = parser.predicate(Mode::Predicate)?;
+            parser.functions[id].requires.push(pre);
+        }
+        while parser.eat("ensures") {
+            let post = parser.predicate(Mode::Post)?;
+            parser.functions[id].ensures.push(post);
+        }
+        let body = parser.block()?;
+        let function = &mut parser.functions[id];
+        if !body.returns {
+            return Err(Diagnostic::new(
+                function.pos,
+                "missing explicit return on some paths",
+            ));
+        }
+        function.body = body;
+    }
+    Ok(Program {
+        main: parser.ids.get("main").copied(),
+        functions: parser.functions,
+    })
+}
