@@ -3,7 +3,9 @@ mod eval;
 mod ir;
 mod ownership;
 mod parse;
+mod verify;
 use ir::*;
+pub use verify::Verification;
 
 #[derive(Debug)]
 pub struct Diagnostic {
