@@ -1,0 +1,10 @@
+pub extern "C" fn maximum(x: i64, y: i64) -> i64
+    ensures result >= x;
+    ensures result >= y;
+    ensures result == x || result == y;
+{
+    if x >= y {
+        return x;
+    }
+    return y;
+}

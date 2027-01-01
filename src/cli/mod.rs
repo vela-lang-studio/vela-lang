@@ -1,15 +1,19 @@
 mod build;
+mod evidence;
 mod input;
+mod output;
 use input::Input;
-use std::{fs, io, io::Write};
+use std::{io, io::Write, path::Path};
 use vela::project::LockMode;
 
 const USAGE: &str = "usage: vela init [dir] [--name NAME]
        vela <lock|update|tree> [project]
        vela check [input]
-       vela build [input] [--verified] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       vela build [input] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
        vela run [input] [--jit]
-       vela verify [input] [--emit-smt FILE]
+       vela verify [input] [--total] [--emit-smt FILE]
+       vela verify FILE --object OBJ [--proof PROOF]
 input: file.vela, project directory, or Vela.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
 
@@ -31,6 +35,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         _ => return Err(USAGE.into()),
     }
     let (mut path, mut smt) = (None, None);
+    let mut object = None;
+    let mut total = false;
+    let mut evidence = evidence::Evidence::default();
     let mut build = build::Options::default();
     let mut jit = false;
     let mut mode = if command == "update" {
@@ -47,6 +54,11 @@ pub fn execute(args: &[String]) -> Result<(), String> {
                 build.option(option, &mut flags)?
             }
             "--jit" if command == "run" && !jit => jit = true,
+            "--total" if command == "verify" && !total => total = true,
+            "--proof" if command == "verify" => evidence.option(flag, &mut flags)?,
+            "--object" if command == "verify" && object.is_none() => {
+                object = Some(value(flag, &mut flags)?)
+            }
             "--emit-smt" if command == "verify" && smt.is_none() => {
                 smt = Some(value(flag, &mut flags)?)
             }
@@ -54,8 +66,13 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unexpected argument '{flag}'\n{USAGE}")),
         }
     }
-    build.validate()?;
-    let input = Input::open(path.unwrap_or("."), mode)?;
+    let path = path.unwrap_or(".");
+    build.validate(path)?;
+    evidence.validate(object.is_some(), path)?;
+    if object.is_some() && (smt.is_some() || total) {
+        return Err("--object cannot be combined with --emit-smt or --total".into());
+    }
+    let input = Input::open(path, mode)?;
     if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {
             return Err("expected a project directory or Vela.toml".into());
@@ -81,21 +98,19 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     if command == "build" {
         return build.run(&input);
     }
+    if let Some(file) = object {
+        return evidence.verify(&input, file);
+    }
     let report = |err| input.render(err);
     let program = input.compile()?;
     if command == "verify" {
-        let proof = program.verify().map_err(report)?;
+        let (proof, summary) = verify_ir(&input, &program, total)?;
         if let Some(path) = smt {
-            fs::File::create_new(path)
-                .and_then(|mut file| file.write_all(proof.smt2.as_bytes()))
-                .map_err(|e| format!("{path}: {e}"))?;
+            let path = Path::new(path);
+            output::destination(&input, path)?;
+            output::new_evidence(path, proof.smt2.as_bytes())?;
         }
-        writeln!(
-            io::stdout().lock(),
-            "verified scalar IR, {} queries (partial correctness)",
-            proof.obligations
-        )
-        .map_err(|err| err.to_string())?;
+        writeln!(io::stdout().lock(), "{summary}").map_err(|err| err.to_string())?;
     } else if command == "run" {
         let run = if jit {
             vela::Program::run_jit
@@ -107,4 +122,22 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         output.flush().map_err(|err| err.to_string())?;
     }
     Ok(())
+}
+
+fn verify_ir(
+    input: &Input<'_>,
+    program: &vela::Program,
+    total: bool,
+) -> Result<(vela::Verification, String), String> {
+    let (proof, scope) = if total {
+        (program.verify_total(), "total")
+    } else {
+        (program.verify(), "partial")
+    };
+    let proof = proof.map_err(|err| input.render(err))?;
+    let summary = format!(
+        "verified scalar IR, {} queries ({scope} correctness)",
+        proof.obligations
+    );
+    Ok((proof, summary))
 }

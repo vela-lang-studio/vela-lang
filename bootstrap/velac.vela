@@ -1,0 +1,1284 @@
+// The compiler consumes one source file and emits a C11 translation unit.
+fn error(pos: i64, message: str, detail: str) {
+    io::print("\n#error byte ");
+    io::print(pos);
+    io::print(" ");
+    io::print(message);
+    io::println(detail);
+    assert false;
+    return;
+}
+
+fn check(ok: bool, pos: i64, message: str) {
+    if !ok {
+        error(pos, message, "");
+    }
+    return;
+}
+
+fn read_source() -> Vec<i64> {
+    let mut source = vec::new();
+    let mut b = io::read();
+    while b >= 0 {
+        vec::push(&mut source, b);
+        b = io::read();
+    }
+    validate_utf8(&source);
+    return source;
+}
+
+fn validate_utf8(s: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(s) {
+        let b = byte(s, i);
+        if b >= 128 {
+            check(b >= 194 && b <= 244, i, "invalid UTF-8");
+            let next = byte(s, i + 1);
+            check((b != 224 || next >= 160) && (b != 237 || next <= 159) &&
+                (b != 240 || next >= 144) && (b != 244 || next <= 143), i, "invalid UTF-8");
+            let mut count = 1;
+            if b >= 224 {
+                count = 2;
+            }
+            if b >= 240 {
+                count = 3;
+            }
+            while count > 0 {
+                i = i + 1;
+                check(byte(s, i) >= 128 && byte(s, i) <= 191, i, "invalid UTF-8");
+                count = count - 1;
+            }
+        }
+        i = i + 1;
+    }
+    return;
+}
+
+fn byte(s: &Vec<i64>, at: i64) -> i64 {
+    if at >= vec::len(s) {
+        return -1;
+    }
+    return vec::get(s, at);
+}
+
+fn digit(b: i64) -> bool {
+    return b >= 48 && b <= 57;
+}
+
+fn letter(b: i64) -> bool {
+    return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122;
+}
+
+fn skip(s: &Vec<i64>, at: i64) -> i64 {
+    let mut p = at;
+    let mut b = byte(s, p);
+    while b == 32 || b >= 9 && b <= 13 || b == 47 && byte(s, p + 1) == 47 {
+        if b == 47 {
+            while byte(s, p) >= 0 && byte(s, p) != 10 {
+                p = p + 1;
+            }
+        } else {
+            p = p + 1;
+        }
+        b = byte(s, p);
+    }
+    return p;
+}
+
+fn end(s: &Vec<i64>, at: i64) -> i64 {
+    let b = byte(s, at);
+    let mut i = at + 1;
+    if b == 34 {
+        while byte(s, i) != 34 {
+            let ch = byte(s, i);
+            check(ch >= 0 && ch != 10 && ch != 13, at, "unterminated string");
+            if ch == 92 {
+                i = i + 1;
+                check(byte(s, i) >= 0, at, "unterminated string");
+            }
+            i = i + 1;
+        }
+        return i + 1;
+    }
+    if letter(b) || digit(b) {
+        while letter(byte(s, i)) || digit(byte(s, i)) {
+            i = i + 1;
+        }
+    }
+    let next = byte(s, i);
+    if b == 45 && next == 62 || (b == 38 || b == 124 || b == 58 || b == 60 || b == 62) && b == next ||
+        next == 61 && (b == 33 || b >= 60 && b <= 62) {
+        return i + 1;
+    }
+    return i;
+}
+
+fn matches(s: &Vec<i64>, at: i64, token: str) -> bool {
+    let mut i = 0;
+    while i < text::len(token) {
+        if byte(s, at + i) != text::byte(token, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return end(s, at) == at + i;
+}
+
+fn cursor(state: &Vec<i64>) -> i64 {
+    return vec::get(state, 0);
+}
+
+fn step(s: &Vec<i64>, state: &mut Vec<i64>) {
+    let p = cursor(state);
+    vec::set(state, 0, skip(s, end(s, p)));
+    return;
+}
+
+fn eat(s: &Vec<i64>, state: &mut Vec<i64>, token: str) -> bool {
+    if matches(s, cursor(state), token) {
+        step(s, state);
+        return true;
+    }
+    return false;
+}
+
+fn expect(s: &Vec<i64>, state: &mut Vec<i64>, token: str) {
+    if !eat(s, state, token) {
+        error(cursor(state), "expected ", token);
+    }
+    return;
+}
+
+fn digit_value(ch: i64) -> i64 {
+    if digit(ch) { return ch - 48; }
+    if ch >= 65 && ch <= 70 { return ch - 55; }
+    if ch >= 97 && ch <= 102 { return ch - 87; }
+    return 16;
+}
+
+fn number(s: &Vec<i64>, state: &mut Vec<i64>, negative: bool) -> i64 {
+    let pos = cursor(state);
+    let stop = end(s, pos);
+    let mut i = pos;
+    let mut base = 10;
+    if byte(s, i) == 48 {
+        let prefix = byte(s, i + 1);
+        if prefix == 120 { base = 16; }
+        if prefix == 98 { base = 2; }
+        if base != 10 { i = i + 2; }
+    }
+    let mut limit = -9223372036854775807;
+    if negative { limit = -9223372036854775808; }
+    let mut n = 0;
+    let mut needs_digit = true;
+    while i < stop {
+        let ch = byte(s, i);
+        if ch == 95 {
+            check(!needs_digit, pos, "invalid integer literal");
+            needs_digit = true;
+        } else {
+            let d = digit_value(ch);
+            check(d < base, pos, "invalid integer literal");
+            check(n >= (limit + d) / base, pos, "integer out of range");
+            n = n * base - d;
+            needs_digit = false;
+        }
+        i = i + 1;
+    }
+    check(!needs_digit, pos, "invalid integer literal");
+    step(s, state);
+    if negative { return n; }
+    return -n;
+}
+
+fn reserved(s: &Vec<i64>, p: i64) -> bool {
+    if matches(s, p, "fn") || matches(s, p, "return") || matches(s, p, "if") ||
+        matches(s, p, "else") || matches(s, p, "let") || matches(s, p, "mut") ||
+        matches(s, p, "while") || matches(s, p, "assert") || matches(s, p, "pub") ||
+        matches(s, p, "extern") {
+        return true;
+    }
+    return matches(s, p, "i64") || matches(s, p, "bool") || matches(s, p, "str") ||
+        matches(s, p, "Vec") || matches(s, p, "true") || matches(s, p, "false") ||
+        matches(s, p, "requires") || matches(s, p, "ensures") ||
+        matches(s, p, "result") || matches(s, p, "invariant") || matches(s, p, "decreases");
+}
+
+fn ident(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let pos = cursor(state);
+    check(letter(byte(s, pos)) && !reserved(s, pos), pos, "expected identifier");
+    step(s, state);
+    return pos;
+}
+
+fn same_name(s: &Vec<i64>, a: i64, b: i64) -> bool {
+    let mut i = 0;
+    while letter(byte(s, a + i)) || digit(byte(s, a + i)) {
+        if byte(s, a + i) != byte(s, b + i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return !letter(byte(s, b + i)) && !digit(byte(s, b + i));
+}
+
+// Type codes are unit, i64, bool, str, vector, shared and exclusive in that order.
+fn parse_type(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    if matches(s, cursor(state), "Vec") || matches(s, cursor(state), "&") {
+        let mut ty = 4;
+        if eat(s, state, "&") {
+            ty = 5;
+            if eat(s, state, "mut") {
+                ty = 6;
+            }
+        }
+        expect(s, state, "Vec");
+        expect(s, state, "<");
+        expect(s, state, "i64");
+        let pos = cursor(state);
+        if matches(s, pos, ">=") {
+            vec::set(state, 0, pos + 1);
+        } else {
+            expect(s, state, ">");
+        }
+        return ty;
+    }
+    if eat(s, state, "str") {
+        return 3;
+    }
+    if eat(s, state, "bool") {
+        return 2;
+    }
+    expect(s, state, "i64");
+    return 1;
+}
+
+fn c_type(ty: i64) -> str {
+    if ty == 4 {
+        return "vela_rt_vec";
+    }
+    if ty == 5 {
+        return "const vela_rt_vec *";
+    }
+    if ty == 6 {
+        return "vela_rt_vec *";
+    }
+    if ty == 3 {
+        return "vela_rt_str";
+    }
+    if ty == 0 {
+        return "void";
+    }
+    if ty == 2 {
+        return "_Bool";
+    }
+    assert ty == 1;
+    return "int64_t";
+}
+
+// Functions store name offset, return type, body offset and parameter count,
+// followed by pairs of parameter name offsets and types.
+fn next_function(functions: &Vec<i64>, f: i64) -> i64 {
+    return f + 4 + 2 * vec::get(functions, f + 3);
+}
+
+fn lookup(s: &Vec<i64>, functions: &Vec<i64>, name: i64) -> i64 {
+    let mut f = 0;
+    while f < vec::len(functions) {
+        if same_name(s, vec::get(functions, f), name) {
+            return f;
+        }
+        f = next_function(functions, f);
+    }
+    return -1;
+}
+
+fn skip_clauses(s: &Vec<i64>, state: &mut Vec<i64>, keyword: str) {
+    while eat(s, state, keyword) {
+        while !eat(s, state, ";") {
+            let pos = cursor(state);
+            check(pos < vec::len(s) && !matches(s, pos, "{"), pos, "expected ;");
+            step(s, state);
+        }
+    }
+    return;
+}
+
+fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
+    skip_clauses(s, state, "requires");
+    skip_clauses(s, state, "ensures");
+    skip_clauses(s, state, "decreases");
+    expect(s, state, "{");
+    let mut depth = 1;
+    while depth > 0 {
+        let pos = cursor(state);
+        check(pos < vec::len(s), pos, "expected }");
+        if matches(s, pos, "{") {
+            depth = depth + 1;
+            check(depth <= 64, pos, "block nesting limit exceeded");
+        }
+        if matches(s, pos, "}") {
+            depth = depth - 1;
+        }
+        step(s, state);
+    }
+    return;
+}
+
+fn signatures(s: &Vec<i64>) -> Vec<i64> {
+    let mut state = vec::new();
+    vec::push(&mut state, skip(s, 0));
+    let mut functions = vec::new();
+    while cursor(&state) < vec::len(s) {
+        expect(s, &mut state, "fn");
+        let name = ident(s, &mut state);
+        check(lookup(s, &functions, name) < 0, name, "duplicate function");
+        let f = vec::len(&functions);
+        vec::push(&mut functions, name);
+        vec::push(&mut functions, 0);
+        vec::push(&mut functions, 0);
+        vec::push(&mut functions, 0);
+        expect(s, &mut state, "(");
+        if !eat(s, &mut state, ")") {
+            let mut more = true;
+            while more {
+                let param = ident(s, &mut state);
+                expect(s, &mut state, ":");
+                vec::push(&mut functions, param);
+                vec::push(&mut functions, parse_type(s, &mut state));
+                more = eat(s, &mut state, ",");
+            }
+            expect(s, &mut state, ")");
+        }
+        let n = (vec::len(&functions) - f - 4) / 2;
+        vec::set(&mut functions, f + 3, n);
+        if eat(s, &mut state, "->") {
+            let ret = parse_type(s, &mut state);
+            check(ret <= 4, name, "cannot return a borrow");
+            vec::set(&mut functions, f + 1, ret);
+        }
+        vec::set(&mut functions, f + 2, cursor(&state));
+        skip_body(s, &mut state);
+    }
+    return functions;
+}
+
+fn signature(functions: &Vec<i64>, f: i64) {
+    io::print("static ");
+    io::print(c_type(vec::get(functions, f + 1)));
+    io::print(" f");
+    io::print(f);
+    io::print("(");
+    let mut i = f + 4;
+    if i == next_function(functions, f) {
+        io::print("void");
+    }
+    while i < next_function(functions, f) {
+        if i > f + 4 {
+            io::print(",");
+        }
+        io::print(c_type(vec::get(functions, i + 1)));
+        io::print(" x");
+        io::print(vec::get(functions, i));
+        i = i + 2;
+    }
+    io::print(")");
+    return;
+}
+
+// The low decimal digit of a temporary identifies its type. Unit has no value.
+fn temp(id: i64) {
+    io::print("t");
+    io::print(id);
+    return;
+}
+
+fn fresh(state: &mut Vec<i64>, ty: i64) -> i64 {
+    if ty == 0 {
+        return 0;
+    }
+    let n = vec::get(state, 1) + 1;
+    vec::set(state, 1, n);
+    let id = n * 10 + ty;
+    io::print(c_type(ty));
+    io::print(" ");
+    temp(id);
+    io::print("=");
+    return id;
+}
+
+fn write_arguments(args: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(args) {
+        if i > 0 {
+            io::print(",");
+        }
+        temp(vec::get(args, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn runtime(state: &mut Vec<i64>, args: &Vec<i64>, name: str, ty: i64, pos: i64) -> i64 {
+    let id = fresh(state, ty);
+    io::print("vela_rt_");
+    io::print(name);
+    io::print("(");
+    write_arguments(args);
+    if vec::len(args) > 0 {
+        io::print(",");
+    }
+    io::print(pos);
+    io::println(");");
+    return id;
+}
+
+fn builtin(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, member: i64, args: &Vec<i64>) -> i64 {
+    let n = vec::len(args);
+    if matches(s, name, "vec") {
+        if matches(s, member, "new") {
+            check(n == 0, name, "invalid arguments");
+            let id = fresh(state, 4);
+            io::println("(vela_rt_vec){0};");
+            return id;
+        }
+        check(n >= 1 && vec::get(args, 0) % 10 >= 5, name, "expected vector borrow");
+        if matches(s, member, "len") {
+            check(n == 1, name, "invalid arguments");
+            let id = fresh(state, 1);
+            io::print("vela_rt_vec_len(");
+            write_arguments(args);
+            io::println(");");
+            return id;
+        }
+        if matches(s, member, "get") {
+            check(n == 2 && vec::get(args, 1) % 10 == 1, name, "invalid arguments");
+            return runtime(state, args, "vec_get", 1, name);
+        }
+        check(vec::get(args, 0) % 10 == 6, name, "expected exclusive borrow");
+        if matches(s, member, "pop") {
+            check(n == 1, name, "invalid arguments");
+            return runtime(state, args, "vec_pop", 1, name);
+        }
+        if matches(s, member, "set") {
+            check(n == 3 && vec::get(args, 1) % 10 == 1 && vec::get(args, 2) % 10 == 1,
+                name, "invalid arguments");
+            return runtime(state, args, "vec_set", 0, name);
+        }
+        if matches(s, member, "push") {
+            check(n == 2 && vec::get(args, 1) % 10 == 1, name, "invalid arguments");
+            return runtime(state, args, "vec_push", 0, name);
+        }
+    }
+    if matches(s, name, "text") {
+        if matches(s, member, "len") {
+            check(n == 1 && vec::get(args, 0) % 10 == 3, name, "invalid arguments");
+            let id = fresh(state, 1);
+            write_arguments(args);
+            io::println(".len;");
+            return id;
+        }
+        if matches(s, member, "byte") {
+            check(n == 2 && vec::get(args, 0) % 10 == 3 && vec::get(args, 1) % 10 == 1,
+                name, "invalid arguments");
+            return runtime(state, args, "text_byte", 1, name);
+        }
+    }
+    if matches(s, name, "io") {
+        if matches(s, member, "read") {
+            check(n == 0, name, "invalid arguments");
+            return runtime(state, args, "read", 1, name);
+        }
+        if matches(s, member, "write") {
+            check(n == 1 && vec::get(args, 0) % 10 == 1, name, "invalid arguments");
+            return runtime(state, args, "write", 0, name);
+        }
+        let newline = matches(s, member, "println");
+        if newline || matches(s, member, "print") {
+            check(n == 1, name, "invalid arguments");
+            let ty = vec::get(args, 0) % 10;
+            check(ty == 1 || ty == 3, name, "invalid arguments");
+            if ty == 1 {
+                io::print("vela_rt_print_i64(");
+            } else {
+                io::print("vela_rt_print_str(");
+            }
+            write_arguments(args);
+            if newline {
+                io::print(",1,");
+            } else {
+                io::print(",0,");
+            }
+            io::print(name);
+            io::println(");");
+            return 0;
+        }
+    }
+    error(name, "unknown builtin", "");
+    return 0;
+}
+
+fn call(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, member: i64) -> i64 {
+    check(vec::get(state, 3) == 0, name, "calls are not allowed in contracts");
+    let first = (vec::get(state, 1) + 1) * 10;
+    let mut args = vec::new();
+    if !eat(s, state, ")") {
+        let mut more = true;
+        while more {
+            let arg = expression(s, functions, state, 1);
+            vec::push(&mut args, arg);
+            more = eat(s, state, ",");
+        }
+        expect(s, state, ")");
+    }
+    release_loans(state, first);
+    if member >= 0 {
+        return builtin(s, state, name, member, &args);
+    }
+    let f = lookup(s, functions, name);
+    check(f >= 0, name, "unknown function");
+    check(vec::len(&args) == vec::get(functions, f + 3), name, "wrong argument count");
+    let mut i = 0;
+    while i < vec::len(&args) {
+        let actual = vec::get(&args, i) % 10;
+        let wanted = vec::get(functions, f + 5 + i * 2);
+        check(actual == wanted || actual == 6 && wanted == 5, name, "argument type mismatch");
+        i = i + 1;
+    }
+    let id = fresh(state, vec::get(functions, f + 1));
+    io::print("f");
+    io::print(f);
+    io::print("(");
+    write_arguments(&args);
+    io::println(");");
+    return id;
+}
+
+// State starts with cursor, temporary counter, expression budget, predicate mode,
+// root offset, end of the name index and newest borrowed local.
+fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
+    let next = next_function(functions, f);
+    let mut stop = vec::len(s);
+    if next < vec::len(functions) {
+        stop = vec::get(functions, next);
+    }
+    let mut buckets = 8;
+    while buckets < (stop - vec::get(functions, f)) / 16 {
+        buckets = buckets * 2;
+    }
+    vec::push(state, 7 + buckets);
+    vec::push(state, -1);
+    while vec::len(state) < 7 + buckets {
+        vec::push(state, -1);
+    }
+    return;
+}
+
+fn locals_start(state: &Vec<i64>) -> i64 {
+    return vec::get(state, 5);
+}
+
+fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
+    let mask = locals_start(state) - 8;
+    let mut hash = 0;
+    let mut i = name;
+    while letter(byte(s, i)) || digit(byte(s, i)) {
+        hash = (hash * 31 + byte(s, i)) & mask;
+        i = i + 1;
+    }
+    return 7 + hash;
+}
+
+// Each local stores name, type, mutability, move state, loan, and links to
+// the previous bucket entry and the previous active loan.
+fn local_size() -> i64 {
+    return 7;
+}
+
+fn local(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
+    let mut i = vec::get(state, bucket(s, state, name));
+    while i >= 0 {
+        if same_name(s, vec::get(state, i), name) {
+            return i;
+        }
+        i = vec::get(state, i + 5);
+    }
+    return -1;
+}
+
+fn bind(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
+    check(local(s, state, name) < 0, name, "duplicate local");
+    let head = bucket(s, state, name);
+    let previous = vec::get(state, head);
+    let index = vec::len(state);
+    vec::set(state, head, index);
+    vec::push(state, name);
+    vec::push(state, ty);
+    if mutable {
+        vec::push(state, 1);
+    } else {
+        vec::push(state, 0);
+    }
+    vec::push(state, 0);
+    vec::push(state, 0);
+    vec::push(state, previous);
+    vec::push(state, -1);
+    return;
+}
+
+// The oldest active temporary owns the loan. A negative number means exclusive.
+fn release_loans(state: &mut Vec<i64>, first: i64) {
+    let mut i = vec::get(state, 6);
+    while i >= 0 {
+        let loan = vec::get(state, i + 4);
+        if loan > -first && loan < first { return; }
+        vec::set(state, i + 4, 0);
+        i = vec::get(state, i + 6);
+        vec::set(state, 6, i);
+    }
+    return;
+}
+
+fn read_local(s: &Vec<i64>, state: &mut Vec<i64>, name: i64, borrow: i64) -> i64 {
+    let i = local(s, state, name);
+    check(i >= 0, name, "unknown local");
+    let original = vec::get(state, i + 1);
+    check(vec::get(state, 3) == 0 || original <= 2, name, "expected scalar in contract");
+    let mut ty = original;
+    if borrow != 0 {
+        check(original >= 4, name, "expected vector to borrow");
+        check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, name, "expected mutable vector");
+        ty = borrow;
+    }
+    check(vec::get(state, i + 3) == 0, name, "use of moved vector");
+    let loan = vec::get(state, i + 4);
+    check(loan == 0 || loan > 0 && ty == 5, name, "conflicting borrow");
+    let id = fresh(state, ty);
+    if ty == 4 {
+        vec::set(state, i + 3, 1);
+        io::print("vela_rt_take(");
+    }
+    if ty >= 5 && loan == 0 {
+        let previous = vec::get(state, 6);
+        vec::set(state, i + 6, previous);
+        vec::set(state, 6, i);
+        if ty == 5 {
+            vec::set(state, i + 4, id);
+        } else {
+            vec::set(state, i + 4, -id);
+        }
+    }
+    if original == 4 {
+        io::print("&");
+    }
+    io::print("x");
+    io::print(vec::get(state, i));
+    if ty == 4 {
+        io::print(")");
+    }
+    io::println(";");
+    return id;
+}
+
+fn drop_owner(name: i64) {
+    io::print("vela_rt_drop(&x");
+    io::print(name);
+    io::println(");");
+    return;
+}
+
+fn drop_locals(state: &Vec<i64>, base: i64) {
+    let mut i = vec::len(state);
+    while i > base {
+        i = i - local_size();
+        if vec::get(state, i + 1) == 4 {
+            drop_owner(vec::get(state, i));
+        }
+    }
+    return;
+}
+
+fn precedence(s: &Vec<i64>, pos: i64) -> i64 {
+    if matches(s, pos, "*") || matches(s, pos, "/") || matches(s, pos, "%") {
+        return 10;
+    }
+    if matches(s, pos, "+") || matches(s, pos, "-") {
+        return 9;
+    }
+    if matches(s, pos, "<<") || matches(s, pos, ">>") { return 8; }
+    if matches(s, pos, "&") { return 7; }
+    if matches(s, pos, "^") { return 6; }
+    if matches(s, pos, "|") { return 5; }
+    if matches(s, pos, "<") || matches(s, pos, ">") || matches(s, pos, "<=") || matches(s, pos, ">=") {
+        return 4;
+    }
+    if matches(s, pos, "==") || matches(s, pos, "!=") {
+        return 3;
+    }
+    if matches(s, pos, "&&") {
+        return 2;
+    }
+    if matches(s, pos, "||") {
+        return 1;
+    }
+    return 0;
+}
+
+fn trap(pos: i64, reason: str) {
+    io::print(")vela_rt_fail(");
+    io::print(pos);
+    io::print(",\"");
+    io::print(reason);
+    io::println("\");");
+    return;
+}
+
+fn arithmetic(s: &Vec<i64>, state: &mut Vec<i64>, pos: i64, a: i64, b: i64) -> i64 {
+    check((a == -1 || a % 10 == 1) && b % 10 == 1, pos, "expected integer operands");
+    if matches(s, pos, "<<") || matches(s, pos, ">>") {
+        let id = fresh(state, 1);
+        if byte(s, pos) == 60 {
+            io::print("vela_rt_shl(");
+        } else {
+            io::print("vela_rt_shr(");
+        }
+        temp(a);
+        io::print(",");
+        temp(b);
+        io::print(",");
+        io::print(pos);
+        io::println(");");
+        return id;
+    }
+    if matches(s, pos, "&") || matches(s, pos, "^") || matches(s, pos, "|") {
+        let id = fresh(state, 1);
+        temp(a);
+        io::write(byte(s, pos));
+        temp(b);
+        io::println(";");
+        return id;
+    }
+    if matches(s, pos, "/") || matches(s, pos, "%") {
+        io::print("if(!");
+        temp(b);
+        trap(pos, "division by zero");
+        io::print("if(");
+        temp(a);
+        io::print("==INT64_MIN&&");
+        temp(b);
+        io::print("==-1");
+        trap(pos, "integer overflow");
+        let id = fresh(state, 1);
+        temp(a);
+        io::write(byte(s, pos));
+        temp(b);
+        io::println(";");
+        return id;
+    }
+    let id = fresh(state, 1);
+    io::println("0;");
+    io::print("if(__builtin_");
+    if matches(s, pos, "+") {
+        io::print("add");
+    }
+    if matches(s, pos, "-") {
+        io::print("sub");
+    }
+    if matches(s, pos, "*") {
+        io::print("mul");
+    }
+    io::print("_overflow(");
+    if a == -1 {
+        io::print("INT64_C(0)");
+    } else {
+        temp(a);
+    }
+    io::print(",");
+    temp(b);
+    io::print(",&");
+    temp(id);
+    io::print(")");
+    trap(pos, "integer overflow");
+    return id;
+}
+
+fn value(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    vec::set(state, 2, 128);
+    return expression(s, functions, state, 1);
+}
+
+fn expression(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> i64 {
+    let remaining = vec::get(state, 2);
+    check(remaining > 0, cursor(state), "expression complexity limit exceeded");
+    vec::set(state, 2, remaining - 1);
+    let mut root = cursor(state);
+    let mut left = primary(s, functions, state);
+    if matches(s, root, "(") {
+        root = vec::get(state, 4);
+    }
+    let mut pos = cursor(state);
+    let mut level = precedence(s, pos);
+    while level >= min {
+        root = pos;
+        step(s, state);
+        if level <= 2 {
+            check(left % 10 == 2, pos, "expected boolean");
+            io::print("if(");
+            if level == 1 {
+                io::print("!");
+            }
+            temp(left);
+            io::println("){");
+            let right = expression(s, functions, state, level + 1);
+            check(right % 10 == 2, pos, "expected boolean");
+            temp(left);
+            io::print("=");
+            temp(right);
+            io::println(";}");
+        } else {
+            let right = expression(s, functions, state, level + 1);
+            if level <= 4 {
+                let ty = left % 10;
+                check((ty == 1 || level == 3 && ty == 2) && ty == right % 10, pos, "invalid comparison");
+                let id = fresh(state, 2);
+                temp(left);
+                io::write(byte(s, pos));
+                if end(s, pos) == pos + 2 {
+                    io::print("=");
+                }
+                temp(right);
+                io::println(";");
+                left = id;
+            } else {
+                left = arithmetic(s, state, pos, left, right);
+            }
+        }
+        pos = cursor(state);
+        level = precedence(s, pos);
+    }
+    vec::set(state, 4, root);
+    return left;
+}
+
+fn unescape(ch: i64, pos: i64) -> i64 {
+    if ch == 34 || ch == 92 {
+        return ch;
+    }
+    if ch == 110 {
+        return 10;
+    }
+    if ch == 114 {
+        return 13;
+    }
+    if ch == 116 {
+        return 9;
+    }
+    check(ch == 48, pos, "unknown string escape");
+    return 0;
+}
+
+fn literal(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let mut i = cursor(state) + 1;
+    let stop = end(s, cursor(state)) - 1;
+    let id = fresh(state, 3);
+    io::print("(vela_rt_str){(const unsigned char *)\"");
+    let mut size = 0;
+    while i < stop {
+        let mut ch = byte(s, i);
+        if ch == 92 {
+            i = i + 1;
+            ch = unescape(byte(s, i), i);
+        }
+        // Fixed-width octal keeps quotes and UTF-8 independent of C source encoding.
+        io::write(92);
+        io::write(48 + ch / 64);
+        io::write(48 + ch / 8 % 8);
+        io::write(48 + ch % 8);
+        size = size + 1;
+        i = i + 1;
+    }
+    io::print("\",");
+    io::print(size);
+    io::println("};");
+    step(s, state);
+    return id;
+}
+
+fn primary(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let pos = cursor(state);
+    let mode = vec::get(state, 3);
+    if mode > 1 && eat(s, state, "result") {
+        check(mode <= 3, pos, "expected scalar in contract");
+        let id = fresh(state, mode - 1);
+        io::println("returned;");
+        return id;
+    }
+    if eat(s, state, "&") {
+        let mut borrow = 5;
+        if eat(s, state, "mut") {
+            borrow = 6;
+        }
+        let name = ident(s, state);
+        return read_local(s, state, name, borrow);
+    }
+    if byte(s, pos) == 34 {
+        return literal(s, state);
+    }
+    if eat(s, state, "true") || eat(s, state, "false") {
+        let id = fresh(state, 2);
+        if matches(s, pos, "true") {
+            io::println("1;");
+        } else {
+            io::println("0;");
+        }
+        return id;
+    }
+    if eat(s, state, "~") {
+        let operand = expression(s, functions, state, 11);
+        check(operand % 10 == 1, pos, "expected integer");
+        let id = fresh(state, 1);
+        io::print("~");
+        temp(operand);
+        io::println(";");
+        return id;
+    }
+    if eat(s, state, "!") {
+        let operand = expression(s, functions, state, 11);
+        check(operand % 10 == 2, pos, "expected boolean");
+        let id = fresh(state, 2);
+        io::print("!");
+        temp(operand);
+        io::println(";");
+        return id;
+    }
+    if eat(s, state, "(") {
+        let inner = expression(s, functions, state, 1);
+        expect(s, state, ")");
+        return inner;
+    }
+    let negative = eat(s, state, "-");
+    if negative && !digit(byte(s, cursor(state))) {
+        let operand = expression(s, functions, state, 11);
+        return arithmetic(s, state, pos, -1, operand);
+    }
+    if digit(byte(s, cursor(state))) {
+        let n = number(s, state, negative);
+        let id = fresh(state, 1);
+        if n == -9223372036854775808 {
+            io::println("INT64_MIN;");
+            return id;
+        }
+        io::print("INT64_C(");
+        io::print(n);
+        io::println(");");
+        return id;
+    }
+    let name = ident(s, state);
+    if eat(s, state, "::") {
+        let member = ident(s, state);
+        expect(s, state, "(");
+        return call(s, functions, state, name, member);
+    }
+    if eat(s, state, "(") {
+        return call(s, functions, state, name, -1);
+    }
+    return read_local(s, state, name, 0);
+}
+
+fn assign(name: i64, id: i64) {
+    io::print("x");
+    io::print(name);
+    io::print("=");
+    temp(id);
+    io::println(";");
+    return;
+}
+
+fn moves(state: &Vec<i64>) -> Vec<i64> {
+    let mut saved = vec::new();
+    let mut i = locals_start(state);
+    while i < vec::len(state) {
+        vec::push(&mut saved, vec::get(state, i + 3));
+        i = i + local_size();
+    }
+    return saved;
+}
+
+fn restore_moves(state: &mut Vec<i64>, saved: &Vec<i64>, join: bool) {
+    let mut j = 0;
+    while j < vec::len(saved) {
+        let moved = vec::get(saved, j);
+        if !join || moved == 1 {
+            let slot = locals_start(state) + local_size() * j + 3;
+            vec::set(state, slot, moved);
+        }
+        j = j + 1;
+    }
+    return;
+}
+
+fn predicate(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, mode: i64, reason: str) {
+    let pos = cursor(state);
+    vec::set(state, 3, mode);
+    let condition = value(s, functions, state);
+    check(condition % 10 == 2, pos, "expected boolean");
+    io::print("if(!");
+    temp(condition);
+    trap(vec::get(state, 4), reason);
+    expect(s, state, ";");
+    vec::set(state, 3, 0);
+    return;
+}
+
+fn measure(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
+    if eat(s, state, "decreases") {
+        let pos = cursor(state);
+        // Check the expression with the ordinary parser but never execute it.
+        vec::set(state, 3, 1);
+        io::println("if (0) {");
+        let rank = value(s, functions, state);
+        check(rank % 10 == 1, pos, "expected integer");
+        expect(s, state, ";");
+        io::println("}");
+        vec::set(state, 3, 0);
+    }
+    return;
+}
+
+fn loop_test(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    // Invariants precede every evaluation of the test, including the final one.
+    let start = cursor(state);
+    while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "decreases") &&
+        !matches(s, cursor(state), "{") {
+        check(cursor(state) < vec::len(s), cursor(state), "expected {");
+        step(s, state);
+    }
+    let stop = cursor(state);
+    while eat(s, state, "invariant") {
+        predicate(s, functions, state, 1, "loop invariant failed");
+    }
+    measure(s, functions, state);
+    let body = cursor(state);
+    vec::set(state, 0, start);
+    let condition = value(s, functions, state);
+    check(cursor(state) == stop, cursor(state), "invalid loop condition");
+    vec::set(state, 0, body);
+    return condition;
+}
+
+fn statement(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64) -> bool {
+    let pos = cursor(state);
+    if eat(s, state, "assert") {
+        predicate(s, functions, state, 0, "assertion failed");
+        return false;
+    }
+    if eat(s, state, "if") {
+        let condition = value(s, functions, state);
+        check(condition % 10 == 2, pos, "expected boolean");
+        io::print("if(");
+        temp(condition);
+        io::print(")");
+        let before = moves(state);
+        let yes = block(s, functions, state, ret);
+        let after_yes = moves(state);
+        restore_moves(state, &before, false);
+        let mut no = false;
+        if eat(s, state, "else") {
+            io::print("else");
+            no = block(s, functions, state, ret);
+        }
+        if !yes {
+            restore_moves(state, &after_yes, !no);
+        }
+        return yes && no;
+    }
+    if eat(s, state, "while") {
+        io::println("for(;;){");
+        let incoming = moves(state);
+        let condition = loop_test(s, functions, state);
+        check(condition % 10 == 2, pos, "expected boolean");
+        io::print("if(!");
+        temp(condition);
+        io::println(")break;");
+        let exit = moves(state);
+        let complete = block(s, functions, state, ret);
+        // shortcut: require every back edge to preserve live owners until write-before-read analysis exists.
+        if !complete {
+            let mut j = 0;
+            while j < vec::len(&incoming) {
+                let i = locals_start(state) + j * local_size();
+                check(vec::get(&incoming, j) == 1 || vec::get(state, i + 3) == 0,
+                    pos, "vector may have moved on a previous iteration");
+                j = j + 1;
+            }
+        }
+        restore_moves(state, &exit, false);
+        io::println("}");
+        return false;
+    }
+    if eat(s, state, "return") {
+        if ret != 0 {
+            let id = value(s, functions, state);
+            check(id % 10 == ret, pos, "return type mismatch");
+            io::print("returned=");
+            temp(id);
+            io::println(";");
+        }
+        let start = locals_start(state);
+        drop_locals(state, start);
+        io::println("goto finish;");
+        expect(s, state, ";");
+        return true;
+    }
+    if eat(s, state, "let") {
+        let mutable = eat(s, state, "mut");
+        let name = ident(s, state);
+        let mut ty = 0;
+        if eat(s, state, ":") {
+            ty = parse_type(s, state);
+        }
+        expect(s, state, "=");
+        let id = value(s, functions, state);
+        check(id != 0, name, "cannot bind empty value");
+        check(id % 10 <= 4, name, "cannot store a borrow");
+        check(ty == 0 || ty == id % 10, name, "binding type mismatch");
+        bind(s, state, name, id % 10, mutable);
+        io::print(c_type(id % 10));
+        io::print(" ");
+        assign(name, id);
+        expect(s, state, ";");
+        return false;
+    }
+    if letter(byte(s, pos)) && matches(s, skip(s, end(s, pos)), "=") {
+        let name = ident(s, state);
+        let i = local(s, state, name);
+        check(i >= 0, name, "unknown local");
+        check(vec::get(state, i + 2) == 1, name, "immutable local");
+        expect(s, state, "=");
+        let id = value(s, functions, state);
+        check(id % 10 == vec::get(state, i + 1), name, "assignment type mismatch");
+        if id % 10 == 4 {
+            drop_owner(vec::get(state, i));
+            vec::set(state, i + 3, 0);
+        }
+        assign(vec::get(state, i), id);
+        expect(s, state, ";");
+        return false;
+    }
+    let next = skip(s, end(s, pos));
+    if letter(byte(s, pos)) && (matches(s, next, "(") || matches(s, next, "::")) {
+        let id = value(s, functions, state);
+        check(id == 0, pos, "unused value");
+        expect(s, state, ";");
+        return false;
+    }
+    error(pos, "expected explicit return or statement", "");
+    return false;
+}
+
+fn block(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ret: i64) -> bool {
+    expect(s, state, "{");
+    io::println("{");
+    let base = vec::len(state);
+    let mut complete = false;
+    while !eat(s, state, "}") {
+        check(!complete, cursor(state), "unreachable statement");
+        complete = statement(s, functions, state, ret);
+    }
+    if !complete {
+        drop_locals(state, base);
+    }
+    while vec::len(state) > base {
+        let last = vec::len(state) - local_size();
+        let name = vec::get(state, last);
+        let head = bucket(s, state, name);
+        let previous = vec::get(state, last + 5);
+        vec::set(state, head, previous);
+        while vec::len(state) > last {
+            let discarded = vec::pop(state);
+        }
+    }
+    io::println("}");
+    return complete;
+}
+
+fn function(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
+    let mut state = vec::new();
+    vec::push(&mut state, vec::get(functions, f + 2));
+    vec::push(&mut state, 0);
+    vec::push(&mut state, 0);
+    vec::push(&mut state, 0);
+    vec::push(&mut state, 0);
+    init_bindings(s, functions, &mut state, f);
+    let mut i = f + 4;
+    while i < next_function(functions, f) {
+        bind(s, &mut state, vec::get(functions, i), vec::get(functions, i + 1), false);
+        i = i + 2;
+    }
+    signature(functions, f);
+    io::println("{");
+    let ret = vec::get(functions, f + 1);
+    if ret != 0 {
+        io::print(c_type(ret));
+        io::println(" returned;");
+    }
+    while eat(s, &mut state, "requires") {
+        predicate(s, functions, &mut state, 1, "precondition failed");
+    }
+    let post = cursor(&state);
+    skip_clauses(s, &mut state, "ensures");
+    measure(s, functions, &mut state);
+    let complete = block(s, functions, &mut state, ret);
+    check(complete, vec::get(functions, f), "expected explicit return");
+    // All returns converge after owner cleanup, with only parameters in scope.
+    io::println("finish:;");
+    vec::set(&mut state, 0, post);
+    while eat(s, &mut state, "ensures") {
+        predicate(s, functions, &mut state, 1 + ret, "postcondition failed");
+    }
+    if ret != 0 {
+        io::println("return returned;");
+    } else {
+        io::println("return;");
+    }
+    io::println("}");
+    return;
+}
+
+fn main() {
+    let s = read_source();
+    let functions = signatures(&s);
+    io::println("#include \"runtime.h\"");
+    let mut f = 0;
+    let mut entry = -1;
+    while f < vec::len(&functions) {
+        let name = vec::get(&functions, f);
+        if matches(&s, name, "main") {
+            check(vec::get(&functions, f + 3) == 0, name, "main cannot have parameters");
+            check(vec::get(&functions, f + 1) <= 1, name, "main must return i64 or no value");
+            entry = f;
+        }
+        signature(&functions, f);
+        io::println(";");
+        f = next_function(&functions, f);
+    }
+    check(entry >= 0, 0, "missing main");
+    f = 0;
+    while f < vec::len(&functions) {
+        function(&s, &functions, f);
+        f = next_function(&functions, f);
+    }
+    io::print("int main(void){");
+    if vec::get(&functions, entry + 1) == 1 {
+        io::print("vela_rt_print_i64(f");
+        io::print(entry);
+        io::println("(),1,0);");
+    } else {
+        io::print("f");
+        io::print(entry);
+        io::println("();");
+    }
+    io::println("if(fflush(stdout)==EOF)vela_rt_fail(0,\"output error\");");
+    io::println("return 0;}");
+    return;
+}

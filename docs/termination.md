@@ -9,6 +9,20 @@
 
 两个接口都返回 `Result<Verification, Diagnostic>`。成功结果含各项义务的数量和可重放的 SMT-LIB 脚本。
 
+## 在命令行验证和构建
+
+```sh
+out=$(mktemp -d)
+src=examples/verified/termination.vela
+vela verify "$src" --total --emit-smt "$out/total.smt2"
+sed -n 's/^; .*expect //p' "$out/total.smt2" > "$out/expected"
+z3 "$out/total.smt2" > "$out/actual" && diff -u "$out/expected" "$out/actual"
+vela build "$src" --total --release -o "$out/count"
+"$out/count"
+```
+
+`build --total` 已包含安全与功能检查，可以同时写 `--verified`。命中产物缓存前也会重新验证，证明不通过时不发布新文件。普通 `--verified` 对应部分正确性。`--total` 的结论针对 IR，不能与 `verify --object` 或 `--emit certified-obj` 组合。机器码证书另见[产物验证](certificates.md)。
+
 ## 写出度量
 
 `decreases e;` 指定一个非负整数度量。每次走回循环头或沿递归边调用时，这个度量必须严格下降。函数的条款写在所有 `requires` 和 `ensures` 之后，循环的条款写在所有 `invariant` 之后。每处至多一条，必须有分号。
