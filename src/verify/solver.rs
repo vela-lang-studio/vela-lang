@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn run(script: &str) -> Result<String, Diagnostic> {
-    let fail = |err: std::io::Error| Diagnostic::new(0, format!("cannot run z3: {err}"));
+    let fail = |err: std::io::Error| Diagnostic::tool(format!("cannot run z3: {err}"));
     let mut child = Command::new("z3")
         .args(["-in", "-smt2", "-t:5000", "-T:30"])
         .stdin(Stdio::piped())
@@ -21,13 +21,10 @@ fn run(script: &str) -> Result<String, Diagnostic> {
     })?;
     let answers = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() || !output.stderr.is_empty() {
-        return Err(Diagnostic::new(
-            0,
-            format!(
-                "z3 failed: {answers}{}",
-                String::from_utf8_lossy(&output.stderr)
-            ),
-        ));
+        return Err(Diagnostic::tool(format!(
+            "z3 failed: {answers}{}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
     }
     Ok(answers.into_owned())
 }
@@ -71,7 +68,7 @@ pub(super) fn check(script: &str, goals: &[Goal<'_>]) -> Result<(), Diagnostic> 
         return Err(Diagnostic::new(goal.pos, message));
     }
     if lines.next().is_some() {
-        return Err(Diagnostic::new(0, "unexpected z3 output"));
+        return Err(Diagnostic::tool("unexpected z3 output"));
     }
     Ok(())
 }

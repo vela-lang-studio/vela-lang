@@ -12,7 +12,7 @@ fn interpreter_refuses_c_imports_before_running_even_unused_calls() {
         let program = compile(&source).unwrap();
         let err = program.run(&mut &b""[..], &mut Vec::new()).unwrap_err();
         assert!(err.message.contains("C import"), "{err:?}");
-        assert_eq!(err.offset, source.rfind("c_add").unwrap());
+        assert_eq!(err.offset.unwrap(), source.rfind("c_add").unwrap());
     }
 }
 
@@ -94,7 +94,7 @@ fn c_declarations_reject_reserved_symbols_but_internal_names_are_hygienic() {
             format!(r#"pub extern "C" fn {name}() {{ return; }}"#),
         ] {
             let err = compile(&source).unwrap_err();
-            assert_eq!(err.offset, source.find(name).unwrap());
+            assert_eq!(err.offset.unwrap(), source.find(name).unwrap());
             assert!(err.message.contains("reserved C symbol"), "{err:?}");
         }
     }
@@ -364,7 +364,7 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            format!("vela: byte {}: {reason}\n", err.offset).as_bytes()
+            format!("vela: byte {}: {reason}\n", err.offset.unwrap()).as_bytes()
         );
     }
 }
@@ -455,7 +455,7 @@ fn preconditions_postconditions_invariants_and_assertions_follow_executed_paths(
         assert_eq!(result.status.code(), Some(1), "{source}: {result:?}");
         assert_eq!(
             result.stderr,
-            format!("vela: byte {}: {message} failed\n", err.offset).as_bytes()
+            format!("vela: byte {}: {message} failed\n", err.offset.unwrap()).as_bytes()
         );
         assert!(result.stdout.is_empty());
     }
@@ -540,7 +540,7 @@ fn freestanding_builds_reject_even_unreachable_host_dependencies() {
     "#;
     let program = compile(source).unwrap();
     let err = program.emit_c(NativeTarget::Freestanding).unwrap_err();
-    assert_eq!(err.offset, source.find("host").unwrap());
+    assert_eq!(err.offset.unwrap(), source.find("host").unwrap());
     assert!(err.message.contains("C import"), "{err:?}");
 }
 
@@ -553,7 +553,7 @@ fn an_executable_cannot_silently_link_imports_without_a_trusted_input() {
         .build_native(NativeTarget::Executable, &dir.0.join("app"), &[])
         .unwrap_err();
     assert!(err.message.contains("link input"), "{err:?}");
-    assert_eq!(err.offset, source.find("external").unwrap());
+    assert_eq!(err.offset.unwrap(), source.find("external").unwrap());
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
 
@@ -609,7 +609,7 @@ fn verification_rejects_all_c_imports_even_when_the_function_is_not_called() {
     for body in ["return external(7);", "return 42;"] {
         let source = format!("extern \"C\" fn external(x:i64)->i64; fn main()->i64 {{ {body} }}");
         let err = compile(&source).unwrap().verify().unwrap_err();
-        assert_eq!(err.offset, source.find("external").unwrap());
+        assert_eq!(err.offset.unwrap(), source.find("external").unwrap());
         assert!(err.message.contains("C import"), "{err:?}");
     }
 }
@@ -800,7 +800,7 @@ fn vector_traps_match_the_interpreter_and_evaluate_set_values_before_bounds() {
         assert_eq!(trap.status.code(), Some(1), "{trap:?}");
         assert_eq!(
             trap.stderr,
-            format!("vela: byte {}: {reason}\n", expected.offset).as_bytes()
+            format!("vela: byte {}: {reason}\n", expected.offset.unwrap()).as_bytes()
         );
     }
 }
@@ -835,4 +835,37 @@ fn repeated_vectors_leave_each_iteration_before_returning_a_single_owner() {
     let result = run_native(source);
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"4095\n");
+}
+
+#[test]
+fn native_prompts_are_visible_before_waiting_for_input() {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("prompt");
+    let p = compile(r#"fn main() -> i64 { io::print("ready"); return io::read(); }"#).unwrap();
+    p.build_native(NativeTarget::Executable, &exe, &[]).unwrap();
+    let mut child = Command::new(exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut prompt = [0; 5];
+        stdout.read_exact(&mut prompt).unwrap();
+        tx.send(prompt).unwrap();
+        let mut answer = Vec::new();
+        stdout.read_to_end(&mut answer).unwrap();
+        answer
+    });
+    let prompt = rx.recv_timeout(Duration::from_secs(2));
+    child.stdin.take().unwrap().write_all(b"*").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(reader.join().unwrap(), b"42\n");
+    assert_eq!(prompt.unwrap(), *b"ready");
 }

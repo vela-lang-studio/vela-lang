@@ -1,0 +1,95 @@
+mod build;
+mod input;
+use input::Input;
+use std::{fs, io, io::Write};
+use vela::project::LockMode;
+
+const USAGE: &str = "usage: vela init [dir] [--name NAME]
+       vela <lock|update|tree> [project]
+       vela check [input]
+       vela build [input] [--verified] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       vela run [input] [--jit]
+       vela verify [input] [--emit-smt FILE]
+input: file.vela, project directory, or Vela.toml (default: current directory)
+projects: --locked requires an up-to-date lock file, --offline is always in effect";
+
+pub fn execute(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let command = args[0].as_str();
+    match command {
+        "init" => return input::init(&args[1..]),
+        "build" | "check" | "run" | "verify" | "lock" | "update" | "tree" => {}
+        _ => return Err(USAGE.into()),
+    }
+    let (mut path, mut smt) = (None, None);
+    let mut build = build::Options::default();
+    let mut jit = false;
+    let mut mode = if command == "update" {
+        LockMode::Update
+    } else {
+        LockMode::Default
+    };
+    let mut flags = args[1..].iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        match flag {
+            "--locked" if mode == LockMode::Default => mode = LockMode::Locked,
+            "--offline" => (),
+            option if command == "build" && option.starts_with('-') => {
+                build.option(option, &mut flags)?
+            }
+            "--jit" if command == "run" && !jit => jit = true,
+            "--emit-smt" if command == "verify" && smt.is_none() => {
+                smt = Some(flags.next().ok_or(USAGE)?)
+            }
+            file if !file.starts_with('-') && path.is_none() => path = Some(file),
+            _ => return Err(format!("unexpected argument '{flag}'\n{USAGE}")),
+        }
+    }
+    let input = Input::open(path.unwrap_or("."), mode)?;
+    if matches!(command, "lock" | "tree" | "update") {
+        let Input::Project(p) = &input else {
+            return Err("expected a project directory or Vela.toml".into());
+        };
+        if command == "tree" {
+            for package in p.packages() {
+                let deps = if package.dependencies.is_empty() {
+                    String::new()
+                } else {
+                    format!(" -> {}", package.dependencies.join(", "))
+                };
+                println!("{} {}{deps}", package.name, package.version);
+            }
+        }
+        return Ok(());
+    }
+    if command == "build" {
+        return build.run(&input);
+    }
+    let report = |err| input.render(err);
+    let program = input.compile()?;
+    if command == "verify" {
+        let proof = program.verify().map_err(report)?;
+        if let Some(path) = smt {
+            fs::File::create_new(path)
+                .and_then(|mut file| file.write_all(proof.smt2.as_bytes()))
+                .map_err(|e| format!("{path}: {e}"))?;
+        }
+        println!(
+            "verified scalar IR, {} queries (partial correctness)",
+            proof.obligations
+        );
+    } else if command == "run" {
+        let run = if jit {
+            vela::Program::run_jit
+        } else {
+            vela::Program::run
+        };
+        let mut output = io::stdout().lock();
+        run(&program, &mut io::stdin().lock(), &mut output).map_err(report)?;
+        output.flush().map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}

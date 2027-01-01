@@ -159,6 +159,16 @@ pub enum Abi {
 }
 
 impl crate::Program {
+    pub(crate) fn require_vela_abi(&self) -> Result<(), Diagnostic> {
+        if let Some(f) = self.functions.iter().find(|f| f.abi != Abi::Vela) {
+            return Err(Diagnostic::new(
+                f.pos,
+                "C ABI requires --release or --emit obj",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn first_c_import(&self) -> Option<&Function> {
         self.functions.iter().find(|f| f.abi == Abi::ImportC)
     }

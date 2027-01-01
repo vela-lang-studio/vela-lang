@@ -18,6 +18,7 @@ static _Noreturn void vela_rt_fail(size_t offset, const char *reason) {
 }
 
 static inline int64_t vela_rt_read(size_t offset) {
+    if (fflush(stdout) == EOF) vela_rt_fail(offset, "output error");
     int byte = fgetc(stdin);
     if (byte == EOF && ferror(stdin)) vela_rt_fail(offset, "input error");
     return byte == EOF ? -1 : byte;
