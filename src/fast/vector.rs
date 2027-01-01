@@ -1,5 +1,5 @@
-//! Local owners store a nullable pointer to a mapping with a two-word header.
-use super::{Builtin, Diagnostic, Emitter, Expr, Kind, Ty, rt};
+//! Owners store a nullable pointer to a mapping. A borrow points to the owner slot.
+use super::{Builtin, Diagnostic, Emitter, Expr, Kind, rt};
 
 impl Emitter<'_> {
     pub(super) fn vector(
@@ -11,9 +11,8 @@ impl Emitter<'_> {
         use Builtin::*;
         if matches!(builtin, VecLen | VecPop | VecPush)
             && let Kind::Borrow(id) = args[0].kind
-            && self.function.locals[id].ty == Ty::Vector
         {
-            return self.local_vector(builtin, args, id, pos);
+            return self.borrowed_vector(builtin, args, id, pos);
         }
         for arg in args {
             self.expr(arg)?;
@@ -35,7 +34,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn local_vector(
+    fn borrowed_vector(
         &mut self,
         op: Builtin,
         args: &[Expr],
@@ -44,12 +43,15 @@ impl Emitter<'_> {
     ) -> Result<(), Diagnostic> {
         use Builtin::*;
         if op == VecPush {
-            // The first operand is a fixed frame address, exclusively borrowed.
-            // Materialize that address only if the runtime needs to grow the mapping.
+            // The exclusive borrow keeps the owner slot stable across this expression.
             self.expr(&args[1])?;
             self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
         }
         self.slot(0x8b, id);
+        let indirect = self.function.locals[id].ty.is_borrow();
+        if indirect {
+            self.bytes.extend([0x48, 0x8b, 0x00]); // mov rax, [rax]
+        }
         self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
         if op == VecLen {
             // An empty owner is null. A live mapping starts with its length.
@@ -74,7 +76,7 @@ impl Emitter<'_> {
         let done = self.branch(&[0xe9]);
         self.patch(unmapped, self.bytes.len());
         self.patch(slow, self.bytes.len());
-        self.frame(0x8d, id, 7); // lea rdi, owner
+        self.frame(if indirect { 0x8b } else { 0x8d }, id, 7); // rdi = &owner
         self.bytes.push(0xb9);
         self.source_position(pos);
         self.runtime(if op == VecPop {

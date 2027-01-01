@@ -147,3 +147,75 @@ fn compact_loops_check_invariants_then_conditions_before_every_iteration() {
         compare(&loop_body, &[4]);
     }
 }
+
+#[test]
+fn indirect_vector_access_survives_growth_reborrowing_and_moves() {
+    let size = |expr: &str| {
+        compare(
+            &format!(
+                "fn length(v:&Vec<i64>)->i64 {{return {expr};}}
+         fn main()->i64{{let a=vec::new();return length(&a);}}"
+            ),
+            &[],
+        )
+    };
+    let growth = size("vec::len(v)") - size("0");
+    assert!(
+        growth <= 10,
+        "reading a borrowed length added {growth} bytes"
+    );
+
+    compare(
+        "fn append(v:&mut Vec<i64>, x:i64)
+        ensures vec::len(v)==old(vec::len(v))+1;
+        {vec::push(v,x);return;}
+        fn remove(v:&mut Vec<i64>)->i64
+            requires vec::len(v)>0;
+            ensures result==old(vec::get(&v,vec::len(&v)-1));
+            ensures vec::len(v)==old(vec::len(v))-1;
+        {return vec::pop(v);}
+        fn read(v:&Vec<i64>,i:i64)->i64{return vec::get(v,i);}
+        fn main()->i64 {
+            let mut a=vec::new(); let mut i=0;
+            while i<8192 {
+                if i==0 || i==510 || i==1022 || i==2046 || i==4094 || i==8190 {
+                    append(&mut a,i);
+                } else {vec::push(&mut a,i);}
+                assert vec::len(&a)==i+1 && read(&a,i)==i;
+                i=i+1;
+            }
+            let mut b=a;
+            while i>0 {
+                i=i-1;
+                if i%2==0 {assert vec::pop(&mut b)==i;}
+                else {assert remove(&mut b)==i;}
+                assert vec::len(&b)==i;
+            }
+            return 42;
+        }",
+        &[],
+    );
+    compare(
+        "fn take(v:&mut Vec<i64>)->i64{return vec::pop(v);}
+        fn forward(v:&mut Vec<i64>)->i64{return take(v);}
+        fn main()->i64 {
+            let mut v=vec::new();
+            io::println(vec::len(&v));
+            return forward(&mut v);
+        }",
+        &[],
+    );
+    compare(
+        "fn fill(v:&mut Vec<i64>, a:&mut Vec<i64>) {
+            vec::push(v,vec::pop(a)+1);
+            return;
+        }
+        fn main()->i64 {
+            let mut v=vec::new(); let mut a=vec::new();
+            vec::push(&mut a,9223372036854775807);
+            fill(&mut v,&mut a);
+            return vec::len(&v);
+        }",
+        &[],
+    );
+}
