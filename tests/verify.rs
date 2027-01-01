@@ -277,7 +277,12 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
         let binary = dir.join("z3");
         for (body, expected) in [
             ("", "cannot run z3"),
+            ("echo sat; echo unsat; echo 'solver error' >&2", "z3 failed"),
             ("echo sat; echo unknown", "solver returned unknown"),
+            (
+                r#"echo sat; echo unknown; case "$input" in *reason-unknown*) echo '(:reason-unknown "timeout")';; esac"#,
+                "solver timeout",
+            ),
             ("echo timeout", "timeout"),
             (
                 r#"case "$input" in *get-value*) echo sat; echo unknown; echo '((p0 #x0000000000000000))';; *) echo sat; echo sat;; esac"#,

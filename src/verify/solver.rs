@@ -20,7 +20,7 @@ fn run(script: &str) -> Result<String, Diagnostic> {
         Ok(output)
     })?;
     let answers = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() {
+    if !output.status.success() || !output.stderr.is_empty() {
         return Err(Diagnostic::new(
             0,
             format!(
@@ -46,7 +46,24 @@ pub(super) fn check(script: &str, goals: &[Goal<'_>]) -> Result<(), Diagnostic> 
                     goal.label, goal.function.name
                 )
             }
-            Some("unknown") => "solver returned unknown (inconclusive or query timeout)".into(),
+            Some("unknown") => {
+                let mut prefix = script[..goal.end].to_owned();
+                prefix.push_str("(get-info :reason-unknown)\n");
+                let replay = run(&prefix)?;
+                let mut response = replay.lines();
+                let same = response
+                    .by_ref()
+                    .take(index + 1)
+                    .eq(answers.lines().take(index + 1));
+                if same
+                    && response.next() == Some("(:reason-unknown \"timeout\")")
+                    && response.next().is_none()
+                {
+                    "solver timeout".into()
+                } else {
+                    "solver returned unknown".into()
+                }
+            }
             Some("timeout") => "solver timeout".into(),
             Some(other) => format!("unexpected z3 output: {other}"),
             None => "missing solver response".into(),
