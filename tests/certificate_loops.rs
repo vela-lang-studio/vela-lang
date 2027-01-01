@@ -194,3 +194,67 @@ fn a_hand_proof_cannot_drop_the_ghost_decrease_or_repeat_the_same_state() {
         );
     }
 }
+
+#[test]
+fn later_initializers_and_assignments_read_the_current_value_of_earlier_slots() {
+    let source = include_str!("../proof/examples/advance_by.vela");
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t advance_by(int64_t, int64_t);
+        int main(void) {
+            if (advance_by(INT64_MAX, 0) != INT64_MAX) return 1;
+            if (advance_by(INT64_MAX - 1, 1) != INT64_MAX) return 2;
+            if (advance_by(INT64_MIN, 13) != INT64_MIN + 13) return 3;
+            if (advance_by(-90001, 100003) != 10002) return 4;
+            for (int64_t start = -10; start <= 10; ++start)
+                for (int64_t count = 0; count < 64; ++count)
+                    if (advance_by(start, count) != start + count) return 5;
+            return 0;
+        }
+    "#,
+    );
+}
+
+#[test]
+fn repeated_writes_use_current_values_and_keep_read_only_slots_intact() {
+    let source = r#"pub extern "C" fn select_tag(n:i64, seed:i64, key:i64) -> i64
+        requires n >= 0;
+        ensures (n == 0 && result == seed) || (n > 0 && result == key);
+    {
+        let mask = key;
+        let mut left = n;
+        let mut tag = seed;
+        let mut saved = tag;
+        while left > 0
+            invariant 0 <= left && left <= n;
+            invariant (left == n && tag == seed) || (left < n && tag == mask);
+            invariant saved == tag;
+            decreases left;
+        {
+            tag = tag ^ mask;
+            saved = saved ^ tag;
+            tag = saved;
+            left = left - 1;
+        }
+        return tag;
+    }"#;
+    let cert = certify(source, None).unwrap();
+    run_caller(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        int64_t select_tag(int64_t, int64_t, int64_t);
+        int main(void) {
+            const int64_t tags[] = {INT64_MIN, -1, 0, 17, INT64_MAX};
+            for (int64_t n = 0; n < 16; ++n)
+                for (unsigned i = 0; i < 5; ++i)
+                    for (unsigned j = 0; j < 5; ++j)
+                        if (select_tag(n, tags[i], tags[j]) != (n ? tags[j] : tags[i])) return 1;
+            return 0;
+        }
+    "#,
+    );
+}

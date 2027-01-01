@@ -45,7 +45,7 @@ def main(vela, tmp):
     examples = Path(__file__).resolve().parents[1] / "proof/examples"
     cases = {
         name: certify(vela, examples, tmp, name)
-        for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder")
+        for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder", "advance_by")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -85,6 +85,10 @@ def main(vela, tmp):
         ("magnitude", "48 89 84 24 00 00 00 00", 4, 8),  # write above the local
         ("magnitude", "4d 85 db 0f 85", 4, 1),             # jnz -> jz
         ("batch_remainder", "48 89 84 24 00 00 00 00 e9", 9, 1),  # off by one on return to header
+        ("advance_by", "48 89 84 24 08 00 00 00", 4, 8),  # store consumed into remaining
+        ("advance_by", "48 89 84 24 00 00 00 00 e9", 4, 8),  # overwrite consumed
+        # Reading after a PUSH needs +16 to see the just-updated consumed.
+        ("advance_by", "48 89 84 24 08 00 00 00 48 89 f0 50 48 8b 84 24 10", 16, 0x18),
     ]:
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
@@ -100,7 +104,7 @@ def main(vela, tmp):
         )
         if checked.returncode <= 0 or "rfl" not in checked.stdout:
             raise SystemExit(f"expected Lean to reject a changed instruction: {checked}")
-    print("changed code, stale source, proof hole, wrong stack write, branch and loop back edge rejected")
+    print("changed code, stale source, proof hole, wrong stack reads and writes, branch and loop back edge rejected")
 
 
 if __name__ == "__main__":

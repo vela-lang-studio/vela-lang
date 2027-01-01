@@ -1,0 +1,17 @@
+pub extern "C" fn advance_by(start: i64, count: i64) -> i64
+    requires count >= 0;
+    requires start <= 9223372036854775807 - count;
+    ensures result == start + count;
+{
+    let mut consumed = 0;
+    let mut remaining = count - consumed;
+    while remaining > 0
+        invariant 0 <= consumed && consumed <= count;
+        invariant remaining == count - consumed;
+        decreases remaining;
+    {
+        consumed = consumed + 1;
+        remaining = count - consumed;
+    }
+    return start + consumed;
+}
