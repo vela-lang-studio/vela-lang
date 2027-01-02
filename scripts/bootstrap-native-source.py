@@ -15,7 +15,9 @@ def xeno_string(data):
 
 
 cli = argparse.ArgumentParser(description=__doc__)
-cli.add_argument("--c", action="store_true", help="pack the C emitter without assembling runtime code")
+target = cli.add_mutually_exclusive_group()
+target.add_argument("--driver", action="store_true", help="pack the self-hosted offline project driver")
+target.add_argument("--c", action="store_true", help="pack the C emitter without assembling runtime code")
 args = cli.parse_args()
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 root = Path(__file__).resolve().parents[1]
@@ -27,6 +29,9 @@ if not args.c:
 # The order defines the logical source ranges after the user's input file.
 libraries = ("math", "mem", "bytes")
 print(source)
+parts = ("project", "checksum", "driver") if args.driver else ("stream",)
+for part in parts:
+    print((root / f"bootstrap/{part}.xeno").read_text(encoding="utf-8"))
 print(f"fn library_count() -> i64 {{ return {len(libraries)}; }}")
 for part in ("name", "source"):
     print(f"fn library_{part}(id: i64) -> str {{")

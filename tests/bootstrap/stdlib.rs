@@ -39,6 +39,7 @@ fn recompile_library(session: &Session) {
     for path in [
         script,
         "bootstrap/xenoc.xeno",
+        "bootstrap/stream.xeno",
         "bootstrap/x86_64.xeno",
         "std/bytes.xeno",
         "std/math.xeno",

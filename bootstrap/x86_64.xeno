@@ -151,7 +151,15 @@ fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     check(size <= 0x7fffffff, 0, "program exceeds the 2 GiB relative-address range");
     set_dword(out, h + 96, size);
     set_dword(out, h + 104, size);
-    let mut i = h;
+    return;
+}
+
+fn image_start(out: &Vec<i64>) -> i64 {
+    return vec::get(out, 0);
+}
+
+fn publish_image(out: &Vec<i64>) {
+    let mut i = image_start(out);
     while i < vec::len(out) {
         io::write(vec::get(out, i));
         i = i + 1;
