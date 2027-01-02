@@ -73,6 +73,7 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         return status;
     }
     let path = vm_to_bytes(heap, arg, pos);
+    if kind == 30 { return vm_flag(fs::private_dir(&path)); }
     if kind == 28 {
         if !env::var(&path, &mut data) { return 0; }
         vm_from_bytes(heap, second, &data, pos);

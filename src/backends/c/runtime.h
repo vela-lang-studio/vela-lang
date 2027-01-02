@@ -134,11 +134,27 @@ static inline _Bool xeno_rt_path(const xeno_rt_vec *path, char name[4096]) {
 }
 
 static inline int xeno_rt_open(const char *path, int flags) {
+    if (!(flags & O_PATH)) flags |= O_NOCTTY | O_NONBLOCK;
     struct open_how how = {
-        .flags = (unsigned)(flags | O_NOCTTY | O_NONBLOCK | O_CLOEXEC),
+        .flags = (unsigned)(flags | O_CLOEXEC),
         .resolve = RESOLVE_NO_SYMLINKS
     };
     return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof how);
+}
+
+static inline _Bool xeno_rt_private(const struct stat *st) {
+    return st->st_uid == geteuid() && !(st->st_mode & 0022);
+}
+
+static inline _Bool xeno_rt_fs_private_dir(const xeno_rt_vec *path, size_t pos) {
+    (void)pos;
+    char name[4096];
+    if (!xeno_rt_path(path, name)) return 0;
+    int dir = xeno_rt_open(name, O_PATH | O_DIRECTORY);
+    if (dir < 0) return 0;
+    struct stat st;
+    _Bool ok = fstat(dir, &st) == 0 && xeno_rt_private(&st);
+    return close(dir) == 0 && ok;
 }
 
 static inline int xeno_rt_parent(const xeno_rt_vec *path, char name[4096], const char **entry) {

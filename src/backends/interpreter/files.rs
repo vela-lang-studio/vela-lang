@@ -2,6 +2,7 @@
 mod publish;
 use super::{FileOp, Value};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+use std::os::unix::fs::MetadataExt;
 use std::{fs::File, io::Read};
 
 #[derive(Default)]
@@ -27,6 +28,13 @@ impl State {
             FileOp::Unlock => drop(self.locked.take()?),
             FileOp::CurrentDir => *args[0].vector().borrow_mut() = cwd()?,
             FileOp::CreateDir => return mkdir(&args[0].elements()),
+            FileOp::PrivateDir => {
+                let path = path_bytes(&args[0].elements())?;
+                let dir = open(&path, OFlags::PATH | OFlags::DIRECTORY)?;
+                if !private(&dir.metadata().ok()?) {
+                    return None;
+                }
+            }
             FileOp::ReplaceFile => {
                 return publish::write(
                     &args[0].elements(),
@@ -64,11 +72,18 @@ fn path_bytes(path: &[i64]) -> Option<Vec<u8>> {
     Some(path.iter().map(|&b| b as u8).collect())
 }
 
-fn open(path: &[u8], flags: OFlags) -> Option<File> {
+fn private(info: &std::fs::Metadata) -> bool {
+    info.uid() == rustix::process::geteuid().as_raw() && info.mode() & 0o022 == 0
+}
+
+fn open(path: &[u8], mut flags: OFlags) -> Option<File> {
+    if !flags.contains(OFlags::PATH) {
+        flags |= OFlags::NOCTTY | OFlags::NONBLOCK;
+    }
     let fd = openat2(
         CWD,
         path,
-        flags | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        flags | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
     )

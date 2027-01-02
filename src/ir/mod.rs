@@ -450,6 +450,7 @@ pub enum FileOp {
     Lock,
     Unlock,
     ReadFile,
+    PrivateDir,
     ListDir,
     CreateFile,
     PublishFile,

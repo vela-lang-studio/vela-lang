@@ -433,7 +433,11 @@ failure slice_bounds, "slice out of bounds"
 
 # Open an existing file (rdi = path, esi = flags) without following any symlink.
 .Lopen:
-    or esi, 0x80900         # O_NOCTTY | O_NONBLOCK | O_CLOEXEC
+    or esi, 0x80000         # O_CLOEXEC
+    test esi, 0x200000      # O_PATH rejects status flags
+    jnz .Lopen_how
+    or esi, 0x900           # O_NOCTTY | O_NONBLOCK
+.Lopen_how:
     push 4                  # RESOLVE_NO_SYMLINKS
     push 0                  # no create mode
     push rsi
@@ -544,6 +548,10 @@ fs_read:
 .global fs_list
 fs_list:
     mov edx, 0x10000        # O_DIRECTORY
+    jmp .Lread_open
+.global fs_private_dir
+fs_private_dir:
+    mov edx, 0x210000       # O_PATH | O_DIRECTORY
 .Lread_open:
     push rbx
     mov ebx, edx
@@ -575,17 +583,34 @@ fs_list:
     test rax, rax
     js .Lread_failed
     mov r13, rax
-    test ebx, ebx
-    jnz .Lread_contents
+    cmp ebx, 0x10000
+    je .Lread_contents
     sub rsp, 144            # x86-64 struct stat
     mov rdi, r13
     mov rsi, rsp
     mov eax, 5              # fstat
     syscall
     mov edx, [rsp + 24]     # st_mode
+    mov esi, [rsp + 28]     # st_uid
     add rsp, 144
     test rax, rax
     js .Lread_abort
+    test ebx, ebx
+    jz .Lread_regular
+    test edx, 0x12          # group or other write access
+    jnz .Lread_abort
+    mov eax, 107            # geteuid
+    syscall
+    cmp eax, esi
+    jne .Lread_abort
+    mov rdi, r13
+    mov eax, 3              # close
+    syscall
+    test rax, rax
+    sete al
+    movzx eax, al
+    jmp .Lread_return
+.Lread_regular:
     and edx, 0xf000
     cmp edx, 0x8000         # S_IFREG
     jne .Lread_abort

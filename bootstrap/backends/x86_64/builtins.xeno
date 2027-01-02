@@ -88,6 +88,7 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "list") { return rt_fs_list(); }
         if matches(s, member, "cwd") { return rt_fs_cwd(); }
         if matches(s, member, "mkdir") { return rt_fs_mkdir(); }
+        if matches(s, member, "private_dir") { return rt_fs_private_dir(); }
         if matches(s, member, "replace") { return rt_fs_replace(); }
         if matches(s, member, "create") { return rt_fs_create(); }
         if matches(s, member, "publish") { return rt_fs_publish(); }

@@ -233,6 +233,7 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
         };
         process::check_variable(compile);
         process::check_self_image(compile);
+        process::check_private_dir(compile);
         process::check_stderr(compile);
         process::check_image(compile);
         process::check_status(compile);
@@ -265,6 +266,8 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             ("process::image(&a)", "expected &mut Vec<u8>"),
             ("process::image(&mut x)", "expected &mut Vec<u8>"),
             ("process::image()", "invalid arguments"),
+            ("fs::private_dir(&x)", "expected &Vec<u8>"),
+            ("fs::private_dir(&a,&b)", "invalid arguments"),
         ] {
             session.reject_at_seed_offset(&format!(
                 "fn main()->i64{{let mut a=vec::new(u8);let mut b=vec::new(u8);let mut x=vec::new();return {call};}}"

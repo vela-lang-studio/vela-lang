@@ -9,6 +9,50 @@ pub fn ok(cmd: &mut Command) -> Vec<u8> {
     result.stdout
 }
 
+pub fn check_private_dir(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir_all(dir.join("real/sub")).unwrap();
+    fs::set_permissions(dir.join("real/sub"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.join("file"), b"").unwrap();
+    symlink("real", dir.join("alias")).unwrap();
+    let source = r#"
+        fn main()->i64 {
+            let mut path=env::arg(0);
+            let mut n=0;
+            if fs::private_dir(&path) { n=42; }
+            vec::push(&mut path,u8(0));
+            assert !fs::private_dir(&path);
+            return n;
+        }"#;
+    for run in hosted(dir, source) {
+        let check = |name: &str, expected: &[u8]| {
+            let mut cmd = Command::new(run.get_program());
+            cmd.args(run.get_args()).current_dir(dir).arg(name);
+            assert_eq!(ok(&mut cmd), expected, "{name}");
+        };
+        check("real/sub", b"42\n");
+        for name in [
+            "alias",
+            "alias/sub",
+            "alias/../real/sub",
+            "file",
+            "missing",
+            "",
+        ] {
+            check(name, b"0\n");
+        }
+        if rustix::process::geteuid().as_raw() != 0 {
+            check("/usr", b"0\n");
+        }
+        for mode in [0o770, 0o702, 0, 0o755] {
+            fs::set_permissions(dir.join("real/sub"), fs::Permissions::from_mode(mode)).unwrap();
+            check("real/sub", if mode & 0o022 == 0 { b"42\n" } else { b"0\n" });
+        }
+    }
+}
+
 pub fn check_self_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
     let temp = tempfile::tempdir().unwrap();
     let source = r#"
