@@ -2,6 +2,8 @@
 
 这是[系统语言自举](requirements.md)的集成入口。最小的[项目驱动](bootstrap-driver.md)负责初次组装。它使用与普通用户项目相同的清单、依赖解析、锁、可见性检查、对象生成和链接器构建统一的 `xeno`。新工具也能再次组装并编译整个项目。各代之间由 Xeno [汇编运行时](runtime-assembler.md)并链接，不调用 Rust、Cargo、Python、外部汇编器或宿主链接器。
 
+[日用验收](bootstrap-readiness.md)将编译器单独移出源码目录后，验证建包、升级、交付和拒绝路径。[解释七包工具](bootstrap-compact-vm.md)在没有外部工具搜索路径的环境下，用解释运行的编译器再构建一个程序。
+
 ## 构建和复验
 
 在 Linux x86-64 仓库根目录运行。首次启动使用 Rust 种子、Python 3 和 GNU binutils。复验使用 Node.js 24.20.0、Z3、Lean 4.19.0、GNU `env` 与 `timeout`、util-linux `prlimit` 和支持[独占新建](host.md)的临时目录。已有种子可用 `XENO` 指定，否则脚本从锁定的 Cargo 依赖构建。`-o` 可省略，指定时须使用不存在的文件名。
