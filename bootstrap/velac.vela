@@ -532,16 +532,24 @@ fn write_kind(ty: i64) {
     return;
 }
 
-fn require_kind(actual: i64, wanted: i64, pos: i64) {
-    if actual != wanted {
-        error_prefix(pos);
-        io::print("expected ");
-        write_kind(wanted);
-        io::print(", found ");
-        write_kind(actual);
-        io::println("");
-        assert false;
+fn wrong_kind(actual: i64, wanted: i64, pos: i64, reason: str) {
+    error_prefix(pos);
+    if text::len(reason) > 0 {
+        io::print(reason);
+        io::print(" (");
     }
+    io::print("expected ");
+    write_kind(wanted);
+    io::print(", found ");
+    write_kind(actual);
+    if text::len(reason) > 0 { io::print(")"); }
+    io::println("");
+    assert false;
+    return;
+}
+
+fn require_kind(actual: i64, wanted: i64, pos: i64) {
+    if actual != wanted { wrong_kind(actual, wanted, pos, ""); }
     return;
 }
 
@@ -564,7 +572,7 @@ fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i
         io::println("");
         assert false;
     }
-    error(pos, reason, "");
+    wrong_kind(actual, wanted, pos, reason);
     return;
 }
 
@@ -920,8 +928,11 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         } else {
             check(actual == 3, first_pos, "expected text");
         }
-        check(n == 1 || type_of(vec::get(args, 1)) == 14, last_pos, "invalid arguments");
-        if vector && n == 2 { return element_type(actual); }
+        if n == 2 {
+            let index = type_of(vec::get(args, 1));
+            if index != 14 { wrong_kind(index, 14, second_pos, "invalid arguments"); }
+            if vector { return element_type(actual); }
+        }
         return 14;
     }
     if matches(s, name, "vec") {
@@ -946,14 +957,15 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
             return 14;
         }
         if matches(s, member, "write") {
-            check(n == 1 && type_of(vec::get(args, 0)) == 14, name, "invalid arguments");
+            check(n == 1, name, "invalid arguments");
+            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
             return 0;
         }
         let newline = matches(s, member, "println");
         if newline || matches(s, member, "print") {
             check(n == 1, name, "invalid arguments");
             let ty = type_of(vec::get(args, 0));
-            check(ty == 14 || ty == 3, name, "invalid arguments");
+            if ty != 14 && ty != 3 { wrong_kind(ty, 14, first_pos, "invalid arguments"); }
             return 0;
         }
     }
