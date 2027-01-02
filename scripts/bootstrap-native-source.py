@@ -16,7 +16,8 @@ def xeno_string(data):
 
 
 def paths(file):
-    names = file.read_text(encoding="utf-8").splitlines()
+    data = file.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    names = data.removesuffix("\n").split("\n")
     if not names or not all(re.fullmatch(r"[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*(?:\.xeno)?", name) for name in names):
         raise ValueError(f"invalid source list {file}")
     return names
