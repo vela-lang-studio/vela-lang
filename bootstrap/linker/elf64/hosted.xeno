@@ -16,10 +16,15 @@ fn link_hosted_runpath(inputs: &Vec<u8>, output: &Vec<u8>) -> Vec<u8> {
 // need not carry offsets into either symbol or dynamic string tables.
 fn link_hosted_plan(inputs: &Vec<u8>, output: &Vec<u8>, providers: &mut Vec<i64>, needed: &mut Vec<i64>) -> Vec<u8> {
     let mut libraries = vec::new();
+    let product = link_basename(output, link_span { start: 0, end: vec::len(output) });
     let mut p = 0;
     while p < vec::len(inputs) {
         let file = link_input(inputs, p);
         link_check(link_is_library(inputs, file.name), "expected a shared library");
+        if link_runtime_library(output, product) {
+            link_check(!link_same_bytes(inputs, link_span { start: file.path.start, end: file.name.start },
+                output, link_span { start: 0, end: product.start }), "output shadows a runtime library");
+        }
         link_check(link_valid_name(inputs, file.path) && link_byte(inputs, file.path.start) == 47,
                    "expected an absolute shared library path");
         let library = link_read_library(inputs, file, &mut libraries);

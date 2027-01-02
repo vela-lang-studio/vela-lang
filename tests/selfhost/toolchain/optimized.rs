@@ -258,3 +258,44 @@ fn weak_definitions_keep_their_input_order_across_compiled_and_source_files() {
         );
     }
 }
+
+#[test]
+fn a_new_executable_cannot_shadow_its_own_runtime_library() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = tools(dir);
+    ffi_client(dir);
+    fs::create_dir(dir.join("lib")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    cc(
+        dir,
+        &["-fPIC", "-shared", "impl, x=1.c", "-o", "lib/libhost.so"],
+    );
+    for name in ["libc.so.6", "libgcc_s.so.1"] {
+        let invoke = |path: &str| {
+            run(
+                dir,
+                &driver,
+                &[
+                    "build",
+                    "app.xeno",
+                    "--release",
+                    "--allow-ffi",
+                    "--link",
+                    "lib/libhost.so",
+                    "-o",
+                    path,
+                ],
+            )
+        };
+        let conflict = format!("bin/../lib/{name}");
+        let rejected = invoke(&conflict);
+        assert!(
+            !rejected.status.success() && !dir.join(&conflict).exists(),
+            "{rejected:?}"
+        );
+        let valid = format!("bin/{name}");
+        success(invoke(&valid));
+        assert_eq!(success(run(dir, &dir.join(&valid), &[])), b"42\n");
+    }
+}
