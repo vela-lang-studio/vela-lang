@@ -1,6 +1,6 @@
 # 从命令行自举项目驱动
 
-[原生前端](../bootstrap/frontend)、[项目管理](../bootstrap/project)、[x86-64](../bootstrap/backends/x86_64)、[C 头文件](../bootstrap/backends/header)和[命令入口](../bootstrap/cli)一起组成 Xeno 编写的文件驱动。它可以重建自身，首次创建项目锁，检查应用和库，生成独立应用、目标文件和头文件。构建一个项目无需重新启动 Rust 种子。
+[原生前端](../bootstrap/frontend)、[项目管理](../bootstrap/project)、[x86-64](../bootstrap/backends/x86_64)、[C 头文件](../bootstrap/backends/header)和[命令入口](../bootstrap/cli)一起组成 Xeno 编写的文件驱动。它可以重建自身，首次创建项目锁，检查应用和库，生成独立应用、目标文件和头文件。构建一个项目无需重新启动 Rust 种子。从分目录源码重新组装各代编译器见[自举打包](bootstrap-pack.md)。
 
 ## 连续重建和离线项目
 
