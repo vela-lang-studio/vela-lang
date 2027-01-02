@@ -35,12 +35,12 @@ fn main() -> i64 {
 
 **近期进展与下一步**
 
-- [x] [`bootstrap --rebuild`](docs/bootstrap-rebuild.md) 在空工具搜索路径下完成三代独立链接，并对照第四代默认构建。
 - [x] [多包源文件定位](docs/bootstrap-diagnostics.md)覆盖自举 `check`、直接原生构建和会话。错误指向本轮读取的文件、行和列。
 - [x] 自举验证失败时显示[嵌套字段和定长数组的候选反例值](docs/bootstrap-counterexamples.md)。字段与元素共享 64 项显示上限，验证仍覆盖完整输入。
-- [ ] 缩短解释器处理大块字节输入的时间，复查堆预算和原有失败语义。
+- [x] 在相同堆上限下，解释器的[文件复制示例](docs/interpreter-bytes.md)可处理 256 KiB。复制 128 KiB 时三种工具的耗时中位数下降 14.6% 至 48.5%。
 - [ ] 让自举工具识别清单和锁中的字符串转义，保留编辑时未修改的原文。
 - [ ] 优化解释器读取和执行指令的过程，核对超限时停止的位置和已有输出。
+- [ ] 将机器码证明扩展到链接器的基址换算，独立核对目标文件与最终调用。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 
