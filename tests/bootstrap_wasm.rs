@@ -408,3 +408,44 @@ fn text_output_and_decimal_extremes_work_through_the_standard_host() {
         );
     }
 }
+
+#[test]
+fn typed_vectors_share_growth_through_loans_and_stay_private_to_wasm() {
+    let generator = compiler();
+    for source in [
+        include_str!("../examples/verified/owned_bytes.xeno"),
+        include_str!("../examples/verified/returned.xeno"),
+        include_str!("../examples/verified/drain.xeno"),
+        include_str!("../examples/verified/take.xeno"),
+        include_str!("../examples/verified/text_bytes.xeno"),
+    ] {
+        compare_number(&generator, source);
+    }
+    let source = "fn grow(v:&mut Vec<u16>,n:i64) {
+            let mut i=0;
+            while i<n {vec::push(v,u16(i%65536));i=i+1;}
+            return;
+        }
+        fn move(v:Vec<u16>)->Vec<u16>{return v;}
+        fn size(n:i64)->i64 {
+            let mut v=vec::new(u16);grow(&mut v,n);v=move(v);
+            let last=vec::pop(&mut v);vec::set(&mut v,0,last);
+            return i64(vec::get(&v,0))+vec::len(&v);
+        }";
+    let image = compile(&generator, source).unwrap();
+    node(
+        &image,
+        r#"assert.deepEqual(Object.keys(api).sort(),["size","xeno.fault"]);
+        assert.equal(api.size(100000n),134462n);"#,
+    );
+    for body in [
+        "return vec::pop(&mut v);",
+        "return vec::get(&v,0);",
+        "vec::set(&mut v,-1,0);return 0;",
+    ] {
+        compare_fault(
+            &generator,
+            &format!("fn main()->i64{{let mut v=vec::new();{body}}}"),
+        );
+    }
+}

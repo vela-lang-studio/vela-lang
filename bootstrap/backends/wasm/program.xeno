@@ -38,6 +38,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
     vec::set(out, 4, vec::get(functions, f + 3));
     vec::set(out, 6, 0);
     vec::set(out, 9, 0);
+    vec::set(out, 15, 0);
     let ty = vec::get(functions, f + 1);
     if ty != 0 {
         let slot = wasm_local(out, ty);
@@ -49,6 +50,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
         let index = (param - first_parameter(f)) / 2;
         vec::set(out, key, index);
         let param_ty = vec::get(functions, param + 1);
+        wasm_gc_use(out, param_ty);
         if param_ty == 2 {
             wasm_index(out, 0x20, index);
             vec::push(out, 0x41);

@@ -1,4 +1,6 @@
 fn wasm_type(section: &mut Vec<i64>, ty: i64, pos: i64) {
+    if is_array(ty) { wasm_ref(section, 0); return; }
+    if is_vector(ty) { wasm_ref(section, 1); return; }
     check(ty == 2 || ty == 3 || is_integer(ty), pos, "unsupported Wasm type");
     if ty == 2 { vec::push(section, 0x7f); }
     else { vec::push(section, 0x7e); }
@@ -74,8 +76,10 @@ fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
     let mut funcs = vec::new();
     let mut exports = vec::new();
     let mut bodies = vec::new();
-    wasm_u(&mut sigs, count + first);
-    wasm_imports(&mut sigs, &mut imports, vec::get(code, 10), vec::get(code, 11));
+    let gc = vec::get(code, 14);
+    wasm_u(&mut sigs, count + first + gc);
+    wasm_gc_types(&mut sigs, gc);
+    wasm_imports(&mut sigs, &mut imports, vec::get(code, 10), vec::get(code, 11), gc);
     wasm_u(&mut funcs, count);
     wasm_u(&mut bodies, count);
     let mut visible = vec::get(code, 8);
@@ -100,7 +104,7 @@ fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
             vec::push(&mut sigs, 1);
             wasm_type(&mut sigs, vec::get(types, f + 1), vec::get(types, f));
         }
-        wasm_u(&mut funcs, first + vec::get(code, f));
+        wasm_u(&mut funcs, gc + first + vec::get(code, f));
         if wasm_exported(types, code, f) {
             let name = vec::get(types, f);
             let stop = end(s, name);
@@ -113,7 +117,7 @@ fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
         f = next_function(types, f);
     }
     if vec::get(code, 12) != 0 {
-        wasm_decimal(&mut sigs, &mut funcs, &mut bodies, vec::get(code, 10), first + vec::get(code, 2));
+        wasm_decimal(&mut sigs, &mut funcs, &mut bodies, vec::get(code, 10), first + vec::get(code, 2), gc);
     }
     wasm_section(&mut image, 1, &sigs);
     if first != 0 { wasm_section(&mut image, 2, &imports); }

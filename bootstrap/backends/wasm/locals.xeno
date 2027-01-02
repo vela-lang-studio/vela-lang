@@ -9,6 +9,7 @@ fn wasm_binding(out: &Vec<i64>, state: &Vec<i64>, i: i64) -> i64 {
 // Negative tags reserve local declarations and deferred function indices.
 // The module writer separates them from instruction bytes.
 fn wasm_local(out: &mut Vec<i64>, ty: i64) -> i64 {
+    wasm_gc_use(out, ty);
     let index = vec::get(out, 4);
     check(index < 50000, vec::get(out, 3), "too many Wasm locals");
     vec::set(out, 4, index + 1);
@@ -37,6 +38,7 @@ fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaratio
 fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
     let slot = wasm_binding(out, state, i);
     wasm_index(out, 0x20, slot);
+    if is_owner(type_of(id)) { wasm_clear(out, slot, 1); }
     return;
 }
 

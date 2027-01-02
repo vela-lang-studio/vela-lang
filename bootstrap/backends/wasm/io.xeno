@@ -1,10 +1,10 @@
-fn wasm_imports(sigs: &mut Vec<i64>, imports: &mut Vec<i64>, read: i64, write: i64) {
+fn wasm_imports(sigs: &mut Vec<i64>, imports: &mut Vec<i64>, read: i64, write: i64, gc: i64) {
     wasm_u(imports, read + write);
     if read != 0 {
         wasm_name(imports, "xeno");
         wasm_name(imports, "read");
         vec::push(imports, 0);
-        wasm_u(imports, 0);
+        wasm_u(imports, gc);
         vec::push(sigs, 0x60);
         vec::push(sigs, 0);
         vec::push(sigs, 1);
@@ -14,7 +14,7 @@ fn wasm_imports(sigs: &mut Vec<i64>, imports: &mut Vec<i64>, read: i64, write: i
         wasm_name(imports, "xeno");
         wasm_name(imports, "write");
         vec::push(imports, 0);
-        wasm_u(imports, read);
+        wasm_u(imports, gc + read);
         vec::push(sigs, 0x60);
         vec::push(sigs, 1);
         vec::push(sigs, 0x7f);
@@ -69,12 +69,12 @@ fn wasm_print(out: &mut Vec<i64>, ty: i64, newline: bool, pos: i64) {
 
 // The sign is printed once. Unsigned division on the magnitude works
 // for the entire signed range including the minimum value.
-fn wasm_decimal(sigs: &mut Vec<i64>, funcs: &mut Vec<i64>, bodies: &mut Vec<i64>, write: i64, ordinal: i64) {
+fn wasm_decimal(sigs: &mut Vec<i64>, funcs: &mut Vec<i64>, bodies: &mut Vec<i64>, write: i64, ordinal: i64, gc: i64) {
     vec::push(sigs, 0x60);
     vec::push(sigs, 1);
     vec::push(sigs, 0x7e);
     vec::push(sigs, 0);
-    wasm_u(funcs, ordinal);
+    wasm_u(funcs, gc + ordinal);
     let mut body = vec::new();
     vec::push(&mut body, 0);
     wasm_get(&mut body, 0);

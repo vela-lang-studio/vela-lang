@@ -1,0 +1,132 @@
+fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) {
+    let slot = wasm_binding(out, state, i);
+    wasm_clear(out, slot, 1);
+    return;
+}
+
+fn wasm_vector_scratch(out: &mut Vec<i64>) -> i64 {
+    if vec::get(out, 15) == 0 {
+        let vector = wasm_local(out, vector_type(14, 0));
+        let buffer = wasm_local(out, array_tag(14, 1));
+        vec::set(out, 15, vector + 1);
+    }
+    return vec::get(out, 15) - 1;
+}
+
+fn wasm_vector_len(out: &mut Vec<i64>, vector: i64) {
+    wasm_get(out, vector);
+    wasm_field(out, 1, 1);
+    return;
+}
+
+fn wasm_vector_data(out: &mut Vec<i64>, vector: i64) {
+    wasm_get(out, vector);
+    wasm_field(out, 1, 0);
+    return;
+}
+
+fn wasm_vector_set_len(out: &mut Vec<i64>, vector: i64, add: bool) {
+    wasm_get(out, vector);
+    wasm_vector_len(out, vector);
+    wasm_i32(out, 1);
+    if add { vec::push(out, 0x6a); } else { vec::push(out, 0x6b); }
+    wasm_gc(out, 5, 1);
+    vec::push(out, 1);
+    return;
+}
+
+fn wasm_push(out: &mut Vec<i64>, vector: i64, value: i64, pos: i64) {
+    let buffer = vector + 1;
+    wasm_set(out, value);
+    wasm_set(out, vector);
+    wasm_vector_len(out, vector);
+    wasm_vector_data(out, vector);
+    wasm_gc(out, 15, -1);
+    vec::push(out, 0x46);
+    vec::push(out, 0x04);
+    vec::push(out, 0x40);
+    // Grow by 2n+1, from zero to one on the first push.
+    wasm_vector_len(out, vector);
+    wasm_i32(out, 0);
+    vec::push(out, 0x48);
+    wasm_trap(out, pos, 13);
+    wasm_vector_len(out, vector);
+    wasm_i32(out, 2);
+    vec::push(out, 0x6c);
+    wasm_i32(out, 1);
+    vec::push(out, 0x6a);
+    wasm_gc(out, 7, 0);
+    wasm_index(out, 0x22, buffer);
+    wasm_i32(out, 0);
+    wasm_vector_data(out, vector);
+    wasm_i32(out, 0);
+    wasm_vector_len(out, vector);
+    wasm_gc(out, 17, 0);
+    vec::push(out, 0);
+    wasm_get(out, vector);
+    wasm_get(out, buffer);
+    vec::push(out, 0xd4);
+    wasm_gc(out, 5, 1);
+    vec::push(out, 0);
+    wasm_clear(out, buffer, 0);
+    vec::push(out, 0x0b);
+    wasm_vector_data(out, vector);
+    wasm_vector_len(out, vector);
+    wasm_get(out, value);
+    wasm_gc(out, 14, 0);
+    wasm_vector_set_len(out, vector, true);
+    return;
+}
+
+fn wasm_vector(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64) {
+    wasm_gc_use(out, vector_type(14, 0));
+    if matches(s, member, "new") {
+        wasm_i32(out, 0);
+        wasm_gc(out, 7, 0);
+        wasm_i32(out, 0);
+        wasm_gc(out, 0, 1);
+        return;
+    }
+    if matches(s, member, "len") {
+        wasm_field(out, 1, 1);
+        vec::push(out, 0xad);
+        return;
+    }
+    let vector = wasm_vector_scratch(out);
+    let index = wasm_scratch(out);
+    if matches(s, member, "push") {
+        wasm_push(out, vector, index, name);
+    } else {
+        if matches(s, member, "pop") {
+            wasm_index(out, 0x22, vector);
+            wasm_field(out, 1, 1);
+            vec::push(out, 0x45);
+            wasm_trap(out, name, 12);
+            wasm_vector_set_len(out, vector, false);
+            wasm_vector_data(out, vector);
+            wasm_vector_len(out, vector);
+            wasm_gc(out, 11, 0);
+        } else {
+            let write = matches(s, member, "set");
+            if write { wasm_set(out, index + 1); }
+            wasm_set(out, index);
+            wasm_set(out, vector);
+            wasm_get(out, index);
+            wasm_vector_len(out, vector);
+            vec::push(out, 0xad);
+            vec::push(out, 0x5a);
+            wasm_trap(out, name, 11);
+            wasm_vector_data(out, vector);
+            wasm_get(out, index);
+            vec::push(out, 0xa7);
+            if write {
+                wasm_get(out, index + 1);
+                wasm_gc(out, 14, 0);
+            } else {
+                wasm_gc(out, 11, 0);
+            }
+        }
+    }
+    wasm_clear(out, vector, 1);
+    return;
+}

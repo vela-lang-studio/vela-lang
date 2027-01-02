@@ -9,4 +9,6 @@ widths.xeno
 builtins.xeno
 io.xeno
 text.xeno
+gc.xeno
+vectors.xeno
 unsupported.xeno

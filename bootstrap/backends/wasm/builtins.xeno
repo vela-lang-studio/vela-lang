@@ -2,6 +2,10 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
     if matches(s, name, "env") || matches(s, name, "fs") {
         error(name, "Wasm does not support host operations", "");
     }
+    if matches(s, name, "vec") {
+        wasm_vector(out, s, name, member);
+        return;
+    }
     if matches(s, name, "io") && (matches(s, member, "read") || matches(s, member, "write")) {
         wasm_byte_io(out, matches(s, member, "read"), name);
         return;
