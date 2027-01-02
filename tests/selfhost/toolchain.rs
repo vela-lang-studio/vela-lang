@@ -516,3 +516,6 @@ fn the_embedded_jit_is_relocatable_keeps_raw_output_and_does_not_fall_back() {
 
 #[path = "toolchain/evidence.rs"]
 mod evidence;
+
+#[path = "toolchain/project_tests.rs"]
+mod project_tests;

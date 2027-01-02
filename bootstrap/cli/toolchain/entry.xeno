@@ -36,7 +36,7 @@ fn driver_interpret(stop: i64, skip: i64) {
     let options = driver_options_for(&mut links, stop);
     let mut entry = vec::new();
     let input = driver_source(options, false, &mut entry);
-    if options.jit != 0 {
+    if options.engine == engine_jit() {
         pkg_check(skip == env::count(), "JIT does not support program arguments");
         driver_jit(input, options);
     } else {
@@ -48,6 +48,10 @@ fn driver_interpret(stop: i64, skip: i64) {
 fn main() {
     if env::count() != 0 {
         let command = driver_arg(0);
+        if driver_is(&command, "test") {
+            driver_test();
+            return;
+        }
         if driver_is(&command, "verify") {
             driver_verify();
             return;
@@ -62,6 +66,7 @@ fn main() {
             io::println("xeno build [input] [--verified | --total] [--solver PATH] -o FILE");
             io::println("xeno build FILE --emit certified-obj [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean] -o NEW.o");
             io::println("xeno verify FILE --object FILE.o [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean]");
+            io::println("xeno test [project] [--locked] [--offline] [--jit [--node PATH] | --native] [--verified | --total] [--solver PATH]");
             io::println("xeno run [file.xeno | project] [--locked] [--offline] [--jit [--node PATH] | -- ARGS...]");
         }
     }
