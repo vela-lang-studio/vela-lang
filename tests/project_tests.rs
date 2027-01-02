@@ -285,6 +285,84 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
     );
 }
 
+const COMPILED_ENGINES: &[&str] = &[
+    "--jit",
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    "--native",
+];
+
+#[test]
+fn c_exports_support_verified_interpreter_tests_and_explain_other_engines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let calc = library_with_tests(tmp.path());
+    fs::write(
+        calc.join("src/lib.vela"),
+        r#"pub extern "C" fn value() -> i64 ensures result == 17; { return 17; }"#,
+    )
+    .unwrap();
+    fs::write(
+        calc.join("tests/check.vela"),
+        "fn main() -> i64 { assert calc::value() == 17; return calc::value(); }",
+    )
+    .unwrap();
+    let out = ok(&calc, &["test", "--locked", "--total"]);
+    assert_eq!(out.stdout, b"17\n");
+    assert!(report_text(&out).contains("total correctness"));
+    for &engine in COMPILED_ENGINES {
+        let out = rejected(
+            &calc,
+            &["test", "--locked", "--total", engine],
+            "C ABI exports",
+        );
+        let report = report_text(&out);
+        assert!(
+            report.contains("src/lib.vela:1:19")
+                && report.contains("interpreter")
+                && report.contains("vela build --emit obj")
+                && out.stdout.is_empty(),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn c_imports_require_external_linkage_even_when_a_library_also_exports_functions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let calc = library_with_tests(tmp.path());
+    fs::write(
+        calc.join("src/lib.vela"),
+        r#"pub extern "C" fn value() -> i64 { return external(); }
+extern "C" fn external() -> i64;"#,
+    )
+    .unwrap();
+    fs::write(
+        calc.join("tests/check.vela"),
+        "fn main() -> i64 { return calc::value(); }",
+    )
+    .unwrap();
+    rejected(
+        &calc,
+        &["test", "--locked"],
+        "interpreter cannot execute programs with C imports",
+    );
+    rejected(
+        &calc,
+        &["test", "--locked", "--total"],
+        "unsupported C import in verification",
+    );
+    for &engine in COMPILED_ENGINES {
+        let out = rejected(&calc, &["test", "--locked", engine], "C ABI imports");
+        let report = report_text(&out);
+        assert!(
+            report.contains("src/lib.vela:2:15")
+                && report.contains("vela build --release --allow-ffi")
+                && !report.contains("interpreter")
+                && out.stdout.is_empty(),
+            "{report}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn failed_output_points_to_the_test_entry_or_explicit_write() {

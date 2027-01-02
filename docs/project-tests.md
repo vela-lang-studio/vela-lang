@@ -70,7 +70,8 @@ VELA
 
 ## 执行和证明范围
 
-- 默认使用解释器。`--jit` 通过 [Node.js 的 V8 Liftoff](wasm.md) 运行。`--native` 用开发后端生成临时 ELF，要求临时目录允许执行。两个选项互斥，所选引擎不可用会报错。测试不接受 C 导入和外部链接参数。
+- 默认使用解释器。`--jit` 通过 [Node.js 的 V8 Liftoff](wasm.md) 运行。`--native` 用开发后端生成临时 ELF，要求临时目录允许执行。两个选项互斥，所选引擎不可用会报错。
+- 只有 C 导出、没有 C 导入时，解释器可以调用 `pub extern "C" fn` 的 Vela 函数体，也可用 `test --total` 验证。证明范围不含 C 调用约定或外部调用者。`--jit` 和 `--native` 在生成代码时会拒绝图中的任何 C 导入或导出。所有测试引擎和验证器都拒绝 C 导入。实际的 C 调用请用 [`vela build --emit obj` 生成对象或 `vela build --release` 链接应用](native.md)，这些构建参数不能传给 `test`。
 - 每项测试的标准输入为空。`fn main() -> i64` 的返回值像 `vela run` 一样写到标准输出，非零整数也可通过。用 `assert` 或契约表达失败条件。标准错误保留测试路径、源码位置与结果，自动化脚本应检查命令退出状态。
 - 所有文件先通过前端检查和所选的验证，再按顺序执行。任何检查或证明失败都会在运行第一项之前退出。生成目标代码或执行时遇到第一处失败就停止，已执行的测试可能已有输出。失败退出码为 1，只有全部通过才打印通过总数并返回 0。
 - `--verified` 检查[部分正确性](verification.md)。`--total` 还检查[终止性](termination.md)，两者同时指定以 `--total` 为准。范围包括所选库、依赖和各自测试中未调用的函数。反例、求解器失败和不支持的操作都会阻止运行。需要证明时避免 `io::println` 等 I/O。证明限于受检 IR，通用后端、运行时和执行引擎仍受信任，命令不提供[机器码证书](certificates.md)。
@@ -84,8 +85,10 @@ cargo test --offline --locked --test project_tests --test project --test project
     --test total_cli --test fast --test wasm
 ```
 
-[命令行集成测试](../tests/project_tests.rs)覆盖空目录、独立入口、可见性、检查失败、未调用函数的反例、终止性、缺失 JIT、原生临时文件和跨包陷阱位置。
+[命令行集成测试](../tests/project_tests.rs)覆盖空目录、独立入口、可见性、检查失败、未调用函数的反例、终止性、缺失 JIT、原生临时文件、C 导入与导出和跨包陷阱位置。
 
 在 Linux x86-64 上，另用[离线多包样例](../examples/offline)的临时副本组合三种入口布局、三种执行引擎和四种验证参数，共 36 次运行。含空格和中文的三个文件按相同顺序输出 `14`、`1`、`2`，原锁逐字节不变。故意让 `math::abs` 违反前置条件时，三个引擎都定位到 `std/math.vela:22:16`。在首次启动真实 Z3 时改写根库、路径依赖和后续测试并删除锁，当前运行仍使用读入的内容，下一次 `--locked` 则拒绝运行。
 
 按 improve-codebase-architecture 复查后，[项目模块](../src/project/test.rs)负责选择测试可见的库和解释源码偏移。Rust 调用者可用 `Entry::PreferLibrary.resolve` 选择与命令行相同的入口，再用 `Project::tests` 读取测试快照。[测试命令](../src/cli/test.rs)把每个快照、受检程序和证明摘要保存在一起，复用 `verify` 的证明流程和 `run` 的解释器与 JIT。临时 ELF 的运行时字节偏移也交给同一个 `ProjectTest::render` 还原源码位置。
+
+独立复查发现，Wasm 正常返回后会清除故障位置。现在 [JIT](../src/wasm/jit.rs) 把入口偏移传给宿主打印返回值，显式 I/O 沿用指令位置。Linux 上把输出重定向到 `/dev/full`，三个引擎都把自动打印失败定位到测试的 `main`，把显式打印失败定位到 `io::println`。两个发射器共用的 [C ABI 检查](../src/ir.rs) 优先指出需要外部链接的导入，只有导出时才建议用解释器。跨平台路径分隔符只在测试断言中统一。
