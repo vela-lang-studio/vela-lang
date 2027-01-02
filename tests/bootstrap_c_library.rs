@@ -159,18 +159,24 @@ fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() 
     let dir = temp.path();
     consumer(dir);
     compiler(dir, "c");
-    // Each pair reuses the same temporary number for distinct right operands.
+    // Right operands reuse temporary number two. Erased proof clauses
+    // also allocate that number for the positive literals in their bounds.
     let dep = r#"pub fn thirds(x:i64)->i64 {return x/3;}
-        pub fn divide(x:i64,y:i64)->i64 {return x/y;}
+        pub fn divide(v:&mut [i64],x:i64,y:i64)->i64 modifies v[0..1]; {return x/y;}
+        pub fn modulo(x:i64,z:i64)->i64 decreases 0+1; {return x%z;}
         pub fn mod5(x:u64)->u64 {return x%u64(5);}
         pub fn rem(x:u64,y:u64)->u64 {return x%y;}"#;
     let root = r#"fn main()->i64 {
         let y=io::read();
+        let mut v=[0];
+        assert -9223372036854775808 / 1 == -9223372036854775808;
+        assert u64(0xffff_ffff_ffff_ffff) / u64(1) == ~u64(0);
         assert dep::mod5(u64(0xffff_ffff_ffff_ffff))==u64(0);
-        if y<0 {return dep::divide(-9223372036854775808,y);}
+        if y<0 {return dep::divide(&mut v[..],-9223372036854775808,y);}
         if y==7 {return dep::thirds(126);}
         if y==8 {return i64(dep::rem(u64(42),u64(0)));}
-        return dep::divide(84,y);
+        if y==9 {return dep::modulo(42,0);}
+        return dep::divide(&mut v[..],84,y);
     }"#;
     let input = format!(
         "#!xeno-project-v1\n2\ndep {} 0\n{dep}\napp {} 1 0\n{root}\n",
@@ -186,8 +192,8 @@ fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() 
     ));
     assert_eq!(fs::read(&file).unwrap(), streamed);
     let text = String::from_utf8(streamed).unwrap();
-    assert_eq!(text.matches("__builtin_constant_p(").count(), 2);
-    assert_eq!(text.matches("\"division by zero\"").count(), 2);
+    assert_eq!(text.matches("__builtin_constant_p(").count(), 3);
+    assert_eq!(text.matches("\"division by zero\"").count(), 3);
     let exe = dir.join("app");
     success(
         Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
@@ -205,6 +211,7 @@ fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() 
         ("", "/y", "integer overflow"),
         ("\0", "/y", "division by zero"),
         ("\x08", "%y", "division by zero"),
+        ("\x09", "%z", "division by zero"),
     ] {
         let failed = emit(dir, &mut Command::new(&exe), input);
         let pos = dep.find(op).unwrap();
