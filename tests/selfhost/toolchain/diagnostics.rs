@@ -43,10 +43,15 @@ fn tools_report_the_checked_file_without_changing_the_byte_diagnostic() {
 
 #[test]
 fn c_outputs_locate_the_export_and_invalid_encoding_before_running_cc() {
+    use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let tool = tools(root);
     let name = "demo.xeno";
+    let cc = root.join("host cc");
+    fs::write(&cc, "#!/bin/sh\n: > launched\nexit 1\n").unwrap();
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o700)).unwrap();
+    let program = cc.to_str().unwrap();
     fs::write(root.join("client.c"), "").unwrap();
     for (source, location) in [
         (
@@ -60,8 +65,15 @@ fn c_outputs_locate_the_export_and_invalid_encoding_before_running_cc() {
         assert_eq!(expected.status.code(), Some(1), "{expected:?}");
         for tail in [
             &["--emit", "c"][..],
-            &["--emit", "freestanding"],
-            &["--release", "--allow-ffi", "--link", "client.c"],
+            &["--emit", "freestanding", "--cc", program],
+            &[
+                "--release",
+                "--allow-ffi",
+                "--link",
+                "client.c",
+                "--cc",
+                program,
+            ],
         ] {
             let mut args = vec!["build", name, "-o", "out"];
             args.extend_from_slice(tail);
@@ -72,8 +84,23 @@ fn c_outputs_locate_the_export_and_invalid_encoding_before_running_cc() {
                 out.stderr.starts_with(location.as_bytes()),
                 "{args:?} {out:?}"
             );
-            assert!(!root.join("out").exists());
+            assert!(!root.join("out").exists() && !root.join("launched").exists());
         }
+    }
+    // Backend checks use a placeholder zero, which is not a source coordinate.
+    fs::write(root.join(name), "fn main(){return;}").unwrap();
+    for (kind, error) in [
+        (
+            "freestanding",
+            "a freestanding object requires an exported C function",
+        ),
+        ("certified-obj", "unsupported certified function set"),
+    ] {
+        let out = run(root, &tool, &["build", name, "--emit", kind, "-o", "out"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.stdout, format!("\n#error byte 0 {error}\n").as_bytes());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("demo.xeno:"));
+        assert!(!root.join("out").exists());
     }
 }
 
@@ -563,6 +590,7 @@ fn automatic_certificates_replay_the_same_queries_and_locate_the_original_snapsh
         &solver,
         format!(
             "#!/bin/sh\nprintf replaced > export.xeno\n\
+             test ! -e replay || exit 1\n\
              if test -e first; then query=replay; else query=first; fi\n\
              /usr/bin/tee \"$query\" | '{}' \"$@\"\n",
             super::executable("z3").display()
