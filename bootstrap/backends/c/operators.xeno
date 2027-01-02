@@ -61,39 +61,7 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         return;
     }
     if matches(s, pos, "/") || matches(s, pos, "%") {
-        c_text(out, "if(!");
-        temp(out, b);
-        trap(out, pos, "division by zero");
-        if is_signed(type_of(id)) {
-            c_text(out, "if(");
-            temp(out, a);
-            c_text(out, "==INT");
-            c_number(out, width(type_of(id)));
-            c_text(out, "_MIN&&");
-            temp(out, b);
-            c_text(out, "==-1");
-            trap(out, pos, "integer overflow");
-        }
-        declare(out, id);
-        if width(type_of(id)) == 64 {
-            // Leave constant divisors to the C optimizer, including after inlining.
-            c_text(out, "!__builtin_constant_p(");
-            temp(out, b);
-            c_text(out, ")&&(((uint64_t)");
-            temp(out, a);
-            c_text(out, "|(uint64_t)");
-            temp(out, b);
-            c_text(out, ")>>32)==0?(uint32_t)");
-            temp(out, a);
-            c_byte(out, byte(s, pos));
-            c_text(out, "(uint32_t)");
-            temp(out, b);
-            c_text(out, ":");
-        }
-        temp(out, a);
-        c_byte(out, byte(s, pos));
-        temp(out, b);
-        c_text(out, ";\n");
+        divide(out, a, b, id, pos, byte(s, pos));
         return;
     }
     if matches(s, pos, "+") {
@@ -105,6 +73,44 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
             checked(out, "mul", a, b, id, pos);
         }
     }
+    return;
+}
+
+fn divide(out: &mut Vec<i64>, a: i64, b: i64, id: i64, pos: i64, op: i64) {
+    let ty = type_of(id);
+    c_text(out, "if(!");
+    temp(out, b);
+    trap(out, pos, "division by zero");
+    if is_signed(ty) {
+        c_text(out, "if(");
+        temp(out, a);
+        c_text(out, "==INT");
+        c_number(out, width(ty));
+        c_text(out, "_MIN&&");
+        temp(out, b);
+        c_text(out, "==-1");
+        trap(out, pos, "integer overflow");
+    }
+    declare(out, id);
+    if width(ty) == 64 {
+        // Leave constant divisors to the C optimizer, including after inlining.
+        c_text(out, "!__builtin_constant_p(");
+        temp(out, b);
+        c_text(out, ")&&(((uint64_t)");
+        temp(out, a);
+        c_text(out, "|(uint64_t)");
+        temp(out, b);
+        c_text(out, ")>>32)==0?(uint32_t)");
+        temp(out, a);
+        c_byte(out, op);
+        c_text(out, "(uint32_t)");
+        temp(out, b);
+        c_text(out, ":");
+    }
+    temp(out, a);
+    c_byte(out, op);
+    temp(out, b);
+    c_text(out, ";\n");
     return;
 }
 

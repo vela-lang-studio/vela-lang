@@ -44,8 +44,14 @@ fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
 }
 
 fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
-    machine(out, "48b8"); // movabs rax, n
-    qword(out, n);
+    if n >= 0 && n <= 0xffff_ffff {
+        vec::push(out, 0xb8); // mov eax, n zero-extends
+        dword(out, n);
+    } else {
+        machine(out, "48b8"); // movabs rax, n
+        qword(out, n);
+    }
+    remember_divisor(out, id, n);
     return;
 }
 
@@ -76,35 +82,6 @@ fn comparison(s: &Vec<i64>, pos: i64, ty: i64) -> i64 {
     return 0x9d;
 }
 
-fn divide(out: &mut Vec<i64>, ty: i64, pos: i64, remainder: bool) {
-    machine(out, "4885c9"); // test rcx, rcx
-    trap(out, 0x84, pos, rt_zero());
-    let mut done = 0;
-    if width(ty) == 64 {
-        // Only nonnegative inputs with both upper halves zero can take div ecx.
-        machine(out, "4889c24809ca48c1ea20"); // mov rdx, rax / or rdx, rcx / shr rdx, 32
-        let wide = branch(out, 0x85);
-        machine(out, "31d2f7f1"); // xor edx, edx / div ecx
-        done = branch(out, 0xe9);
-        patch_here(out, wide);
-    }
-    if is_signed(ty) {
-        machine(out, "4883f9ff"); // cmp rcx, -1
-        let safe = branch(out, 0x85);
-        machine(out, "48ba"); // movabs rdx, signed minimum
-        qword(out, -1 << (width(ty) - 1));
-        machine(out, "4839d0"); // cmp rax, rdx
-        trap(out, 0x84, pos, rt_overflow());
-        patch_here(out, safe);
-        machine(out, "489948f7f9"); // cqo / idiv rcx
-    } else {
-        machine(out, "31d248f7f1"); // xor edx, edx / div rcx
-    }
-    if done != 0 { patch_here(out, done); }
-    if remainder { machine(out, "4889d0"); } // mov rax, rdx
-    return;
-}
-
 fn check_arithmetic(out: &mut Vec<i64>, ty: i64, pos: i64) {
     if is_signed(ty) {
         trap(out, 0x80, pos, rt_overflow()); // jo
@@ -121,6 +98,7 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         check_arithmetic(out, type_of(id), pos);
         return;
     }
+    let right_end = vec::len(out);
     machine(out, "4889c158"); // mov rcx, rax / pop rax
     if type_of(id) == 2 {
         machine(out, "4839c80f"); // cmp rax, rcx
@@ -149,7 +127,7 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         return;
     }
     if matches(s, pos, "/") || matches(s, pos, "%") {
-        divide(out, type_of(id), pos, matches(s, pos, "%"));
+        divide(out, b, right_end, pos, matches(s, pos, "%"));
         return;
     }
     if matches(s, pos, "+") { machine(out, "4801c8"); }
