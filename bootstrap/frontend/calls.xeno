@@ -72,7 +72,7 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
             require_kind(type_of(vec::get(args, 0)), vector_type(9, 2), first_pos);
             return 2;
         }
-        let create = matches(s, member, "create");
+        let create = matches(s, member, "create") || matches(s, member, "publish");
         let replace = matches(s, member, "replace");
         let mkdir = matches(s, member, "mkdir");
         let lock = matches(s, member, "lock");

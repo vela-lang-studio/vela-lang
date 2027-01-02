@@ -1,0 +1,36 @@
+fn main() {
+    let mut links = vec::new();
+    let mut options = driver_options_for(&mut links, 2);
+    let format = env::arg(2);
+    options.emit = i64(vec::get(&format, 0)) - 48;
+    let mut publish = false;
+    if env::count() > 3 {
+        let flag = driver_arg(3);
+        if driver_is(&flag, "--lib") { options.library = 1; }
+        if driver_is(&flag, "-o") { options.output = 4; }
+        if driver_is(&flag, "--link") { vec::push(&mut links, 4); }
+        if driver_is(&flag, "--proof") { options.evidence.proof = 4; }
+        publish = driver_is(&flag, "--publish");
+        if publish && env::count() > 4 { options.output = 4; }
+    }
+    let mut entry = vec::new();
+    let mut name = vec::new();
+    let input = driver_build_source(options, &mut entry, &mut name);
+    let path = driver_build_path(&name, options, &entry, &links);
+    if publish {
+        let mut data = vec::new(u8);
+        if artifact_executable(options.emit) {
+            let image = compile_image(input);
+            data = host_bytes(&image, image_start(&image));
+        } else {
+            data = native_object(input, false, false, false);
+        }
+        driver_publish_build(&path, &data, options);
+    }
+    let mut i = 0;
+    while i < vec::len(&path) {
+        io::write(i64(vec::get(&path, i)));
+        i = i + 1;
+    }
+    return;
+}

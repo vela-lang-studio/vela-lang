@@ -28,18 +28,20 @@ impl State {
             FileOp::CurrentDir => *args[0].vector().borrow_mut() = cwd()?,
             FileOp::CreateDir => return mkdir(&args[0].elements()),
             FileOp::ReplaceFile => {
-                return publish::replace(
+                return publish::write(
                     &args[0].elements(),
-                    &args[1].elements(),
                     &args[2].elements(),
+                    publish::Policy::Replace(&args[1].elements()),
                 );
             }
-            FileOp::CreateFile => {
-                return publish::create(
-                    &args[0].elements(),
-                    &args[1].elements(),
-                    args[2].number() != 0,
-                );
+            FileOp::CreateFile | FileOp::PublishFile => {
+                let executable = args[2].number() != 0;
+                let policy = if op == FileOp::CreateFile {
+                    publish::Policy::Create(executable)
+                } else {
+                    publish::Policy::Publish(executable)
+                };
+                return publish::write(&args[0].elements(), &args[1].elements(), policy);
             }
             FileOp::ReadFile | FileOp::ListDir => {
                 let path = args[0].elements();

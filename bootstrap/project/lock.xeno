@@ -50,14 +50,20 @@ fn project_bundle_for(root: &Vec<i64>, library: bool) -> Vec<i64> {
 // Record the exact root entry selected for this snapshot, including an
 // implicit library. No subsequent read can change the proof's scope.
 fn project_snapshot(root: &Vec<i64>, library: bool, path: &mut Vec<i64>) -> Vec<i64> {
+    let mut name = vec::new();
+    return project_named_snapshot(root, library, path, &mut name);
+}
+
+fn project_named_snapshot(root: &Vec<i64>, library: bool, path: &mut Vec<i64>, name: &mut Vec<i64>) -> Vec<i64> {
     let selected = lock_library(root, library);
     let source = pkg_join(root, pkg_entry_source(selected));
     pkg_append(path, &source, pkg_all(&source));
-    return pkg_load(root, selected, false);
+    return pkg_load(root, selected, false, name);
 }
 
 fn project_tree(root: &Vec<i64>) -> Vec<i64> {
-    return pkg_load(root, lock_library(root, false), true);
+    let mut name = vec::new();
+    return pkg_load(root, lock_library(root, false), true, &mut name);
 }
 
 // Keep the spans needed for traversal, releasing each file after its first read.

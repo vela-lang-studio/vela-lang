@@ -3,9 +3,6 @@ fn driver_compiler_path(options: driver_options) -> Vec<u8> {
     return env::arg(options.cc);
 }
 
-fn emit_wasm() -> i64 { return 5; }
-fn emit_c() -> i64 { return 7; }
-
 fn driver_build_format(name: &Vec<i64>) -> i64 {
     if driver_is(name, "certified-obj") { return emit_certified(); }
     if driver_is(name, "freestanding") { return emit_bare(); }
