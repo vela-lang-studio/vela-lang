@@ -40,6 +40,7 @@ fn object_section(out: &mut Vec<i64>, name: i64, kind: i64, flags: i64, start: i
 
 fn begin_object(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let h = image_start(out);
+    if entry < 0 { vec::set(out, 4, 1); }
     set_dword(out, h, 0x464c457f);
     set_dword(out, h + 4, 0x010102);
     set_dword(out, h + 16, 0x003e0001); // ET_REL, EM_X86_64
@@ -48,44 +49,62 @@ fn begin_object(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i
     set_dword(out, h + 56, 64 << 16); // no program headers, 64-byte section headers
 
     vec::push(out, 0);
-    let name = table_name(out, h + 64, "main");
+    // A function's label at 3+f is followed by its external symbol's
+    // value, size and string table offset. Ordinary functions stay local.
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if f == entry || abi(functions, f) != 0 {
+            let name = vec::len(out) - h - 64;
+            vec::set(out, 6 + f, name);
+            let mut i = vec::get(functions, f);
+            let stop = end(s, i);
+            while i < stop {
+                vec::push(out, byte(s, i));
+                i = i + 1;
+            }
+            vec::push(out, 0);
+        }
+        f = next_function(functions, f);
+    }
     align_file(out, 16);
     let text_start = vec::len(out);
     vec::set(out, 3, text_start);
     machine(out, runtime_image());
-    let start = vec::len(out);
-    // main receives argc and argv separately. Rebuild the runtime's process
-    // argument block without assuming anything about the word before argv.
-    machine(out, "554889e54154"); // push rbp / mov rbp, rsp / push r12
-    machine(out, "89f9488d04cd08000000"); // mov ecx, edi / lea rax, [rcx*8+8]
-    machine(out, "4829c44989e449890c24"); // sub rsp, rax / mov r12, rsp / mov [r12], rcx
-    machine(out, "488d7c2408f348a5"); // lea rdi, [rsp+8] / rep movsq
-    reference(out, 0xe8, 3 + entry);
-    if vec::get(functions, entry + 1) == 14 {
-        print_number(out, true, vec::get(functions, entry));
-    }
-    machine(out, "4c8b65f8c931c0c3"); // mov r12, [rbp-8] / leave / xor eax, eax / ret
-    let size = vec::len(out) - start;
-    vec::set(out, 4 + entry, start - text_start);
-    vec::set(out, 5 + entry, size);
-    vec::set(out, 6 + entry, name);
     return;
 }
 
 fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let h = image_start(out);
     let code = vec::get(out, 3);
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        check(abi(functions, f) != 1, vec::get(functions, f), "object imports are unsupported");
+        if f == entry || abi(functions, f) == 2 {
+            let start = vec::len(out);
+            if f == entry { export_main(out, functions, f); } else { export_function(out, functions, f); }
+            let size = vec::len(out) - start;
+            vec::set(out, 4 + f, start - code);
+            vec::set(out, 5 + f, size);
+        }
+        f = next_function(functions, f);
+    }
     let code_size = vec::len(out) - code;
     align_file(out, 8);
     let symbols = vec::len(out);
     zero_until(out, symbols + 24);
-    let name = vec::get(out, 6 + entry);
-    let value = vec::get(out, 4 + entry);
-    let size = vec::get(out, 5 + entry);
-    dword(out, name);
-    dword(out, 0x00010012); // global function defined in section 1
-    qword(out, value);
-    qword(out, size);
+    f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if f == entry || abi(functions, f) == 2 {
+            let name = vec::get(out, 6 + f);
+            let value = vec::get(out, 4 + f);
+            let size = vec::get(out, 5 + f);
+            dword(out, name);
+            dword(out, 0x00010012); // global function defined in section 1
+            qword(out, value);
+            qword(out, size);
+        }
+        f = next_function(functions, f);
+    }
 
     let strings = vec::len(out);
     vec::push(out, 0);
