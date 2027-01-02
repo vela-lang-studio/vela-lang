@@ -431,6 +431,48 @@ failure slice_bounds, "slice out of bounds"
     xor eax, eax
     ret
 
+# Only identity queries follow links. Neither lookup opens the target.
+.global fs_same_file
+fs_same_file:
+    push r12
+    sub rsp, 4384           # path and two x86-64 stat buffers
+    mov r12, rsi
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lsame_no
+    mov rdi, rsp
+    lea rsi, [rsp + 4096]
+    mov eax, 4              # stat
+    syscall
+    test rax, rax
+    jnz .Lsame_no
+    mov rdi, r12
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lsame_no
+    mov rdi, rsp
+    lea rsi, [rsp + 4240]
+    mov eax, 4
+    syscall
+    test rax, rax
+    jnz .Lsame_no
+    mov rax, [rsp + 4096]   # st_dev
+    cmp rax, [rsp + 4240]
+    jne .Lsame_no
+    mov rax, [rsp + 4104]   # st_ino
+    cmp rax, [rsp + 4248]
+    sete al
+    movzx eax, al
+    jmp .Lsame_done
+.Lsame_no:
+    xor eax, eax
+.Lsame_done:
+    add rsp, 4384
+    pop r12
+    ret
+
 # Open an existing file (rdi = path, esi = flags) without following any symlink.
 .Lopen:
     or esi, 0x80000         # O_CLOEXEC

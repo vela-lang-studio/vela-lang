@@ -111,6 +111,8 @@ fn a_bootstrapped_writer_can_publish_a_file_once() {
             assert fs::publish(&name,&empty,false);
             assert !fs::replace(&name,&data,&empty);
             assert fs::publish(&name,&data,true);
+            assert fs::same_file(&name,&name);
+            assert !fs::same_file(&empty,&name);
             return 42;
         }",
         );
@@ -178,6 +180,7 @@ fn a_c_library_cannot_depend_on_the_process_entry_point() {
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::list(&p,&mut d);return 1;",
         "let p=vec::new(u8); assert fs::create(&p,&p,false);return 1;",
         "let p=vec::new(u8); assert fs::publish(&p,&p,false);return 1;",
+        "let p=vec::new(u8); assert fs::same_file(&p,&p);return 1;",
     ] {
         let source = format!("pub extern \"C\" fn probe()->i64 {{{body}}}");
         let error = xeno::compile(&source)

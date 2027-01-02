@@ -79,9 +79,10 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         }
         let create = matches(s, member, "create") || matches(s, member, "publish");
         let replace = matches(s, member, "replace");
+        let compare = matches(s, member, "same_file");
         let unary = matches(s, member, "mkdir") || matches(s, member, "private_dir");
         let lock = matches(s, member, "lock");
-        check(create || replace || unary || lock || matches(s, member, "read") ||
+        check(create || replace || compare || unary || lock || matches(s, member, "read") ||
             matches(s, member, "read_private") || matches(s, member, "list"),
             name, "unknown builtin");
         let mut count = 2;
@@ -91,6 +92,10 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         shared_bytes(type_of(vec::get(args, 0)), first_pos);
         if unary { return 2; }
         let data = type_of(vec::get(args, 1));
+        if compare {
+            shared_bytes(data, second_pos);
+            return 2;
+        }
         if create || replace {
             shared_bytes(data, second_pos);
             let last = type_of(vec::get(args, 2));

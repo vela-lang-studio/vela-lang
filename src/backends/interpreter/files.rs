@@ -1,4 +1,4 @@
-//! The interpreter follows the native Linux file policy, including intermediate components.
+//! File reads and mutations never follow links. Identity queries compare their targets.
 mod publish;
 use super::{FileOp, Value};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
@@ -28,6 +28,12 @@ impl State {
             FileOp::Unlock => drop(self.locked.take()?),
             FileOp::CurrentDir => *args[0].vector().borrow_mut() = cwd()?,
             FileOp::CreateDir => return mkdir(&args[0].elements()),
+            FileOp::SameFile => {
+                let first = rustix::fs::stat(path_bytes(&args[0].elements())?.as_slice()).ok()?;
+                let second = rustix::fs::stat(path_bytes(&args[1].elements())?.as_slice()).ok()?;
+                return (first.st_dev == second.st_dev && first.st_ino == second.st_ino)
+                    .then_some(());
+            }
             FileOp::PrivateDir => {
                 let path = path_bytes(&args[0].elements())?;
                 let dir = open(&path, OFlags::PATH | OFlags::DIRECTORY)?;

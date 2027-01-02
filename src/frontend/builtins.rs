@@ -72,6 +72,7 @@ pub(super) fn call(
             Bool,
         ),
         ("fs", "list") => (Host(HostOp::File(FileOp::ListDir)), &[bytes, buffer], Bool),
+        ("fs", "same_file") => (Host(HostOp::File(FileOp::SameFile)), &[bytes, bytes], Bool),
         ("fs", "read") => (Host(HostOp::File(FileOp::ReadFile)), &[bytes, buffer], Bool),
         ("fs", "read_private") => (
             Host(HostOp::File(FileOp::ReadPrivate)),

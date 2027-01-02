@@ -790,3 +790,42 @@ fn concurrent_replacements_have_one_winner_across_the_three_native_paths() {
         assert_eq!(fs::read_dir(root).unwrap().count(), 5);
     }
 }
+
+#[test]
+fn identity_queries_can_follow_a_tool_alias_without_enabling_file_reads_through_links() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir(dir.join("tools")).unwrap();
+    fs::write(dir.join("tools/program"), "tool").unwrap();
+    fs::write(dir.join("other"), "tool").unwrap();
+    fs::hard_link(dir.join("tools/program"), dir.join("hard")).unwrap();
+    symlink("tools", dir.join("alias")).unwrap();
+    symlink("alias/program", dir.join("cc")).unwrap();
+    let source = r#"fn main()->i64 {
+        let file = env::arg(0);
+        let alias = env::arg(1);
+        let hard = env::arg(2);
+        let other = env::arg(3);
+        let absent = env::arg(4);
+        let mut empty=vec::new(u8);
+        assert fs::same_file(&file,&file);
+        assert fs::same_file(&alias,&file);
+        assert fs::same_file(&hard,&alias);
+        assert !fs::same_file(&file,&other);
+        assert !fs::same_file(&absent,&absent);
+        assert !fs::same_file(&empty,&alias);
+        vec::push(&mut empty,u8(0));
+        assert !fs::same_file(&file,&empty);
+        assert !fs::read(&alias,&mut empty);
+        return 42;
+    }"#;
+    for out in run(
+        dir,
+        source,
+        &["tools/program", "cc", "hard", "other", "missing"],
+    ) {
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+}
