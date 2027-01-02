@@ -32,11 +32,8 @@ fn cache_store(path: &Vec<u8>, data: &Vec<u8>) {
         vec::push(&mut record, u8(vec::get(&digest, i)));
         i = i + 1;
     }
-    if !fs::create(path, &record, false) {
-        let mut previous = vec::new(u8);
-        if fs::read_private(path, &mut previous) {
-            let repaired = fs::replace(path, &previous, &record);
-        }
-    }
+    // Even an invalid entry may be the caller's explicit output, a tool,
+    // or a concurrent writer's product. Never replace an existing name.
+    let stored = fs::create(path, &record, false);
     return;
 }

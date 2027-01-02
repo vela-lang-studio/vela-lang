@@ -51,3 +51,82 @@ fn the_same_validated_project_can_recover_an_application_after_the_output_is_rem
     assert!(fs::read(dir.join("copy")).unwrap() == first);
     assert_eq!(success(run(dir, &image, &[])), b"17\n");
 }
+
+fn one_record(dir: &Path) -> std::path::PathBuf {
+    let records = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 1, "{records:?}");
+    records[0].clone()
+}
+
+#[test]
+fn cache_writes_never_replace_explicit_products_or_an_existing_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    copy_project(Path::new("examples/offline"), &dir.join("demo"));
+    let cache = dir.join("storage");
+    built(build(dir, &tool, &cache, &[]), false);
+    let record = one_record(&cache);
+    let expected = fs::read(dir.join("demo/.xeno/answer")).unwrap();
+    fs::remove_file(&record).unwrap();
+    let destination = format!(
+        "./storage/../storage/{}",
+        record.file_name().unwrap().to_str().unwrap()
+    );
+    built(build(dir, &tool, &cache, &["-o", &destination]), false);
+    assert_eq!(fs::metadata(&record).unwrap().len(), expected.len() as u64);
+    assert!(fs::read(&record).unwrap() == expected);
+    for bytes in [
+        b"".as_slice(),
+        b"ordinary file",
+        b"unrelated application with its own data..."
+            .repeat(31)
+            .as_slice(),
+    ] {
+        fs::write(&record, bytes).unwrap();
+        built(build(dir, &tool, &cache, &[]), false);
+        assert_eq!(fs::read(&record).unwrap(), bytes);
+        assert!(fs::read(dir.join("demo/.xeno/answer")).unwrap() == expected);
+    }
+}
+
+#[test]
+fn a_cache_collision_cannot_rewrite_the_verifier_or_suppress_a_new_proof() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    copy_project(Path::new("examples/offline"), &dir.join("demo"));
+    let cache = dir.join("cache");
+    built(build(dir, &tool, &cache, &[]), false);
+    let record = one_record(&cache);
+    let solver = super::executable("z3");
+    let wrapper = format!(
+        "#!/bin/sh\nprintf x >> runs\nexec \"{}\" \"$@\"\n",
+        solver.display()
+    );
+    let alias = dir.join("z3");
+    symlink(&record, &alias).unwrap();
+    for path in [Some(&record), Some(&alias), None] {
+        fs::write(&record, &wrapper).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cmd = Command::new(&tool);
+        cmd.current_dir(dir)
+            .env_clear()
+            .env("TMPDIR", dir)
+            .env("PATH", dir)
+            .env("XENO_CACHE_DIR", &cache)
+            .args(["build", "demo", "--locked", "--verified"]);
+        if let Some(selected) = path {
+            cmd.arg("--solver").arg(selected);
+        }
+        let result = cmd.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read(&record).unwrap().len(), wrapper.len());
+        assert_eq!(fs::read_to_string(&record).unwrap(), wrapper);
+    }
+    assert_eq!(fs::read(dir.join("runs")).unwrap(), b"xxx");
+}
