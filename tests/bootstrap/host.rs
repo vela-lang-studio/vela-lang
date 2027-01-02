@@ -3,6 +3,33 @@ use super::{Format, Session};
 use std::process::Command;
 
 #[test]
+fn a_new_host_call_requires_an_explicit_native_target() {
+    let packed = Command::new("scripts/bootstrap-native-source.py")
+        .output()
+        .unwrap();
+    assert!(packed.status.success(), "{packed:?}");
+    let calls = include_str!("../../bootstrap/frontend/calls.xeno");
+    let source = String::from_utf8(packed.stdout).unwrap();
+    for member in ["future_call", "read"] {
+        let variant = calls.replace("\"run_quiet\"", &format!("\"{member}\""));
+        let compiler = xeno::compile(&source.replace(calls, &variant)).unwrap();
+        let guest = format!(
+            "fn main()->i64{{let a=vec::new(u8);let mut b=vec::new(u8);return process::{member}(&a,&a,&mut b);}}"
+        );
+        let mut output = Vec::new();
+        compiler
+            .run(&mut guest.as_bytes(), &mut output)
+            .unwrap_err();
+        let text = String::from_utf8(output).unwrap();
+        let pos = guest.find("process::").unwrap();
+        assert!(
+            text.contains(&format!("#error byte {pos} unsupported host operation")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn both_compilers_forward_owned_arguments_and_reject_wrong_indexes() {
     for format in [Format::Elf, Format::C] {
         let session = Session::bootstrap(format);
@@ -133,6 +160,8 @@ fn a_c_library_cannot_depend_on_the_process_entry_point() {
         "let a=env::arg(0); return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run(&p,&p,&mut d);",
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_quiet(&p,&p,&mut d);",
+        "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_image(&p,&p,&mut d);",
+        "let p=vec::new(u8); let ok=process::write_stderr(&p);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::read(&p,&mut d);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::list(&p,&mut d);return 1;",
         "let p=vec::new(u8); assert fs::create(&p,&p,false);return 1;",
@@ -193,11 +222,17 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             cmd.current_dir(dir);
             vec![cmd]
         };
+        process::check_stderr(compile);
+        process::check_image(compile);
         process::check_status(compile);
         process::check_handles(compile);
         process::check_exchange(compile);
         session.reject_at_seed_offset(
             "fn reject(a:&Vec<u8>,b:&mut Vec<u8>) requires process::run_quiet(a,a,b)==0; {return;} fn main(){return;}",
+            "calls are not allowed in contracts",
+        );
+        session.reject_at_seed_offset(
+            "fn reject(a:&Vec<u8>) requires process::write_stderr(a); {return;} fn main(){return;}",
             "calls are not allowed in contracts",
         );
         for (call, reason) in [
@@ -209,6 +244,10 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             ("process::run(&a,&a,&mut x)", "expected &mut Vec<u8>"),
             ("process::run(&a,&a,&mut a)", "conflicting borrow"),
             ("process::run_quiet(&a,&b,&mut b)", "conflicting borrow"),
+            ("process::run_image(&a,&a,&mut a)", "conflicting borrow"),
+            ("process::run_image(&x,&a,&mut b)", "expected &Vec<u8>"),
+            ("process::write_stderr()", "invalid arguments"),
+            ("process::write_stderr(&x)", "expected &Vec<u8>"),
         ] {
             session.reject_at_seed_offset(&format!(
                 "fn main()->i64{{let mut a=vec::new(u8);let mut b=vec::new(u8);let mut x=vec::new();return {call};}}"

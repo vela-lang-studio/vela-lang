@@ -125,6 +125,24 @@ fn missing_node_reports_status_127_without_falling_back() {
 }
 
 #[test]
+fn host_process_operations_are_rejected_before_starting_node() {
+    let driver = xeno::compile(&jit_driver(RUNNER)).unwrap();
+    for source in [
+        "fn main()->i64{let i=vec::new(u8);let mut o=vec::new(u8);return process::run_image(&i,&i,&mut o);}",
+        "fn main(){let i=vec::new(u8);assert process::write_stderr(&i);return;}",
+    ] {
+        let input = packet("/nonexistent/node", source, b"");
+        let mut out = Vec::new();
+        driver.run(&mut input.as_slice(), &mut out).unwrap_err();
+        let pos = source.find("process::").unwrap();
+        assert_eq!(
+            out,
+            format!("\n#error byte {pos} Wasm does not support host operations\n").as_bytes()
+        );
+    }
+}
+
+#[test]
 fn jit_refuses_a_library_before_starting_node() {
     let src = "fn value()->i64{return 42;}";
     assert_eq!(
