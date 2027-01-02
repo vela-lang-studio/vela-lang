@@ -1,3 +1,5 @@
+fn location_byte(byte: i64) -> bool { return false; }
+
 fn certificate_file(index: i64) -> Vec<u8> {
     let path = env::arg(index);
     let mut data = vec::new(u8);

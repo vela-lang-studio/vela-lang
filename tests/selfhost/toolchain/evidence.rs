@@ -398,29 +398,49 @@ fn verification_summaries_name_the_selected_project_entry_for_both_commands() {
 }
 
 #[test]
-fn assembled_verification_packages_can_be_used_without_host_file_or_argument_access() {
+fn assembled_verification_packages_and_c_need_only_the_declared_byte_channels() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let compiler = tools(dir);
-    for package in ["verify", "certificate"] {
-        let path = format!("tools/{package}");
+    let source = dir.join("stream.xeno");
+    success(run(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &compiler,
+        &["pack", "--c", "-o", source.to_str().unwrap()],
+    ));
+    for (package, input, channels) in [
+        (
+            "verify",
+            &["tools/verify", "--lib"][..],
+            "read write write_err",
+        ),
+        (
+            "certificate",
+            &["tools/certificate", "--lib"],
+            "read write write_err",
+        ),
+        ("c", &["tools/c", "--lib"], "read write write_err"),
+        ("stream", &["stream.xeno"], "read write"),
+    ] {
         for (name, builder) in [
             ("seed", Path::new(env!("CARGO_BIN_EXE_xeno"))),
             ("stage", compiler.as_path()),
         ] {
             let output = format!("{name}.{package}.wasm");
-            success(run(
-                dir,
-                builder,
-                &["build", &path, "--lib", "--emit", "wasm", "-o", &output],
-            ));
+            let mut command = vec!["build"];
+            command.extend_from_slice(input);
+            command.extend_from_slice(&["--emit", "wasm", "-o", &output]);
+            success(run(dir, builder, &command));
             success(
                 Command::new("node")
                     .current_dir(dir)
                     .args([
                         "-e",
-                        "new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]))",
+                        r#"const code = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]));
+                           const expected = process.argv[2].split(" ").map(name => ({module:"xeno", name, kind:"function"}));
+                           require("node:assert/strict").deepEqual(WebAssembly.Module.imports(code), expected);"#,
                         &output,
+                        channels,
                     ])
                     .output()
                     .unwrap(),

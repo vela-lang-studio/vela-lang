@@ -1,3 +1,5 @@
+fn location_byte(byte: i64) -> bool { return false; }
+
 fn c_byte(out: &mut Vec<i64>, b: i64) {
     io::write(b);
     return;

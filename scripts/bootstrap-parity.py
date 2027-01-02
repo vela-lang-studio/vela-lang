@@ -92,10 +92,19 @@ def commands(root, run, seed):
     for verb, flags in [
         ("check", ()), ("build", ()), ("verify", ()), ("run", ()),
         ("build", ("--total",)), ("run", ("--jit",)), ("build", ("--emit", "wasm")),
+        ("build", ("--emit", "c", "-o", "bad.c")),
+        ("build", ("--release", "-o", "bad-app")),
     ]:
         bad = run(verb, "bad.xeno", *flags,
                   error=b"unknown binding" if seed else b"#error byte 22 unknown local")
         require(b"bad.xeno:1:23" in bad.stderr, (verb, flags, bad))
+    (root / "export.xeno").write_bytes(b'pub extern "C" fn demo()->i64{\r\n  return absent;\r\n}')
+    for kind in ("freestanding", "certified-obj"):
+        bad = run("build", "export.xeno", "--emit", kind, "-o", "bad.o",
+                  error=b"unknown binding" if seed else b"#error byte 41 unknown local")
+        require(b"export.xeno:2:10" in bad.stderr, (kind, bad))
+    for path in ("bad.c", "bad-app", "bad.o"):
+        require(not (root / path).exists(), f"unexpected output after frontend failure: {path}")
     (root / "trap.xeno").write_text('fn main(){io::println("hello");assert false;return;}')
     for engine in [(), ("--jit",)]:
         trap = run("run", "trap.xeno", *engine, error=b"assertion failed")

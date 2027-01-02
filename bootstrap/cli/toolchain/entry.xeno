@@ -11,10 +11,12 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
     return driver_format(name, false);
 }
 
-fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>,
+fn driver_build(source: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>,
                 path: &Vec<u8>, lock: &Vec<i64>, files: &Vec<i64>) -> bool {
     driver_preserve_tools(path, options);
+    let mut input = source;
     if driver_certified(options) {
+        attach_files(&mut input, files);
         driver_build_certified(&input, options, path);
         return false;
     }
@@ -27,14 +29,14 @@ fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entr
         driver_publish_build(path, &cached, options);
         return true;
     }
-    let data = driver_artifact(input, options, links, path, files);
+    attach_files(&mut input, files);
+    let data = driver_artifact(input, options, links, path);
     driver_publish_build(path, &data, options);
     cache_store(&slot, &data);
     return false;
 }
 
-fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>,
-                   files: &Vec<i64>) -> Vec<u8> {
+fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>) -> Vec<u8> {
     if options.emit == emit_release() {
         let cc = driver_compiler_path(options);
         return driver_release(input, &cc, options.ffi != 0, links, path);
@@ -49,12 +51,10 @@ fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, p
     }
     if options.emit == emit_wasm() {
         pkg_check(options.ffi == 0, "Wasm does not support C ABI");
-        let mut source = input;
-        attach_files(&mut source, files);
-        let bytes = wasm::build(source);
+        let bytes = wasm::build(input);
         return host_bytes(&bytes, 0);
     }
-    return driver_native(input, options, links, path, files);
+    return driver_native(input, options, links, path);
 }
 
 fn driver_run() {

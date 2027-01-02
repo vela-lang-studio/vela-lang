@@ -27,7 +27,7 @@ fn main() -> i64 {
 | 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。[局部规则的五条定理](docs/bootstrap-borrow-safety.md)已重放，[借用冲突判定](docs/bootstrap-verified-loan.md)已验证到机器码。[编号与槽链表模型](docs/bootstrap-loan-chain.md)能核对嵌套调用的首个冲突，[六处调用](docs/bootstrap-loan-adapter.md)的传参与返回已重放。整体安全性仍待验证 |
 | 原生构建与 C ABI | 已可用 | [双向调用](docs/bootstrap-cabi.md)、独立编译与[链接](docs/bootstrap-linker.md)、静态库、共享库和[无宿主对象](docs/bootstrap-cc.md#无宿主目标文件) |
 | 解释执行、JIT 与 Wasm | 已可用 | [非 JIT 解释器](docs/bootstrap-interpreter.md)、[V8 JIT](docs/bootstrap-jit.md) 和 [Wasm 输出](docs/bootstrap-wasm.md)已通过跨实现对照。已优化[指令分派](docs/interpreter-dispatch.md)和[文件复制](docs/interpreter-bytes.md)。三引擎均可测试含 C 导出的库，宿主接口覆盖范围不同 |
-| 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、[转义与多行值](docs/bootstrap-strings.md)、离线解析、升级、[历史锁恢复](docs/bootstrap-lock-recovery.md)、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)、[会话内按包复用](docs/bootstrap-session.md)和[源文件定位](docs/bootstrap-diagnostics.md) |
+| 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、[转义与多行值](docs/bootstrap-strings.md)、离线解析、升级、[历史锁恢复](docs/bootstrap-lock-recovery.md)、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)、[会话内按包复用](docs/bootstrap-session.md)和[源文件定位](docs/bootstrap-diagnostics.md)，覆盖 [C 和受证对象](docs/bootstrap-c-diagnostics.md) |
 | 完整自举 | 推进中 | [一条命令重建三代](docs/bootstrap-rebuild.md)，七包源码、锁、目标文件和程序逐字节一致，已通过[搬迁后的四包验收](docs/bootstrap-readiness.md)和[解释运行编译器](docs/bootstrap-compact-vm.md)。仍有[种子命令差异](docs/bootstrap-parity.md) |
 | Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)、[含越界下标的候选反例](docs/bootstrap-counterexamples.md#越界时的下标和长度)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。[Lean 重放](docs/lean-replay-cost.md)保持 30 秒时限。16 个示例共核对 6,235 字节。用 [`bootstrap --replay-core`](docs/bootstrap-replay-core.md) 另核对[范围检查](docs/bootstrap-verified-core.md)、[基址换算](docs/bootstrap-verified-address.md)和[借用判定](docs/bootstrap-verified-loan.md)共 2,350 字节，另覆盖 466 字节的借用调用片段。整库与全工具链仍待证明 |
 | 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-native-loads.md#编译成本)速度为同轮 rustc 的 8.15 至 17.42 倍。[优化构建](docs/bootstrap-bounded-arithmetic.md)在 2,048 函数样本的三组中位数之比为 4.50 至 5.06，逐轮配对中位数均低于五倍。64 函数仍慢于 rustc，[短循环](docs/bootstrap-native-loads.md#短函数与标准库)有回退 |
@@ -35,12 +35,12 @@ fn main() -> i64 {
 
 **近期进展与下一步**
 
-- [x] [有界加减](docs/bootstrap-bounded-arithmetic.md)已通过数值证明和执行对照。2,048 函数的 GCC 优化构建省时 21% 至 29%，峰值内存中位数增加 31%。
 - [x] [借用调用](docs/bootstrap-loan-adapter.md)的三参数传递、两层转发和结果入栈已在六个实际调用点证明。
 - [x] [自举复验命令](docs/bootstrap-replay-core.md)已纳入槽链表和六处借用调用的证明。两代输出与独立提取结果一致。
-- [ ] 补齐 C、优化构建、无宿主与机器码证书的前端错误定位。
+- [x] [C、优化构建、无宿主与机器码证书](docs/bootstrap-c-diagnostics.md)的共享前端错误能按原始快照定位，自动证书反例沿用同一份源码。
 - [ ] 证明链接器的区间检查和基址换算从调用到返回的栈与寄存器行为。
 - [ ] 减少词法重复扫描，核对 Unicode、文件尾和错误位置。
+- [ ] 补齐依赖锁格式号的等价写法，核对显式编辑和锁定构建对旧包顺序的处理。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 

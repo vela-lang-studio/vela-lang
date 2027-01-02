@@ -1,3 +1,5 @@
+fn location_byte(byte: i64) -> bool { return io::write_err(byte); }
+
 // The frontend gives each backend i64 slots. A leading 1 terminates up to
 // seven bytes per slot, low byte first, independent of host byte order.
 fn c_byte(out: &mut Vec<i64>, b: i64) {
