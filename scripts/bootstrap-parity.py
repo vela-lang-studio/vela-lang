@@ -89,10 +89,13 @@ def commands(root, run, seed):
     run(exe=output, out=b"42\n")
 
     (root / "bad.xeno").write_text("fn main()->i64{return missing;}")
-    for verb in ("check", "build", "verify", "run"):
-        bad = run(verb, "bad.xeno", error=b"unknown binding" if seed else b"#error byte 22 unknown local")
-        located = b"bad.xeno:1:23" in bad.stderr
-        require(located == (seed or verb in ("check", "build", "run")), (verb, bad))
+    for verb, flags in [
+        ("check", ()), ("build", ()), ("verify", ()), ("run", ()),
+        ("build", ("--total",)), ("run", ("--jit",)), ("build", ("--emit", "wasm")),
+    ]:
+        bad = run(verb, "bad.xeno", *flags,
+                  error=b"unknown binding" if seed else b"#error byte 22 unknown local")
+        require(b"bad.xeno:1:23" in bad.stderr, (verb, flags, bad))
     (root / "trap.xeno").write_text('fn main(){io::println("hello");assert false;return;}')
     for engine in [(), ("--jit",)]:
         trap = run("run", "trap.xeno", *engine, error=b"assertion failed")
