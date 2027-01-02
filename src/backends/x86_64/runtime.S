@@ -630,3 +630,11 @@ fs_create:
     .asciz "."
 .Lroot:
     .asciz "/"
+
+.ifdef XENO_BOOTSTRAP_OBJECT
+failure c_buffer_too_long, "C buffer too long"
+failure c_buffer_null, "null C buffer"
+failure c_buffer_alignment, "misaligned C buffer"
+failure c_buffer_overflow, "C buffer address overflow"
+failure c_buffer_overlap, "overlapping C buffers"
+.endif
