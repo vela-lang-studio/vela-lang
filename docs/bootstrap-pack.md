@@ -1,6 +1,6 @@
 # 从分包源码逐代重建
 
-[驱动](bootstrap-driver.md)的 `pack` 从当前工作目录读取 Xeno 仓库。它按[目标清单](../bootstrap/targets)组装源码，内嵌标准库。每代都重新读取磁盘上的文件。离线项目构建不需要这条命令。
+[驱动](bootstrap-driver.md)的 `pack` 从当前工作目录读取 Xeno 仓库。它按[目标清单](../bootstrap/targets)组装源码，内嵌标准库。每代都重新读取磁盘上的文件。离线项目构建不需要这条命令。要编译由多个后端库共同组成的命令行，请用[多包自举](bootstrap-toolchain.md)。
 
 ## 复验
 

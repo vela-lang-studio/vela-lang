@@ -70,6 +70,18 @@ python3 scripts/check-certificates.py target/release/xeno
 
 ## 复现自举
 
+[多包工具链](docs/bootstrap-toolchain.md)用 Xeno 的项目、依赖管理和链接器重建自身。下面的命令会比对连续三代项目和程序，保留通过复验的可执行文件。`-o` 需要新文件名。
+
+```sh
+d=$(mktemp -d)
+scripts/bootstrap-toolchain.sh -o "$d/xeno"
+"$d/xeno" run examples/offline --locked
+"$d/xeno" run examples/offline --locked --jit
+"$d/xeno" verify examples/verified/packed_frame.xeno --total
+```
+
+也可以分别复验最小的原生和 C 编译器。
+
 ```sh
 export XENO="$PWD/target/release/xeno"
 scripts/bootstrap-native.sh
@@ -79,7 +91,7 @@ scripts/bootstrap-native.sh --cross
 
 用 Xeno 编写的[编译器前端](bootstrap/frontend)和独立后端在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[调用借用切片](docs/bootstrap-slices.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)、[写入范围声明](docs/bootstrap-ranges.md)、[数值、对齐与字节序标准库](docs/bootstrap-stdlib.md)、[整数向量](docs/bootstrap-vectors.md)和[多包应用流](docs/bootstrap-modules.md)。初始打包使用 Python 3，直接路径另需 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。
 
-[自举项目驱动](docs/bootstrap-driver.md)可[逐代打包并重建](docs/bootstrap-pack.md)、[初始化项目、增删依赖、更新和核对离线锁](docs/bootstrap-edits.md)、展示依赖树、选择应用或库并生成可执行文件、ELF 对象和 C 头文件。[自举链接器](docs/bootstrap-linker.md)也能独立链接应用、共享库和生成静态归档。[自举验证器](docs/bootstrap-verification.md)可生成标量和[序列契约](docs/bootstrap-sequences.md)、循环与递归终止义务并检查外部 Z3 的响应。[自举机器码证书](docs/bootstrap-certificates.md)可直接生成并独立核对 Linux AMD64 目标文件，支持手证及自动路径。[Xeno 解释器](docs/bootstrap-interpreter.md)可由二代独立构建。[Xeno Wasm 后端](docs/bootstrap-wasm.md)可在引擎内重建自身。JIT 与完整项目命令仍需种子。
+[自举项目驱动](docs/bootstrap-driver.md)可[逐代打包并重建](docs/bootstrap-pack.md)、[初始化项目、增删依赖、更新和核对离线锁](docs/bootstrap-edits.md)、展示依赖树、选择应用或库并生成可执行文件、ELF 对象和 C 头文件。[自举链接器](docs/bootstrap-linker.md)也能独立链接应用、共享库和生成静态归档。[自举验证器](docs/bootstrap-verification.md)可生成标量和[序列契约](docs/bootstrap-sequences.md)、循环与递归终止义务并检查外部 Z3 的响应。[自举机器码证书](docs/bootstrap-certificates.md)可直接生成并独立核对 Linux AMD64 目标文件，支持手证及自动路径。[Xeno 解释器](docs/bootstrap-interpreter.md)可由二代独立构建。[Xeno Wasm 后端](docs/bootstrap-wasm.md)可在引擎内重建自身。[自举 JIT](docs/bootstrap-jit.md)使用同一份 Wasm 后端并随新工具内嵌运行器。
 
 ## 文档
 
