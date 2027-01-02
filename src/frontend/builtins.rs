@@ -74,6 +74,7 @@ pub(super) fn call(
         ("fs", "read") => (Host(HostOp::File(FileOp::ReadFile)), &[bytes, buffer], Bool),
         ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
         ("env", "arg") => (Host(HostOp::Arg), &[Ty::I64], Vector(Integer::U8)),
+        ("env", "var") => (Host(HostOp::EnvVar), &[bytes, buffer], Bool),
         ("io", "read") => (Read, &[], Ty::I64),
         ("io", "write") => (Write, &[Ty::I64], Unit),
         _ => {

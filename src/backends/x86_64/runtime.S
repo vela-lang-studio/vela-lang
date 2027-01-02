@@ -337,6 +337,54 @@ arg:
     mov rdi, rcx
     jmp _arg_bounds
 
+# Compare a complete key up to the first '=' in each environment entry.
+# Neither a NUL nor an '=' inside the requested name can match.
+.global env_var
+env_var:
+    mov rdi, [rdi]
+    test rdi, rdi
+    jz .Lvar_missing
+    cmp qword ptr [rdi], 0
+    je .Lvar_missing
+    mov rax, [r12]
+    mov r8, [r12 + 8]
+    lea r8, [r8 + rax*8 + 8]
+.Lvar_next:
+    mov rdx, [r8]
+    test rdx, rdx
+    jz .Lvar_missing
+    add r8, 8
+    xor eax, eax
+.Lvar_byte:
+    mov r9b, [rdx + rax]
+    cmp rax, [rdi]
+    je .Lvar_end
+    test r9b, r9b
+    jz .Lvar_next
+    cmp r9b, 61
+    je .Lvar_next
+    cmp r9b, [rdi + rax + 16]
+    jne .Lvar_next
+    inc rax
+    jmp .Lvar_byte
+.Lvar_end:
+    cmp r9b, 61
+    jne .Lvar_next
+    push rsi
+    lea rsi, [rdx + rax + 1]
+    call .Largument_copy
+    push rax
+    mov rax, [rsp + 8]
+    call vec_drop
+    pop rax
+    pop rsi
+    mov [rsi], rax
+    mov eax, 1
+    ret
+.Lvar_missing:
+    xor eax, eax
+    ret
+
 .global vec_drop
 vec_drop:
     mov rdi, [rax]

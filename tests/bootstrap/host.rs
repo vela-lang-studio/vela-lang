@@ -234,6 +234,7 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             cmd.current_dir(dir);
             vec![cmd]
         };
+        process::check_variable(compile);
         process::check_stderr(compile);
         process::check_image(compile);
         process::check_status(compile);
@@ -260,10 +261,17 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             ("process::run_image(&x,&a,&mut b)", "expected &Vec<u8>"),
             ("process::write_stderr()", "invalid arguments"),
             ("process::write_stderr(&x)", "expected &Vec<u8>"),
+            ("env::var(&x,&mut b)", "expected &Vec<u8>"),
+            ("env::var(&a,&b)", "expected &mut Vec<u8>"),
+            ("env::var(&a)", "invalid arguments"),
         ] {
             session.reject_at_seed_offset(&format!(
                 "fn main()->i64{{let mut a=vec::new(u8);let mut b=vec::new(u8);let mut x=vec::new();return {call};}}"
             ), reason);
         }
+        session.reject_at_seed_offset(
+            "fn main(){let mut a=vec::new(u8);let bad=env::var(&a,&mut a);return;}",
+            "conflicting borrow",
+        );
     }
 }

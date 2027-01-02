@@ -102,6 +102,12 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         return 2;
     }
     if matches(s, name, "env") {
+        if matches(s, member, "var") {
+            check(n == 2, name, "invalid arguments");
+            shared_bytes(type_of(vec::get(args, 0)), first_pos);
+            require_kind(type_of(vec::get(args, 1)), vector_type(9, 2), second_pos);
+            return 2;
+        }
         if matches(s, member, "count") {
             check(n == 0, name, "invalid arguments");
             return 14;

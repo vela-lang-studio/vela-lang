@@ -710,6 +710,7 @@ impl<'a> Emitter<'a> {
                     HostOp::ProcessRun(ProcessMode::Image) => rt::PROCESS_RUN_IMAGE,
                     HostOp::ArgCount => rt::ARG_COUNT,
                     HostOp::Arg => rt::ARG,
+                    HostOp::EnvVar => rt::ENV_VAR,
                     HostOp::File(op) => match op {
                         FileOp::ReadFile => rt::FS_READ,
                         FileOp::ListDir => rt::FS_LIST,
