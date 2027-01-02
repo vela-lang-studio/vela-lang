@@ -1,0 +1,135 @@
+// Keep the checkout compiler, generated source trees and independent link
+// products in one fresh directory. Only the final file is the installation.
+fn rebuild_driver(root: &Vec<i64>) -> Vec<i64> {
+    let mut name = vec::new();
+    pkg_text(&mut name, "driver");
+    let source = pack_sources(&name);
+    driver_new_directory(root);
+    let input = pkg_join(root, "driver.xeno");
+    host_create(&input, &source);
+    let object = native_object(source, true, false, false);
+    let path = pkg_join(root, "driver");
+    let output = host_bytes(&path, 0);
+    let links = vec::new();
+    let image = driver_link_object(&object, &links, &output, emit_exe());
+    pkg_check(fs::create(&output, &image, true), "cannot create bootstrap driver");
+    return path;
+}
+
+fn rebuild_argument(args: &mut Vec<u8>, path: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(path) {
+        vec::push(args, u8(vec::get(path, i)));
+        i = i + 1;
+    }
+    vec::push(args, u8(0));
+    return;
+}
+
+fn rebuild_run(args: Vec<u8>, message: str) {
+    let input = vec::new(u8);
+    let mut output = vec::new(u8);
+    let status = process::run(&args, &input, &mut output);
+    if status != 0 || vec::len(&output) != 0 {
+        let mut i = 0;
+        while i < vec::len(&output) {
+            io::write(i64(vec::get(&output, i)));
+            i = i + 1;
+        }
+        pkg_check(false, message);
+    }
+    return;
+}
+
+// Emitting a separate object bypasses application caches. The compiler
+// from the previous stage performs all three operations.
+fn rebuild_stage(tool: &Vec<i64>, root: &Vec<i64>, name: str) -> Vec<i64> {
+    let dir = pkg_join(root, name);
+    driver_new_directory(&dir);
+    let project = pkg_join(&dir, "project");
+    let object = pkg_join(&dir, "xeno.o");
+    let next = pkg_join(&dir, "xeno");
+    let mut pack = vec::new(u8);
+    rebuild_argument(&mut pack, tool);
+    link_text(&mut pack, "bootstrap\0-o\0");
+    rebuild_argument(&mut pack, &project);
+    rebuild_run(pack, "cannot assemble compiler project");
+    let mut build = vec::new(u8);
+    rebuild_argument(&mut build, tool);
+    link_text(&mut build, "build\0");
+    rebuild_argument(&mut build, &project);
+    link_text(&mut build, "--locked\0--offline\0--emit\0obj\0-o\0");
+    rebuild_argument(&mut build, &object);
+    rebuild_run(build, "cannot compile compiler object");
+    let mut link = vec::new(u8);
+    rebuild_argument(&mut link, tool);
+    link_text(&mut link, "link\0--emit\0exe\0-o\0");
+    rebuild_argument(&mut link, &next);
+    rebuild_argument(&mut link, &object);
+    rebuild_run(link, "cannot link compiler");
+    return dir;
+}
+
+fn rebuild_read(dir: &Vec<i64>, file: str) -> Vec<u8> {
+    let path = pkg_join(dir, file);
+    let name = host_bytes(&path, 0);
+    let mut data = vec::new(u8);
+    if !fs::read(&name, &mut data) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
+    return data;
+}
+
+fn rebuild_match(a: &Vec<i64>, b: &Vec<i64>, file: str) {
+    let first = rebuild_read(a, file);
+    let next = rebuild_read(b, file);
+    let mut i = 0;
+    while i < vec::len(&first) && i < vec::len(&next) && vec::get(&first, i) == vec::get(&next, i) {
+        i = i + 1;
+    }
+    if i != vec::len(&first) || i != vec::len(&next) {
+        let path = pkg_join(b, file);
+        pkg_fail_at("bootstrap mismatch in ", &path, pkg_all(&path));
+    }
+    return;
+}
+
+fn rebuild_library(dir: &Vec<i64>, rows: &Vec<i64>, target: pkg_span) -> Vec<i64> {
+    let mut package = pkg_join(dir, "project/");
+    pkg_append(&mut package, rows, target);
+    return package;
+}
+
+fn rebuild_check(a: &Vec<i64>, b: &Vec<i64>, rows: &Vec<i64>) {
+    rebuild_match(a, b, "project/Xeno.toml");
+    rebuild_match(a, b, "project/Xeno.lock");
+    rebuild_match(a, b, "project/src/main.xeno");
+    let mut i = pack_next(rows, pack_line(rows, 0));
+    while i < vec::len(rows) {
+        let row = pack_line(rows, i);
+        let entry = pack_entry(rows, row);
+        let first = rebuild_library(a, rows, entry.target);
+        let next = rebuild_library(b, rows, entry.target);
+        rebuild_match(&first, &next, "Xeno.toml");
+        rebuild_match(&first, &next, "src/lib.xeno");
+        i = pack_next(rows, row);
+    }
+    rebuild_match(a, b, "xeno.o");
+    rebuild_match(a, b, "xeno");
+    return;
+}
+
+fn driver_rebuild(root: &Vec<i64>, rows: &Vec<i64>) {
+    let bridge = rebuild_driver(root);
+    let first = rebuild_stage(&bridge, root, "stage1");
+    let one = pkg_join(&first, "xeno");
+    let second = rebuild_stage(&one, root, "stage2");
+    rebuild_check(&first, &second, rows);
+    let two = pkg_join(&second, "xeno");
+    let third = rebuild_stage(&two, root, "stage3");
+    rebuild_check(&second, &third, rows);
+    let image = rebuild_read(&third, "xeno");
+    let final = pkg_join(root, "xeno");
+    let output = host_bytes(&final, 0);
+    pkg_check(fs::create(&output, &image, true), "cannot create rebuilt compiler");
+    io::println("rebuilt xeno (3 identical generations)");
+    return;
+}
