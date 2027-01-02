@@ -11,6 +11,8 @@
 | 作为依赖使用 | `src/lib.vela` | 调用方只能访问直接依赖中用 `pub` 公开的声明 |
 | 直接传入源文件路径 | 该文件 | 采用单文件规则，不解析项目依赖 |
 
+项目的 `verify`、`build --verified` 和 `build --total` 在成功摘要中标明根入口。双入口项目按应用规则验证 `src/main.vela` 和所选依赖图，根目录的 `src/lib.vela` 不在这份证明里。作为依赖被选择时，它随调用方一起接受检查。
+
 不需要新清单字段。现有库在自己的目录执行 `vela lock` 即可生成格式 1 的锁。根库支持与应用相同的 [`add` 和 `remove`](project-deps.md)、`tree`、`lock`、`update`、`check` 与 `verify`。每个项目独立使用根目录的锁和 `vendor/`，不会合并依赖库目录里的锁。版本依赖必须在当前根的本地版本库里可用。路径依赖相对于声明它的清单解析。
 
 根入口改名后，依赖图没有变化时可继续用 `--locked`。入口文件名已纳入构建指纹，即使内容相同也不能复用另一种入口的产物。[版本库的内容摘要](packages.md#锁文件)仍只覆盖清单和库源码的原始字节。
@@ -59,10 +61,12 @@ echo 'fn main() -> i64 ensures result == 43; { return calc::next(); }' >"$demo/a
 | 目标 | 输出 | 对外可见的内容 |
 | --- | --- | --- |
 | `wasm` | `.vela/calc.wasm` | 根库公开的标量函数，允许无值返回。私有函数、依赖函数和标准库函数仅在模块内使用。[Wasm 的诊断全局、类型和导入限制](wasm.md)不变 |
-| `header` | `.vela/calc.h` | 整个依赖图的 C 导入、导出声明以及相关结构体布局。普通 `pub fn` 不生成 C 声明 |
+| `header` | `.vela/calc.vela.h` | 整个依赖图的 C 导入、导出声明以及相关结构体布局。普通 `pub fn` 不生成 C 声明 |
 | `obj` | `.vela/calc.o` | 可链接的 C ABI 对象，整个图至少有一个 `pub extern "C" fn` |
 | `freestanding` | `.vela/calc.bare.o` | 无宿主对象，另受[原生后端限制](native.md)，发布前检查未定义符号 |
 | `c` | `.vela/calc.c` | 按普通对象要求生成 C11 翻译单元，省去应用的入口函数 |
+
+库的默认头文件后缀是 `.vela.h`，避免包名 `stdint` 或 `stddef` 覆盖 C 标准头文件。显式使用 `-o` 时也请避开已有系统头文件名。应用和单文件模式保留原有的 `.h` 默认后缀。
 
 接上例，用独立的 C 调用者链接库。以下命令将临时项目中的 `calc` 改为显式导出 C 符号。涉及原生 C ABI 的程序不能构建为 Wasm。
 
@@ -77,7 +81,7 @@ VELA
 "$vela" build "$demo/calc" --locked --emit header
 "$vela" build "$demo/calc" --locked --emit obj --total
 cat >"$demo/client.c" <<'C'
-#include "calc.h"
+#include "calc.vela.h"
 int main(void) { return calc_next() == 43 ? 0 : 1; }
 C
 cc -std=c11 -I"$demo/calc/.vela" "$demo/client.c" "$demo/calc/.vela/calc.o" -o "$demo/client"
