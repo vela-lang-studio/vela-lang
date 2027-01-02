@@ -1,0 +1,38 @@
+// Accept a complete request before opening the project or its lock.
+fn driver_next_build() -> bool {
+    let request = "build";
+    let mut byte = io::read();
+    if byte < 0 { return false; }
+    let mut i = 0;
+    while i < text::len(request) {
+        pkg_check(byte == text::byte(request, i), "expected build request");
+        i = i + 1;
+        byte = io::read();
+    }
+    if byte == 13 { byte = io::read(); }
+    pkg_check(byte == 10, "expected newline after build");
+    return true;
+}
+
+fn driver_session(options: driver_options, links: &Vec<i64>) {
+    let mut session = vec::new();
+    let mut previous = vec::new();
+    while driver_next_build() {
+        let mut entry = vec::new();
+        let mut name = vec::new();
+        let mut lock = vec::new();
+        let input = driver_build_source(options, &mut entry, &mut name, &mut lock);
+        pkg_check(host_suffix(&entry, pkg_entry_source(false)), "build session requires an application");
+        let path = driver_build_path(&name, options, &entry, links);
+        if !pkg_same(&previous, pkg_all(&previous), &lock, pkg_all(&lock)) {
+            session = vec::new();
+            previous = lock;
+        }
+        let object = native_session_object(input, &mut session);
+        let data = driver_link_object(&object, links, &path, options.emit);
+        driver_publish_build(&path, &data, options);
+        io::print("built reused=");
+        io::println(native_session_reused(&session));
+    }
+    return;
+}
