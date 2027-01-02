@@ -6,67 +6,14 @@ use std::process::{Command, Stdio};
 
 #[path = "support/child.rs"]
 mod child;
-#[path = "bootstrap_wasm/pack.rs"]
-mod pack;
-
-const RUNNER: &str = include_str!("../scripts/wasm.cjs");
-
-fn jit_driver(runner: &str) -> String {
-    let adapter = include_str!("../bootstrap/backends/jit/adapter.xeno");
-    with_driver(&format!(
-        r#"
-        {adapter}
-        fn runner() -> str {{ return {runner:?}; }}
-        fn show(bytes:&Vec<u8>) {{
-            let mut i=0;
-            while i<vec::len(bytes) {{
-                io::write(i64(vec::get(bytes,i)));
-                i=i+1;
-            }}
-            return;
-        }}
-        fn main() {{
-            let node=env::arg(0);
-            let arg=env::arg(1);
-            let mut source=vec::new();
-            let mut i=0;
-            while i<vec::len(&arg) {{
-                vec::push(&mut source,i64(vec::get(&arg,i)));
-                i=i+1;
-            }}
-            let mut entry=vec::new();
-            let module=compile_wasm_with_entry(source,&mut entry);
-            let mut input=vec::new(u8);
-            let mut byte=io::read();
-            while byte>=0 {{
-                vec::push(&mut input,u8(byte));
-                byte=io::read();
-            }}
-            let mut output=vec::new(u8);
-            let mut message=vec::new(u8);
-            let status=jit_run(&node,runner(),&module,vec::get(&entry,0),&input,&mut output,&mut message);
-            io::println(status.kind);
-            io::println(status.position);
-            io::println(vec::len(&output));
-            show(&output);
-            show(&message);
-            return;
-        }}
-    "#
-    ))
-}
+#[path = "bootstrap_jit/driver.rs"]
+mod driver;
+use driver::{RUNNER, jit_driver, node, packet, with_driver};
 
 fn ok(command: &mut Command) -> Vec<u8> {
     let out = child::output(command);
     assert!(out.status.success(), "{out:?}");
     out.stdout
-}
-
-fn node() -> String {
-    let path = ok(Command::new("node")
-        .env_remove("NODE_OPTIONS")
-        .args(["-p", "process.execPath"]));
-    String::from_utf8(path).unwrap().trim_end().to_owned()
 }
 
 fn run(runner: &str, node: &str, source: &str, input: &[u8]) -> Vec<u8> {
@@ -86,12 +33,11 @@ fn run_with_options(
     ok(Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(dir)
         .args(["build", "driver.xeno", "-o", "driver"]));
-    fs::write(dir.join("input"), input).unwrap();
+    fs::write(dir.join("input"), packet(node, source, input)).unwrap();
     ok(Command::new(dir.join("driver"))
         .current_dir(dir)
         .env("PATH", "/nonexistent")
         .env("NODE_OPTIONS", options)
-        .args([node, source])
         .stdin(fs::File::open(dir.join("input")).unwrap()))
 }
 
@@ -217,13 +163,6 @@ fn xeno_compiles_and_runs_binary_input_outside_the_source_tree() {
         run(RUNNER, &node(), source, b"\xff\0"),
         b"0\n0\n5\n\xff\0-1\n"
     );
-}
-
-fn with_driver(driver: &str) -> String {
-    let stream = include_str!("../bootstrap/backends/wasm/stream.xeno");
-    let source = pack::packed();
-    assert!(source.contains(stream));
-    source.replacen(stream, driver, 1)
 }
 
 #[test]
