@@ -523,6 +523,37 @@ fs_list:
     pop rbx
     ret
 
+# getcwd returns a zero-terminated absolute path. Reuse argv's byte copy.
+.global fs_cwd
+fs_cwd:
+    push rdi
+    push rcx
+    sub rsp, 4096
+    mov rdi, rsp
+    mov esi, 4096
+    mov eax, 79
+    syscall
+    test rax, rax
+    jle .Lcwd_failed
+    cmp byte ptr [rsp], '/'
+    jne .Lcwd_failed
+    mov rsi, rsp
+    mov rcx, [rsp + 4096]
+    call .Largument_copy
+    mov [rsp], rax
+    mov rax, [rsp + 4104]
+    call vec_drop
+    mov rdx, [rsp + 4104]
+    mov rax, [rsp]
+    mov [rdx], rax
+    mov eax, 1
+    jmp .Lcwd_return
+.Lcwd_failed:
+    xor eax, eax
+.Lcwd_return:
+    add rsp, 4112
+    ret
+
 # Open the parent once. rdi = path slot, rsi = caller's PATH_MAX buffer.
 # Return the directory fd in rax (negative on failure) and leaf name in r14.
 .Lparent:

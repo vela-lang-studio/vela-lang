@@ -154,7 +154,10 @@ fn both_compilers_create_only_the_requested_directory() {
                 assert !fs::mkdir(&path);
                 let mut names=vec::new(u8);
                 assert fs::list(&path,&mut names);
-                return vec::len(&names)+42;
+                assert vec::len(&names)==0;
+                assert fs::cwd(&mut names);
+                assert vec::get(&names,0)==u8(47);
+                return 42;
             }",
         );
         let root = session.work.path();

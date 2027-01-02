@@ -710,6 +710,7 @@ impl<'a> Emitter<'a> {
                     HostOp::ListDir => rt::FS_LIST,
                     HostOp::CreateFile => rt::FS_CREATE,
                     HostOp::CreateDir => rt::FS_MKDIR,
+                    HostOp::CurrentDir => rt::FS_CWD,
                 });
             }
             Read => self.io(rt::READ_BYTE, pos),

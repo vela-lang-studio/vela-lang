@@ -153,6 +153,17 @@ static inline int xeno_rt_parent(const xeno_rt_vec *path, char name[4096], const
     return xeno_rt_open(parent, O_DIRECTORY);
 }
 
+static inline _Bool xeno_rt_fs_cwd(xeno_rt_vec *out, size_t pos) {
+    char name[4096];
+    if (!getcwd(name, sizeof name) || name[0] != '/') return 0;
+    xeno_rt_vec v = {0};
+    const unsigned char *p = (const unsigned char *)name;
+    while (*p) xeno_rt_vec_push_u8(&v, *p++, pos);
+    xeno_rt_drop(out);
+    *out = v;
+    return 1;
+}
+
 static inline _Bool xeno_rt_fs_mkdir(const xeno_rt_vec *path, size_t pos) {
     (void)pos;
     char name[4096];

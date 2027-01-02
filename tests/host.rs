@@ -17,7 +17,7 @@ fn run_os(dir: &Path, source: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Vec
     let mut results = vec![
         Command::new(xeno)
             .arg("run")
-            .arg(&input)
+            .arg("program.xeno")
             .arg("--")
             .args(args)
             .current_dir(dir)
@@ -27,11 +27,12 @@ fn run_os(dir: &Path, source: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Vec
     for (name, flags) in [("direct", &[][..]), ("optimized", &["--release"][..])] {
         let exe = dir.join(name);
         let built = Command::new(xeno)
+            .current_dir(dir)
             .arg("build")
-            .arg(&input)
+            .arg("program.xeno")
             .args(flags)
             .arg("-o")
-            .arg(&exe)
+            .arg(name)
             .output()
             .unwrap();
         assert!(built.status.success(), "{built:?}");
@@ -411,6 +412,36 @@ fn run_preserves_raw_program_arguments_but_validates_compiler_flags() {
             "{out:?}"
         );
     }
+}
+
+#[test]
+fn cwd_reports_raw_absolute_bytes_and_replaces_the_output() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(std::ffi::OsStr::from_bytes(b"dir\xff"));
+    fs::create_dir(&path).unwrap();
+    for o in run(
+        &path,
+        "fn main() {
+        let mut name=vec::new(u8);
+        vec::push(&mut name,u8(99));
+        assert fs::cwd(&mut name);
+        let mut i=0;
+        while i<vec::len(&name) {
+            io::write(i64(vec::get(&name,i)));
+            i=i+1;
+        }
+        return;
+    }",
+        &[],
+    ) {
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(
+            o.stdout,
+            path.canonicalize().unwrap().as_os_str().as_bytes()
+        );
+    }
+    assert!(compile("fn main() {let v=vec::new(u8);assert fs::cwd(&v);return;}").is_err());
 }
 
 #[test]

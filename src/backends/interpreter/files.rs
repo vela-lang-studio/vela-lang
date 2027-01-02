@@ -24,6 +24,14 @@ fn open(path: &[u8], flags: OFlags) -> Option<File> {
     Some(File::from(fd))
 }
 
+pub fn cwd() -> Option<Vec<i64>> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::current_dir().ok()?;
+    let bytes = dir.as_os_str().as_bytes();
+    (dir.is_absolute() && bytes.len() < 4096)
+        .then(|| bytes.iter().copied().map(i64::from).collect())
+}
+
 pub fn read(path: &[i64]) -> Option<Vec<i64>> {
     let mut file = open(&path_bytes(path)?, OFlags::RDONLY)?;
     if !file.metadata().ok()?.is_file() {
