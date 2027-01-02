@@ -28,7 +28,7 @@
 
 ## 复现
 
-在 Linux x86-64 仓库根目录将 `X` 设为已有[自举工具](bootstrap-toolchain.md)的绝对路径，`TMPDIR` 指向 iSCSI 上的私有临时目录。需要 Python 3、GNU objdump 和 Lean 4.19.0。以下脚本开关仅用于复验。省略 `--address` 仍只验证范围检查。
+在 Linux x86-64 仓库根目录将 `X` 设为已有[自举工具](bootstrap-toolchain.md)的绝对路径，`TMPDIR` 指向 iSCSI 上的私有临时目录。需要 Python 3、GNU objdump 和 Lean 4.19.0。以下脚本开关仅用于复验。同时省略 `--address` 和 [`--loan`](bootstrap-verified-loan.md) 时只验证范围检查。
 
 ```sh
 set -eu
