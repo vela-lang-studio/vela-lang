@@ -362,6 +362,9 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         let model = format!("{name}.lean");
         fs::copy(Path::new("proof").join(&model), models.join(model)).unwrap();
     }
+    let utf8 = Path::new("src/verification/utf8.smt2");
+    fs::create_dir_all(dir.join(utf8).parent().unwrap()).unwrap();
+    fs::copy(utf8, dir.join(utf8)).unwrap();
     let assembly = Path::new("src/backends/x86_64/runtime.S");
     fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
     fs::copy(assembly, dir.join(assembly)).unwrap();
@@ -394,7 +397,12 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     ] {
         packed(mode, name);
     }
+    let verification = fs::read_to_string(dir.join("verification.xeno")).unwrap();
+    assert!(verification.contains("fn utf8_model() -> str"));
+    assert!(verification.contains("(define-sort Text"));
+    assert!(!verification.contains("fn lean_model() -> str"));
     let embedded = fs::read_to_string(dir.join("models.xeno")).unwrap();
+    assert!(!embedded.contains("fn utf8_model() -> str"));
     success(run(
         dir,
         &driver,

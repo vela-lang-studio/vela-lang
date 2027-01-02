@@ -1,0 +1,6 @@
+verify utf8_model src/verification/utf8.smt2
+certificate lean_model proof/Compiler.lean
+certificate lean_loop proof/Loop.lean
+certificate lean_steps proof/Steps.lean
+certificate lean_prefix proof/Prefix.lean
+certificate lean_calls proof/Calls.lean
