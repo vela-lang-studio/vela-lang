@@ -263,3 +263,88 @@ fn unsigned_division_uses_a_zero_high_word_and_restores_the_third_argument() {
         );
     }
 }
+
+#[test]
+fn local_call_preserves_a_high_bit_prefix_slot_across_mixed_arguments() {
+    let source = r#"
+        fn shift_right(n:i64, value:u64) -> u64
+            requires 0 <= n && n < 64;
+            ensures result == (value >> n);
+        { return value >> n; }
+
+        pub extern "C" fn fold(x:u64, mask:u64, n:i64) -> u64
+            requires 0 <= n && n < 64;
+            ensures result == (((x ^ mask) >> n) ^ (x ^ mask));
+        {
+            let mut bits = x;
+            bits = bits ^ mask;
+            assert (bits ^ mask) == x;
+            let shifted = shift_right(n, bits);
+            return shifted ^ bits;
+        }
+    "#;
+    run_c(
+        &certify(source, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        uint64_t fold(uint64_t, uint64_t, int64_t);
+        int main(void) {
+            const uint64_t top = UINT64_C(1)<<63;
+            for (int64_t n = 0; n < 64; ++n) {
+                if (fold(0,top,n) != (top ^ (top >> n))) return 1;
+                if (fold(INT64_MAX,top,n) != ~(UINT64_MAX >> n)) return 2;
+            }
+            return 0;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn counted_loop_shifts_unsigned_state_with_a_signed_decreasing_measure() {
+    let source = r#"
+        pub extern "C" fn discard(x:u64, n:i64) -> u64
+            requires 0 <= n && n < 64;
+            ensures result == (x >> n);
+        {
+            let mut remaining = n;
+            let mut bits = x;
+            while remaining > 0
+                invariant 0 <= remaining && remaining <= n;
+                invariant bits == (x >> (n - remaining));
+                decreases remaining;
+            {
+                bits = bits >> 1;
+                remaining = remaining - 1;
+            }
+            return bits;
+        }
+    "#;
+    let cert = certify(source, None).unwrap();
+    replay(
+        &cert.lean,
+        "",
+        &[
+            "Vela.object_correct",
+            "Vela.Loop.countCorrect",
+            "Vela.Loop.countBound",
+            "Vela.Loop.returnWithCount",
+            "Vela.Loop.countStable",
+        ],
+    );
+    run_c(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        uint64_t discard(uint64_t, int64_t);
+        int main(void) {
+            const uint64_t word = UINT64_C(0x8111223344556677);
+            for (int64_t n = 0; n < 64; ++n) {
+                if (discard(word, n) != word >> n) return 1;
+                if (discard(UINT64_MAX, n) != UINT64_MAX >> n) return 2;
+            }
+            return 0;
+        }
+        "#,
+    );
+}

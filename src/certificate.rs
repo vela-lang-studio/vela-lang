@@ -40,12 +40,10 @@ impl Call<'_> {
                 .prefix
                 .iter()
                 .map(|stmt| match stmt {
-                    Stmt::Let(id, value) if matches!(value.ty, Ty::I64 | Ty::Bool) => {
+                    Stmt::Let(id, value) if supports_scalar(f, value.ty) => {
                         Ok(format!(".bind {id} ({})", reflect(value, f)?))
                     }
-                    Stmt::Assign(id, value)
-                        if *id >= f.params && matches!(value.ty, Ty::I64 | Ty::Bool) =>
-                    {
+                    Stmt::Assign(id, value) if *id >= f.params && supports_scalar(f, value.ty) => {
                         Ok(format!(".write {id} ({})", reflect(value, f)?))
                     }
                     Stmt::Assert(test) => Ok(format!(".check ({})", reflect(test, f)?)),
@@ -100,7 +98,7 @@ fn build(
     });
     let (term, scope, extra, call) = if let Some((id, h)) = helper {
         check_signature(h)?;
-        if function.ret == Ty::U64 || h.ret == Ty::U64 {
+        if !supports_word(function, h.ret) {
             return Err(Diagnostic::new(
                 function.pos,
                 "unsupported certified unsigned call",
@@ -151,9 +149,6 @@ fn build(
             }),
         )
     } else if let Some(pos) = loop_pos {
-        if function.ret == Ty::U64 {
-            return Err(Diagnostic::new(pos, "unsupported certified unsigned loop"));
-        }
         (
             reflect_loop(body, function, pos)?,
             "Loop.",
@@ -229,6 +224,10 @@ fn supports_word(f: &Function, ty: Ty) -> bool {
     ty == Ty::I64 || (f.ret == Ty::U64 && ty == Ty::U64)
 }
 
+fn supports_scalar(f: &Function, ty: Ty) -> bool {
+    ty == Ty::Bool || supports_word(f, ty)
+}
+
 fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     if !matches!(function.ret, Ty::I64 | Ty::U64) || function.params > 6 {
         return Err(Diagnostic::new(
@@ -288,10 +287,14 @@ fn reflect_loop(body: &[Stmt], f: &Function, pos: usize) -> Result<String, Diagn
         let Stmt::Let(id, value) = declaration else {
             return Err(placement());
         };
-        if value.ty != Ty::I64 {
+        if !supports_word(f, value.ty) {
             return Err(Diagnostic::new(
                 value.pos,
-                "certified loop locals must be i64",
+                if f.ret == Ty::U64 {
+                    "certified loop locals must be i64 or u64"
+                } else {
+                    "certified loop locals must be i64"
+                },
             ));
         }
         let init = reflect(value, f)?;
@@ -337,7 +340,7 @@ fn reflect_updates(
     let mut term = String::new();
     for stmt in body {
         match stmt {
-            Stmt::Assign(id, value) if *id >= f.params && value.ty == Ty::I64 => {
+            Stmt::Assign(id, value) if *id >= f.params && supports_word(f, value.ty) => {
                 term.push_str(&format!(".write {id} ({}) (", reflect(value, f)?));
             }
             Stmt::If(test, yes, no) => {
@@ -413,7 +416,7 @@ fn reflect_list(list: &[Expr], f: &Function) -> Result<String, Diagnostic> {
 }
 
 fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
-    if !supports_word(f, expr.ty) && expr.ty != Ty::Bool {
+    if !supports_scalar(f, expr.ty) {
         return Err(Diagnostic::new(
             expr.pos,
             "unsupported certified expression",
