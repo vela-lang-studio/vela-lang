@@ -130,7 +130,7 @@ def share_loan(project, loan):
     public = loan.signature.replace(b"loan_action(", b"decide(")
     shared = project / "loans"
     (shared / "src").mkdir(parents=True)
-    (shared / "Xeno.toml").write_bytes(b'[package]\nname = "loans"\nversion = "0.1.0"\n')
+    (shared / "Xeno.toml").write_bytes(b'[package]\nname = "loans"\nversion = "0.1.0"\n\n[dependencies]\n')
     (shared / "src/lib.xeno").write_bytes(
         b'extern "C" ' + loan.signature + b';\npub ' + public +
         b' { return loan_action(active,exclusive,hold); }\n'

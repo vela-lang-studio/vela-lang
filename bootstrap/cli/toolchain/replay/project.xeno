@@ -1,0 +1,112 @@
+// Replace one whole definition or one known use. A stale or ambiguous
+// checkout must fail before the replacement compiler can be issued.
+fn replay_replace(source: &Vec<i64>, original: &Vec<i64>, replacement: &Vec<i64>) -> Vec<i64> {
+    let size = vec::len(original);
+    pkg_check(size > 0, "empty replay input");
+    let end = vec::len(source);
+    let mut found = -1;
+    let mut i = 0;
+    while i + size <= end {
+        if vec::get(source, i) == vec::get(original, 0) &&
+            pkg_same(source, pkg_span {start: i, end: i + size}, original, pkg_all(original)) {
+            pkg_check(found < 0, "duplicate replay input");
+            found = i;
+        }
+        i = i + 1;
+    }
+    pkg_check(found >= 0, "missing replay input");
+    let mut updated = vec::new();
+    pkg_append(&mut updated, source, pkg_span {start: 0, end: found});
+    pkg_append(&mut updated, replacement, pkg_all(replacement));
+    pkg_append(&mut updated, source, pkg_span {start: found + size, end: end});
+    return updated;
+}
+
+fn replay_import(body: &Vec<i64>) -> Vec<i64> {
+    let mut declaration = vec::new();
+    pkg_text(&mut declaration, "extern \"C\" ");
+    pkg_append(&mut declaration, body, pack_line(body, 0));
+    pkg_text(&mut declaration, ";\n");
+    return declaration;
+}
+
+fn replay_shared(path: &Vec<i64>, loan: &Vec<i64>) {
+    let mut name = vec::new();
+    pkg_text(&mut name, "loans");
+    let config = project_manifest(&name, driver_version());
+    let mut source = replay_import(loan);
+    let signature = pack_line(loan, 0);
+    let mut i = 0;
+    while i < signature.end && vec::get(loan, i) != 40 { i = i + 1; }
+    pkg_check(pkg_prefix(loan, 0, "fn loan_action") && i == text::len("fn loan_action"),
+        "unexpected loan function");
+    pkg_text(&mut source, "pub fn decide");
+    pkg_append(&mut source, loan, pkg_span {start: i, end: signature.end});
+    pkg_text(&mut source, " { return loan_action");
+    pkg_text(&mut source, "(active,exclusive,hold); }\n");
+    let dir = pkg_join(path, "loans");
+    driver_new_directory(&dir);
+    driver_package(&dir, &config, &source, pkg_all(&source), true);
+    return;
+}
+
+fn replay_frontend(source: &Vec<i64>, loan: &Vec<i64>, config: &mut Vec<i64>, library: bool) -> Vec<i64> {
+    let empty = vec::new();
+    let code = replay_replace(source, loan, &empty);
+    let mut call = vec::new();
+    pkg_text(&mut call, "loan_action");
+    pkg_text(&mut call, "(loan, request, hold)");
+    let mut forward = vec::new();
+    pkg_text(&mut forward, "loans::decide(loan, request, hold)");
+    pkg_text(config, "loans = { path = \"");
+    if library { pkg_text(config, "../"); }
+    pkg_text(config, "loans\" }\n");
+    return replay_replace(&code, &call, &forward);
+}
+
+// Assemble the ordinary project first. The new project retains the other
+// packages and replaces all copies of the borrow decision with one import.
+fn replay_caller(root: &Vec<i64>, region: &Vec<i64>, address: &Vec<i64>, loan: &Vec<i64>,
+                 calls: &mut Vec<i64>, labels: &mut Vec<i64>) -> Vec<u8> {
+    let rows = driver_toolchain();
+    let plain = pkg_join(root, "default");
+    driver_assemble(&plain, &rows);
+    let project = pkg_join(root, "project");
+    driver_new_directory(&project);
+    host_lock(&project, false);
+    replay_shared(&project, loan);
+    let mut i = 0;
+    let mut copies = 0;
+    while i < vec::len(&rows) {
+        let row = pack_line(&rows, i);
+        let entry = pack_entry(&rows, row);
+        let mut before = pkg_join(&plain, "");
+        let mut after = pkg_join(&project, "");
+        let library = i != 0;
+        if library {
+            pkg_append(&mut before, &rows, entry.target);
+            pkg_append(&mut after, &rows, entry.target);
+            driver_new_directory(&after);
+        }
+        let mut config = pkg_file(&before, "Xeno.toml");
+        let mut source = pkg_file(&before, pkg_entry_source(library));
+        if !library {
+            let first = replay_import(region);
+            let second = replay_import(address);
+            let initial = replay_replace(&source, region, &first);
+            source = replay_replace(&initial, address, &second);
+        }
+        if !pkg_is(&rows, entry.target, "jit") {
+            let changed = replay_frontend(&source, loan, &mut config, library);
+            source = changed;
+            copies = copies + 1;
+        }
+        driver_package(&after, &config, &source, pkg_all(&source), library);
+        i = pack_next(&rows, row);
+    }
+    pkg_check(copies == 6, "expected six front ends");
+    driver_ensure_lock(&project, false, false);
+    let bundle = project_bundle_for(&project, false);
+    host_unlock();
+    return native_traced_object(bundle, calls, labels);
+}
