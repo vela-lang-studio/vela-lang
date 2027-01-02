@@ -72,7 +72,7 @@ fn vm_builtin(out: &Vec<i64>, values: &Vec<i64>, heap: &mut Vec<i64>, temps: i64
     if count > 2 { third = vm_operand(out, values, temps, pc + 2); }
     if kind >= 13 { return vm_host(heap, kind, arg, second, third, pos, host); }
     if kind >= 7 { return vm_vector(heap, kind, arg, second, third, pos); }
-    if kind == 1 { return vm_input_byte(); }
+    if kind == 1 { return vm_input_byte(&host); }
     if kind == 2 {
         check(arg >= 0 && arg <= 255, pos, "byte out of range");
         vm_output_byte(arg);

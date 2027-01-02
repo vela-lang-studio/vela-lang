@@ -1,0 +1,22 @@
+fn main() {
+    let mut root = vec::new();
+    let mut b = io::read();
+    while b > 0 {
+        vec::push(&mut root, b);
+        b = io::read();
+    }
+    assert b == 0;
+    let plan = project_tests(&root);
+    let count = project_test_count(&plan);
+    let mut i = 0;
+    while i < count {
+        check_test(project_test_bundle(&plan, i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < count {
+        run_test(project_test_bundle(&plan, i));
+        i = i + 1;
+    }
+    return;
+}

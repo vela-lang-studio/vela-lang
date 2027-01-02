@@ -1,0 +1,32 @@
+fn driver_write(bytes: &Vec<u8>) {
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        io::write(i64(vec::get(bytes, i)));
+        i = i + 1;
+    }
+    return;
+}
+
+fn driver_print(report: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(report) {
+        io::write(vec::get(report, i));
+        i = i + 1;
+    }
+    return;
+}
+
+// Reports must never become part of a tested program's byte stream.
+fn driver_report(line: Vec<i64>) {
+    let mut bytes = host_bytes(&line, 0);
+    vec::push(&mut bytes, u8(10));
+    pkg_check(process::write_stderr(&bytes), "cannot write test report");
+    return;
+}
+
+fn driver_test_line(action: str, plan: &Vec<i64>, index: i64) -> Vec<i64> {
+    let mut line = vec::new();
+    pkg_text(&mut line, action);
+    pkg_append(&mut line, plan, project_test_path(plan, index));
+    return line;
+}

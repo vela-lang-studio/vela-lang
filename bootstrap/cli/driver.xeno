@@ -42,7 +42,7 @@ fn driver_source(options: driver_options, graph: bool, entry: &mut Vec<i64>) -> 
     }
     let root = driver_root(&path, manifest);
     host_lock(&root, options.locked != 0);
-    driver_ensure_lock(&root, options.locked != 0);
+    driver_ensure_lock(&root, options.locked != 0, options.library != 0);
     let mut input = vec::new();
     if graph { input = project_tree(&root); }
     else { input = project_snapshot(&root, options.library != 0, entry); }
