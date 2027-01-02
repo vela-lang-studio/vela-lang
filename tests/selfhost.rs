@@ -576,3 +576,6 @@ mod edits;
 
 #[path = "selfhost/link.rs"]
 mod link;
+
+#[path = "selfhost/toolchain.rs"]
+mod toolchain;

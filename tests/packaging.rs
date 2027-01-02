@@ -19,6 +19,7 @@ fn each_compiler_source_is_selected_by_a_target_and_only_once_per_build() {
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("bootstrap");
+    let mut targets = std::collections::BTreeMap::new();
     let mut unused = BTreeSet::new();
     sources(&root, &mut unused);
     for target in fs::read_dir(root.join("targets")).unwrap() {
@@ -39,6 +40,30 @@ fn each_compiler_source_is_selected_by_a_target_and_only_once_per_build() {
                 select(item);
             }
         }
+        targets.insert(target, used);
+    }
+    let mut packages = BTreeSet::new();
+    let tools = fs::read_to_string(root.join("toolchain")).unwrap();
+    for row in tools.lines() {
+        let parts: Vec<_> = row.split(' ').collect();
+        let [target, standalone, library] = parts.as_slice() else {
+            panic!("invalid compiler package {row}")
+        };
+        assert!(
+            packages.insert(*target),
+            "duplicate compiler package {target}"
+        );
+        let selected = &targets[&root.join("targets").join(target)];
+        let replacement = root.join(library);
+        assert!(
+            selected.contains(&root.join(standalone)),
+            "missing entry in {target}"
+        );
+        assert!(
+            replacement.is_file() && !selected.contains(&replacement),
+            "invalid replacement in {target}"
+        );
+        unused.remove(&replacement);
     }
     assert!(unused.is_empty(), "unselected compiler files: {unused:?}");
 }

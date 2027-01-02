@@ -1,0 +1,3 @@
+driver cli/native.xeno cli/tools.xeno
+interpreter backends/interpreter/stream.xeno backends/interpreter/library.xeno
+wasm backends/wasm/stream.xeno backends/wasm/library.xeno

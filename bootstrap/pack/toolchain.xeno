@@ -1,0 +1,40 @@
+// Each row names an independent target, its executable entry and the
+// entry to use when this target belongs to the multi-package compiler.
+struct tool_entry { target: pkg_span, executable: pkg_span, package: pkg_span }
+
+fn pack_entry(rows: &Vec<i64>, row: pkg_span) -> tool_entry {
+    let target = pack_word(rows, row.start, row.end, true);
+    pkg_check(pkg_name(rows, target), "invalid compiler package name");
+    let start = target.end + 1;
+    let mut i = start;
+    while i < row.end && vec::get(rows, i) != 32 { i = i + 1; }
+    pkg_check(i > start && i + 1 < row.end, "expected two compiler entry files");
+    let executable = pkg_span { start: start, end: i };
+    let package = pkg_span { start: i + 1, end: row.end };
+    let base = vec::new();
+    let first = pack_path(&base, rows, executable);
+    let second = pack_path(&base, rows, package);
+    pkg_check(host_suffix(&first, ".xeno") && host_suffix(&second, ".xeno"), "expected compiler entry files");
+    return tool_entry { target: target, executable: executable, package: package };
+}
+
+fn pack_module(rows: &Vec<i64>, entry: tool_entry, target: &Vec<i64>) -> Vec<i64> {
+    let files = pack_list(target);
+    let mut replaced = false;
+    let mut entries = vec::new();
+    let mut i = 0;
+    while i < vec::len(&files) {
+        let item = pack_line(&files, i);
+        if pkg_same(&files, item, rows, entry.executable) {
+            pkg_check(!replaced, "repeated compiler entry");
+            pkg_append(&mut entries, rows, entry.package);
+            replaced = true;
+        } else {
+            pkg_append(&mut entries, &files, item);
+        }
+        vec::push(&mut entries, 10);
+        i = pack_next(&files, item);
+    }
+    pkg_check(replaced, "compiler entry absent from target");
+    return pack_selected(target, &entries);
+}

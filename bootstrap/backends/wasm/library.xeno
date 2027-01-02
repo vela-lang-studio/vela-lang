@@ -1,0 +1,3 @@
+pub fn build(input: Vec<i64>) -> Vec<i64> {
+    return compile_wasm(input);
+}

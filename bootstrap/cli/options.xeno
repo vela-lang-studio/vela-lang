@@ -48,14 +48,14 @@ fn driver_option(arg: &Vec<i64>, options: driver_options, compiler: bool) -> dri
     return next;
 }
 
-fn driver_options_for(build: bool, compiler: bool, links: &mut Vec<i64>) -> driver_options {
+fn driver_options_for(build: bool, compiler: bool, links: &mut Vec<i64>, stop: i64) -> driver_options {
     let mut options = driver_options { input: -1, output: -1, locked: 0, library: 0, emit: -1, ffi: 0 };
     let mut i = 1;
-    while i < env::count() {
+    while i < stop {
         let arg = driver_arg(i);
         if driver_is(&arg, "-o") || driver_is(&arg, "--emit") || driver_is(&arg, "--link") {
             i = i + 1;
-            pkg_check(build && i < env::count(), "expected a build option value");
+            pkg_check(build && i < stop, "expected a build option value");
             let value = driver_arg(i);
             pkg_check(pkg_byte(&value, 0) != 45, "missing option value");
             if driver_is(&arg, "-o") {
@@ -67,7 +67,7 @@ fn driver_options_for(build: bool, compiler: bool, links: &mut Vec<i64>) -> driv
                     vec::push(links, i);
                 } else {
                     pkg_check(options.emit < 0, "duplicate --emit option");
-                    options.emit = driver_format(&value, false);
+                    options.emit = driver_build_format(&value);
                 }
             }
         } else {

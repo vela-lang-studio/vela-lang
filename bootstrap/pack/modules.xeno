@@ -71,13 +71,23 @@ fn pack_files(out: &mut Vec<i64>, base: &Vec<i64>, entries: &Vec<i64>, target: b
 }
 
 fn pack_sources(target: &Vec<i64>) -> Vec<i64> {
+    let entries = pack_list(target);
+    return pack_selected(target, &entries);
+}
+
+fn pack_list(target: &Vec<i64>) -> Vec<i64> {
     let mut root = vec::new();
     pkg_text(&mut root, "bootstrap/");
     let mut list = pkg_join(&root, "targets/");
     pkg_append(&mut list, target, pkg_all(target));
-    let entries = pack_read(&list);
+    return pack_read(&list);
+}
+
+fn pack_selected(target: &Vec<i64>, entries: &Vec<i64>) -> Vec<i64> {
+    let mut root = vec::new();
+    pkg_text(&mut root, "bootstrap/");
     let mut out = vec::new();
-    pack_files(&mut out, &root, &entries, true);
+    pack_files(&mut out, &root, entries, true);
     let library_list = pkg_join(&root, "libraries");
     let libraries = pack_read(&library_list);
     pack_libraries(&mut out, &libraries);
