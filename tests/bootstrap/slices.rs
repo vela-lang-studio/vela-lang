@@ -14,6 +14,7 @@ pub(super) fn check(session: &Session) {
     slice_writes(session);
     slice_ranges(session);
     slice_snapshots(session);
+    slice_limits(session);
     packed_frame(session);
 }
 
@@ -525,6 +526,35 @@ fn slice_snapshots(session: &Session) {
             return 42;
         }";
     session.expect(source, b"", b"42\n");
+}
+
+fn slice_limits(session: &Session) {
+    let source = "fn edit(a:&mut [u8])
+        requires a.len()>=2;
+        modifies a[0..a.len()];
+        ensures a[0]==old(a[0])+u8(1);
+        ensures a[a.len()-1]==old(a[a.len()-1])+u8(1);
+        {
+            let mut i=0;
+            while i<a.len()
+                invariant 0<=i && i<=a.len();
+                decreases a.len()-i;
+            {
+                a[i]=a[i]+u8(1);
+                i=i+1;
+            }
+            return;
+        }
+        fn empty(a:&mut [u8]) requires a.len()==0; {return;}
+        fn main()->i64 {
+            let mut a=[u8(41);65536];
+            edit(&mut a[65534..]);
+            empty(&mut a[a.len()..]);
+            assert a[0]==u8(41) && a[65533]==u8(41) && a[65534]==u8(42);
+            return i64(a[65535]);
+        }";
+    session.expect(source, b"", b"42\n");
+    session.expect_erased(source, "decreases a.len()-i;");
 }
 
 fn packed_frame(session: &Session) {
