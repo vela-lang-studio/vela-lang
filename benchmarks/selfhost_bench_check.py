@@ -47,6 +47,13 @@ def main():
         capture_output=True, text=True,
     )
     assert error.returncode == 2 and "duplicate" in error.stderr, error
+    command = [sys.executable, Path(__file__).with_name("selfhost_lookup.py"),
+               Path(sys.argv[1]) / "xeno", "--sizes", "4"]
+    data = json.loads(subprocess.check_output(command))
+    case = data["results"]["4"]
+    assert case["outputs"] == [25, 67]
+    assert case["extra_linear_probes"] == 12
+    assert len(case["results"]["first"]["check_ms"]) == len(case["results"]["last"]["check_ms"]) == 8
     print("passed")
 
 
