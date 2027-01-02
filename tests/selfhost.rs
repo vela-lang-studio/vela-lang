@@ -59,6 +59,20 @@ fn compile_driver(dir: &Path) -> PathBuf {
     driver
 }
 
+fn copy_compiler_resources(dir: &Path) {
+    let models = include_str!("../bootstrap/models");
+    let headers = include_str!("../bootstrap/headers");
+    let resources = models
+        .lines()
+        .chain(headers.lines())
+        .map(|row| row.split_whitespace().nth(2).unwrap());
+    for name in resources.chain(["src/backends/x86_64/runtime.S"]) {
+        let target = dir.join(name);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(name, target).unwrap();
+    }
+}
+
 fn copy_project(src: &Path, dst: &Path) {
     fs::create_dir(dst).unwrap();
     for item in fs::read_dir(src).unwrap() {
@@ -359,20 +373,9 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     copy_project(Path::new("std"), &dir.join("std"));
     let targets = dir.join("bootstrap/targets");
     fs::copy(targets.join("c"), targets.join("custom")).unwrap();
-    let models = dir.join("proof");
-    fs::create_dir(&models).unwrap();
-    for name in ["Compiler", "Loop", "Steps", "Prefix", "Calls"] {
-        let model = format!("{name}.lean");
-        fs::copy(Path::new("proof").join(&model), models.join(model)).unwrap();
-    }
-    let utf8 = Path::new("src/verification/utf8.smt2");
-    fs::create_dir_all(dir.join(utf8).parent().unwrap()).unwrap();
-    fs::copy(utf8, dir.join(utf8)).unwrap();
+    copy_compiler_resources(dir);
     let assembly = Path::new("src/backends/x86_64/runtime.S");
-    fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
-    fs::copy(assembly, dir.join(assembly)).unwrap();
     let scripts = dir.join("scripts");
-    fs::create_dir(&scripts).unwrap();
     let pack = scripts.join("bootstrap-native-source.py");
     fs::copy("scripts/bootstrap-native-source.py", &pack).unwrap();
     let packed = |mode: &str, name: &str| {
@@ -400,6 +403,25 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     ] {
         packed(mode, name);
     }
+    let model_list = dir.join("bootstrap/models");
+    let saved = fs::read_to_string(&model_list).unwrap();
+    for extra in [
+        "verify utf8_model proof/Loop.lean",
+        "verify duplicate src/verification/utf8.smt2",
+    ] {
+        fs::write(&model_list, format!("{saved}{extra}\n")).unwrap();
+        let failed = run(dir, &driver, &["pack", "--verify", "-o", "duplicate.xeno"]);
+        assert!(!failed.status.success() && !dir.join("duplicate.xeno").exists());
+        assert!(
+            !Command::new(&pack)
+                .arg("--verify")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    fs::write(&model_list, saved).unwrap();
     let verification = fs::read_to_string(dir.join("verification.xeno")).unwrap();
     assert!(verification.contains("fn utf8_model() -> str"));
     assert!(verification.contains("(define-sort Text"));
@@ -494,7 +516,13 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     assert!(
         fs::read(dir.join("self.xeno")).unwrap() == fs::read(dir.join("reassembled.xeno")).unwrap()
     );
-    fs::copy("scripts/wasm.cjs", scripts.join("wasm.cjs")).unwrap();
+    let rt = dir.join("src/backends/c/runtime.h");
+    let original = fs::read_to_string(&rt).unwrap();
+    fs::remove_file(&rt).unwrap();
+    let missing = run(dir, &driver, &["bootstrap", "-o", "new-tools"]);
+    assert!(!missing.status.success() && !dir.join("new-tools").exists());
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("runtime.h"));
+    fs::write(&rt, format!("{original}\n/* changed runtime header */\n")).unwrap();
     success(run(dir, &driver, &["bootstrap", "-o", "new-tools"]));
     success(run(
         dir,
@@ -507,6 +535,16 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         &["build", "sample.xeno", "-o", "new-answer"],
     ));
     assert_eq!(success(run(dir, &dir.join("new-answer"), &[])), b"42!");
+    success(run(
+        dir,
+        &dir.join("new-xeno"),
+        &["build", "sample.xeno", "--emit", "c", "-o", "sample.c"],
+    ));
+    assert!(
+        fs::read_to_string(dir.join("sample.c"))
+            .unwrap()
+            .contains("/* changed runtime header */")
+    );
     let bad = changed.replacen("add byte ptr [rsi], 23", "unknown_opcode 1", 1);
     let pos = bad.find("unknown_opcode").unwrap();
     fs::write(dir.join(assembly), bad).unwrap();

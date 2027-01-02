@@ -1,4 +1,4 @@
 sources
 ir/erase_ranges.xeno
 backends/c/sources
-cli/stream.xeno
+backends/c/stream.xeno

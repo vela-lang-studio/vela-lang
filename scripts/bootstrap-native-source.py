@@ -73,6 +73,8 @@ def emit_runtime(root):
 
 
 def emit_models(root, target):
+    names = set()
+    paths = set()
     data = (root / "bootstrap/models").read_bytes().decode("utf-8").replace("\r\n", "\n")
     for line in data.removesuffix("\n").split("\n"):
         match = re.fullmatch(
@@ -82,6 +84,10 @@ def emit_models(root, target):
             raise ValueError("invalid model entry")
         owner, name, path = match.groups()
         if owner == target:
+            if name in names or path in paths:
+                raise ValueError("duplicate compiler resource")
+            names.add(name)
+            paths.add(path)
             contents = (root / path).read_bytes()
             print(f"fn {name}() -> str {{ return {xeno_string(contents)}; }}")
 

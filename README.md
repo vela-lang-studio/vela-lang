@@ -82,6 +82,8 @@ scripts/bootstrap-toolchain.sh -o "$d/xeno"
 
 该工具链的 [`test` 命令](docs/bootstrap-project-tests.md)能对同一份项目快照做验证、解释执行、JIT 或原生测试。
 
+使用 [`build --emit c`](docs/bootstrap-c-library.md) 可生成带 Xeno 运行时的 C11 源码。`scripts/bootstrap-toolchain-c.sh "$d/xeno"` 可从 C 重建完整工具链并对照原生结果。
+
 也可以分别复验最小的原生和 C 编译器。
 
 ```sh

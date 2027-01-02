@@ -4,3 +4,4 @@ wasm backends/wasm/stream.xeno backends/wasm/library.xeno
 verify verification/stream.xeno verification/library.xeno
 jit - backends/jit/sources
 certificate verification/certificate/stream.xeno verification/certificate/library.xeno
+c backends/c/stream.xeno backends/c/library.xeno

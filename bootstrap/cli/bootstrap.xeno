@@ -37,6 +37,7 @@ fn driver_bootstrap() {
     let mut manifest = project_init_manifest(&project);
     let mut sources = vec::new();
     let mut stops = vec::new();
+    let mut headers = vec::new();
     let empty = vec::new();
     let mut i = 0;
     while i < vec::len(&rows) {
@@ -54,6 +55,8 @@ fn driver_bootstrap() {
         }
         let source = pack_module(&rows, entry, &name);
         pkg_append(&mut sources, &source, pkg_all(&source));
+        if i == 0 { headers = pack_headers(&rows); }
+        pack_resources(&mut sources, &name, &headers, true);
         vec::push(&mut stops, vec::len(&sources));
         i = pack_next(&rows, row);
     }

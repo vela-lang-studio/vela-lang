@@ -392,18 +392,43 @@ fn package_entries_can_move_inside_a_group_and_cannot_repeat_after_expansion() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let driver = compile_driver(dir);
-    for folder in ["bootstrap", "std", "proof"] {
+    for folder in ["bootstrap", "std"] {
         copy_project(Path::new(folder), &dir.join(folder));
     }
-    for name in [
-        "src/backends/x86_64/runtime.S",
-        "src/verification/utf8.smt2",
-        "scripts/wasm.cjs",
+    super::copy_compiler_resources(dir);
+    let list = dir.join("bootstrap/headers");
+    let headers = fs::read_to_string(&list).unwrap();
+    for (extra, reason) in [
+        (
+            "c c_runtime_source src/backends/c/buffers.h",
+            "duplicate resource name",
+        ),
+        (
+            "c duplicate src/backends/c/runtime.h",
+            "duplicate resource path",
+        ),
+        (
+            "absent x src/backends/c/runtime.h",
+            "unknown resource owner",
+        ),
+        ("c x ../outside.h", "invalid compiler source"),
+        (
+            "c x src/backends/c/other.lean",
+            "invalid compiler header path",
+        ),
     ] {
-        let file = dir.join(name);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::copy(name, file).unwrap();
+        fs::write(&list, format!("{headers}{extra}\n")).unwrap();
+        let rejected = run(dir, &driver, &["bootstrap", "-o", "invalid-project"]);
+        assert!(
+            !rejected.status.success() && !dir.join("invalid-project").exists(),
+            "{extra}"
+        );
+        assert!(
+            String::from_utf8_lossy(&rejected.stdout).contains(reason),
+            "{extra} {rejected:?}"
+        );
     }
+    fs::write(&list, &headers).unwrap();
     let target = dir.join("bootstrap/targets/driver");
     let original = fs::read_to_string(&target).unwrap();
     fs::write(&target, original.replace("cli/native.xeno\n", "")).unwrap();
@@ -517,5 +542,7 @@ fn the_embedded_jit_is_relocatable_keeps_raw_output_and_does_not_fall_back() {
 #[path = "toolchain/evidence.rs"]
 mod evidence;
 
+#[path = "toolchain/c_backend.rs"]
+mod c_backend;
 #[path = "toolchain/project_tests.rs"]
 mod project_tests;

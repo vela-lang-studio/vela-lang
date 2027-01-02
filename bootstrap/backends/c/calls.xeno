@@ -1,19 +1,19 @@
-fn temp(id: i64) {
-    io::print("t");
+fn temp(out: &mut Vec<i64>, id: i64) {
+    c_text(out, "t");
     // Keep vector temporary names stable across a compiler upgrade.
     let ty = type_of(id);
     let mut suffix = ty & 15;
     if is_vector(ty) { suffix = 4 + vector_permission(ty); }
-    io::print((id >> 32) * 16 + suffix);
+    c_number(out, (id >> 32) * 16 + suffix);
     return;
 }
 
-fn declare(id: i64) {
+fn declare(out: &mut Vec<i64>, id: i64) {
     if id != 0 {
-        write_type(type_of(id));
-        io::print(" ");
-        temp(id);
-        io::print("=");
+        write_type(out, type_of(id));
+        c_text(out, " ");
+        temp(out, id);
+        c_text(out, "=");
     }
     return;
 }
@@ -23,13 +23,13 @@ fn save_operand(out: &mut Vec<i64>) {
     return;
 }
 
-fn write_arguments(args: &Vec<i64>) {
+fn write_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
     let mut i = 0;
     while i < vec::len(args) {
         if i > 0 {
-            io::print(",");
+            c_text(out, ",");
         }
-        temp(vec::get(args, i));
+        temp(out, vec::get(args, i));
         i = i + 1;
     }
     return;
@@ -39,58 +39,58 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
     if host_module(s, name) {
         check(vec::get(out, 0) >= 0, name, "host operations require an executable");
     }
-    declare(id);
+    declare(out, id);
     if matches(s, name, "vec") && matches(s, member, "new") {
-        io::println("(xeno_rt_vec){0};");
+        c_text(out, "(xeno_rt_vec){0};\n");
         return;
     }
     if matches(s, member, "len") {
         if matches(s, name, "vec") {
-            io::print("xeno_rt_vec_len(");
-            write_arguments(args);
-            io::println(");");
+            c_text(out, "xeno_rt_vec_len(");
+            write_arguments(out, args);
+            c_text(out, ");\n");
         } else {
-            write_arguments(args);
-            io::println(".len;");
+            write_arguments(out, args);
+            c_text(out, ".len;\n");
         }
         return;
     }
-    io::print("xeno_rt_");
+    c_text(out, "xeno_rt_");
     let printing = matches(s, member, "print") || matches(s, member, "println");
     if printing {
         if type_of(vec::get(args, 0)) == 14 {
-            io::print("print_i64");
+            c_text(out, "print_i64");
         } else {
-            io::print("print_str");
+            c_text(out, "print_str");
         }
     } else {
-        if matches(s, name, "vec") { io::print("vec_"); }
-        if matches(s, name, "text") { io::print("text_"); }
-        if matches(s, name, "fs") { io::print("fs_"); }
-        if matches(s, name, "process") { io::print("process_"); }
-        if matches(s, name, "env") && matches(s, member, "count") { io::print("arg_"); }
+        if matches(s, name, "vec") { c_text(out, "vec_"); }
+        if matches(s, name, "text") { c_text(out, "text_"); }
+        if matches(s, name, "fs") { c_text(out, "fs_"); }
+        if matches(s, name, "process") { c_text(out, "process_"); }
+        if matches(s, name, "env") && matches(s, member, "count") { c_text(out, "arg_"); }
         // Only builtin names checked by the front end reach this branch.
-        write_name(s, member);
+        c_name(out, s, member);
         if matches(s, name, "vec") {
             let item = element_type(type_of(vec::get(args, 0)));
             if item != 14 {
-                io::print("_");
-                write_integer_name(item);
+                if is_signed(item) { c_text(out, "_i"); } else { c_text(out, "_u"); }
+                c_number(out, width(item));
             }
         }
     }
-    io::print("(");
-    write_arguments(args);
-    if vec::len(args) > 0 { io::print(","); }
+    c_text(out, "(");
+    write_arguments(out, args);
+    if vec::len(args) > 0 { c_text(out, ","); }
     if printing {
         if matches(s, member, "println") {
-            io::print("1,");
+            c_text(out, "1,");
         } else {
-            io::print("0,");
+            c_text(out, "0,");
         }
     }
-    io::print(name);
-    io::println(");");
+    c_number(out, name);
+    c_text(out, ");\n");
     return;
 }
 
@@ -99,10 +99,10 @@ fn reserve_result(out: &mut Vec<i64>, count: i64) {
 }
 
 fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
-    declare(id);
-    function_name(types, f);
-    io::print("(");
-    write_arguments(args);
-    io::println(");");
+    declare(out, id);
+    function_name(out, types, f);
+    c_text(out, "(");
+    write_arguments(out, args);
+    c_text(out, ");\n");
     return;
 }

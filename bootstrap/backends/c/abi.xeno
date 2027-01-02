@@ -1,68 +1,68 @@
 // Signature offsets give distinct C symbols even for identical source names
 // in the application and its libraries.
-fn function_name(functions: &Vec<i64>, f: i64) {
-    if vec::get(functions, 4) != 0 { io::print("xeno_rt_"); }
-    io::print("f");
-    io::print(f - vec::get(functions, 0));
+fn function_name(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
+    if vec::get(functions, 4) != 0 { c_text(out, "xeno_rt_"); }
+    c_text(out, "f");
+    c_number(out, f - vec::get(functions, 0));
     return;
 }
 
-fn signature(functions: &Vec<i64>, f: i64) {
-    io::print("static ");
-    write_type(vec::get(functions, f + 1));
-    io::print(" ");
-    function_name(functions, f);
-    io::print("(");
+fn signature(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
+    c_text(out, "static ");
+    write_type(out, vec::get(functions, f + 1));
+    c_text(out, " ");
+    function_name(out, functions, f);
+    c_text(out, "(");
     let mut i = first_parameter(f);
     if i == next_function(functions, f) {
-        io::print("void");
+        c_text(out, "void");
     }
     while i < next_function(functions, f) {
         if i > first_parameter(f) {
-            io::print(",");
+            c_text(out, ",");
         }
-        write_type(vec::get(functions, i + 1));
-        io::print(" x");
-        io::print(vec::get(functions, i));
+        write_type(out, vec::get(functions, i + 1));
+        c_text(out, " x");
+        c_number(out, vec::get(functions, i));
         i = i + 2;
     }
-    io::print(")");
+    c_text(out, ")");
     return;
 }
 
 // Keep calls in Xeno bodies on internal names, including C imports. A C
 // symbol can otherwise shadow a compiler temporary, or a temporary the symbol.
-fn c_signature(s: &Vec<i64>, functions: &Vec<i64>, f: i64, external: bool) {
-    if !external { io::print("static "); }
-    write_type(vec::get(functions, f + 1));
-    io::print(" ");
-    if external { write_name(s, vec::get(functions, f)); } else { function_name(functions, f); }
-    io::print("(");
+fn c_signature(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64, external: bool) {
+    if !external { c_text(out, "static "); }
+    write_type(out, vec::get(functions, f + 1));
+    c_text(out, " ");
+    if external { c_name(out, s, vec::get(functions, f)); } else { function_name(out, functions, f); }
+    c_text(out, "(");
     let mut i = first_parameter(f);
-    if i == next_function(functions, f) { io::print("void"); }
+    if i == next_function(functions, f) { c_text(out, "void"); }
     while i < next_function(functions, f) {
-        if i != first_parameter(f) { io::print(","); }
+        if i != first_parameter(f) { c_text(out, ","); }
         let ty = vec::get(functions, i + 1);
         if external && is_slice(ty) {
-            if !is_exclusive(ty) { io::print("const "); }
-            write_type(element_type(ty));
-            io::print(" *xeno_rt_a");
-            io::print(i);
-            io::print(",size_t xeno_rt_n");
+            if !is_exclusive(ty) { c_text(out, "const "); }
+            write_type(out, element_type(ty));
+            c_text(out, " *xeno_rt_a");
+            c_number(out, i);
+            c_text(out, ",size_t xeno_rt_n");
         } else {
-            write_type(ty);
-            io::print(" xeno_rt_a");
+            write_type(out, ty);
+            c_text(out, " xeno_rt_a");
         }
-        io::print(i);
+        c_number(out, i);
         i = i + 2;
     }
-    io::print(")");
+    c_text(out, ")");
     return;
 }
 
 // Validate external inputs before making an internal slice or executing
 // a contract. Byte intervals can overlap even with different element widths.
-fn c_check_buffers(functions: &Vec<i64>, f: i64) {
+fn c_check_buffers(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
     let mut count = 0;
     let mut exclusive = false;
     let mut i = first_parameter(f);
@@ -77,9 +77,9 @@ fn c_check_buffers(functions: &Vec<i64>, f: i64) {
     if count == 0 { return; }
     let disjoint = count > 1 && exclusive;
     if disjoint {
-        io::print("struct xeno_rt_range xeno_rt_ranges[");
-        io::print(count);
-        io::println("];");
+        c_text(out, "struct xeno_rt_range xeno_rt_ranges[");
+        c_number(out, count);
+        c_text(out, "];\n");
     }
     let pos = vec::get(functions, f);
     let mut index = 0;
@@ -88,75 +88,75 @@ fn c_check_buffers(functions: &Vec<i64>, f: i64) {
         let ty = vec::get(functions, i + 1);
         if is_slice(ty) {
             if disjoint {
-                io::print("xeno_rt_ranges[");
-                io::print(index);
-                io::print("]=");
+                c_text(out, "xeno_rt_ranges[");
+                c_number(out, index);
+                c_text(out, "]=");
             }
             let item = element_type(ty);
-            io::print("xeno_rt_check_buffer(xeno_rt_a");
-            io::print(i);
-            io::print(",xeno_rt_n");
-            io::print(i);
-            io::print(",");
-            io::print(max_count(item));
-            io::print(",sizeof(");
-            write_type(item);
-            io::print("),_Alignof(");
-            write_type(item);
-            if is_exclusive(ty) { io::print("),1,"); } else { io::print("),0,"); }
-            io::print(pos);
-            io::println(");");
+            c_text(out, "xeno_rt_check_buffer(xeno_rt_a");
+            c_number(out, i);
+            c_text(out, ",xeno_rt_n");
+            c_number(out, i);
+            c_text(out, ",");
+            c_number(out, max_count(item));
+            c_text(out, ",sizeof(");
+            write_type(out, item);
+            c_text(out, "),_Alignof(");
+            write_type(out, item);
+            if is_exclusive(ty) { c_text(out, "),1,"); } else { c_text(out, "),0,"); }
+            c_number(out, pos);
+            c_text(out, ");\n");
             index = index + 1;
         }
         i = i + 2;
     }
     if disjoint {
-        io::print("xeno_rt_disjoint(xeno_rt_ranges,");
-        io::print(count);
-        io::print(",");
-        io::print(pos);
-        io::println(");");
+        c_text(out, "xeno_rt_disjoint(xeno_rt_ranges,");
+        c_number(out, count);
+        c_text(out, ",");
+        c_number(out, pos);
+        c_text(out, ");\n");
     }
     return;
 }
 
-fn c_argument(ty: i64, i: i64, exported: bool) {
+fn c_argument(out: &mut Vec<i64>, ty: i64, i: i64, exported: bool) {
     if is_slice(ty) && exported {
-        io::print("(");
-        write_type(ty);
-        io::print("){xeno_rt_a");
-        io::print(i);
-        io::print(",(int64_t)xeno_rt_n");
-        io::print(i);
-        io::print("}");
+        c_text(out, "(");
+        write_type(out, ty);
+        c_text(out, "){xeno_rt_a");
+        c_number(out, i);
+        c_text(out, ",(int64_t)xeno_rt_n");
+        c_number(out, i);
+        c_text(out, "}");
     } else {
-        io::print("xeno_rt_a");
-        io::print(i);
+        c_text(out, "xeno_rt_a");
+        c_number(out, i);
         if is_slice(ty) {
-            io::print(".items,(size_t)xeno_rt_a");
-            io::print(i);
-            io::print(".len");
+            c_text(out, ".items,(size_t)xeno_rt_a");
+            c_number(out, i);
+            c_text(out, ".len");
         }
     }
     return;
 }
 
-fn c_wrapper(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
+fn c_wrapper(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     let exported = abi(functions, f) == 2;
-    c_signature(s, functions, f, !exported);
-    io::println(";");
-    c_signature(s, functions, f, exported);
-    io::print("{");
-    if exported { c_check_buffers(functions, f); }
-    if vec::get(functions, f + 1) != 0 { io::print("return "); }
-    if exported { function_name(functions, f); } else { write_name(s, vec::get(functions, f)); }
-    io::print("(");
+    c_signature(out, s, functions, f, !exported);
+    c_text(out, ";\n");
+    c_signature(out, s, functions, f, exported);
+    c_text(out, "{");
+    if exported { c_check_buffers(out, functions, f); }
+    if vec::get(functions, f + 1) != 0 { c_text(out, "return "); }
+    if exported { function_name(out, functions, f); } else { c_name(out, s, vec::get(functions, f)); }
+    c_text(out, "(");
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
-        if i != first_parameter(f) { io::print(","); }
-        c_argument(vec::get(functions, i + 1), i, exported);
+        if i != first_parameter(f) { c_text(out, ","); }
+        c_argument(out, vec::get(functions, i + 1), i, exported);
         i = i + 2;
     }
-    io::println(");}");
+    c_text(out, ");}\n");
     return;
 }
