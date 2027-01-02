@@ -6,30 +6,32 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
     return;
 }
 
-fn vm_arithmetic(op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
+fn vm_arithmetic(program: &Vec<i64>, op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
     // Guard before evaluating so a host trap cannot hide the guest position.
     let lo = vm_min(ty);
     let hi = vm_max(ty);
     if op == 43 {
-        check(b <= 0 || a <= hi - b, pos, "integer overflow");
-        check(b >= 0 || a >= lo - b, pos, "integer overflow");
+        if b > 0 && a > hi - b || b < 0 && a < lo - b {
+            source_error(program, pos, "integer overflow", "");
+        }
         return a + b;
     }
     if op == 45 {
-        check(b <= 0 || a >= lo + b, pos, "integer overflow");
-        check(b >= 0 || a <= hi + b, pos, "integer overflow");
+        if b > 0 && a < lo + b || b < 0 && a > hi + b {
+            source_error(program, pos, "integer overflow", "");
+        }
         return a - b;
     }
     if op == 42 {
-        if b > 0 { check(a >= lo / b && a <= hi / b, pos, "integer overflow"); }
+        if b > 0 { source_check(program, a >= lo / b && a <= hi / b, pos, "integer overflow"); }
         if b < 0 {
-            check(a >= hi / b, pos, "integer overflow");
-            check(b == -1 || a <= lo / b, pos, "integer overflow");
+            source_check(program, a >= hi / b, pos, "integer overflow");
+            source_check(program, b == -1 || a <= lo / b, pos, "integer overflow");
         }
         return a * b;
     }
-    check(b != 0, pos, "division by zero");
-    check(a != lo || b != -1, pos, "integer overflow");
+    source_check(program, b != 0, pos, "division by zero");
+    source_check(program, a != lo || b != -1, pos, "integer overflow");
     if op == 47 { return a / b; }
     assert op == 37;
     return a % b;
@@ -64,14 +66,14 @@ fn vm_truncate(value: i64, ty: i64) -> i64 {
     return (value << extra) >> extra;
 }
 
-fn vm_binary(op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
+fn vm_binary(program: &Vec<i64>, op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
     if op == 33 { return 1 - b; }
     if op == 126 { return vm_truncate(~b, ty); }
     if op == 38 { return a & b; }
     if op == 124 { return a | b; }
     if op == 94 { return a ^ b; }
     if (op >> 8) == 60 || (op >> 8) == 62 {
-        check(b >= 0 && b < width(ty), pos, "shift count out of range");
+        source_check(program, b >= 0 && b < width(ty), pos, "shift count out of range");
         if (op >> 8) == 60 { return vm_truncate(a << b, ty); }
         if ty == 15 { return vm_word(vm_unsigned(a) >> b); }
         return a >> b;
@@ -83,8 +85,8 @@ fn vm_binary(op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
         }
         return vm_comparison(op, a, b);
     }
-    if ty == 15 { return vm_unsigned_arithmetic(op, vm_unsigned(a), vm_unsigned(b), pos); }
-    return vm_arithmetic(op, a, b, ty, pos);
+    if ty == 15 { return vm_unsigned_arithmetic(program, op, vm_unsigned(a), vm_unsigned(b), pos); }
+    return vm_arithmetic(program, op, a, b, ty, pos);
 }
 
 fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
@@ -102,11 +104,11 @@ fn vm_max(ty: i64) -> i64 {
     return (1 << width(ty)) - 1;
 }
 
-fn vm_cast(value: i64, source: i64, target: i64, pos: i64) -> i64 {
+fn vm_cast(program: &Vec<i64>, value: i64, source: i64, target: i64, pos: i64) -> i64 {
     if source == target { return value; }
-    if source == 15 || target == 15 { check(value >= 0, pos, "integer overflow"); }
+    if source == 15 || target == 15 { source_check(program, value >= 0, pos, "integer overflow"); }
     if target != 15 {
-        check(value >= vm_min(target) && value <= vm_max(target), pos, "integer overflow");
+        source_check(program, value >= vm_min(target) && value <= vm_max(target), pos, "integer overflow");
     }
     return value;
 }
@@ -121,21 +123,21 @@ fn vm_word(value: u64) -> i64 {
     return (i64(value >> 32) << 32) | i64(value & u64(0xffff_ffff));
 }
 
-fn vm_unsigned_arithmetic(op: i64, a: u64, b: u64, pos: i64) -> i64 {
+fn vm_unsigned_arithmetic(program: &Vec<i64>, op: i64, a: u64, b: u64, pos: i64) -> i64 {
     let hi = u64(0xffff_ffff_ffff_ffff);
     if op == 43 {
-        check(a <= hi - b, pos, "integer overflow");
+        source_check(program, a <= hi - b, pos, "integer overflow");
         return vm_word(a + b);
     }
     if op == 45 {
-        check(a >= b, pos, "integer overflow");
+        source_check(program, a >= b, pos, "integer overflow");
         return vm_word(a - b);
     }
     if op == 42 {
-        check(b == u64(0) || a <= hi / b, pos, "integer overflow");
+        source_check(program, b == u64(0) || a <= hi / b, pos, "integer overflow");
         return vm_word(a * b);
     }
-    check(b != u64(0), pos, "division by zero");
+    source_check(program, b != u64(0), pos, "division by zero");
     if op == 47 { return vm_word(a / b); }
     assert op == 37;
     return vm_word(a % b);

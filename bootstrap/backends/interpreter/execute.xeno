@@ -17,7 +17,7 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
     let mut calls = vec::new();
     let mut heap = vm_heap();
     let mut base = 0;
-    let mut temps = vm_enter(out, &mut values, &mut heap, f, vec::get(out, f));
+    let mut temps = vm_enter(program, out, &mut values, &mut heap, f, vec::get(out, f));
     let mut steps = 0;
     while true {
         // Read the five words once. A record field access can copy the whole instruction.
@@ -26,7 +26,9 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
         let id = vec::get(out, pc + 2);
         let a = vec::get(out, pc + 3);
         let b = vec::get(out, pc + 4);
-        check(steps < 1000000, pos, "interpreter instruction limit exceeded");
+        if steps >= 1000000 {
+            source_error(program, pos, "interpreter instruction limit exceeded", "");
+        }
         steps = steps + 1;
         pc = pc + 5;
         // Operators, constants, locals and branches dominate execution.
@@ -40,7 +42,7 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
                     ty = type_of(a);
                 }
                 let right = vec::get(&values, vm_slot(temps, b));
-                let value = vm_binary(-op, left, right, ty, pos);
+                let value = vm_binary(program, -op, left, right, ty, pos);
                 vec::set(&mut values, vm_slot(temps, id), value);
             } else {
                 if op == 1 { vec::set(&mut values, vm_slot(temps, id), a); }
@@ -92,14 +94,14 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
             if op == 11 {
                 // Save caller state explicitly. Guest recursion never consumes
                 // the interpreter's own call stack.
-                check(vec::len(&calls) < 4 * 191, pos, "interpreter stack limit exceeded");
+                source_check(program, vec::len(&calls) < 4 * 191, pos, "interpreter stack limit exceeded");
                 vec::push(&mut calls, f);
                 vec::push(&mut calls, base);
                 vec::push(&mut calls, pc + b);
                 vec::push(&mut calls, id);
                 base = vec::len(&values);
                 f = a;
-                let next = vm_enter(out, &mut values, &mut heap, f, pos);
+                let next = vm_enter(program, out, &mut values, &mut heap, f, pos);
                 let mut i = 0;
                 while i < b {
                     let argument = vec::get(out, pc + i);
@@ -117,14 +119,14 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
             }
             if op == 13 {
                 let value = vec::get(&values, vm_slot(temps, a));
-                vec::set(&mut values, vm_slot(temps, id), vm_cast(value, type_of(a), type_of(id), pos));
+                vec::set(&mut values, vm_slot(temps, id), vm_cast(program, value, type_of(a), type_of(id), pos));
             }
             if op == 14 {
                 vec::set(&mut values, vm_slot(temps, id), pc);
                 pc = pc + b;
             }
             if op == 15 {
-                let value = vm_builtin(out, &values, &mut heap, temps, pc, a, b, pos, &mut host);
+                let value = vm_builtin(program, out, &values, &mut heap, temps, pc, a, b, pos, &mut host);
                 if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
                 pc = pc + b;
             }
@@ -135,18 +137,18 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
             }
             if op >= 17 && op <= 21 {
                 let ins = VmInstruction { op: op, pos: pos, id: id, a: a, b: b };
-                pc = pc + vm_sequence(out, &mut values, &mut heap, base, temps, pc, ins);
+                pc = pc + vm_sequence(program, out, &mut values, &mut heap, base, temps, pc, ins);
             }
             if op == 22 {
                 let range = vm_borrow(&values, &heap, base, a, b);
                 vec::set(&mut values, vm_slot(temps, id), range);
             }
             if op == 23 {
-                let range = vm_window(&values, temps, id, a, b, pos);
+                let range = vm_window(program, &values, temps, id, a, b, pos);
                 vec::set(&mut values, vm_slot(temps, id), range);
             }
             if op == 24 {
-                check((vec::get(&values, vm_slot(temps, id)) >> 32) <= a, pos, "slice out of bounds");
+                source_check(program, (vec::get(&values, vm_slot(temps, id)) >> 32) <= a, pos, "slice out of bounds");
             }
             if op == 25 {
                 let data = vm_storage(&mut values, &mut heap, vm_slot(temps, id), a, pos);

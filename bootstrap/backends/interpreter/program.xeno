@@ -11,14 +11,16 @@ fn vm_program_limit(words: i64, pos: i64) {
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
-        check(abi(functions, f) != 1, vec::get(functions, f), "interpreter cannot execute programs with C imports");
+        if abi(functions, f) == 1 {
+            source_error(s, vec::get(functions, f), "interpreter cannot execute programs with C imports", "");
+        }
         f = next_function(functions, f);
     }
     if entry < 0 {
         let root = application(functions);
         let mut start = 0;
         if root != 0 { start = vec::get(functions, root); }
-        error(start, "missing main function", "");
+        source_error(s, start, "missing main function", "");
     }
     vm_program_limit(vec::len(functions), 0);
     while vec::len(out) < vec::len(functions) { vec::push(out, 0); }

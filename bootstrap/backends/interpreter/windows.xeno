@@ -21,13 +21,13 @@ fn vm_borrow(values: &Vec<i64>, heap: &Vec<i64>, base: i64, projection: i64, cou
     return vm_range(vec::get(heap, vector), vec::get(heap, vector + 1));
 }
 
-fn vm_window(values: &Vec<i64>, temps: i64, id: i64, first: i64, last: i64, pos: i64) -> i64 {
+fn vm_window(program: &Vec<i64>, values: &Vec<i64>, temps: i64, id: i64, first: i64, last: i64, pos: i64) -> i64 {
     let range = vec::get(values, vm_slot(temps, id));
     let count = range >> 32;
     let mut start = 0;
     let mut stop = count;
     if first != 0 { start = vec::get(values, vm_slot(temps, first)); }
     if last != 0 { stop = vec::get(values, vm_slot(temps, last)); }
-    check(start >= 0 && start <= stop && stop <= count, pos, "slice out of bounds");
+    source_check(program, start >= 0 && start <= stop && stop <= count, pos, "slice out of bounds");
     return vm_range(vm_start(range) + start, stop - start);
 }
