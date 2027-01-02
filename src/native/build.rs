@@ -98,32 +98,76 @@ impl Program {
             ));
         }
         let source = self.emit_c(target)?;
-        self.compile_c(&source, target, output, link)
+        produce(target, output, link, Some((self, &source)))
             .map_err(|e| Diagnostic::tool(format!("native build failed: {e}")))
     }
+}
 
-    fn compile_c(
-        &self,
-        source: &str,
-        target: NativeTarget,
-        output: &Path,
-        link: &[PathBuf],
-    ) -> io::Result<()> {
-        if !target.links() && !link.is_empty() {
-            return Err(io::Error::other(
-                "only executables or shared libraries accept link inputs",
+impl NativeTarget {
+    /// Link explicitly trusted native inputs without an accompanying Xeno source program.
+    pub fn link(self, inputs: &[PathBuf], output: &Path) -> Result<(), Diagnostic> {
+        if !self.links() || inputs.is_empty() {
+            return Err(Diagnostic::tool(
+                "link requires an executable or shared target and at least one input",
             ));
         }
-        let output = std::path::absolute(output)?;
-        if output.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-            return Err(io::Error::other("output must be a regular file"));
+        produce(self, output, inputs, None)
+            .map_err(|e| Diagnostic::tool(format!("native link failed: {e}")))
+    }
+}
+
+fn restrict_exports(command: &mut Command, program: &Program, dir: &Path) -> io::Result<()> {
+    let mut exports = String::from("{ global: ");
+    for f in &program.functions {
+        if f.abi == Abi::ExportC {
+            exports.push_str(&format!("\"{}\"; ", f.name));
         }
-        let existing_output = output.canonicalize().ok();
-        let dir = tempfile::tempdir_in(
-            output
-                .parent()
-                .ok_or_else(|| io::Error::other("invalid output path"))?,
-        )?;
+    }
+    exports.push_str("local: *; };\n");
+    let script = dir.join("exports.map");
+    fs::write(&script, exports)?;
+    command
+        .args(["-Xlinker", "--version-script", "-Xlinker"])
+        .arg(script);
+    Ok(())
+}
+
+fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |m: fs::Metadata| (m.dev(), m.ino());
+        Ok(id(a.metadata()?) == id(b.metadata()?))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(a.canonicalize()? == b.canonicalize()?)
+    }
+}
+
+fn produce(
+    target: NativeTarget,
+    output: &Path,
+    link: &[PathBuf],
+    source: Option<(&Program, &str)>,
+) -> io::Result<()> {
+    if !target.links() && !link.is_empty() {
+        return Err(io::Error::other(
+            "only executables or shared libraries accept link inputs",
+        ));
+    }
+    let output = std::path::absolute(output)?;
+    if output.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(io::Error::other("output must be a regular file"));
+    }
+    let existing_output = output.try_exists()?;
+    let dir = tempfile::tempdir_in(
+        output
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid output path"))?,
+    )?;
+    let mut command = cc();
+    if let Some((program, source)) = source {
         let unit = dir.path().join("program.c");
         let object = dir.path().join("program.o");
         fs::write(&unit, source)?;
@@ -134,63 +178,58 @@ impl Program {
             }
             return fs::rename(object, output);
         }
-        let mut command = cc();
         if target == NativeTarget::Shared {
-            let name = library_name(&output)?;
-            command
-                .args([
-                    "-shared",
-                    "-Wl,-z,defs,-z,text,-Bsymbolic-functions",
-                    "-Xlinker",
-                ])
-                .arg(format!("--soname={name}"));
-            let mut exports = String::from("{ global: ");
-            for f in &self.functions {
-                if f.abi == Abi::ExportC {
-                    exports.push_str(&format!("\"{}\"; ", f.name));
-                }
-            }
-            exports.push_str("local: *; };\n");
-            let script = dir.path().join("exports.map");
-            fs::write(&script, exports)?;
-            command
-                .args(["-Xlinker", "--version-script", "-Xlinker"])
-                .arg(script);
+            restrict_exports(&mut command, program, dir.path())?;
         }
         command.arg(object);
-        let header = dir.path().join("api.h");
-        for (i, path) in link.iter().enumerate() {
-            // Absolute paths cannot become compiler options or response files.
-            let input = path.canonicalize()?;
-            if existing_output.as_ref() == Some(&input) {
-                return Err(io::Error::other("cannot overwrite a link input"));
+    }
+    if target == NativeTarget::Shared {
+        let name = library_name(&output)?;
+        command
+            .args([
+                "-shared",
+                "-Wl,-z,defs,-z,text,-Bsymbolic-functions",
+                "-Xlinker",
+            ])
+            .arg(format!("--soname={name}"));
+    }
+    let header = dir.path().join("api.h");
+    for (i, path) in link.iter().enumerate() {
+        // Absolute paths cannot become compiler options or response files.
+        let input = path.canonicalize()?;
+        if existing_output && same_file(&output, &input)? {
+            return Err(io::Error::other("cannot overwrite a link input"));
+        }
+        if !input.is_file() {
+            return Err(io::Error::other(format!(
+                "expected a regular file: {}",
+                path.display()
+            )));
+        }
+        match input.extension().and_then(|s| s.to_str()) {
+            Some("c") => {
+                let header = if let Some((program, _)) = source {
+                    fs::write(&header, program.c_header())?;
+                    Some(header.as_path())
+                } else {
+                    None
+                };
+                let host = dir.path().join(format!("host-{i}.o"));
+                compile(&input, &host, target, header)?;
+                command.arg(host);
             }
-            if !input.is_file() {
+            Some("o" | "a") => {
+                command.arg(input);
+            }
+            _ => {
                 return Err(io::Error::other(format!(
-                    "expected a regular file: {}",
+                    "expected a regular .c, .o or .a file: {}",
                     path.display()
                 )));
             }
-            match input.extension().and_then(|s| s.to_str()) {
-                Some("c") => {
-                    fs::write(&header, self.c_header())?;
-                    let host = dir.path().join(format!("host-{i}.o"));
-                    compile(&input, &host, target, Some(&header))?;
-                    command.arg(host);
-                }
-                Some("o" | "a") => {
-                    command.arg(input);
-                }
-                _ => {
-                    return Err(io::Error::other(format!(
-                        "expected a regular .c, .o or .a file: {}",
-                        path.display()
-                    )));
-                }
-            }
         }
-        let binary = dir.path().join("artifact");
-        run(&mut command, "linker", &binary)?;
-        fs::rename(binary, output)
     }
+    let binary = dir.path().join("artifact");
+    run(&mut command, "linker", &binary)?;
+    fs::rename(binary, output)
 }

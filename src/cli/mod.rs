@@ -1,6 +1,7 @@
 mod build;
 mod evidence;
 mod input;
+mod link;
 mod output;
 mod test;
 use input::Input;
@@ -15,6 +16,7 @@ const USAGE: &str = "usage: xeno init [dir] [--name NAME] [--lib]
        xeno check [input] [--lib]
        xeno build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|shared|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
        xeno build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
+       xeno link --emit exe|shared -o FILE INPUT...
        xeno run [input] [--jit]
        xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
        xeno verify [input] [--lib] [--total] [--emit-smt FILE]
@@ -40,6 +42,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             return writeln!(io::stdout().lock(), "xeno {}", env!("CARGO_PKG_VERSION"))
                 .map_err(|err| err.to_string());
         }
+        "link" => return link::run(&args[1..]),
         "init" => return input::init(&args[1..]),
         "add" | "remove" => return input::dependency(command, &args[1..]),
         "build" | "check" | "run" | "test" | "verify" | "lock" | "update" | "tree" => {}

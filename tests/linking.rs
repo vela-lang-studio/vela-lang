@@ -281,3 +281,102 @@ fn entry_objects_keep_main_and_relocations_for_the_host_linker() {
     ok(cc(dir).args([file, "answer.c", "-o", "app"]));
     assert_eq!(ok(&mut Command::new(dir.join("app"))).stdout, b"42\n");
 }
+
+#[test]
+fn standalone_link_builds_a_library_and_an_application_from_retained_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("calc.xeno"), ADD).unwrap();
+    fs::write(
+        dir.join("app.xeno"),
+        r#"
+        extern "C" fn plus(x:i64,y:i64)->i64;
+        fn main()->i64 { return plus(20,22); }
+    "#,
+    )
+    .unwrap();
+    ok(xeno(dir).args(["build", "calc.xeno", "--emit", "obj", "-o", "./-calc, 1.o"]));
+    ok(xeno(dir).args(["build", "calc.xeno", "--emit", "header", "-o", "calc.h"]));
+    ok(xeno(dir).args([
+        "build",
+        "app.xeno",
+        "--emit",
+        "obj",
+        "--allow-ffi",
+        "-o",
+        "app.o",
+    ]));
+    ok(xeno(dir).args([
+        "link",
+        "--emit",
+        "shared",
+        "-o",
+        "libcalc.so",
+        "--",
+        "-calc, 1.o",
+    ]));
+    assert_eq!(exports(dir, "libcalc.so"), "plus\n");
+    run_client(dir, "libcalc.so");
+    ok(xeno(dir).args([
+        "link",
+        "--emit",
+        "exe",
+        "app.o",
+        "./-calc, 1.o",
+        "-o",
+        "app",
+    ]));
+    assert_eq!(ok(&mut Command::new(dir.join("app"))).stdout, b"42\n");
+}
+
+#[test]
+fn standalone_protects_sources_manifests_proofs_and_link_inputs_including_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("impl.c"), "int main(void) { return 0; }").unwrap();
+    ok(cc(dir).args(["-c", "impl.c", "-o", "main.o"]));
+    let link = |file: &str| {
+        let mut cmd = xeno(dir);
+        cmd.args(["link", "--emit", "exe", "main.o", "-o", file]);
+        cmd
+    };
+    for file in [
+        "Xeno.toml",
+        "Xeno.lock",
+        "app.xeno",
+        "Vela.toml",
+        "Vela.lock",
+        "app.vela",
+        "proof.lean",
+    ] {
+        fs::write(dir.join(file), b"old").unwrap();
+        fails(&mut link(file), "refusing to overwrite");
+        assert_eq!(fs::read(dir.join(file)).unwrap(), b"old");
+    }
+    let object = fs::read(dir.join("main.o")).unwrap();
+    std::os::unix::fs::symlink("main.o", dir.join("alias")).unwrap();
+    fails(&mut link("alias"), "refusing to overwrite");
+    fs::hard_link(dir.join("main.o"), dir.join("hardlink")).unwrap();
+    for file in ["main.o", "hardlink"] {
+        fails(&mut link(file), "cannot overwrite a link input");
+        assert_eq!(fs::read(dir.join(file)).unwrap(), object);
+    }
+    for flag in [
+        "--verified",
+        "--total",
+        "--proof",
+        "--allow-ffi",
+        "--release",
+        "--lib",
+        "-shared",
+        "-o",
+        "--emit",
+    ] {
+        fails(link("app").arg(flag), "unexpected link option");
+    }
+    fails(
+        xeno(dir).args(["link", "--emit", "shared", "-o", "app"]),
+        "at least one input",
+    );
+    assert!(!dir.join("app").exists());
+}
