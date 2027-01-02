@@ -9,6 +9,11 @@ Linux x86-64 的解释器、直接 ELF 和 C11 应用可用这些标准操作。
 | `fs::read(path: &Vec<u8>, data: &mut Vec<u8>) -> bool` | 读取普通文件，成功时替换 `data`，失败时保留旧内容 |
 | `fs::list(path: &Vec<u8>, data: &mut Vec<u8>) -> bool` | 枚举不含 `.` 和 `..` 的原始文件名，每个名字以 NUL 结束。顺序由文件系统决定，失败时保留旧内容 |
 | `fs::create(path: &Vec<u8>, data: &Vec<u8>, executable: bool) -> bool` | 完整写入后独占发布新文件。目标已存在或文件系统不支持所需操作时返回 `false` |
+| `fs::cwd(data: &mut Vec<u8>) -> bool` | 取当前目录的绝对路径原始字节，去掉终止 NUL，长度上限 4095。失败保留旧内容 |
+| `fs::mkdir(path: &Vec<u8>) -> bool` | 只创建最后一级目录，权限 `0700` 受 `umask` 限制。已有同名条目或缺少父目录时失败 |
+| `fs::lock(path: &Vec<u8>, shared: bool) -> bool` | 阻塞取得目录的共享或独占建议锁。一个程序同时只能持有一个这样的锁，再次获取返回假 |
+| `fs::unlock() -> bool` | 释放当前目录锁，无锁时返回假。进程结束也释放 |
+| `fs::replace(path: &Vec<u8>, expected: &Vec<u8>, data: &Vec<u8>) -> bool` | 比较旧字节并以新文件替换已有名称。缺失或发现冲突返回假 |
 
 ## 复制二进制文件
 
@@ -45,6 +50,14 @@ cmp "$d/input" "$d/out2"
 文件接口接受非空、少于 4096 字节且不含 NUL 的路径。使用 [openat2](https://man7.org/linux/man-pages/man2/openat2.2.html) 禁止解析过程中的符号链接。调用者可以传绝对路径或 `..`，程序拥有当前进程的文件权限。普通文件检查和非阻塞打开避免把管道当作常规源码。目录枚举包含隐藏文件名，也不会把名称解读为 Unicode。
 
 创建时先打开父目录，再在该目录中创建[匿名临时文件](https://man7.org/linux/man-pages/man2/open.2.html)，写入完整字节并同步，然后用 [linkat](https://man7.org/linux/man-pages/man2/linkat.2.html) 添加指定名称。默认权限为 `0600` 或 `0700`，受 `umask` 限制。只在实际创建成功后返回真。不创建缺失的父目录，不修改已有文件。断电后的目录项持久性不在保证范围内。
+
+## 多个进程编辑同一项目
+
+[自举编辑命令](bootstrap-edits.md)和种子用同一个根目录上的 [flock](https://man7.org/linux/man-pages/man2/flock.2.html) 协调访问。共享锁允许并行读取。独占锁覆盖读取、计算候选、写入和必要时的恢复。目录锁只协调遵守此约定的进程。
+
+`fs::replace` 在旧文件上另取独占锁，拒绝非普通文件、硬链接、无写位和设置特殊权限位的文件。它在同一目录暂存新内容，复制普通权限位，检查旧文件内容和长度。同步新文件后以[随机](https://man7.org/linux/man-pages/man2/getrandom.2.html)临时名称发布，再复查目标名称所指的设备、文件编号、权限、链接数和长度，最后用 [renameat](https://man7.org/linux/man-pages/man2/rename.2.html) 替换。正常失败会尝试清理临时名称。
+
+单个名称替换具有原子性。外部程序可以在最后一次检查后改写文件或目录项，调用者仍要协调所有写者。新文件的属主、组、ACL 和扩展属性不保证与原文件一致。中断或断电可能留下临时名称或仅更新清单。有关数据与目录同步的区别见 [fsync](https://man7.org/linux/man-pages/man2/fsync.2.html)。
 
 ## 可用范围
 

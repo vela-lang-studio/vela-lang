@@ -1,6 +1,34 @@
 # 自举项目初始化、依赖编辑和版本更新
 
-[Xeno 编辑器](../bootstrap/project/edit.xeno)为项目驱动生成清单、入口文件和锁文件内容。所有入口只返回新字节。这里验收 [V10、V11、V12](requirements.md) 的项目逻辑。目录创建、持锁、文件替换和回滚由调用者负责，文件发布需另外验证。
+[Xeno 编辑器](../bootstrap/project/edit.xeno)为项目驱动生成清单、入口文件和锁文件内容。所有入口只返回新字节。这里验收 [V10、V11、V12](requirements.md) 的项目逻辑。[初始化入口](../bootstrap/cli/init.xeno)和[编辑入口](../bootstrap/cli/edit.xeno)负责目录创建、持锁、文件替换和恢复。
+
+## 独立运行
+
+在 Linux x86-64 仓库根目录使用已构建的种子启动第一代。其余操作由二代驱动在空环境执行。
+
+```sh
+set -eu
+seed=${XENO:-target/release/xeno}
+d=$(mktemp -d)
+scripts/bootstrap-native-source.py --driver > "$d/compiler.xeno"
+"$seed" build "$d/compiler.xeno" -o "$d/stage1"
+env -i PATH=/nonexistent "$d/stage1" build "$d/compiler.xeno" -o "$d/stage2"
+driver() { env -i PATH=/nonexistent "$d/stage2" "$@"; }
+driver init "$d/demo"
+driver init --lib "$d/demo/local"
+driver add local --project "$d/demo" --path local
+driver tree "$d/demo" --locked
+driver remove local --project "$d/demo"
+driver update "$d/demo" --offline
+driver build "$d/demo" --locked -o "$d/answer"
+test "$("$d/answer")" = 42
+```
+
+`init` 默认使用当前目录，包名从末级目录取得，连字符转换为下划线。`--name NAME` 显式选名。初始化拒绝同名清单、锁或任一入口，包含悬空符号链接。创建时遇到磁盘错误可能留下部分文件。`add NAME@REQ` 或 `add NAME --version REQ` 使用项目本地版本库，`--path DIR` 相对根清单。`remove NAME` 删除直接依赖。`update [project]` 明确允许重新选择版本。
+
+驱动与种子按[根目录锁协议](host.md)协调。`--locked` 只读时取共享锁，其余项目命令使用独占锁。编译发生在读取完整快照并释放锁之后。编辑时若锁文件发布失败，以刚写入的字节为条件恢复清单。若恢复也失败，命令报告无法恢复，此时需要核对两个文件再构建。两个名称间没有断电事务保证。
+
+[集成测试](../tests/selfhost/edits.rs)让种子和二代在同一个项目上并发添加八个依赖，核对只读锁、硬链接锁和无效编辑不会悄悄改变清单。[宿主测试](../tests/host.rs)让三条运行路径的六个进程竞争替换同一个文件，每种长度恰有一个成功。
 
 ## 输入与输出
 
