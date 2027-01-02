@@ -2,6 +2,8 @@ use std::fs;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
+#[path = "bootstrap/cabi.rs"]
+mod cabi;
 #[path = "bootstrap/modules.rs"]
 mod modules;
 #[path = "bootstrap/slices.rs"]

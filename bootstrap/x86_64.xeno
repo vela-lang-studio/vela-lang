@@ -111,7 +111,11 @@ fn print_number(out: &mut Vec<i64>, newline: bool, pos: i64) {
     return;
 }
 
-fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+fn c_linkage() -> bool {
+    return false;
+}
+
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let h = 3 + vec::len(functions);
     while vec::len(out) < h + 176 { vec::push(out, 0); }
     vec::set(out, 0, h);
