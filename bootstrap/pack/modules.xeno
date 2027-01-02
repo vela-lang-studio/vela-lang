@@ -69,15 +69,18 @@ fn pack_files(out: &mut Vec<i64>, base: &Vec<i64>, entries: &Vec<i64>, target: b
     return;
 }
 
-fn pack_sources(target: str, native: bool, driver: bool) -> Vec<i64> {
+fn pack_sources(target: &Vec<i64>) -> Vec<i64> {
     let mut root = vec::new();
     pkg_text(&mut root, "bootstrap/");
-    let targets = pkg_join(&root, "targets");
-    let entries = pkg_file(&targets, target);
+    let mut list = pkg_join(&root, "targets/");
+    pkg_append(&mut list, target, pkg_all(target));
+    let entries = pack_read(&list);
     let mut out = vec::new();
     pack_files(&mut out, &root, &entries, true);
     let libraries = pkg_file(&root, "libraries");
     pack_libraries(&mut out, &libraries);
-    if native { pack_runtime(&mut out, driver); }
+    let driver = pkg_is(target, pkg_all(target), "driver");
+    if driver || pkg_is(target, pkg_all(target), "native") { pack_runtime(&mut out, driver); }
+    if pkg_is(target, pkg_all(target), "certificate") { pack_models(&mut out); }
     return out;
 }
