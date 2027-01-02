@@ -51,44 +51,61 @@ fn compile_image(input: Vec<i64>) -> Vec<i64> {
     return compile_with_table(input, functions);
 }
 
+fn declared_source(input: Vec<i64>, functions: &mut Vec<i64>) -> Vec<i64> {
+    let mut s = project_sources(input, functions);
+    signatures(&mut s, functions);
+    return s;
+}
+
+// Retain the checked source and declarations for targets that consume the
+// public interface. No output from the checking pass is published.
+fn checked_source(input: Vec<i64>, functions: &mut Vec<i64>) -> Vec<i64> {
+    vec::set(functions, 6, 2);
+    let s = declared_source(input, functions);
+    let checked = compile_functions(&s, functions);
+    return s;
+}
+
 fn check_source(input: Vec<i64>) {
     let mut functions = type_table();
-    vec::set(&mut functions, 6, 2);
-    let checked = compile_with_table(input, functions);
+    let source = checked_source(input, &mut functions);
     return;
 }
 
 fn compile_with_table(input: Vec<i64>, table: Vec<i64>) -> Vec<i64> {
     let mut functions = table;
-    let mut s = project_sources(input, &mut functions);
-    signatures(&mut s, &mut functions);
-    let root = application(&functions);
-    let library = vec::get(&functions, 7) != 0;
-    let mut f = vec::get(&functions, 0);
+    let s = declared_source(input, &mut functions);
+    return compile_functions(&s, &functions);
+}
+
+fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>) -> Vec<i64> {
+    let root = application(functions);
+    let library = vec::get(functions, 7) != 0;
+    let mut f = vec::get(functions, 0);
     let mut entry = -1;
     let mut exported = false;
-    while f < vec::len(&functions) {
-        let name = vec::get(&functions, f);
-        if abi(&functions, f) != 0 {
-            let mut previous = vec::get(&functions, 0);
+    while f < vec::len(functions) {
+        let name = vec::get(functions, f);
+        if abi(functions, f) != 0 {
+            let mut previous = vec::get(functions, 0);
             while previous < f {
-                check(abi(&functions, previous) == 0 || !same_name(&s, vec::get(&functions, previous), name), name, "duplicate C symbol");
-                previous = next_function(&functions, previous);
+                check(abi(functions, previous) == 0 || !same_name(s, vec::get(functions, previous), name), name, "duplicate C symbol");
+                previous = next_function(functions, previous);
             }
-            if abi(&functions, f) == 2 { exported = true; }
+            if abi(functions, f) == 2 { exported = true; }
         }
-        if matches(&s, name, "main") && !standard_module(namespace(&functions, f)) {
-            check(!library && namespace(&functions, f) == root, name, "a library cannot define main");
-            check(vec::get(&functions, f + 3) == 0, name, "main cannot have parameters");
-            let ret = vec::get(&functions, f + 1);
+        if matches(s, name, "main") && !standard_module(namespace(functions, f)) {
+            check(!library && namespace(functions, f) == root, name, "a library cannot define main");
+            check(vec::get(functions, f + 3) == 0, name, "main cannot have parameters");
+            let ret = vec::get(functions, f + 1);
             check(ret == 0 || ret == 14, name, "main must return i64 or no value");
             entry = f;
         }
-        f = next_function(&functions, f);
+        f = next_function(functions, f);
     }
     let mut base = 0;
-    if root != 0 { base = vec::get(&functions, root); }
-    let mode = vec::get(&functions, 6);
+    if root != 0 { base = vec::get(functions, root); }
+    let mode = vec::get(functions, 6);
     if root != 0 && !library { check(entry >= 0, base, "missing main"); }
     if mode != 2 && entry < 0 {
         if library || mode == 1 {
@@ -99,12 +116,12 @@ fn compile_with_table(input: Vec<i64>, table: Vec<i64>) -> Vec<i64> {
         }
     }
     let mut out = vec::new();
-    begin_program(&mut out, &s, &functions, entry);
-    f = vec::get(&functions, 0);
-    while f < vec::len(&functions) {
-        if abi(&functions, f) != 1 { function(&mut out, &s, &functions, f); }
-        f = next_function(&functions, f);
+    begin_program(&mut out, s, functions, entry);
+    f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if abi(functions, f) != 1 { function(&mut out, s, functions, f); }
+        f = next_function(functions, f);
     }
-    end_program(&mut out, &functions, entry);
+    end_program(&mut out, functions, entry);
     return out;
 }
