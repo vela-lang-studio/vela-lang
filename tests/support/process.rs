@@ -55,7 +55,8 @@ pub fn check_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         run.args(["image", "input"]);
         fs::write(dir.join("image"), &image).unwrap();
         assert_eq!(ok(&mut run), b"0\n\xff\0-1\n", "{run:?}");
-        for invalid in [&b""[..], b"#!/bin/sh\nexit 7\n", &image[..64]] {
+        let script = format!("#!/bin/sh\nexit 7\n#{}\n", "x".repeat(64));
+        for invalid in [&b""[..], script.as_bytes(), &image[..64]] {
             fs::write(dir.join("image"), invalid).unwrap();
             assert_eq!(ok(&mut run), b"-8\n*", "{run:?}");
         }
@@ -74,6 +75,7 @@ pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
         #include <stdlib.h>
         #include <unistd.h>
         int main(int argc, char **argv) {
+            if (argc==1) return write(1,"!",1)==1 ? 127 : 1;
             if (argc != 2 || write(1,"!",1)!=1) return 2;
             if (argv[1][0]=='s') raise(SIGPIPE);
             if (argv[1][0]=='e') {
@@ -89,12 +91,15 @@ pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
     fs::write(dir.join("empty"), []).unwrap();
     fs::write(dir.join("invalid"), []).unwrap();
     fs::set_permissions(dir.join("invalid"), fs::Permissions::from_mode(0o700)).unwrap();
-    for quiet in [false, true] {
-        let builtin = if quiet { "run_quiet" } else { "run" };
+    for builtin in ["run", "run_quiet", "run_image"] {
         let source = PROBE.replace("process::run", &format!("process::{builtin}"));
         for mut run in hosted(dir, &source) {
+            if builtin == "run_image" {
+                assert_eq!(ok(run.args(["worker name", "empty"])), b"127\n!");
+                continue;
+            }
             run.args(["cmd", "empty"]);
-            if quiet {
+            if builtin == "run_quiet" {
                 for arg in ["e0", "e127"] {
                     fs::write(dir.join("cmd"), format!("./worker name\0{arg}\0")).unwrap();
                     let result = child::output(&mut run);
@@ -161,7 +166,9 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         #include <string.h>
         #include <unistd.h>
         int main(int argc, char **argv) {
-            if (argc!=6 || strcmp(argv[0],"./child") || argv[1][0] ||
+            if (argc==1) {
+                if (strcmp(argv[0],"xeno-test")) return 10;
+            } else if (argc!=6 || strcmp(argv[0],"./child") || argv[1][0] ||
                 strcmp(argv[2],"a * $HOME") || strcmp(argv[3],"\xff") ||
                 strcmp(argv[4],"def") || argv[5][0]) return 10;
             if (!getenv("XENO_PROBE") || strcmp(getenv("XENO_PROBE"),"from parent")) return 11;
@@ -183,13 +190,17 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             let here=env::arg(1);
             let mut command=vec::new(u8);
             assert fs::read(&path,&mut command);
+            let image_path=env::arg(2);
+            let mut image=vec::new(u8);
+            assert fs::read(&image_path,&mut image);
             let mut data=vec::new(u8);
             vec::push(&mut data,u8(255));
             let mut output=vec::new(u8);
-            if env::count()==3 {
+            if env::count()==4 {
                 vec::push(&mut output,u8(42));
                 assert process::run(&command,&data,&mut output)== -24;
                 assert process::run_quiet(&command,&data,&mut output)== -24;
+                assert process::run_image(&image,&data,&mut output)== -24;
                 assert vec::pop(&mut output)==u8(42);
                 assert fs::lock(&here,false);
                 assert fs::read(&path,&mut command);
@@ -204,6 +215,9 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 assert vec::len(&output)==0;
                 let code=process::run(&command,&data,&mut output);
                 assert code==269;
+                assert vec::len(&output)==1;
+                assert vec::pop(&mut output)==u8(255);
+                assert process::run_image(&image,&data,&mut output)==269;
                 assert vec::len(&output)==1;
                 assert vec::pop(&mut output)==u8(255);
                 if i%2==0 { assert fs::unlock(); }
@@ -223,14 +237,14 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 .arg(mask.to_string())
                 .arg(run.get_program())
                 .args(run.get_args())
-                .args(["cmd", "."]);
+                .args(["cmd", ".", "child"]);
             if mask == 8 {
                 launch.arg("expect EMFILE");
             }
             let output = child::output(&mut launch);
             assert!(output.status.success(), "{launch:?} -> {output:?}");
             assert!(output.stdout.is_empty());
-            let expected = if mask < 4 { 12 } else { 0 };
+            let expected = if mask < 4 { 24 } else { 0 };
             assert_eq!(output.stderr, vec![b'X'; expected], "{launch:?}");
         }
     }
