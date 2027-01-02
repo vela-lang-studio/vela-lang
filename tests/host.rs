@@ -355,3 +355,31 @@ fn directory_entries_are_raw_zero_terminated_names_across_multiple_reads() {
         assert_eq!(found, names);
     }
 }
+
+#[test]
+fn an_application_object_keeps_process_arguments_when_linked_later() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("app.xeno"),
+        "fn main()->i64 {return env::count();}",
+    )
+    .unwrap();
+    for args in [
+        ["build", "app.xeno", "--emit", "obj", "-o", "app.o"],
+        ["link", "--emit", "exe", "app.o", "-o", "app"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    let result = Command::new(dir.join("app"))
+        .args(["42", "a b", "--"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"3\n");
+}

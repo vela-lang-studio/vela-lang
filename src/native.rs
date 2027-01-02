@@ -15,6 +15,10 @@ pub enum NativeTarget {
 }
 
 impl NativeTarget {
+    fn has_main(self) -> bool {
+        matches!(self, Self::Executable | Self::ApplicationObject)
+    }
+
     pub fn links(self) -> bool {
         matches!(self, Self::Executable | Self::Shared)
     }
@@ -138,10 +142,7 @@ impl Program {
                 ));
             }
         }
-        let executable = matches!(
-            target,
-            NativeTarget::Executable | NativeTarget::ApplicationObject
-        );
+        let executable = target.has_main();
         if !executable && !self.functions.iter().any(|f| f.abi == Abi::ExportC) {
             return Err(Diagnostic::new(
                 self.root_base,
@@ -424,7 +425,7 @@ impl Emitter<'_> {
             Builtin::VecPush => "xeno_rt_vec_push",
             Builtin::TextLen => return Ok(format!("({}).len", values[0])),
             Builtin::TextByte => "xeno_rt_text_byte",
-            Builtin::Host(_) if self.target != NativeTarget::Executable => {
+            Builtin::Host(_) if !self.target.has_main() => {
                 return Err(Diagnostic::new(
                     expr.pos,
                     "host operations require an executable",
