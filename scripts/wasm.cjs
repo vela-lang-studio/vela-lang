@@ -39,8 +39,8 @@ function read() {
     return readExact(2).readInt16LE();
 }
 
-function write(value) {
-    if (pipe) send(value, position());
+function write(value, offset) {
+    if (pipe) send(value, offset ?? position());
     else {
         byte[0] = value;
         fs.writeSync(1, byte);
@@ -53,8 +53,11 @@ try {
     api = new WebAssembly.Instance(compiled, {vela: {read, write}}).exports;
     if (typeof api.main !== "function") throw new Error("missing main function");
     const result = api.main();
-    if (result !== undefined)
-        for (const value of Buffer.from(result + "\n")) write(value);
+    if (result !== undefined) {
+        // A successful return clears the fault position before the host prints main's result.
+        const entry = pipe ? Number(process.argv[2]) : 0;
+        for (const value of Buffer.from(result + "\n")) write(value, entry);
+    }
     if (pipe) send(258, 0);
 } catch (error) {
     const fault = api?.["vela.fault"]?.value ?? 0n;

@@ -30,7 +30,7 @@ fn elf(input: &Input<'_>, program: &vela::Program, out: &Path) -> Result<(), Str
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn write_elf(out: &Path, bytes: Vec<u8>) -> Result<(), String> {
+pub(super) fn write_elf(out: &Path, bytes: Vec<u8>) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::write(out, bytes)
         .and_then(|_| fs::set_permissions(out, fs::Permissions::from_mode(0o755)))

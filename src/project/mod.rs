@@ -12,10 +12,12 @@ pub use elf::DevelopmentElf;
 mod lock;
 mod publish;
 mod resolve;
+mod test;
 
 pub use build::Artifact;
 pub use edit::{DependencyEdit, edit_dependency};
 pub use resolve::resolve;
+pub use test::ProjectTest;
 
 fn create(path: &Path, contents: &str) -> Result<(), String> {
     fs::File::create_new(path)
@@ -97,13 +99,15 @@ pub enum Entry {
     Auto,
     /// Select the library even when both files exist.
     Library,
+    /// Use the library when present, otherwise resolve the application's dependencies.
+    PreferLibrary,
 }
 
 impl Entry {
     fn path(self, dir: &Path) -> Result<PathBuf, String> {
         reject_link(&dir.join("src"))?;
         let library = dir.join(LIBRARY);
-        if self == Self::Library {
+        if self == Self::Library || (self == Self::PreferLibrary && entry_exists(&library)?) {
             return Ok(library);
         }
         let app = dir.join(APPLICATION);

@@ -1,5 +1,8 @@
 use super::USAGE;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use vela::project::{self, Entry, LockMode, Project};
 
 pub enum Input<'a> {
@@ -7,16 +10,21 @@ pub enum Input<'a> {
     Project(Project),
 }
 
+pub fn manifest(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        Some(path.join("Vela.toml"))
+    } else if path.file_name() == Some("Vela.toml".as_ref()) {
+        Some(path.to_owned())
+    } else {
+        None
+    }
+}
+
 impl<'a> Input<'a> {
     pub fn open(path: &'a str, mode: LockMode, entry: Entry) -> Result<Self, String> {
         let file = Path::new(path);
-        if file.is_dir() {
-            return entry
-                .resolve(&file.join("Vela.toml"), mode)
-                .map(Self::Project);
-        }
-        if file.file_name() == Some("Vela.toml".as_ref()) {
-            return entry.resolve(file, mode).map(Self::Project);
+        if let Some(manifest) = manifest(file) {
+            return entry.resolve(&manifest, mode).map(Self::Project);
         }
         if entry == Entry::Library {
             return Err("--lib requires a project directory or Vela.toml".into());

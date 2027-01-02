@@ -530,13 +530,19 @@ impl crate::Program {
     }
 
     pub(crate) fn require_vela_abi(&self) -> Result<(), Diagnostic> {
-        if let Some(f) = self.functions.iter().find(|f| f.abi != Abi::Vela) {
+        let Some(first) = self.functions.iter().find(|f| f.abi != Abi::Vela) else {
+            return Ok(());
+        };
+        if let Some(import) = self.first_c_import() {
             return Err(Diagnostic::new(
-                f.pos,
-                "C ABI requires --release or --emit obj",
+                import.pos,
+                "Wasm and development ELF do not support C ABI imports. Link an application with vela build --release --allow-ffi --link PATH",
             ));
         }
-        Ok(())
+        Err(Diagnostic::new(
+            first.pos,
+            "Wasm and development ELF do not support C ABI exports. Use the interpreter for tests, vela build --emit obj for C callers or vela build --release for applications",
+        ))
     }
 
     pub(crate) fn first_c_import(&self) -> Option<&Function> {
