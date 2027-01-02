@@ -15,7 +15,7 @@ fn term(smt: &mut Vec<i64>, id: i64) {
 
 fn sort(smt: &mut Vec<i64>, ty: i64) {
     if ty == 2 { smt_text(smt, "Bool"); return; }
-    if is_vector(ty) { smt_text(smt, "(_ BitVec 64)"); return; }
+    if is_vector(ty) || is_indexed(ty) { smt_text(smt, "(_ BitVec 64)"); return; }
     if ty == 3 { smt_text(smt, "(Array (_ BitVec 64) (_ BitVec 64))"); return; }
     smt_text(smt, "(_ BitVec ");
     smt_number(smt, width(ty));
@@ -24,6 +24,13 @@ fn sort(smt: &mut Vec<i64>, ty: i64) {
 }
 
 fn arbitrary(smt: &mut Vec<i64>, ty: i64) -> i64 {
+    if is_array(ty) {
+        let id = define(smt, ty);
+        bit_literal(smt, 14, array_count(ty));
+        smt_line(smt, ")");
+        arbitrary_elements(smt, id);
+        return id;
+    }
     let id = symbol(smt, ty);
     smt_text(smt, "(declare-const ");
     term(smt, id);
@@ -35,6 +42,14 @@ fn arbitrary(smt: &mut Vec<i64>, ty: i64) -> i64 {
         smt_text(smt, "(assert (bvsge ");
         term(smt, id);
         smt_line(smt, " #x0000000000000000))");
+    }
+    if is_slice(ty) {
+        arbitrary_elements(smt, id);
+        smt_text(smt, "(assert (bvule ");
+        term(smt, id);
+        smt_text(smt, " ");
+        bit_literal(smt, 14, max_count(element_type(ty)));
+        smt_line(smt, "))");
     }
     if ty == 3 {
         smt_text(smt, "(assert (bvsge (select ");

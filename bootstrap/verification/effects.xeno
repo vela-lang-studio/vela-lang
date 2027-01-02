@@ -1,0 +1,72 @@
+// Map an exclusive argument back to its source binding and evaluated
+// window start. The frontend holds the loan through the remaining operands.
+fn index_writes(out: &mut Vec<i64>, f: ProofFunction) {
+    let mut sites = vec::new();
+    let mut i = f.body;
+    while i < f.post {
+        let op = proof_step(out, i);
+        if op.kind == 2 && is_exclusive(type_of(op.id)) { remember(&mut sites, op.id, i); }
+        if op.kind == 30 && is_exclusive(type_of(op.id)) {
+            let origin = vec::get(&sites, op.id >> 32);
+            vec::set(out, origin + 4, op.a);
+        }
+        if op.kind >= 22 && op.kind <= 24 {
+            let origin = proof_step(out, vec::get(&sites, op.a >> 32));
+            assert origin.kind == 2;
+            vec::set(out, i + 3, proof_slot(origin.a));
+        }
+        // Mark the check preceding a slice assignment so its permission
+        // is proved at the bracket before evaluation of the right operand.
+        if op.kind == 27 { remember(&mut sites, op.b, i); }
+        if op.kind == 29 {
+            let site = vec::get(&sites, op.b >> 32);
+            assert vec::get(out, site) == 27;
+            if is_slice(vec::get(out, site + 2)) { vec::set(out, site + 2, -op.a); }
+        }
+        if op.kind == 12 {
+            let target = vec::get(out, op.a);
+            let mut j = 0;
+            while j < op.b {
+                if is_exclusive(vec::get(out, target + 7 + j)) {
+                    let argument = i + 5 + j;
+                    let origin = vec::get(&sites, vec::get(out, argument) >> 32);
+                    assert vec::get(out, origin) == 2;
+                    // Negative operands identify the originating read step.
+                    vec::set(out, argument, -origin);
+                }
+                j = j + 1;
+            }
+        }
+        i = after_step(i, op);
+    }
+    return;
+}
+
+fn write_back(smt: &mut Vec<i64>, state: &mut Vec<i64>, called: &mut Vec<i64>,
+    temps: &Vec<i64>, origin: ProofStep, param: i64, pos: i64) {
+    let slot = proof_slot(origin.a);
+    let original = vec::get(state, slot);
+    let slice = is_slice(type_of(origin.id));
+    let mut region = write_range(called, param);
+    let mut start = 0;
+    if slice {
+        if origin.b == 0 { start = constant(smt, 14, 0); } else { start = temporary(temps, origin.b); }
+        if region.first == 0 {
+            let length = sequence_length(smt, vec::get(called, param));
+            region.first = start;
+            region.stop = binary(smt, 14, "bvadd", start, length);
+        } else {
+            region.first = binary(smt, 14, "bvadd", start, region.first);
+            region.stop = binary(smt, 14, "bvadd", start, region.stop);
+        }
+    }
+    prove_forward(smt, vec::get(called, 0), write_range(state, slot), region, pos);
+    freshen_slot(smt, called, param, slice);
+    let returned = vec::get(called, param);
+    if slice {
+        vec::set(state, slot, replace_window(smt, original, start, returned));
+    } else {
+        vec::set(state, slot, as_type(returned, type_of(original)));
+    }
+    return;
+}

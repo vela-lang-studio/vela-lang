@@ -19,7 +19,7 @@ fn merge_value(smt: &mut Vec<i64>, test: i64, left: i64, right: i64) -> i64 {
     smt_text(smt, " ");
     term(smt, right);
     smt_line(smt, "))");
-    if is_vector(type_of(id)) { merge_elements(smt, id, test, left, right); }
+    if is_vector(type_of(id)) || is_indexed(type_of(id)) { merge_elements(smt, id, test, left, right); }
     return id;
 }
 

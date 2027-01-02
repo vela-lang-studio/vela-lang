@@ -12,3 +12,6 @@ vectors.xeno
 elements.xeno
 ranges.xeno
 buffer.xeno
+arrays.xeno
+slices.xeno
+effects.xeno
