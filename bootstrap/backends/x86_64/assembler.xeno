@@ -1,7 +1,8 @@
 // Before the ELF bytes, out holds the image start, return label, argument
 // words and runtime start. Function labels use 3 + the signature offset,
 // leaving the type table's reserved slots available for file metadata.
-// Slots 6..8 hold the last positive i64 immediate. Signature offsets start at 16.
+// Slots 6..8 hold the last positive i64 immediate. Slot 9 selects fragment capture.
+// Signature offsets start at 16.
 
 fn machine(out: &mut Vec<i64>, hex: str) {
     let mut i = 0;
@@ -59,8 +60,18 @@ fn patch_here(out: &mut Vec<i64>, site: i64) {
 // A positive label is bound. Otherwise it heads a chain of unresolved sites.
 // Until binding, the first slot of each displacement holds the previous link.
 fn reference(out: &mut Vec<i64>, op: i64, label: i64) {
-    let address = vec::get(out, label);
     let site = branch(out, op);
+    // Local returns stay inside the function, so their displacement is final.
+    if label != 1 && vec::get(out, 9) != 0 {
+        vec::set(out, site, (1 << 32) + label - 3);
+        return;
+    }
+    bind_reference(out, site, label);
+    return;
+}
+
+fn bind_reference(out: &mut Vec<i64>, site: i64, label: i64) {
+    let address = vec::get(out, label);
     if address > 0 {
         patch(out, site, address);
     } else {
@@ -84,22 +95,33 @@ fn define(out: &mut Vec<i64>, label: i64) {
 }
 
 fn runtime_branch(out: &mut Vec<i64>, op: i64, offset: i64) {
-    let target = vec::get(out, 3) + offset;
     let site = branch(out, op);
+    if vec::get(out, 9) != 0 {
+        vec::set(out, site, (2 << 32) + offset);
+        return;
+    }
+    let target = vec::get(out, 3) + offset;
     patch(out, site, target);
+    return;
+}
+
+fn source_position(out: &mut Vec<i64>, pos: i64) {
+    let site = vec::len(out);
+    dword(out, pos);
+    if vec::get(out, 9) != 0 { vec::set(out, site, (3 << 32) + pos); }
     return;
 }
 
 fn trap(out: &mut Vec<i64>, op: i64, pos: i64, offset: i64) {
     vec::push(out, 0xbf); // mov edi, pos preserves flags
-    dword(out, pos);
+    source_position(out, pos);
     runtime_branch(out, op, offset);
     return;
 }
 
 fn stream(out: &mut Vec<i64>, offset: i64, pos: i64) {
     machine(out, "41ba"); // mov r10d, pos
-    dword(out, pos);
+    source_position(out, pos);
     runtime_branch(out, 0xe8, offset);
     return;
 }
