@@ -97,6 +97,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if object_env { target = rt_c_arg(); }
         if matches(s, member, "read") { target = rt_fs_read(); }
         if matches(s, member, "list") { target = rt_fs_list(); }
+        if matches(s, member, "mkdir") { target = rt_fs_mkdir(); }
         if matches(s, member, "create") { target = rt_fs_create(); }
         runtime_branch(out, 0xe8, target);
         return;

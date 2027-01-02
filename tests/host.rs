@@ -412,3 +412,59 @@ fn run_preserves_raw_program_arguments_but_validates_compiler_flags() {
         );
     }
 }
+
+#[test]
+fn mkdir_is_single_level_private_and_never_follows_a_symlink() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("real")).unwrap();
+    symlink("real", root.join("link")).unwrap();
+    fs::write(root.join("present"), b"keep").unwrap();
+    let src = "fn main()->i64 {
+        let mut i=0;
+        while i<env::count() {
+            let path=env::arg(i);
+            assert !fs::mkdir(&path);
+            i=i+1;
+        }
+        let mut name=vec::new(u8);
+        vec::push(&mut name,u8(97));
+        while !fs::mkdir(&name) {
+            assert vec::len(&name)<3;
+            vec::push(&mut name,u8(97));
+        }
+        assert !fs::mkdir(&name);
+        vec::push(&mut name,u8(0));
+        assert !fs::mkdir(&name);
+        return 42;
+    }";
+    for o in run(
+        root,
+        src,
+        &[
+            "",
+            "/",
+            "missing/dir",
+            "link/new",
+            "a/",
+            "present",
+            "real",
+            "link",
+            "..",
+            ".",
+            &"x".repeat(4096),
+        ],
+    ) {
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(o.stdout, b"42\n");
+    }
+    for name in ["a", "aa", "aaa"] {
+        let meta = fs::metadata(root.join(name)).unwrap();
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o077, 0);
+    }
+    assert!(!root.join("real/new").exists());
+    assert_eq!(fs::read(root.join("present")).unwrap(), b"keep");
+    assert!(compile("fn main() {let v=vec::new();assert fs::mkdir(&v);return;}").is_err());
+}

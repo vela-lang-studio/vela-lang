@@ -142,3 +142,29 @@ fn a_c_library_cannot_depend_on_the_process_entry_point() {
         );
     }
 }
+
+#[test]
+fn both_compilers_create_only_the_requested_directory() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        session.compile_program(
+            "fn main()->i64 {
+                let path=env::arg(0);
+                assert fs::mkdir(&path);
+                assert !fs::mkdir(&path);
+                let mut names=vec::new(u8);
+                assert fs::list(&path,&mut names);
+                return vec::len(&names)+42;
+            }",
+        );
+        let root = session.work.path();
+        let out = Command::new(root.join("program"))
+            .env_clear()
+            .arg(root.join("新目录"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(root.join("新目录").is_dir());
+        assert_eq!(out.stdout, b"42\n");
+    }
+}

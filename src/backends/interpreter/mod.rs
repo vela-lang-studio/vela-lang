@@ -304,6 +304,14 @@ impl Frame<'_, '_, '_> {
     ) -> Result<Value, Diagnostic> {
         let io_error = |e: std::io::Error| Diagnostic::new(pos, e.to_string());
         match builtin {
+            Builtin::Host(HostOp::CreateDir) => {
+                #[cfg(target_os = "linux")]
+                return Ok(Value::Number(i64::from(
+                    files::mkdir(&args[0].elements()).is_some(),
+                )));
+                #[cfg(not(target_os = "linux"))]
+                return Err(Diagnostic::new(pos, "file operations require Linux"));
+            }
             Builtin::Host(HostOp::CreateFile) => {
                 #[cfg(target_os = "linux")]
                 {

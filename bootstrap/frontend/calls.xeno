@@ -43,12 +43,18 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         return 0;
     }
     if matches(s, name, "fs") {
+        let bytes = vector_type(9, 1);
+        if matches(s, member, "mkdir") {
+            check(n == 1, name, "invalid arguments");
+            let path = type_of(vec::get(args, 0));
+            if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
+            return 2;
+        }
         let create = matches(s, member, "create");
         check(create || matches(s, member, "read") || matches(s, member, "list"), name, "unknown builtin");
         check(create && n == 3 || !create && n == 2, name, "invalid arguments");
         let path = type_of(vec::get(args, 0));
         let data = type_of(vec::get(args, 1));
-        let bytes = vector_type(9, 1);
         if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
         if create {
             if !accepts(data, bytes) { require_kind(data, bytes, second_pos); }
