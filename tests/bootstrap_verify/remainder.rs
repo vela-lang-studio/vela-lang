@@ -24,6 +24,22 @@ fn self_hosted_remainder_proves_every_batch_obligation() {
 }
 
 #[test]
+fn a_stable_short_circuit_operand_preserves_the_remainder_proof() {
+    let work = verifier("verify");
+    for condition in [
+        "left % size == n % size && size > 0",
+        "size == 0 || n % size == left % size",
+    ] {
+        let source = include_str!("../../proof/examples/batch_remainder.xeno")
+            .replace("left % size == n % size", condition);
+        let seed = xeno::compile(&source).unwrap().verify_total().unwrap();
+        assert_eq!(seed.obligations, 24);
+        let out = total(work.path(), &source);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    }
+}
+
+#[test]
 fn stopping_before_an_equal_batch_refutes_the_strict_bound() {
     let work = verifier("verify");
     let source = include_str!("../../proof/examples/batch_remainder.xeno")

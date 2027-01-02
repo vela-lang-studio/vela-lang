@@ -97,25 +97,28 @@ impl Proof<'_> {
         writes: &[Option<Change>],
     ) {
         for invariant in invariants {
-            let Kind::Binary(Op::Eq, lhs, rhs) = &invariant.kind else {
-                continue;
-            };
-            for (term, other) in [(lhs, rhs), (rhs, lhs)] {
-                let Some((x, y)) = signed_locals(term, Op::Rem) else {
-                    continue;
-                };
-                if writes[x].is_none() || writes[y].is_some() {
-                    continue;
-                }
-                let mut stable = true;
-                other.walk(&mut |e| {
-                    if let Kind::Local(id) | Kind::Borrow(id) = e.kind {
-                        stable &= writes[id].is_none();
+            let mut reads = 0;
+            let mut candidate = None;
+            invariant.walk(&mut |e| match &e.kind {
+                Kind::Local(id) | Kind::Borrow(id) if writes[*id].is_some() => reads += 1,
+                Kind::Binary(Op::Eq, lhs, rhs) => {
+                    for term in [lhs, rhs] {
+                        if let Some((x, y)) = signed_locals(term, Op::Rem)
+                            && writes[x].is_some()
+                        {
+                            candidate = Some((term.pos, x, y));
+                        }
                     }
-                });
-                if stable && subtraction_step(body, x, y) {
-                    self.dividends.insert(term.pos, state.locals[x].clone());
                 }
+                _ => {}
+            });
+            // A single read of a loop write leaves the divisor and every
+            // other operand stable, including short-circuit conditions.
+            if reads == 1
+                && let Some((pos, x, y)) = candidate
+                && subtraction_step(body, x, y)
+            {
+                self.dividends.insert(pos, state.locals[x].clone());
             }
         }
     }

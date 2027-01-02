@@ -88,7 +88,7 @@ fn subtraction_step(out: &Vec<i64>, start: i64, stop: i64, x: i64, y: i64) -> bo
     return updated;
 }
 
-// Only one load in the equality may depend on a loop write. It must be
+// Only one load in the invariant may depend on a loop write. It must be
 // the dividend of x % y, leaving the divisor and the other side stable.
 fn conserved_remainders(out: &Vec<i64>, state: &Vec<i64>, effects: &Vec<i64>,
     start: i64, loop_op: ProofStep) -> Vec<i64> {
@@ -96,7 +96,7 @@ fn conserved_remainders(out: &Vec<i64>, state: &Vec<i64>, effects: &Vec<i64>,
     let mut reads = 0;
     let mut slot = 0;
     let mut rem = 0;
-    let mut equality = 0;
+    let mut compared = false;
     let mut i = start;
     while i < loop_op.id {
         let op = proof_step(out, i);
@@ -109,15 +109,15 @@ fn conserved_remainders(out: &Vec<i64>, state: &Vec<i64>, effects: &Vec<i64>,
             }
         }
         if op.kind == token_kind("==") && rem != 0 && (op.a == rem || op.b == rem) {
-            equality = op.id;
+            compared = true;
         }
         if op.kind == 4 {
-            if reads == 1 && equality == op.id && rem != 0 {
+            if reads == 1 && compared {
                 remember(&mut dividends, rem, vec::get(state, slot));
             }
             reads = 0;
             rem = 0;
-            equality = 0;
+            compared = false;
         }
         i = after_step(i, op);
     }
