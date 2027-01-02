@@ -83,7 +83,7 @@ fn push_copy(out: &mut Vec<i64>, count: i64) {
     return;
 }
 
-fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64) {
+fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
     reference(out, 0xe8, 3 + f);
     let mut count = 0;
     let mut i = 0;

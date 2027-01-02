@@ -230,6 +230,6 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         require_type(s, functions, actual, wanted, bad_pos, "argument type mismatch");
     }
     let id = fresh(state, vec::get(functions, f + 1));
-    emit_call(out, functions, f, &args, id);
+    emit_call(out, functions, f, &args, id, name);
     return id;
 }

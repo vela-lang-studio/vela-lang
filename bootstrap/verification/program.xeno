@@ -21,6 +21,9 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
     let mut entry_pos = -1;
     if entry >= 0 { entry_pos = vec::get(functions, entry); }
     vec::push(out, entry_pos);
+    // Function IDs index this prefix directly, including forward calls.
+    vec::push(out, vec::len(functions));
+    while vec::len(out) < vec::len(functions) { vec::push(out, 0); }
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
         check(abi(functions, f) != 1, vec::get(functions, f), "unsupported C import in verification");
@@ -32,6 +35,7 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
 fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
     let at = vec::len(out);
     vec::set(out, 0, at);
+    vec::set(out, f, at);
     let pos = vec::get(functions, f);
     let ret = vec::get(functions, f + 1);
     check(ret == 0 || ret == 2 || is_integer(ret), pos, "unsupported result type in verification");
@@ -73,11 +77,11 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
     return;
 }
 
-fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) { return; }
 fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) { return; }
 fn save_operand(out: &mut Vec<i64>) { return; }
 
 // Steps 1..6 encode literals, locals, result, predicates, returns and writes.
+// 7 is a cast, 8..9 a short circuit, 10 a branch, 11 a return and 12 a call.
 // Operators use their source token bytes. The type is carried by each temporary.
 struct ProofStep { kind: i64, pos: i64, id: i64, a: i64, b: i64 }
 

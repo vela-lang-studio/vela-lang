@@ -97,7 +97,7 @@ fn reserve_result(out: &mut Vec<i64>, count: i64) {
     return;
 }
 
-fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64) {
+fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
     declare(id);
     function_name(types, f);
     io::print("(");
