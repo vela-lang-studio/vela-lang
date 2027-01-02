@@ -1,0 +1,138 @@
+// The SysV archive directory contains big-endian 32-bit member offsets.
+fn archive_word(out: &mut Vec<u8>, n: i64) {
+    link_check(n >= 0 && n <= 0xffff_ffff, "archive too large");
+    let mut i = 4;
+    while i > 0 {
+        i = i - 1;
+        vec::push(out, u8((n >> (8 * i)) & 255));
+    }
+    return;
+}
+
+fn archive_decimal(out: &mut Vec<u8>, value: i64) {
+    if value >= 10 { archive_decimal(out, value / 10); }
+    vec::push(out, u8(48 + value % 10));
+    return;
+}
+
+fn archive_pad(out: &mut Vec<u8>, end: i64) {
+    link_check(vec::len(out) <= end, "archive field too long");
+    while vec::len(out) < end { vec::push(out, u8(32)); }
+    return;
+}
+
+fn archive_header(out: &mut Vec<u8>, start: i64, size: i64, mode: i64) {
+    archive_pad(out, start + 16);
+    if mode >= 0 {
+        link_text(out, "0           0     0     ");
+        archive_decimal(out, mode);
+    }
+    archive_pad(out, start + 48);
+    archive_decimal(out, size);
+    archive_pad(out, start + 58);
+    vec::push(out, u8(96));
+    vec::push(out, u8(10));
+    return;
+}
+
+fn archive_even(n: i64) -> i64 {
+    return n + n % 2;
+}
+
+// Collect each indexed definition as (name start, end, relative member offset).
+fn archive_symbols(data: &Vec<u8>, image: link_span, offsets: &mut Vec<i64>, strong: &mut Vec<i64>, member: i64) -> i64 {
+    let elf = link_object(data, image);
+    let mut bytes = 0;
+    let mut i = elf.symbols.start;
+    while i < elf.symbols.end {
+        let binding = link_byte(data, i + 4) >> 4;
+        let section = link_read(data, i + 6, 2);
+        if section != 0 && (binding == 1 || binding == 2 || binding == 10) {
+            let name = link_string(data, elf.strings, link_read(data, i, 4));
+            link_check(name.start < name.end, "empty ELF symbol name");
+            if binding == 1 && section != 0xfff2 {
+                link_unique(strong, data, name, "duplicate strong archive symbol");
+            }
+            vec::push(offsets, name.start);
+            vec::push(offsets, name.end);
+            vec::push(offsets, member);
+            bytes = bytes + name.end - name.start + 1;
+        }
+        i = i + 24;
+    }
+    return bytes;
+}
+
+fn link_archive(inputs: &Vec<u8>) -> Vec<u8> {
+    let mut files = link_names();
+    let mut strong = link_names();
+    let mut offsets = vec::new();
+    let mut names = 0;
+    let mut long_names = vec::new(u8);
+    let mut member = 0;
+    let mut at = 0;
+    while at < vec::len(inputs) {
+        let file = link_input(inputs, at);
+        link_check(link_valid_name(inputs, file.name), "invalid archive member name");
+        link_unique(&mut files, inputs, file.name, "duplicate archive member");
+        link_check(file.name.end - file.name.start > 2 && link_read(inputs, file.name.end - 2, 2) == 0x6f2e,
+                   "expected a relocatable x86-64 ELF .o file");
+        if file.name.end - file.name.start > 15 {
+            link_copy(&mut long_names, inputs, file.name);
+            link_text(&mut long_names, "/\n");
+        }
+        names = names + archive_symbols(inputs, file.data, &mut offsets, &mut strong, member);
+        member = member + 60 + archive_even(file.data.end - file.data.start);
+        at = file.data.end;
+    }
+    let count = vec::len(&offsets) / 3;
+    link_check(count > 0, "missing archive index");
+    let size = 4 + count * 4 + archive_even(names);
+    let mut first = 8 + 60 + size;
+    let table_size = archive_even(vec::len(&long_names));
+    if table_size > 0 { first = first + 60 + table_size; }
+    link_check(first + member <= 0xffff_ffff, "archive too large");
+    let mut out = vec::new(u8);
+    link_text(&mut out, "!<arch>\n/");
+    archive_header(&mut out, 8, size, 0);
+    archive_word(&mut out, count);
+    let mut i = 0;
+    while i < vec::len(&offsets) {
+        archive_word(&mut out, first + vec::get(&offsets, i + 2));
+        i = i + 3;
+    }
+    i = 0;
+    while i < vec::len(&offsets) {
+        link_copy(&mut out, inputs, link_span { start: vec::get(&offsets, i), end: vec::get(&offsets, i + 1) + 1 });
+        i = i + 3;
+    }
+    if names % 2 != 0 { vec::push(&mut out, u8(0)); }
+    if table_size > 0 {
+        let table = vec::len(&out);
+        link_text(&mut out, "//");
+        archive_header(&mut out, table, table_size, -1);
+        if vec::len(&long_names) < table_size { vec::push(&mut long_names, u8(10)); }
+        link_copy(&mut out, &long_names, link_span { start: 0, end: table_size });
+    }
+    let mut name_offset = 0;
+    at = 0;
+    while at < vec::len(inputs) {
+        let file = link_input(inputs, at);
+        let start = vec::len(&out);
+        let len = file.name.end - file.name.start;
+        if len > 15 {
+            vec::push(&mut out, u8(47));
+            archive_decimal(&mut out, name_offset);
+            name_offset = name_offset + len + 2;
+        } else {
+            link_copy(&mut out, inputs, file.name);
+            vec::push(&mut out, u8(47));
+        }
+        let n = file.data.end - file.data.start;
+        archive_header(&mut out, start, n, 644);
+        link_copy(&mut out, inputs, file.data);
+        if n % 2 != 0 { vec::push(&mut out, u8(10)); }
+        at = file.data.end;
+    }
+    return out;
+}

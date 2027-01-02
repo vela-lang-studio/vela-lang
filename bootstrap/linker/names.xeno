@@ -1,0 +1,88 @@
+// Names stay in the original input buffer. Each bucket points to a chain
+// of (previous, start, end) triples, with zero marking an empty chain.
+fn link_names() -> Vec<i64> {
+    let mut heads = vec::new();
+    while vec::len(&heads) < 257 { vec::push(&mut heads, 0); }
+    return heads;
+}
+
+fn link_equal(data: &Vec<u8>, a: link_span, b: link_span) -> bool {
+    if a.end - a.start != b.end - b.start { return false; }
+    let mut i = 0;
+    while i < a.end - a.start {
+        if vec::get(data, a.start + i) != vec::get(data, b.start + i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn link_bucket(data: &Vec<u8>, name: link_span) -> i64 {
+    let mut h = 0;
+    let mut i = name.start;
+    while i < name.end {
+        h = (h * 31 + link_byte(data, i)) % 257;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn link_duplicate(data: &Vec<u8>, name: link_span, message: str) {
+    io::print("#error link ");
+    io::print(message);
+    io::print(" '");
+    let mut i = name.start;
+    while i < name.end {
+        let b = link_byte(data, i);
+        if b < 32 || b == 127 { io::write(63); } else { io::write(b); }
+        i = i + 1;
+    }
+    io::println("'");
+    assert false;
+    return;
+}
+
+fn link_unique(names: &mut Vec<i64>, data: &Vec<u8>, name: link_span, reason: str) {
+    let bucket = link_bucket(data, name);
+    let head = vec::get(names, bucket);
+    let mut p = head;
+    while p != 0 {
+        let prior = link_span { start: vec::get(names, p + 1), end: vec::get(names, p + 2) };
+        if link_equal(data, prior, name) { link_duplicate(data, name, reason); }
+        p = vec::get(names, p);
+    }
+    let next = vec::len(names);
+    vec::set(names, bucket, next);
+    vec::push(names, head);
+    vec::push(names, name.start);
+    vec::push(names, name.end);
+    return;
+}
+
+// Encoding is checked at the binary input seam too, since callers may
+// assemble the inputs without going through a command-line parser.
+fn link_valid_name(data: &Vec<u8>, name: link_span) -> bool {
+    let mut i = name.start;
+    while i < name.end {
+        let mut c = link_byte(data, i);
+        i = i + 1;
+        if c < 32 || c == 127 { return false; }
+        if c >= 128 {
+            if c < 194 || c > 244 { return false; }
+            let mut count = 1;
+            let mut min = 160; // exclude the two-byte C1 controls as well
+            if c >= 224 { count = 2; min = 2048; }
+            if c >= 240 { count = 3; min = 65536; }
+            c = c & (63 >> count);
+            while count > 0 {
+                if i == name.end { return false; }
+                let b = link_byte(data, i);
+                if b < 128 || b > 191 { return false; }
+                c = (c << 6) | (b & 63);
+                count = count - 1;
+                i = i + 1;
+            }
+            if c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) { return false; }
+        }
+    }
+    return name.start < name.end;
+}
