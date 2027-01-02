@@ -1,10 +1,28 @@
 // A module may export functions without an entry. The shared declaration
 // and body passes still enforce application and library rules.
 fn compile_wasm(input: Vec<i64>) -> Vec<i64> {
+    let mut entry = vec::new();
+    return compile_wasm_with_entry(input, &mut entry);
+}
+
+// The runner prints an integer result at the checked root's main position.
+fn compile_wasm_with_entry(input: Vec<i64>, entry: &mut Vec<i64>) -> Vec<i64> {
     let mut functions = type_table();
     vec::set(&mut functions, 6, 2);
     let s = declared_source(input, &mut functions);
-    return compile_functions(&s, &functions, true);
+    let image = compile_functions(&s, &functions, true);
+    let root = application(&functions);
+    let mut f = vec::get(&functions, 0);
+    while f < vec::len(&functions) {
+        let name = vec::get(&functions, f);
+        if namespace(&functions, f) == root && matches(&s, name, "main") {
+            vec::push(entry, name);
+            return image;
+        }
+        f = next_function(&functions, f);
+    }
+    vec::push(entry, -1);
+    return image;
 }
 
 fn c_linkage() -> bool { return false; }
