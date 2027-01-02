@@ -67,6 +67,52 @@ fn reject(session: &Session, project: &Project, why: &str) {
     );
 }
 
+pub(super) fn c_symbols(session: &Session) {
+    for first in [
+        r#"extern "C" fn shared();"#,
+        r#"pub extern "C" fn shared(){return;}"#,
+    ] {
+        for second in [
+            r#"extern "C" fn shared();"#,
+            r#"pub extern "C" fn shared(){return;}"#,
+        ] {
+            reject(
+                session,
+                &packages(first, second, "fn main(){return;}"),
+                "duplicate C symbol",
+            );
+        }
+    }
+    let project = packages(
+        r#"pub extern "C" fn shared(){return;}"#,
+        "fn shared(){return;}",
+        "fn helper(){return;}",
+    );
+    session.reject_bytes(bundle(&project).as_bytes(), "missing main");
+
+    let base = r#"pub struct Data { x:i64 }
+        pub extern "C" fn plus(a:Data)->i64 { return a.x + 1; }"#;
+    let ordinary = r#"pub struct Data { y:u8 }
+        pub extern "C" fn call(a:base::Data)->i64 {
+            let other = Data{y:u8(1)};
+            return base::plus(a)+i64(other.y);
+        }
+        pub fn answer()->i64{return call(base::Data{x:40});}"#;
+    let root = "fn main()->i64{return calc::answer();}";
+    assert_eq!(
+        run(session, &packages(base, ordinary, root), b"").stdout,
+        b"42\n"
+    );
+    let conflict = r#"pub struct Data { y:u8 }
+        pub struct Boxed { nested:Data }
+        pub extern "C" fn call(a:Boxed)->i64 { return i64(a.nested.y); }"#;
+    reject(
+        session,
+        &packages(base, conflict, "fn main(){return;}"),
+        "duplicate C struct tag",
+    );
+}
+
 pub(super) fn check(session: &Session) {
     let offline =
         project::resolve(Path::new("examples/offline/Xeno.toml"), LockMode::Locked).unwrap();
