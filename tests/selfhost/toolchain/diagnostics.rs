@@ -551,3 +551,61 @@ fn certificate_frontends_use_the_checked_source_after_validating_their_inputs() 
     );
     assert!(!String::from_utf8_lossy(&missing.stderr).contains("export.xeno:"));
 }
+
+#[test]
+fn automatic_certificates_replay_the_same_queries_and_locate_the_original_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let solver = root.join("change-source");
+    fs::write(
+        &solver,
+        format!(
+            "#!/bin/sh\nprintf replaced > export.xeno\n\
+             if test -e first; then query=replay; else query=first; fi\n\
+             /usr/bin/tee \"$query\" | '{}' \"$@\"\n",
+            super::executable("z3").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&solver, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(root.join("given.o"), []).unwrap();
+    let check = |args: &[&str]| {
+        let source = "pub extern \"C\" fn successor(x: i64) -> i64\n    ensures result > x;\n{\n    return x + 1;\n}\n";
+        fs::write(root.join("export.xeno"), source).unwrap();
+        let mut command = args.to_vec();
+        command.extend_from_slice(&["--solver", solver.to_str().unwrap()]);
+        let out = run(root, &tool, &command);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.stdout, b"\n#error byte 82 integer overflow obligation counterexample in successor(x=9223372036854775807)\n");
+        assert!(
+            out.stderr.starts_with(b"export.xeno:4:14\n"),
+            "{args:?} {out:?}"
+        );
+        assert_eq!(fs::read(root.join("export.xeno")).unwrap(), b"replaced");
+        assert!(!root.join("new.o").exists());
+        ["first", "replay"].map(|name| {
+            let path = root.join(name);
+            let query = fs::read(&path).unwrap();
+            fs::remove_file(path).unwrap();
+            query
+        })
+    };
+    let expected = check(&["verify", "export.xeno", "--total"]);
+    assert_eq!(
+        check(&[
+            "build",
+            "export.xeno",
+            "--emit",
+            "certified-obj",
+            "-o",
+            "new.o"
+        ]),
+        expected
+    );
+    assert_eq!(
+        check(&["verify", "export.xeno", "--object", "given.o"]),
+        expected
+    );
+}

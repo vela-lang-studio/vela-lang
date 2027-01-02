@@ -26,7 +26,12 @@ fn driver_source(options: driver_options, entry: &mut Vec<i64>, files: &mut Vec<
 // A backend may return the byte position of a failed operation. Decode
 // only that failed snapshot, without reading its files or lock again.
 fn driver_report_position(input: &Vec<i64>, files: &Vec<i64>, pos: i64) {
-    if vec::len(files) == 0 { return; }
+    if vec::len(files) == 0 {
+        // Certified files already carry their table and have no project
+        // header. Test bundles have no table, so this emits nothing.
+        report_source(input, pos, true);
+        return;
+    }
     let mut frame = vec::new();
     pkg_append(&mut frame, input, pkg_all(input));
     let mut types = type_table();
