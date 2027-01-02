@@ -1,5 +1,5 @@
 sources
-frontend/stream.xeno
+cli/diagnostics.xeno
 ir/erase_ranges.xeno
 backends/interpreter/sources
 backends/interpreter/stream.xeno

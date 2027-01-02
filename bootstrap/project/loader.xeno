@@ -50,8 +50,14 @@ fn pkg_entry_source(library: bool) -> str {
 // Sources are read root first. Walk the file records backwards to obtain
 // the dependency order used by the frontend, without reopening any path.
 fn pkg_source_file(files: &mut Vec<i64>, path: &Vec<i64>, size: i64) {
-    pkg_append(files, path, pkg_all(path));
-    vec::push(files, vec::len(path));
+    let start = vec::len(files);
+    let mut i = 0;
+    while i < vec::len(path) {
+        pkg_display_byte(files, vec::get(path, i));
+        i = i + 1;
+    }
+    let length = vec::len(files) - start;
+    vec::push(files, length);
     vec::push(files, size);
     return;
 }

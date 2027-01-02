@@ -112,21 +112,14 @@ fn last_operand(out: &Vec<i64>, right: i64, end: i64) -> i64 {
 fn binary_word(out: &mut Vec<i64>, right: i64, op: i64) {
     let end = vec::len(out);
     let n = last_operand(out, right, end);
-    if n == -1 && vec::get(out, 10) == end - 4 {
-        // Replace push rax / mov rax, [rbp+disp8] with op rax, [rbp+disp8].
-        vec::set(out, end - 5, 0x48);
-        if op == 0xaf {
-            vec::set(out, end - 4, 0x0f);
-            vec::set(out, end - 3, op); // imul keeps the original address bytes
-            return;
-        }
-        let offset = vec::pop(out);
-        vec::set(out, end - 4, op + 2);
-        vec::set(out, end - 3, 0x45);
-        vec::set(out, end - 2, offset);
+    let start = vec::get(out, 10);
+    if n == -1 && (start == end - 3 || start == end - 4) {
+        let mut opcode = op + 2;
+        if op == 0xaf { opcode = op; }
+        replace_push_load(out, start, end, opcode, 0);
         return;
     }
-    if n >= 0 && n <= 0x7fff_ffff && vec::get(out, 10) == end - 5 {
+    if n >= 0 && n <= 0x7fff_ffff && start == end - 5 {
         // Replace adjacent push rax / mov eax, imm32 with op rax, imm32.
         // The accumulator form sign-extends the same four immediate bytes.
         vec::set(out, end - 6, 0x48);

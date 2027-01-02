@@ -34,6 +34,7 @@ fn end_if(out: &mut Vec<i64>, site: i64) {
 }
 
 fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    enter_loop_locals(out);
     return vec::len(out);
 }
 

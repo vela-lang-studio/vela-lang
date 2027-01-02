@@ -52,16 +52,17 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         c_text(out, ";\n");
         return;
     }
-    if matches(s, pos, "&") || matches(s, pos, "^") || matches(s, pos, "|") {
+    let division = matches(s, pos, "/") || matches(s, pos, "%");
+    if division && vec::get(out, 3) != b {
+        divide(out, a, b, id, pos, byte(s, pos));
+        return;
+    }
+    if division || matches(s, pos, "&") || matches(s, pos, "^") || matches(s, pos, "|") {
         declare(out, id);
         temp(out, a);
         c_byte(out, byte(s, pos));
         temp(out, b);
         c_text(out, ";\n");
-        return;
-    }
-    if matches(s, pos, "/") || matches(s, pos, "%") {
-        divide(out, a, b, id, pos, byte(s, pos));
         return;
     }
     if matches(s, pos, "+") {
@@ -181,6 +182,10 @@ fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
 }
 
 fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
+    // A positive i64 or u64 divisor rules out both zero and signed MIN / -1.
+    let mut divisor = 0;
+    if n > 0 && (type_of(id) == 14 || type_of(id) == 15) { divisor = id; }
+    vec::set(out, 3, divisor);
     declare(out, id);
     if type_of(id) == 15 { c_text(out, "(uint64_t)"); }
     if n == -9223372036854775808 {

@@ -1,14 +1,21 @@
 // Solver generation and checking are independent of argument parsing. Both
 // passes receive bytes from the same snapshot, including all dependencies.
 fn driver_prove(input: &Vec<i64>, options: driver_options) -> Vec<i64> {
+    let files = vec::new();
+    return driver_prove_at(input, options, &files);
+}
+
+fn driver_prove_at(input: &Vec<i64>, options: driver_options, files: &Vec<i64>) -> Vec<i64> {
     let total = options.total != 0;
     let script = verify::generate(input, total);
     let query = host_bytes(&script, 0);
     let responses = driver_solver(options.solver, &query);
-    let report = verify::inspect(input, total, &responses);
+    let mut position = vec::new();
+    let report = verify::inspect_at(input, total, &responses, &mut position);
     if pkg_prefix(&report, 0, "(") {
         let followup = host_bytes(&report, 0);
         let replay = driver_solver(options.solver, &followup);
+        driver_report_position(input, files, vec::get(&position, 0));
         verify::diagnose(input, total, &responses, &replay);
         assert false;
     }
@@ -20,8 +27,8 @@ fn driver_prove(input: &Vec<i64>, options: driver_options) -> Vec<i64> {
     return report;
 }
 
-fn driver_verify_source(input: &Vec<i64>, options: driver_options, entry: &Vec<i64>) {
-    let mut report = driver_prove(input, options);
+fn driver_verify_source(input: &Vec<i64>, options: driver_options, entry: &Vec<i64>, files: &Vec<i64>) {
+    let mut report = driver_prove_at(input, options, files);
     if vec::len(entry) > 0 {
         let newline = vec::pop(&mut report);
         assert newline == 10;
@@ -37,11 +44,12 @@ fn driver_verify() {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, env::count());
     let mut entry = vec::new();
-    let input = driver_source(options, false, &mut entry);
+    let mut files = vec::new();
+    let input = driver_source(options, &mut entry, &mut files);
     if driver_certified(options) {
         driver_verify_certified(&input, options);
     } else {
-        driver_verify_source(&input, options, &entry);
+        driver_verify_source(&input, options, &entry, &files);
     }
     return;
 }

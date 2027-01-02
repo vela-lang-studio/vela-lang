@@ -28,7 +28,7 @@
 
 ## 复现
 
-在 Linux x86-64 仓库根目录将 `X` 设为已有[自举工具](bootstrap-toolchain.md)的绝对路径，`TMPDIR` 指向 iSCSI 上的私有临时目录。需要 Python 3、GNU objdump 和 Lean 4.19.0。以下脚本开关仅用于复验。省略 `--address` 仍只验证范围检查。
+在 Linux x86-64 仓库根目录将 `X` 设为已有[自举工具](bootstrap-toolchain.md)的绝对路径，`TMPDIR` 指向 iSCSI 上的私有临时目录。需要 Python 3、GNU objdump 和 Lean 4.19.0。以下脚本开关仅用于复验。同时省略 `--address` 和 [`--loan`](bootstrap-verified-loan.md) 时只验证范围检查。
 
 ```sh
 set -eu
@@ -85,3 +85,7 @@ RUST_TEST_THREADS=1 LEAN_NUM_THREADS=1 cargo test --offline --locked \
 上述 85 项测试通过。按 improve-codebase-architecture 复查后，把基址换算与重定位写入分开。普通构建、手写证明和重建项目使用同一份源码。只在临时项目替换定义并显式启用外部导入。复验脚本和测试共用原有范围检查的装配方式。独立复查还对照了布局约束与负编码，并在单独工作目录重放了种子生成的证书。
 
 可信假设沿用[机器码证书](certificates.md)与[链接后函数复验](bootstrap-linked-function.md)。本次没有证明文件解析、对齐、链接器整体、实际加载或物理硬件，也没有给默认构建产物增加机器码证书。
+
+## 合流复验
+
+在 `f0c8237` 上先用普通自举工具和种子逐一复核，再从复验工具本身独立重建，不传种子。两次分别重放两个附加定理文件。两份调用方对象、两份复验工具、各自的受证对象、证明和定理文件逐字节一致。普通工具与七包直接重建的产物也相同。加入清单解析和解释器改动后，地址函数的两个内部调用位置移至 `0x13cfaf`、`0x144a90`，都到 `0x18996b`。适配器在 `0x1899a1` 调用 `0x189d60` 的受证函数。范围检查调用位置为 `0x12e8c6`。地址换算对象摘要与上表完全一致。复验工具的 SHA-256 为 `107a731cece90c0e1e11ad5348583d75f39aad41a74434f2dc59614ece008a2a`。

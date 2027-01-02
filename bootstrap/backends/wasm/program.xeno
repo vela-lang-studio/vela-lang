@@ -14,6 +14,14 @@ fn compile_wasm_with_entry(input: Vec<i64>, entry: &mut Vec<i64>) -> Vec<i64> {
 
 // Return the root main byte position and whether the module imports input.
 fn wasm_program(input: Vec<i64>, info: &mut Vec<i64>, testing: bool) -> Vec<i64> {
+    let mut image = vec::new();
+    let source = wasm_compile(input, info, testing, &mut image);
+    return image;
+}
+
+// Return the existing checked source to callers that need runtime positions.
+// The module is assembled directly in its destination.
+fn wasm_compile(input: Vec<i64>, info: &mut Vec<i64>, testing: bool, image: &mut Vec<i64>) -> Vec<i64> {
     let mut functions = type_table();
     vec::set(&mut functions, 6, 2);
     let s = declared_source(input, &mut functions);
@@ -25,7 +33,8 @@ fn wasm_program(input: Vec<i64>, info: &mut Vec<i64>, testing: bool) -> Vec<i64>
     if entry >= 0 { pos = vec::get(&functions, entry); }
     vec::push(info, pos);
     vec::push(info, vec::get(&code, 10));
-    return wasm_module(&functions, &code);
+    wasm_module(&functions, &code, image);
+    return s;
 }
 
 fn c_linkage() -> bool { return false; }
@@ -126,7 +135,8 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 }
 
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    let image = wasm_module(functions, out);
+    let mut image = vec::new();
+    wasm_module(functions, out, &mut image);
     while vec::len(out) != 0 { let discarded = vec::pop(out); }
     wasm_bytes(out, &image, 0, vec::len(&image));
     return;

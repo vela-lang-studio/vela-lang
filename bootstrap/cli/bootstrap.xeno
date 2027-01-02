@@ -29,20 +29,35 @@ fn driver_bootstrap() {
         pkg_check(driver_is(&flag, "--rebuild"), "expected bootstrap --rebuild -o NEW_DIRECTORY");
         start = 2;
     }
+    let root = driver_bootstrap_root(start);
+    let rows = driver_toolchain();
+    if rebuild {
+        driver_rebuild(&root, &rows);
+        return;
+    }
+    driver_assemble(&root, &rows);
+    return;
+}
+
+fn driver_bootstrap_root(start: i64) -> Vec<i64> {
     let option = driver_arg(start);
     let mut root = driver_arg(start + 1);
     while vec::len(&root) > 1 && vec::get(&root, vec::len(&root) - 1) == 47 {
         let ignored = vec::pop(&mut root);
     }
     pkg_check(driver_is(&option, "-o") && pkg_byte(&root, 0) != 45, "bootstrap requires -o NEW_DIRECTORY");
+    return root;
+}
+
+fn driver_toolchain() -> Vec<i64> {
     let mut path = vec::new();
     pkg_text(&mut path, "bootstrap/toolchain");
     let rows = pack_read(&path);
     pkg_check(vec::len(&rows) > 0, "empty compiler package list");
-    if rebuild {
-        driver_rebuild(&root, &rows);
-        return;
-    }
+    return rows;
+}
+
+fn driver_assemble(root: &Vec<i64>, rows: &Vec<i64>) {
     let mut project = vec::new();
     pkg_text(&mut project, "xeno");
     let mut manifest = project_manifest(&project, driver_version());
@@ -51,11 +66,11 @@ fn driver_bootstrap() {
     let mut headers = vec::new();
     let empty = vec::new();
     let mut i = 0;
-    while i < vec::len(&rows) {
-        let row = pack_line(&rows, i);
-        let entry = pack_entry(&rows, row);
+    while i < vec::len(rows) {
+        let row = pack_line(rows, i);
+        let entry = pack_entry(rows, row);
         let mut name = vec::new();
-        pkg_append(&mut name, &rows, entry.target);
+        pkg_append(&mut name, rows, entry.target);
         if i == 0 {
             pkg_check(driver_is(&name, "driver"), "first compiler package must be driver");
         } else {
@@ -64,34 +79,34 @@ fn driver_bootstrap() {
             let next = project_add(&manifest, &name, &name, &empty);
             manifest = next;
         }
-        let source = pack_module(&rows, entry, &name);
+        let source = pack_module(rows, entry, &name);
         pkg_append(&mut sources, &source, pkg_all(&source));
-        if i == 0 { headers = pack_headers(&rows); }
+        if i == 0 { headers = pack_headers(rows); }
         pack_resources(&mut sources, &name, &headers, true);
         vec::push(&mut stops, vec::len(&sources));
-        i = pack_next(&rows, row);
+        i = pack_next(rows, row);
     }
-    driver_new_directory(&root);
-    host_lock(&root, false);
-    i = pack_next(&rows, pack_line(&rows, 0));
+    driver_new_directory(root);
+    host_lock(root, false);
+    i = pack_next(rows, pack_line(rows, 0));
     let mut module = 1;
-    while i < vec::len(&rows) {
-        let row = pack_line(&rows, i);
-        let entry = pack_entry(&rows, row);
+    while i < vec::len(rows) {
+        let row = pack_line(rows, i);
+        let entry = pack_entry(rows, row);
         let mut name = vec::new();
-        pkg_append(&mut name, &rows, entry.target);
-        let mut dir = pkg_join(&root, "");
+        pkg_append(&mut name, rows, entry.target);
+        let mut dir = pkg_join(root, "");
         pkg_append(&mut dir, &name, pkg_all(&name));
         driver_new_directory(&dir);
         let config = project_manifest(&name, driver_version());
         let body = pkg_span { start: vec::get(&stops, module - 1), end: vec::get(&stops, module) };
         driver_package(&dir, &config, &sources, body, true);
         module = module + 1;
-        i = pack_next(&rows, row);
+        i = pack_next(rows, row);
     }
     let body = pkg_span { start: 0, end: vec::get(&stops, 0) };
-    driver_package(&root, &manifest, &sources, body, false);
-    driver_ensure_lock(&root, false, false);
+    driver_package(root, &manifest, &sources, body, false);
+    driver_ensure_lock(root, false, false);
     host_unlock();
     return;
 }

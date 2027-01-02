@@ -12,8 +12,7 @@ fn prove_vector_write(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     if op.kind == 24 {
         let index = temporary(temps, op.b);
         let value = temporary(temps, vec::get(out, at + 5));
-        let valid = binary(smt, 2, "bvult", index, size);
-        query(smt, path_id, valid, op.pos, "vector index", false);
+        prove_index(smt, state, false, index, size, op.pos, "vector index");
         prove_write(smt, state, op.a, index, op.pos);
         vec::set(state, op.a, store_element(smt, source, index, value, size));
         return;

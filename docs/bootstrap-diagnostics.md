@@ -30,15 +30,55 @@ cmp examples/offline/Xeno.lock "$d/demo/Xeno.lock"
 - 行和列从 1 开始。LF 换行，CRLF 只换一次行。列按 Unicode 标量计数，制表符占一列，组合字符各计一列。终端显示宽度可能不同。文件末尾也有位置。单文件编码错误可能落在截断序列中，这时用 `路径:byte N` 给出从 0 开始的文件内字节位置。
 - `check`、`check --lib`、直接原生 `build`、`--emit obj|header|static|shared` 与 `build --session` 的词法、解析、名称、类型和借用检查可以使用这份映射。项目没有入口函数时指向本轮所选根文件的开头。真正生成代码、运行、链接、校验证据或执行外部工具时仍可能只有原诊断。
 - 清单、锁、校验和及读取失败发生在前端检查之前。项目文件编码错误由[项目加载器](../bootstrap/project/text.xeno)报告文件名。内嵌标准库错误保留组合后的原始字节位置。以上情况都不会猜测用户文件的行列。
-- `run`、`test`、`verify`、优化与独立 C、Wasm、受证对象等入口中的其他编译包仍使用原诊断。`build --verified` 和 `build --total` 会先经过验证包，可能在进入直接原生前端前失败。未新增源码摘录或插入符。标准错误不可写时，退出状态和原始标准输出仍可用于判断失败。
+- 解释器 `run` 也会定位上述前端错误，以及断言、前置条件、后置条件和循环不变式失败。运行时算术、索引和资源上限等错误仍可能只有字节位置。
+- `run --jit` 为 JIT 返回的程序陷阱提供源码位置。Node 启动失败、无效事件和没有源码位置的宿主错误不会指向用户文件。
+- `verify`、`verify --total`、`build --verified` 和 `build --total` 为需要诊断重放的首个失败证明义务提供位置，包括反例和求解器回答 `unknown`。缺少求解器、非预期协议回复和前置条件不一致等直接拒绝仍有原来的诊断。
+- `verify`、`run --jit` 和 `build --emit wasm` 在各自包内执行的前端检查仍可能只报告组合字节。`test`、优化与独立 C、受证对象等入口中的其他编译包仍使用原诊断。`build --verified` 和 `build --total` 会先经过验证包，可能在进入直接原生前端前失败。未新增源码摘录或插入符。标准错误不可写时，退出状态和原始标准输出仍可用于判断失败。
 
 ## 快照、流和缓存
 
 [项目加载器](../bootstrap/project/loader.xeno)按根包优先的顺序检查清单和来源，读取所选入口与依赖源码，同时保存路径、路径字节数和源码字节数。前端收到的源按依赖顺序排列。失败时[文件驱动](../bootstrap/cli/diagnostics.xeno)反向遍历同一批文件记录，匹配从文件首字节到文件末尾的闭区间。它只在命中的文件中扫描位置以前的字符。报告错误无需再次打开源码或读取锁。
 
-驱动只在文件检查、直接原生前端和会话入口把记录附在内存向量的 EOF 后。所有记录编码为负数，末字标明附表占用的长度，能够常数时间取得源码长度。[项目帧解码](../bootstrap/frontend/modules.xeno)保留每个包独立的 EOF，[标准库选择](../bootstrap/frontend/libraries.xeno)在追加库源码前暂存附表，保持被跳过的模块原有位置。文件表没有标准库记录。
+驱动在文件检查、直接原生前端、会话和解释器入口把记录附在内存向量的 EOF 后。路径先按上述转义规则保存，定位模块可以独立输出字节。所有记录编码为负数，末字标明附表占用的长度，能够常数时间取得源码长度。[项目帧解码](../bootstrap/frontend/modules.xeno)保留每个包独立的 EOF，[标准库选择](../bootstrap/frontend/libraries.xeno)在追加库源码前暂存附表，保持被跳过的模块原有位置。文件表没有标准库记录。
 
 [流式入口](../bootstrap/frontend/stream.xeno)只接收原始字节和[现有项目帧](bootstrap-modules.md)，没有文件名，也不增加宿主写入操作。用户输入的字节不能构造负数记录。文件驱动的无参数入口同样保持原协议。[缓存](bootstrap-cache.md)和验证器收到原始快照，[会话](../bootstrap/backends/x86_64/session/reuse.xeno)仅为基线保留源码字节和原有 EOF。路径长度不改变符号索引、代码位置和缓存输入。
+
+## 运行和验证共用原快照
+
+`9f905fb` 让解释器复用[驱动的定位代码](../bootstrap/cli/diagnostics.xeno)。`8e88452` 将同一份声明检查后的源码保留到解释执行结束，只在谓词失败时输出位置。没有额外调用 `check`。流式解释器本身支持宿主操作，标准输入没有文件记录，因而仍只输出原字节错误。
+
+`c11f0ae` 在[验证包](../bootstrap/verification/library.xeno)保留原 `inspect` 的同时提供 `inspect_at`。两者经过相同的检查。`inspect_at` 仅在首个失败义务需要重放时，另行返回验证器已记录的原始字节位置。驱动在收到重放回复后，用同一次读取的帧和文件记录还原位置，没有再读磁盘、重新类型检查或解析 SMT 注释。验证成功路径不复制源码来定位。位置说明哪条义务需要诊断，重放的反例及错误仍须通过原有校验。
+
+`e1b6e27` 在 [Wasm 包](../bootstrap/backends/wasm/library.xeno)中让调用方提供空模块输出向量，并返回编译时已有的组合源码。这样 `run --jit` 在 Node 进程结束后仍能使用原快照。既有 `for_execution`、`for_test` 和独立 `--emit wasm` 路径沿用同一个发射器。JIT 和解释器现在会保留源码到执行结束，大文件的驻留内存可能增加。
+
+验证、Wasm 和证书包仍可独立编译成 Wasm。它们的流式前端不依赖宿主 stderr。要使这些前端直接报出路径，需要能把检查失败返回调用者，同时保持既有首错和输出顺序。在文件驱动中提前多跑一遍前端会增加正常输入的开销，也可能掩盖更早的后端错误。
+
+### 复现
+
+`X` 指向自举工具。以下样例在两种引擎及验证器中都指向 `bad.xeno:3:9`。程序实际运行时先输出 `ok`。验证只处理受支持的纯函数，所以另写一个等行列的纯函数。
+
+~~~sh
+set -eu
+d=$(mktemp -d)
+printf 'fn main(){\r\n io::println("ok");\r\n assert false;\r\n return;}' > "$d/bad.xeno"
+for mode in "" --jit; do
+    if "$X" run "$d/bad.xeno" $mode >"$d/out" 2>"$d/err"; then exit 1; else test "$?" -eq 1; fi
+    printf 'ok\n\n#error byte 41 assertion failed\n' | cmp - "$d/out"
+    head -n 1 "$d/err" | grep -Fx "$d/bad.xeno:3:9"
+done
+printf 'fn main(){\r\n // pure\r\n assert false;\r\n return;}' > "$d/bad.xeno"
+if "$X" verify "$d/bad.xeno" --total >"$d/out" 2>"$d/err"; then exit 1; else test "$?" -eq 1; fi
+head -n 1 "$d/err" | grep -Fx "$d/bad.xeno:3:9"
+grep -F 'assertion obligation counterexample in main()' "$d/out"
+~~~
+
+[统一工具测试](../tests/selfhost/toolchain/diagnostics.rs)同时检查路径转义、多包锁、求解器和 Node 在运行中覆盖原文件、旧 stdout 字节、宿主错误及失败时未发布产物。在 `8e88452` 上，三代直接编译、独立重链和两款优化工具重建的 ELF 完全相同，SHA-256 为 `e9e42c4c55eab56552a550b1326a4a772905aabd781d23e2531447b470ae9167`。种子和自举工具分别将验证、Wasm、证书包及流式 Wasm 编译器生成八份模块，均经 Node 实例化前的模块检查。[命令对照](bootstrap-parity.md)和[日用项目验收](bootstrap-readiness.md)均通过。
+
+### 运行与验证的复查
+
+按 `improve-codebase-architecture` 复查了 [V05、V06、V07、V09、V10、V11、V12、V16 和 V18](requirements.md)。文件路径和行列归驱动处理，包只交付已有的位置或源码，独立验证器和 Wasm 发射器不依赖文件系统诊断。首错的计算、求解器回复检查和 JIT 事件检查仍各由原模块负责。对照 `5ac92ff`，三代工具、独立重链与两款优化版各运行 40 个样例，240 次检查的 stdout 逐字节一致。这里的基点已经包含解释器的前端定位和动态序列反例。
+
+在 `8e88452` 上完成 16 组 338 项回归，另有 1 项独立包 Wasm 测试通过。没有在本轮重跑 Lean 专项。共享主机上直接自举工具交替运行同一输入，每版预热两次后各取十次。以 `5ac92ff` 为对照，解释运行同一个七包工具的 `--help` 耗时中位数为 404.54 和 381.24 毫秒，`verify std/math.xeno --total` 为 199.74 和 176.76 毫秒，JIT 执行 `packed_frame.xeno` 为 34.67 和 34.27 毫秒。三组成功输出均相同。此次只核查常见操作是否明显回退，样本不足以推断一般性能。
 
 ## 复查和复验
 
