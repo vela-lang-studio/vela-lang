@@ -126,7 +126,7 @@ fn pkg_vendor(lock: &Vec<i64>, origin: pkg_span) -> bool {
     return origin.end - origin.start >= text::len("vendor:") && pkg_prefix(lock, origin.start, "vendor:");
 }
 
-fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span, sum: pkg_span) {
+fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span, sum: pkg_span, updating: bool) {
     let mut expected = vec::new();
     pkg_text(&mut expected, "vendor:");
     pkg_append(&mut expected, lock, name);
@@ -137,13 +137,19 @@ fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span,
     let mut i = sum.start;
     while i < sum.end {
         let b = vec::get(lock, i);
-        pkg_check(pkg_digit(b) || b >= 97 && b <= 102, "invalid checksum in lock");
+        pkg_check(pkg_digit(b) || b >= 97 && b <= 102 || updating && b >= 65 && b <= 70,
+            "invalid checksum in lock");
         i = i + 1;
     }
     return;
 }
 
 fn pkg_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) -> Vec<i64> {
+    return pkg_read_lock(s, nodes, edges, false);
+}
+
+// An explicit update validates the old graph but takes all paths and pins from a fresh resolution.
+fn pkg_read_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>, updating: bool) -> Vec<i64> {
     let mut lock = pkg_values();
     let format = pkg_key(s, pkg_start(s), &mut lock);
     pkg_check(pkg_is(&lock, format.span, "format"), "unsupported lock format");
@@ -199,13 +205,13 @@ fn pkg_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) -> Vec<i64
         }
         pkg_check(name.start != 0 && version.start != 0 && origin.start != 0 && listed,
             "missing field in locked package");
-        pkg_check(pkg_name(&lock, name), "invalid package name");
+        pkg_check(pkg_name(&lock, name) || updating && pkg_name_spelling(&lock, name), "invalid package name");
         let slot = pkg_slot(&lock, nodes, &names, name);
         pkg_check(vec::get(&names, slot) == -1, "duplicate package name in lock");
         vec::set(&mut names, slot, pkg_count(nodes));
         let locked = pkg_parse_version(&lock, version, false);
         if pkg_vendor(&lock, origin) {
-            pkg_pin(&lock, origin, name, version, sum);
+            pkg_pin(&lock, origin, name, version, sum, updating);
         } else {
             pkg_check(sum.start == 0, "unexpected checksum on local package");
         }

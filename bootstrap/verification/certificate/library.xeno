@@ -30,3 +30,10 @@ pub fn audit_extended(report: &Vec<u8>, first: str, second: str) {
     check(end == vec::len(&data), 0, "extra Lean output");
     return;
 }
+
+// Advance over one exact report. A caller checking a sequence must also
+// check the final position against the full input length.
+pub fn next_report(data: &Vec<i64>, at: i64, name: str) -> i64 {
+    check(at >= 0 && at < vec::len(data), 0, "missing Lean axiom report");
+    return checked_report(data, at, name);
+}

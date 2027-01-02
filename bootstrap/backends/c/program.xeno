@@ -1,6 +1,8 @@
 fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
     // Temporary numbers restart in each function.
     vec::set(out, 3, 0);
+    vec::set(out, 5, 0);
+    vec::set(out, 6, 0);
     signature(out, functions, f);
     c_text(out, "{\n");
     let ret = vec::get(functions, f + 1);
@@ -37,14 +39,14 @@ fn c_bare_entry() -> i64 { return -2; }
 fn c_is_bare(out: &Vec<i64>) -> bool { return vec::get(out, 0) == c_bare_entry(); }
 
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    // Entry, start of C bytes, aggregate copy flag, known divisor, then declared sequences.
+    // Entry, start of C bytes, aggregate copy flag, positive literal id/value, two bounded ids, sequences.
     if vec::len(out) == 0 { vec::push(out, entry); }
     else { assert vec::len(out) == 1 && c_is_bare(out); }
-    vec::push(out, 4);
+    vec::push(out, c_header_words());
     let mut copy = 0;
     if vec::get(functions, 2) < vec::get(functions, 0) { copy = 1; }
     vec::push(out, copy);
-    vec::push(out, 0);
+    while vec::len(out) < c_header_words() { vec::push(out, 0); }
     let mut prefix = vec::new();
     c_declarations(&mut prefix, out, s, functions);
     let mut i = 0;

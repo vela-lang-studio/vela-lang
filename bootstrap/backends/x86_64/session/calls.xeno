@@ -78,8 +78,10 @@ fn native_body_labels(s: &Vec<i64>, functions: &Vec<i64>, out: &Vec<i64>, labels
     return;
 }
 
-// Return the body start only for a single matching call in this function.
-fn native_caller(labels: &Vec<i64>, calls: &Vec<i64>, name: str, destination: i64) -> i64 {
+// The call and both surrounding instruction sequences must stay in the
+// same body. Return its start only for a single matching call.
+fn native_caller(labels: &Vec<i64>, calls: &Vec<i64>, name: str, destination: i64,
+                 before: i64, after: i64) -> i64 {
     let mut row = 0;
     while vec::get(labels, row) != 0 {
         let next = vec::get(labels, row);
@@ -90,8 +92,8 @@ fn native_caller(labels: &Vec<i64>, calls: &Vec<i64>, name: str, destination: i6
             let mut i = 0;
             while i < vec::len(calls) && vec::get(calls, i) < stop {
                 let site = vec::get(calls, i);
-                if site >= start && site + 5 <= stop && vec::get(calls, i + 1) == destination {
-                    if found >= 0 { return -1; }
+                if site >= start && vec::get(calls, i + 1) == destination {
+                    if found >= 0 || site - start < before || stop - site - 5 < after { return -1; }
                     found = start;
                 }
                 i = i + 2;

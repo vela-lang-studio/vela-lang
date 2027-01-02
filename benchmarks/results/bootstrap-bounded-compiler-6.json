@@ -1,0 +1,118 @@
+{
+  "commit": "0473875c5d8ad36e81c14e5441d140d9cd36a4a4",
+  "hosts": {
+    "before": "123270b1b277096b2ce681e4715a054edbafff2f0ab7afab18bab5fd181c3595",
+    "after": "f82de2dd9d3e19d7cab5a9b3563948d3f6c2b12586c404a48e9dd4c948112d59"
+  },
+  "system": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+  "affinity": [6],
+  "load_start": [26.345703125, 20.71923828125, 16.48486328125],
+  "samples": 2,
+  "warmups": 0,
+  "seeds": [17, 59],
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
+  "results": {
+    "compiler": {
+      "outputs": [42],
+      "c": {
+        "before": {
+          "emit_ms": [689.834555],
+          "emit_cpu_ms": [549.078],
+          "bytes": 6322693,
+          "dynamic_64": 48,
+          "sha256": "8418380a6901dfd3188825d488d8465fc59e7641a76c66ed10fbb7702c284a61"
+        },
+        "after": {
+          "emit_ms": [551.628931],
+          "emit_cpu_ms": [518.6570000000065],
+          "bytes": 6321085,
+          "dynamic_64": 48,
+          "sha256": "494f93798204bf3a4fd5847077a8130a79d166c7c342c44dc8aad86af8165cdd"
+        }
+      },
+      "replay": {
+        "before_gcc": {
+          "compile_ms": [32837.220038],
+          "compile_cpu_ms": [32502.59],
+          "link_ms": [29.453014],
+          "link_cpu_ms": [23.71200000000681],
+          "sha256": "95081534f5ce8badf0e3e8fc50e4671130a34c7c27549ea71c946f2ef4073aff",
+          "bytes": 1637192,
+          "object_bytes": 2152272
+        },
+        "before_clang": {
+          "compile_ms": [32594.061928],
+          "compile_cpu_ms": [32036.12999999999],
+          "link_ms": [54.970372],
+          "link_cpu_ms": [52.23800000000483],
+          "sha256": "cfd0f5244e69d3cf32793fec1c239e83c9591d761cb3a19d5bd029ba97880509",
+          "bytes": 1789240,
+          "object_bytes": 2666936
+        },
+        "after_gcc": {
+          "compile_ms": [42397.267942],
+          "compile_cpu_ms": [41570.439],
+          "link_ms": [23.08597],
+          "link_cpu_ms": [22.736999999993714],
+          "sha256": "05569034a1ab764eb9afff7c5449b0e274662c43112e3c152dfac19bb843e7fd",
+          "bytes": 1637176,
+          "object_bytes": 2154720
+        },
+        "after_clang": {
+          "compile_ms": [33727.404776],
+          "compile_cpu_ms": [33404.45899999997],
+          "link_ms": [44.990734],
+          "link_cpu_ms": [44.51600000003236],
+          "sha256": "3ab42197e76d5aadb23e332449231713a0722d2f976fe162366d41e96cabcd4e",
+          "bytes": 1789240,
+          "object_bytes": 2666960
+        }
+      },
+      "results": {
+        "before_gcc": {
+          "build_ms": [29466.029857, 37150.195127],
+          "cpu_ms": [29451.688999999984, 36023.717000000004],
+          "bytes": 1637192,
+          "sha256": "95081534f5ce8badf0e3e8fc50e4671130a34c7c27549ea71c946f2ef4073aff",
+          "median_ms": {
+            "build": 33308.112492,
+            "cpu": 32737.702999999994
+          }
+        },
+        "after_gcc": {
+          "build_ms": [33607.327194, 34068.05941],
+          "cpu_ms": [33340.02500000002, 33773.69400000002],
+          "bytes": 1637176,
+          "sha256": "05569034a1ab764eb9afff7c5449b0e274662c43112e3c152dfac19bb843e7fd",
+          "median_ms": {
+            "build": 33837.693302,
+            "cpu": 33556.85950000002
+          }
+        },
+        "before_clang": {
+          "build_ms": [34527.453621, 32979.488829],
+          "cpu_ms": [33843.956999999966, 32622.712],
+          "bytes": 1789240,
+          "sha256": "cfd0f5244e69d3cf32793fec1c239e83c9591d761cb3a19d5bd029ba97880509",
+          "median_ms": {
+            "build": 33753.471225,
+            "cpu": 33233.33449999998
+          }
+        },
+        "after_clang": {
+          "build_ms": [27371.164123, 31812.024361],
+          "cpu_ms": [27310.10400000002, 31617.234999999986],
+          "bytes": 1789240,
+          "sha256": "3ab42197e76d5aadb23e332449231713a0722d2f976fe162366d41e96cabcd4e",
+          "median_ms": {
+            "build": 29591.594242,
+            "cpu": 29463.669500000004
+          }
+        }
+      }
+    }
+  },
+  "load_end": [15.77197265625, 17.87158203125, 16.8125]
+}
