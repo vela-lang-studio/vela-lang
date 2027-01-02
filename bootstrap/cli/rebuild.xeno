@@ -78,17 +78,20 @@ fn rebuild_read(dir: &Vec<i64>, file: str) -> Vec<u8> {
     return data;
 }
 
-fn rebuild_match(a: &Vec<i64>, b: &Vec<i64>, file: str) {
+// Return the very bytes we compared. Publication must not reopen a path.
+fn rebuild_compared(a: &Vec<i64>, b: &Vec<i64>, file: str) -> Vec<u8> {
     let first = rebuild_read(a, file);
     let next = rebuild_read(b, file);
-    let mut i = 0;
-    while i < vec::len(&first) && i < vec::len(&next) && vec::get(&first, i) == vec::get(&next, i) {
-        i = i + 1;
-    }
-    if i != vec::len(&first) || i != vec::len(&next) {
+    if !link_same_bytes(&first, link_span { start: 0, end: vec::len(&first) },
+        &next, link_span { start: 0, end: vec::len(&next) }) {
         let path = pkg_join(b, file);
         pkg_fail_at("bootstrap mismatch in ", &path, pkg_all(&path));
     }
+    return next;
+}
+
+fn rebuild_match(a: &Vec<i64>, b: &Vec<i64>, file: str) {
+    let checked = rebuild_compared(a, b, file);
     return;
 }
 
@@ -113,7 +116,6 @@ fn rebuild_check(a: &Vec<i64>, b: &Vec<i64>, rows: &Vec<i64>) {
         i = pack_next(rows, row);
     }
     rebuild_match(a, b, "xeno.o");
-    rebuild_match(a, b, "xeno");
     return;
 }
 
@@ -123,10 +125,11 @@ fn driver_rebuild(root: &Vec<i64>, rows: &Vec<i64>) {
     let one = pkg_join(&first, "xeno");
     let second = rebuild_stage(&one, root, "stage2");
     rebuild_check(&first, &second, rows);
+    rebuild_match(&first, &second, "xeno");
     let two = pkg_join(&second, "xeno");
     let third = rebuild_stage(&two, root, "stage3");
-    rebuild_check(&second, &third, rows);
-    let image = rebuild_read(&third, "xeno");
+    rebuild_check(&first, &third, rows);
+    let image = rebuild_compared(&first, &third, "xeno");
     let final = pkg_join(root, "xeno");
     let output = host_bytes(&final, 0);
     pkg_check(fs::create(&output, &image, true), "cannot create rebuilt compiler");
