@@ -1161,7 +1161,7 @@ fn functions_and_control_flow(session: &Session) {
     );
     session.reject(
         "fn main() { return; } fn f(a:i64,a:i64){return;}",
-        "duplicate local",
+        "duplicate parameter",
     );
     session.reject(
         "fn main() -> i64 { return main(1); }",

@@ -67,6 +67,30 @@ fn reject(session: &Session, project: &Project, why: &str) {
     );
 }
 
+pub(super) fn c_symbols(session: &Session) {
+    for first in [
+        r#"extern "C" fn shared();"#,
+        r#"pub extern "C" fn shared(){return;}"#,
+    ] {
+        for second in [
+            r#"extern "C" fn shared();"#,
+            r#"pub extern "C" fn shared(){return;}"#,
+        ] {
+            reject(
+                session,
+                &packages(first, second, "fn main(){return;}"),
+                "duplicate C symbol",
+            );
+        }
+    }
+    let project = packages(
+        r#"pub extern "C" fn shared(){return;}"#,
+        "fn shared(){return;}",
+        "fn helper(){return;}",
+    );
+    session.reject_bytes(bundle(&project).as_bytes(), "missing main");
+}
+
 pub(super) fn check(session: &Session) {
     let offline =
         project::resolve(Path::new("examples/offline/Xeno.toml"), LockMode::Locked).unwrap();

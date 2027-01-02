@@ -44,6 +44,52 @@ fn self_hosted_c_links_with_host_code() {
     );
     expect_output(&session, b"42\n");
     shared_math(&session);
+    super::modules::c_symbols(&session);
+    reject_invalid_declarations(&session);
+}
+
+fn reject_invalid_declarations(session: &Session) {
+    for (source, reason) in [
+        (r#"extern "C" fn dup(a:i8,a:u8);"#, "duplicate parameter"),
+        (
+            r#"pub extern "C" fn dup(a:i8,a:i8){return;}"#,
+            "duplicate parameter",
+        ),
+        (r#"extern "other" fn wrong();"#, "expected \"C\""),
+        (r#"extern "C" fn imported(){return;}"#, "expected ;"),
+        (r#"extern "C" fn imported() requires true;;"#, "expected ;"),
+        (r#"pub extern "C" fn exported();"#, "expected {"),
+        (r#"extern "C" fn bad(x:bool);"#, "C ABI requires"),
+        (r#"pub extern "C" fn bad(x:str){return;}"#, "C ABI requires"),
+        (r#"extern "C" fn bad(x:Vec<i64>);"#, "C ABI requires"),
+        (r#"extern "C" fn bad(x:&Vec<u8>);"#, "C ABI requires"),
+        (r#"extern "C" fn bad(x:[i8;3]);"#, "C ABI requires"),
+        (
+            r#"pub extern "C" fn bad()->bool{return true;}"#,
+            "C ABI requires",
+        ),
+        (r#"extern "C" fn bad()->str;"#, "C ABI requires"),
+        (r#"extern "C" fn bad()->[i64;2];"#, "C ABI requires"),
+    ] {
+        session.reject_at_seed_offset(&format!("{source} fn main(){{return;}}"), reason);
+    }
+    for name in [
+        "main",
+        "_local",
+        "xeno_rt_f0",
+        "uint_fast32_t",
+        "INT64_MAX",
+        "SIZE_MAX",
+        "printf",
+        "wchar_t",
+    ] {
+        for code in [
+            format!("extern \"C\" fn {name}(); fn main(){{}}"),
+            format!("pub extern \"C\" fn {name}(){{}}"),
+        ] {
+            session.reject_at_seed_offset(&code, "reserved C symbol");
+        }
+    }
 }
 
 const MATH: &str = include_str!("../../examples/ffi/math.xeno");
