@@ -2,55 +2,10 @@ use std::fs;
 use xeno::project::{self, LockMode};
 
 // Supply file reads to an ordinary Xeno program and check the requested paths.
-const HOST: &str = r#"
-fn fixture_bytes() -> Vec<i64> {
-    let mut data = vec::new();
-    let mut left = io::read() + io::read() * 256;
-    assert left >= 0;
-    if left == 65535 { vec::push(&mut data, -1); return data; }
-    while left > 0 {
-        let b = io::read();
-        assert b >= 0;
-        vec::push(&mut data, b);
-        left = left - 1;
-    }
-    return data;
-}
-
-fn fixture_expect(actual: &Vec<i64>) {
-    let expected = fixture_bytes();
-    assert vec::len(actual) == vec::len(&expected);
-    let mut i = 0;
-    while i < vec::len(actual) {
-        assert vec::get(actual, i) == vec::get(&expected, i);
-        i = i + 1;
-    }
-    return;
-}
-
-fn project_read(path: &Vec<i64>) -> Vec<i64> {
-    fixture_expect(path);
-    return fixture_bytes();
-}
-
-fn project_checksum(manifest: &Vec<i64>, source: &Vec<i64>) -> Vec<i64> {
-    fixture_expect(manifest);
-    fixture_expect(source);
-    return fixture_bytes();
-}
-
-fn main() {
-    let root = fixture_bytes();
-    let bytes = project_bundle(&root);
-    assert io::read() == -1;
-    let mut i = 0;
-    while i < vec::len(&bytes) {
-        io::write(vec::get(&bytes, i));
-        i = i + 1;
-    }
-    return;
-}
-"#;
+const HOST: &str = concat!(
+    include_str!("bootstrap_project/files.xeno"),
+    include_str!("bootstrap_project/bundle.xeno")
+);
 
 fn loader_source() -> String {
     let project = fs::read_to_string("bootstrap/project.xeno").unwrap();

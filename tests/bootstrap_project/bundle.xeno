@@ -1,0 +1,11 @@
+fn main() {
+    let root = fixture_bytes();
+    let bytes = project_bundle(&root);
+    assert io::read() == -1;
+    let mut i = 0;
+    while i < vec::len(&bytes) {
+        io::write(vec::get(&bytes, i));
+        i = i + 1;
+    }
+    return;
+}
