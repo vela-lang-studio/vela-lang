@@ -800,6 +800,15 @@ fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failu
         assert vec::len(&out)==5 && vec::get(&out,0)==u8(0);
         assert process::run_image(&bad,&data,&mut out)==-8;
         assert vec::len(&out)==5 && vec::get(&out,1)==u8(50);
+        vec::push(&mut args,u8(0));
+        assert process::run_files(&args,&data,&mut out)==-22;
+        assert vec::len(&out)==5;
+        let mut files=vec::new(u8);
+        vec::push(&mut files,u8(1));
+        while vec::len(&files)<8 {vec::push(&mut files,u8(0));}
+        vec::push(&mut files,u8(42));
+        assert process::run_files(&args,&files,&mut out)==0;
+        assert vec::len(&out)==1 && vec::get(&out,0)==u8(42);
         return i64(vec::get(&data,1));
     }";
     let mut output = Vec::new();

@@ -129,6 +129,46 @@ pub fn check_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
     }
 }
 
+pub fn check_files(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let files = |parts: &[&[u8]]| {
+        let mut input = Vec::new();
+        for part in parts {
+            input.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            input.extend_from_slice(part);
+        }
+        input
+    };
+    let source = PROBE.replace("process::run", "process::run_files");
+    fs::write(dir.join("named file"), b"middle").unwrap();
+    for mut run in hosted(dir, &source) {
+        run.args(["cmd", "data"]);
+        for (args, payload, expected) in [
+            (
+                b"/bin/cat\0\0named file\0\0-\0\0".as_slice(),
+                files(&[b"\xff\0", b"", b"tail"]),
+                b"0\n\xff\0middletail".as_slice(),
+            ),
+            (b"/bin/cat\0\0", files(&[b""]), b"0\n"),
+            (b"/bin/cat\0-\0", vec![], b"0\n"),
+            (b"./missing\0\0", files(&[b"test"]), b"-2\n*"),
+            (b"cat\0\0", files(&[b"test"]), b"-22\n*"),
+            (b"/bin/cat\0\0", vec![], b"-22\n*"),
+            (b"/bin/cat\0\0", vec![0; 7], b"-22\n*"),
+            (b"/bin/cat\0\0", vec![255; 8], b"-22\n*"),
+            (b"/bin/cat\0\0", vec![1, 0, 0, 0, 0, 0, 0, 0], b"-22\n*"),
+            (b"/bin/cat\0\0\0", files(&[b"one"]), b"-22\n*"),
+            (b"/bin/cat\0", files(&[b"extra"]), b"-22\n*"),
+            (b"/bin/cat\0\0", files(&[b"yes", b"extra"]), b"-22\n*"),
+        ] {
+            fs::write(dir.join("cmd"), args).unwrap();
+            fs::write(dir.join("data"), payload).unwrap();
+            assert_eq!(ok(&mut run), expected, "{run:?}, {args:?}");
+        }
+    }
+}
+
 pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();

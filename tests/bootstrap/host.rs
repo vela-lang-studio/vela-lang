@@ -175,6 +175,7 @@ fn a_c_library_cannot_depend_on_the_process_entry_point() {
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run(&p,&p,&mut d);",
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_quiet(&p,&p,&mut d);",
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_image(&p,&p,&mut d);",
+        "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_files(&p,&p,&mut d);",
         "let p=vec::new(u8); let ok=process::write_stderr(&p);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::read(&p,&mut d);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::list(&p,&mut d);return 1;",
@@ -246,6 +247,7 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
         host_inputs::check_private_file(compile);
         process::check_stderr(compile);
         process::check_image(compile);
+        process::check_files(compile);
         process::check_status(compile);
         process::check_handles(compile);
         process::check_exchange(compile);
@@ -267,6 +269,7 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             ("process::run(&a,&a,&mut a)", "conflicting borrow"),
             ("process::run_quiet(&a,&b,&mut b)", "conflicting borrow"),
             ("process::run_image(&a,&a,&mut a)", "conflicting borrow"),
+            ("process::run_files(&a,&a,&mut a)", "conflicting borrow"),
             ("process::run_image(&x,&a,&mut b)", "expected &Vec<u8>"),
             ("process::write_stderr()", "invalid arguments"),
             ("process::write_stderr(&x)", "expected &Vec<u8>"),
