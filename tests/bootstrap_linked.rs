@@ -124,3 +124,15 @@ fn checks_c_and_xeno_shared_libraries_consumed_from_c() {
         assert!(client.status.success(), "{library}: {client:?}");
     }
 }
+
+#[test]
+fn rejects_a_client_that_only_imports_the_function() {
+    let s = Session::new();
+    s.cc(&["-shared", "successor.o", "-o", "libcc.so"]);
+    s.cc(&["caller.c", "libcc.so", "-Wl,-rpath,$ORIGIN", "-o", "client"]);
+    assert!(s.run("client", &[]).status.success());
+    s.reject(
+        &fs::read(s.path("client")).unwrap(),
+        "expected a defined strong ELF function",
+    );
+}
