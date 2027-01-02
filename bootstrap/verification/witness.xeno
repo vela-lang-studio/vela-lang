@@ -1,0 +1,112 @@
+// Stop at the first failed obligation. Keep its reply prefix length,
+// number of preceding checks, source position and label. The function
+// traversal appends its name position and the input symbol base.
+fn failed_goal(smt: &mut Vec<i64>, stop: i64, pos: i64, reason: str) {
+    while vec::len(smt) > smt_header() { let discarded = vec::pop(smt); }
+    vec::set(smt, 1, 0);
+    vec::push(smt, pos);
+    smt_text(smt, reason);
+    vec::set(smt, 1, smt_header() - stop);
+    return;
+}
+
+fn model_function(functions: &Vec<i64>, goal: &Vec<i64>) -> i64 {
+    let pos = vec::get(goal, vec::len(goal) - 2);
+    let mut f = vec::get(functions, 0);
+    while vec::get(functions, f) != pos { f = next_function(functions, f); }
+    return f;
+}
+
+fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goal: &Vec<i64>, data: &Vec<i64>) {
+    let f = model_function(functions, goal);
+    let mut base = vec::get(goal, vec::len(goal) - 1);
+    let reading = vec::len(data) > 0;
+    if reading {
+        model_name(smt, source, vec::get(functions, f));
+        smt_byte(smt, 40);
+    }
+    let mut first = true;
+    let mut p = first_parameter(f);
+    while p < next_function(functions, f) {
+        base = base + 0x1_0000_0000;
+        let ty = vec::get(functions, p + 1);
+        if is_integer(ty) || ty == 2 {
+            let mut expr = smt_buffer();
+            term(&mut expr, base + ty);
+            if reading {
+                let n = model_read(smt, data, &expr, ty, vec::get(goal, smt_header()));
+                if !first { smt_text(smt, ", "); }
+                first = false;
+                model_name(smt, source, vec::get(functions, p));
+                smt_byte(smt, 61);
+                model_number(smt, ty, n);
+            } else { model_request(smt, &expr); }
+        }
+        p = p + 2;
+    }
+    if reading { smt_byte(smt, 41); }
+    return;
+}
+
+fn solver_inspect(input: Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
+    let mut functions = type_table();
+    let source = declared_source(input, &mut functions);
+    let out = solver_program(&source, &mut functions, total);
+    let goal = solver_responses(&out, responses, true);
+    if vec::get(&goal, 1) == 0 { return solver_bytes(goal); }
+    let mut smt = solver_script(&out, vec::get(&goal, 2) + 1);
+    if vec::get(&goal, 3) == 2 {
+        smt_line(&mut smt, "(get-info :reason-unknown)");
+        return solver_bytes(smt);
+    }
+    let empty = vec::new();
+    model_inputs(&mut smt, &source, &functions, &goal, &empty);
+    return solver_bytes(smt);
+}
+
+// The second reply is diagnostic only. A rejected obligation can never
+// become a proof, even if the second process returns a different answer.
+fn solver_diagnose(input: Vec<i64>, total: bool, responses: &Vec<u8>, replay: &Vec<u8>) {
+    let mut functions = type_table();
+    let source = declared_source(input, &mut functions);
+    let out = solver_program(&source, &mut functions, total);
+    let goal = solver_responses(&out, responses, true);
+    let prefix = -vec::get(&goal, 1);
+    check(prefix > 0, 0, "no failed obligation to diagnose");
+    let pos = vec::get(&goal, smt_header());
+    let mut invalid = "invalid z3 counterexample";
+    let unknown = vec::get(&goal, 3) == 2;
+    if unknown { invalid = "solver returned unknown"; }
+    check(vec::len(replay) >= prefix, pos, invalid);
+    let mut i = 0;
+    while i < prefix {
+        check(vec::get(replay, i) == vec::get(responses, i), pos, invalid);
+        i = i + 1;
+    }
+    let mut data = vec::new();
+    while i < vec::len(replay) {
+        vec::push(&mut data, i64(vec::get(replay, i)));
+        i = i + 1;
+    }
+    if unknown {
+        let timeout = "(:reason-unknown \"timeout\")\n";
+        check(!starts_with(&data, 0, timeout) || vec::len(&data) != text::len(timeout), pos, "solver timeout");
+        error(pos, invalid, "");
+        return;
+    }
+    let mut message = smt_buffer();
+    i = smt_header() + 1;
+    while i < vec::len(&goal) - 2 {
+        vec::push(&mut message, vec::get(&goal, i));
+        i = i + 1;
+    }
+    smt_text(&mut message, " obligation counterexample in ");
+    vec::push(&mut data, -1);
+    model_inputs(&mut message, &source, &functions, &goal, &data);
+    check(vec::get(&message, 0) == vec::len(&data) - 1, pos, invalid);
+    smt_byte(&mut message, 10);
+    error_prefix(pos);
+    publish_solver_bytes(solver_bytes(message));
+    assert false;
+    return;
+}

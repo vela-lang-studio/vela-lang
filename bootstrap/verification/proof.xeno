@@ -133,11 +133,14 @@ fn prove_program(out: &Vec<i64>, smt: &mut Vec<i64>) {
         let mut state = vec::new();
         vec::push(&mut state, 0);
         vec::push(&mut state, 0);
+        let first = vec::get(smt, 0);
         let mut i = at + 7;
         while i < f.start {
             push_binding(&mut state, arbitrary(smt, vec::get(out, i)));
             i = i + 1;
         }
+        // One symbol per formal parameter, even for aggregate values.
+        assert vec::get(smt, 0) == first + (f.params << 32);
         let mut pre = 0;
         if vec::get(out, 1) == f.pos { pre = 1; }
         prove_steps(out, smt, &mut state, f, f.start, f.captures, pre);
@@ -165,6 +168,13 @@ fn prove_program(out: &Vec<i64>, smt: &mut Vec<i64>) {
             prove_steps(out, smt, &mut candidate, f, f.post, f.stop, 2);
         }
         prove_steps(out, smt, &mut state, f, f.body, f.post, 0);
+        if vec::get(smt, 1) < 0 {
+            if vec::get(smt, 3) > 0 {
+                vec::push(smt, f.pos);
+                vec::push(smt, first);
+            }
+            return;
+        }
         smt_line(smt, "(pop 1)");
         at = f.stop;
     }

@@ -17,27 +17,12 @@ pub(super) fn compare(dir: &Path) {
         program = program.replacen(&contents, "", 1);
     }
     assert!(!program.contains("env::arg("));
-    program.push_str(
-        r#"
-pub fn generate(input:Vec<i64>, total:bool)->Vec<i64> {
-    return solver_query(input,total);
-}
-pub fn replay(input:Vec<i64>, total:bool, responses:&Vec<u8>)->Vec<i64> {
-    return solver_check(input,total,responses);
-}
-"#,
-    );
+    program.push_str(include_str!("../../bootstrap/verification/library.xeno"));
     let caller = r#"
 fn show(bytes:Vec<i64>) {
     let mut i=0;
     while i<vec::len(&bytes) { io::write(vec::get(&bytes,i)); i=i+1; }
     return;
-}
-fn duplicate(source:&Vec<i64>)->Vec<i64> {
-    let mut copy=vec::new();
-    let mut i=0;
-    while i<vec::len(source) { vec::push(&mut copy,vec::get(source,i)); i=i+1; }
-    return copy;
 }
 fn main() {
     let mut answers=vec::new(u8);
@@ -46,12 +31,14 @@ fn main() {
     let mut source=vec::new();
     b=io::read();
     while b>=0 { vec::push(&mut source,b); b=io::read(); }
-    let summary=prooflib::replay(duplicate(&source),true,&answers);
-    let partial=prooflib::generate(duplicate(&source),false);
-    let complete=prooflib::generate(source,true);
+    let summary=prooflib::replay(&source,true,&answers);
+    let inspection=prooflib::inspect(&source,true,&answers);
+    let partial=prooflib::generate(&source,false);
+    let complete=prooflib::generate(&source,true);
     show(partial);
     show(complete);
     show(summary);
+    show(inspection);
     return;
 }
 "#;
@@ -105,7 +92,13 @@ fn main() {
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         assert_eq!(
             out.stdout,
-            [partial.as_bytes(), &full.stdout, &expected.stdout].concat()
+            [
+                partial.as_bytes(),
+                &full.stdout,
+                &expected.stdout,
+                &expected.stdout
+            ]
+            .concat()
         );
         refused(invoke("unknown\n"), "solver returned unknown");
         refused(invoke(""), "missing solver response");
