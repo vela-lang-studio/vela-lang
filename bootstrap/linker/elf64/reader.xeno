@@ -52,11 +52,5 @@ fn link_read_elf(data: &Vec<u8>, image: link_span, file_type: i64, table_type: i
         }
         i = i + 1;
     }
-    i = symbols.start;
-    while i < symbols.end {
-        let section = link_read(data, i + 6, 2);
-        link_check(section < count || section == 0xfff1 || section == 0xfff2, "invalid ELF section index");
-        i = i + 24;
-    }
     return link_elf { image: image, sections: sections, symbols: symbols, strings: strings };
 }

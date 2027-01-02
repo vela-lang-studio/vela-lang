@@ -5,14 +5,14 @@ fn link_address(address: i64, bss: i64) -> i64 {
 
 fn link_operand(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, globals: &Vec<i64>, base: i64, index: i64) -> i64 {
     link_check(index < (elf.symbols.end - elf.symbols.start) / 24, "invalid relocation symbol index");
-    let sym = elf.symbols.start + index * 24;
-    if link_byte(data, sym + 4) >> 4 == 0 {
-        return link_definition(data, elf, placements, base, sym);
+    let symbol = link_symbol_at(data, elf, elf.symbols.start + index * 24);
+    if symbol.binding == 0 {
+        return link_definition(data, elf, placements, base, symbol);
     }
-    let name = link_string(data, elf.strings, link_read(data, sym, 4));
+    let name = symbol.name;
     let global = link_find(globals, data, name);
     if global == 0 { link_reject_name(data, name, "undefined symbol"); }
-    return vec::get(globals, global + 3);
+    return link_global_at(globals, global).address;
 }
 
 // Only process RELA sections applied to the loaded image.

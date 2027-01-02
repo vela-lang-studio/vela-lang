@@ -1,0 +1,206 @@
+use super::{Command, Session, cc, fs, ok};
+
+#[test]
+fn a_native_shared_library_exports_only_its_c_entry_and_loads_in_a_moved_bundle() {
+    let s = Session::bootstrap();
+    s.xeno_object("math.o", include_str!("../../examples/ffi/math.xeno"));
+    fs::create_dir(s.path("bundle")).unwrap();
+    let built = s.link_image("shared", "bundle/libanswer.so.1", &["math.o"]);
+    assert!(built.status.success(), "{built:?}");
+    let lib = s.path("bundle/libanswer.so.1");
+    let dynamic = String::from_utf8(ok(Command::new("readelf").arg("-dW").arg(&lib))).unwrap();
+    assert!(
+        dynamic.contains("SONAME") && dynamic.contains("[libanswer.so.1]"),
+        "{dynamic}"
+    );
+    assert!(
+        !dynamic.contains("NEEDED") && !dynamic.contains("TEXTREL"),
+        "{dynamic}"
+    );
+    let symbols = String::from_utf8(ok(Command::new("nm")
+        .args(["-D", "--defined-only"])
+        .arg(&lib)))
+    .unwrap();
+    assert_eq!(symbols.lines().count(), 1, "{symbols}");
+    assert!(symbols.contains(" T v_add"), "{symbols}");
+    fs::write(
+        s.path("caller.c"),
+        r#"
+        #include <stdint.h>
+        int64_t v_add(int64_t,int64_t);
+        int main(void){return v_add(20,22)!=42;}
+    "#,
+    )
+    .unwrap();
+    ok(cc().current_dir(s.0.path()).args([
+        "caller.c",
+        "bundle/libanswer.so.1",
+        "-Wl,-rpath,$ORIGIN",
+        "-o",
+        "bundle/caller",
+    ]));
+    fs::rename(s.path("bundle"), s.path("moved")).unwrap();
+    ok(Command::new(s.path("moved/caller")).env_clear());
+}
+
+#[test]
+fn shared_symbol_lookup_handles_collisions_hidden_helpers_and_direct_internal_calls() {
+    use std::fmt::Write;
+    let s = Session::bootstrap();
+    let mut source = String::from(
+        r#"
+        extern "C" fn local_step(n:i64)->i64;
+        extern "C" fn adjust(n:i64)->i64;
+        pub extern "C" fn compute(n:i64)->i64{return adjust(local_step(n));}
+    "#,
+    );
+    for n in 0..47 {
+        writeln!(
+            source,
+            r#"pub extern "C" fn call_{n}(x:i64)->i64{{return x+{n};}}"#
+        )
+        .unwrap();
+    }
+    s.xeno_object("calls.o", &source);
+    s.c_object(
+        "helpers.o",
+        r#"
+        #include <stdint.h>
+        __attribute__((visibility("hidden"))) int64_t local_step(int64_t n){return n+1;}
+        int64_t adjust(int64_t n){return n+1;}
+    "#,
+    );
+    for name in ["lib:bad.so", "lib$bad.so", "bad\nname.so"] {
+        let failed = s.link_image("shared", name, &["calls.o", "helpers.o"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(String::from_utf8_lossy(&failed.stdout).contains("invalid shared library name"));
+        assert!(!s.path(name).exists());
+    }
+    let linked = s.link_image("shared", "libcalls.so", &["calls.o", "helpers.o"]);
+    assert!(linked.status.success(), "{linked:?}");
+    fs::write(
+        s.path("load.c"),
+        r#"
+        #include <dlfcn.h>
+        #include <stdio.h>
+        #include <stdint.h>
+        int64_t adjust(int64_t n){return n-1;}
+        typedef int64_t (*call)(int64_t);
+        int main(void) {
+            void *lib=dlopen("./libcalls.so",RTLD_NOW|RTLD_LOCAL);
+            if(!lib) return 1;
+            if(dlsym(lib,"local_step")) return 2;
+            call first=(call)dlsym(lib,"compute");
+            if(!first || first(40)!=42) return 3;
+            for(int n=0;n<47;n++) {
+                char name[32];
+                snprintf(name,sizeof name,"call_%d",n);
+                call f=(call)dlsym(lib,name);
+                if(!f || f(42-n)!=42) return 4;
+            }
+            return dlclose(lib);
+        }
+    "#,
+    )
+    .unwrap();
+    ok(cc()
+        .current_dir(s.0.path())
+        .args(["load.c", "-rdynamic", "-ldl", "-o", "load"]));
+    ok(Command::new(s.path("load"))
+        .current_dir(s.0.path())
+        .env_clear());
+}
+
+#[test]
+fn the_linux_loader_binds_an_application_to_a_named_xeno_shared_library() {
+    let s = Session::bootstrap();
+    s.xeno_object("math.o", include_str!("../../examples/ffi/math.xeno"));
+    s.xeno_object(
+        "app.o",
+        r#"
+        extern "C" fn v_add(x:i64,y:i64)->i64;
+        fn main()->i64 {
+            let first=env::arg(0);
+            return v_add(i64(vec::get(&first,0)),env::count());
+        }
+    "#,
+    );
+    fs::create_dir(s.path("bundle")).unwrap();
+    let lib = s.link_image("shared", "bundle/libmath.so.2", &["math.o"]);
+    assert!(lib.status.success(), "{lib:?}");
+    let linked = s.link_image("exe", "bundle/app", &["app.o", "bundle/libmath.so.2"]);
+    assert!(linked.status.success(), "{linked:?}");
+    let app = s.path("bundle/app");
+    let tags = String::from_utf8(ok(Command::new("readelf").args(["-ldWr"]).arg(&app))).unwrap();
+    for keyword in [
+        "INTERP",
+        "NEEDED",
+        "[libmath.so.2]",
+        "RUNPATH",
+        "[$ORIGIN]",
+        "GNU_RELRO",
+        "R_X86_64_GLOB_DAT",
+    ] {
+        assert!(tags.contains(keyword), "{keyword}: {tags}");
+    }
+    assert!(!tags.contains("TEXTREL") && !tags.contains("RWE"), "{tags}");
+    fs::rename(s.path("bundle"), s.path("deployed")).unwrap();
+    let run = ok(Command::new(s.path("deployed/app"))
+        .env_clear()
+        .args(["(", "second"]));
+    assert_eq!(run, b"42\n");
+}
+
+#[test]
+fn a_relocated_application_loads_a_shared_xeno_wrapper_over_an_anonymous_c_library() {
+    let s = Session::bootstrap();
+    for dir in ["bundle/bin", "bundle/modules", "bundle/host libs,1"] {
+        fs::create_dir_all(s.path(dir)).unwrap();
+    }
+    ok(cc()
+        .args(["-O2", "-fPIC", "-shared", "examples/ffi/host.c", "-o"])
+        .arg(s.path("bundle/host libs,1/libhost.so")));
+    s.xeno_object(
+        "bridge.o",
+        r#"
+        extern "C" fn c_add(a:i64,b:i64)->i64;
+        pub extern "C" fn adjust(x:i64)->i64{return c_add(x,2);}
+    "#,
+    );
+    s.xeno_object(
+        "app.o",
+        r#"extern "C" fn adjust(x:i64)->i64; fn main()->i64{return adjust(40);}"#,
+    );
+    let lib = "bundle/modules/libbridge.so.1";
+    let host = "bundle/host libs,1/libhost.so";
+    let app = "bundle/bin/app";
+    let bridge = s.link_image("shared", lib, &["bridge.o", host]);
+    assert!(bridge.status.success(), "{bridge:?}");
+    let built = s.link_image("exe", app, &["app.o", lib]);
+    assert!(built.status.success(), "{built:?}");
+    for (file, dir) in [(app, "modules"), (lib, "host libs,1")] {
+        let tags =
+            String::from_utf8(ok(Command::new("readelf").args(["-dW"]).arg(s.path(file)))).unwrap();
+        assert!(tags.contains(&format!("[$ORIGIN/../{dir}]")), "{tags}");
+        assert!(
+            !tags.contains("bundle/") && !tags.contains("TEXTREL"),
+            "{tags}"
+        );
+    }
+    fs::rename(s.path("bundle"), s.path("moved")).unwrap();
+    let run = ok(Command::new(s.path("moved/bin/app")).env_clear());
+    assert_eq!(run, b"42\n");
+    fs::write(
+        s.path("caller.c"),
+        "#include <stdint.h>\nint64_t adjust(int64_t);int main(void){return adjust(40)!=42;}",
+    )
+    .unwrap();
+    ok(cc().current_dir(s.0.path()).args([
+        "caller.c",
+        "moved/modules/libbridge.so.1",
+        "-Wl,-rpath,$ORIGIN/../modules",
+        "-o",
+        "moved/bin/client",
+    ]));
+    ok(Command::new(s.path("moved/bin/client")).env_clear());
+}

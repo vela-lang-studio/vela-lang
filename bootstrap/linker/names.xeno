@@ -42,7 +42,7 @@ fn link_reject_name(data: &Vec<u8>, name: link_span, message: str) {
 fn link_find(names: &Vec<i64>, data: &Vec<u8>, name: link_span) -> i64 {
     let mut p = vec::get(names, link_bucket(data, name));
     while p != 0 {
-        let prior = link_span { start: vec::get(names, p + 1), end: vec::get(names, p + 2) };
+        let prior = link_part(names, p + 1);
         if link_equal(data, prior, name) { return p; }
         p = vec::get(names, p);
     }

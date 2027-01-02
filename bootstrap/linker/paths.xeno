@@ -63,10 +63,6 @@ fn link_is_library(data: &Vec<u8>, name: link_span) -> bool {
     return false;
 }
 
-fn link_part(parts: &Vec<i64>, i: i64) -> link_span {
-    return link_span { start: vec::get(parts, i), end: vec::get(parts, i + 1) };
-}
-
 // Compare lexical directory components only. The file-reading layer owns
 // path resolution. A leading parent in the output must also be shared.
 fn link_directory(data: &Vec<u8>, dir: link_span) -> Vec<i64> {

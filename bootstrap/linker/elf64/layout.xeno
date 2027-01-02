@@ -30,38 +30,17 @@ fn link_place(out: &mut Vec<u8>, data: &Vec<u8>, elf: link_elf, placements: &mut
     return;
 }
 
-fn link_definition(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, base: i64, symbol: i64) -> i64 {
-    let section = link_read(data, symbol + 6, 2);
+fn link_definition(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, base: i64, symbol: link_symbol) -> i64 {
+    let section = symbol.section;
     let p = link_section(elf.sections, section);
     let size = link_read(data, p + 32, 8);
-    let value = link_read(data, symbol + 8, 8);
-    let n = link_read(data, symbol + 16, 8);
+    let value = symbol.value;
+    let n = symbol.size;
     link_check(value >= 0 && value <= size && n >= 0 && n <= size - value, "invalid ELF symbol extent");
     let start = vec::get(placements, base + section);
     link_check(start != 0, "symbol outside loadable section");
     if start < 0 { return start - value; }
     return start + value;
-}
-
-// A global entry adds its address, size and ELF info/visibility to the name.
-fn link_define(globals: &mut Vec<i64>, data: &Vec<u8>, name: link_span, address: i64, size: i64, info: i64) {
-    let existing = link_find(globals, data, name);
-    if existing == 0 {
-        link_insert(globals, data, name);
-        vec::push(globals, address);
-        vec::push(globals, size);
-        vec::push(globals, info);
-    } else {
-        if address == 0 { return; }
-        if vec::get(globals, existing + 3) != 0 && (info & 255) >> 4 == 2 { return; }
-        if vec::get(globals, existing + 3) != 0 && (vec::get(globals, existing + 5) & 255) >> 4 == 1 {
-            link_reject_name(data, name, "duplicate strong definition");
-        }
-        vec::set(globals, existing + 3, address);
-        vec::set(globals, existing + 4, size);
-        vec::set(globals, existing + 5, info);
-    }
-    return;
 }
 
 fn link_unit(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut Vec<i64>,
@@ -74,30 +53,16 @@ fn link_unit(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut Ve
     link_place(out, data, elf, placements);
     let mut i = elf.symbols.start;
     while i < elf.symbols.end {
-        let info = link_read(data, i + 4, 2);
-        let binding = (info & 255) >> 4;
-        let defined = link_read(data, i + 6, 2) != 0;
+        let symbol = link_symbol_at(data, elf, i);
+        let binding = symbol.binding;
+        let defined = symbol.section != 0;
         if binding != 0 && (defined || binding == 1) {
             link_check(binding == 1 || binding == 2, "unsupported ELF symbol binding");
-            let name = link_string(data, elf.strings, link_read(data, i, 4));
             let mut address = 0;
-            if defined { address = link_definition(data, elf, placements, base, i); }
-            link_define(globals, data, name, address, link_read(data, i + 16, 8), info);
+            if defined { address = link_definition(data, elf, placements, base, symbol); }
+            link_define(globals, data, symbol.name, address, symbol.size, symbol.info);
         }
         i = i + 24;
     }
     return;
-}
-
-fn link_main(data: &Vec<u8>, globals: &Vec<i64>) -> i64 {
-    let mut i = link_first_name();
-    while i < vec::len(globals) {
-        let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
-        if vec::get(globals, i + 3) != 0 && link_matches(data, name, "main") {
-            link_check((vec::get(globals, i + 5) & 15) == 2, "main is not a function");
-            return vec::get(globals, i + 3);
-        }
-        i = i + 6;
-    }
-    return 0;
 }

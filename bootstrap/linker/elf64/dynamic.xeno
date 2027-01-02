@@ -22,11 +22,12 @@ fn link_dynsym(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, names: &mu
     let first = vec::len(out);
     link_fill(out, first + 24);
     while i < vec::len(globals) {
-        let info = vec::get(globals, i + 5);
+        let global = link_global_at(globals, i);
+        let info = global.info;
         let visibility = (info >> 8) & 3;
         if visibility == 0 || visibility == 3 {
-            let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
-            let value = vec::get(globals, i + 3);
+            let name = global.name;
+            let value = global.address;
             link_check(value > 0 && (info & 15) == 2, "only function exports are supported");
             let index = link_string_add(names, data, name);
             let id = (vec::len(out) - first) / 24;
@@ -41,10 +42,10 @@ fn link_dynsym(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, names: &mu
             } else {
                 link_put(out, 1, 2); // .text
                 link_put(out, value, 8);
-                link_put(out, vec::get(globals, i + 4), 8);
+                link_put(out, global.size, 8);
             }
         }
-        i = i + 6;
+        i = global.next;
     }
 
     return;

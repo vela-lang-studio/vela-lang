@@ -27,13 +27,12 @@ fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, pr
     link_check(saw_table, "missing ELF dynamic table");
     let mut i = elf.symbols.start;
     while i < elf.symbols.end {
-        let kind = link_byte(data, i + 4) & 15;
-        let binding = link_byte(data, i + 4) >> 4;
-        let visibility = link_byte(data, i + 5) & 3;
-        if kind == 2 && (binding == 1 || binding == 2) && (visibility == 0 || visibility == 3) &&
-           link_read(data, i + 6, 2) != 0 {
-            let name = link_string(data, elf.strings, link_read(data, i, 4));
-            link_unique(providers, data, name, "duplicate shared library symbol");
+        let symbol = link_symbol_at(data, elf, i);
+        let binding = symbol.binding;
+        let visibility = (symbol.info >> 8) & 3;
+        if (symbol.info & 15) == 2 && (binding == 1 || binding == 2) &&
+           (visibility == 0 || visibility == 3) && symbol.section != 0 {
+            link_unique(providers, data, symbol.name, "duplicate shared library symbol");
         }
         i = i + 24;
     }
@@ -54,17 +53,17 @@ fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, pr
 fn link_imports(out: &mut Vec<u8>, data: &Vec<u8>, globals: &mut Vec<i64>, providers: &Vec<i64>) {
     let mut i = link_first_name();
     while i < vec::len(globals) {
-        if vec::get(globals, i + 3) == 0 {
-            let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
+        let global = link_global_at(globals, i);
+        if global.address == 0 {
+            let name = global.name;
             if link_find(providers, data, name) == 0 { link_reject_name(data, name, "undefined symbol"); }
-            let kind = vec::get(globals, i + 5) & 15;
+            let kind = global.info & 15;
             link_check(kind == 0 || kind == 2, "unsupported dynamic symbol type");
             let stub = vec::len(out);
             link_import_stub(out);
-            vec::set(globals, i + 3, stub);
-            vec::set(globals, i + 5, 0x10012);
+            link_resolve(globals, i, stub, 0, 0x10012);
         }
-        i = i + 6;
+        i = global.next;
     }
     return;
 }

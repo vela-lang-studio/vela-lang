@@ -83,11 +83,11 @@ fn archive_index(data: &Vec<u8>, image: link_span, members: &mut Vec<i64>) -> Ve
 
 fn archive_pull(out: &mut Vec<u8>, data: &Vec<u8>, index: &Vec<i64>, item: i64, units: &mut Vec<i64>,
                 placements: &mut Vec<i64>, globals: &mut Vec<i64>) {
-    let image = link_span { start: vec::get(index, item + 3), end: vec::get(index, item + 4) };
+    let image = link_part(index, item + 3);
     link_unit(out, data, image, units, placements, globals);
-    let name = link_span { start: vec::get(index, item + 1), end: vec::get(index, item + 2) };
+    let name = link_part(index, item + 1);
     let p = link_find(globals, data, name);
-    link_check(p != 0 && vec::get(globals, p + 3) != 0, "archive member does not define indexed symbol");
+    link_check(p != 0 && link_global_at(globals, p).address != 0, "archive member does not define indexed symbol");
     return;
 }
 
@@ -110,21 +110,22 @@ fn link_extract(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut
     if !shared && link_main(data, globals) == 0 {
         i = link_first_name();
         while i < vec::len(&index) {
-            let name = link_span { start: vec::get(&index, i + 1), end: vec::get(&index, i + 2) };
+            let name = link_part(&index, i + 1);
             if link_matches(data, name, "main") { archive_pull(out, data, &index, i, units, placements, globals); }
             i = i + 5;
         }
     }
     i = link_first_name();
     while i < vec::len(globals) {
-        if vec::get(globals, i + 3) == 0 {
-            let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
+        let global = link_global_at(globals, i);
+        if global.address == 0 {
+            let name = global.name;
             let item = link_find(&index, data, name);
             if item != 0 && link_find(providers, data, name) == 0 {
                 archive_pull(out, data, &index, item, units, placements, globals);
             }
         }
-        i = i + 6;
+        i = global.next;
     }
     return;
 }

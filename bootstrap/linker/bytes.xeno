@@ -106,3 +106,7 @@ fn link_string(data: &Vec<u8>, table: link_span, offset: i64) -> link_span {
     link_check(i < table.end, "unterminated link string");
     return link_span { start: first, end: i };
 }
+
+fn link_part(parts: &Vec<i64>, i: i64) -> link_span {
+    return link_span { start: vec::get(parts, i), end: vec::get(parts, i + 1) };
+}
