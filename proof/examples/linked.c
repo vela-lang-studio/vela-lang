@@ -10,6 +10,8 @@ extern int64_t quota_grant(int64_t, int64_t);
 extern int64_t tail_room(int64_t, int64_t);
 extern int64_t remaining(int64_t, int64_t);
 extern int64_t framed_size(int64_t, int64_t);
+extern uint64_t cap_size(uint64_t, uint64_t);
+extern uint64_t window_end(uint64_t, uint64_t, uint64_t);
 
 int main(void) {
     const int64_t values[] = {INT64_MIN, -1, 0, 41, INT64_MAX - 1, INT64_MAX};
@@ -53,5 +55,23 @@ int main(void) {
         for (int64_t options = 0; options <= 1020; ++options)
             if (framed_size(payload, options) != payload + 2 * (options + 4))
                 return 21;
+    const uint64_t starts[] = {0, (UINT64_C(1) << 63) - 128, UINT64_MAX - 255};
+    for (unsigned i = 0; i < 768; ++i)
+        for (unsigned j = 0; j < 768; ++j) {
+            uint64_t x = starts[i / 256] + i % 256;
+            uint64_t y = starts[j / 256] + j % 256;
+            if (cap_size(x, y) != (x < y ? x : y)) return 22;
+        }
+    for (unsigned i = 0; i < 768; ++i) {
+        uint64_t offset = starts[i / 256] + i % 256;
+        uint64_t limit = (UINT64_MAX - offset) / 2;
+        for (uint64_t n = 0; n < 256; ++n) {
+            uint64_t trim = n < offset ? n : offset;
+            uint64_t small = n < limit ? n : limit;
+            if (window_end(offset, small, trim) != offset - trim + 2 * small) return 23;
+            if (window_end(offset, limit - small, offset - trim) != trim + 2 * (limit - small))
+                return 24;
+        }
+    }
     return 0;
 }
