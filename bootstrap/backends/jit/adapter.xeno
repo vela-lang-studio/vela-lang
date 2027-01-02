@@ -1,0 +1,125 @@
+struct jit_status {
+    kind: i64,
+    position: i64,
+}
+
+fn jit_text(data: &mut Vec<u8>, text: str) {
+    let mut i = 0;
+    while i < text::len(text) {
+        vec::push(data, u8(text::byte(text, i)));
+        i = i + 1;
+    }
+    return;
+}
+
+fn jit_number(data: &mut Vec<u8>, n: i64) {
+    if n >= 10 { jit_number(data, n / 10); }
+    vec::push(data, u8(48 + n % 10));
+    return;
+}
+
+fn jit_error(message: &mut Vec<u8>, text: str) -> jit_status {
+    jit_text(message, text);
+    return jit_status { kind: 2, position: 0 };
+}
+
+fn jit_read(data: &Vec<u8>, start: i64, size: i64) -> i64 {
+    let mut n = 0;
+    let mut i = 0;
+    while i < size {
+        n = n | (i64(vec::get(data, start + i)) << (8 * i));
+        i = i + 1;
+    }
+    return n;
+}
+
+fn jit_request(module: &Vec<i64>, input: &Vec<u8>) -> Vec<u8> {
+    let mut data = vec::new(u8);
+    let mut i = 0;
+    while i < 4 {
+        vec::push(&mut data, u8((vec::len(module) >> (8 * i)) & 255));
+        i = i + 1;
+    }
+    i = 0;
+    while i < vec::len(module) {
+        vec::push(&mut data, u8(vec::get(module, i)));
+        i = i + 1;
+    }
+    i = 0;
+    while i < vec::len(input) {
+        vec::push(&mut data, vec::get(input, i));
+        i = i + 1;
+    }
+    return data;
+}
+
+fn jit_run(node: &Vec<u8>, runner: str, module: &Vec<i64>, entry: i64,
+           input: &Vec<u8>, output: &mut Vec<u8>, message: &mut Vec<u8>) -> jit_status {
+    if entry < 0 { return jit_error(message, "missing main function"); }
+    if entry > 0xffff_ffff || vec::len(module) > 0xffff_ffff {
+        return jit_error(message, "JIT request exceeds 32-bit protocol limit");
+    }
+    let mut args = vec::new(u8);
+    if vec::len(node) == 0 || vec::get(node, 0) != u8(47) {
+        return jit_error(message, "invalid Node.js executable path");
+    }
+    jit_text(&mut args, "/usr/bin/env\0-u\0NODE_OPTIONS\0--\0");
+    let mut i = 0;
+    while i < vec::len(node) {
+        let b = vec::get(node, i);
+        // env treats an argument containing '=' as an assignment.
+        if b == u8(0) || b == u8(61) {
+            return jit_error(message, "invalid Node.js executable path");
+        }
+        vec::push(&mut args, b);
+        i = i + 1;
+    }
+    jit_text(&mut args, "\0--liftoff\0--liftoff-only\0--no-wasm-jitless\0--no-wasm-lazy-compilation\0-e\0");
+    jit_text(&mut args, runner);
+    jit_text(&mut args, "\0--\0xeno-buffer\0");
+    jit_number(&mut args, entry);
+    vec::push(&mut args, u8(0));
+    let request = jit_request(module, input);
+    let mut reply = vec::new(u8);
+    let status = process::run(&args, &request, &mut reply);
+    if status < 0 {
+        let failure = jit_error(message, "Wasm JIT process failed, errno ");
+        jit_number(message, -status);
+        return failure;
+    }
+    if status >= 256 {
+        let failure = jit_error(message, "Node.js terminated by signal ");
+        jit_number(message, status - 256);
+        return failure;
+    }
+    if status > 1 {
+        let failure = jit_error(message, "Node.js exited with status ");
+        jit_number(message, status);
+        return failure;
+    }
+    i = 0;
+    while i + 6 <= vec::len(&reply) && vec::get(&reply, i + 1) == u8(0) { i = i + 6; }
+    if i + 6 > vec::len(&reply) {
+        return jit_error(message, "invalid response from Wasm JIT");
+    }
+    let event = jit_read(&reply, i, 2);
+    let pos = jit_read(&reply, i + 2, 4);
+    let success = status == 0 && event == 258 && pos == 0 && i + 6 == vec::len(&reply);
+    let error = status == 1 && (event == 257 || event == 259) && i + 6 < vec::len(&reply);
+    if !success && !error {
+        return jit_error(message, "invalid response from Wasm JIT");
+    }
+    let mut j = 0;
+    while j < i {
+        vec::push(output, vec::get(&reply, j));
+        j = j + 6;
+    }
+    if success { return jit_status { kind: 0, position: 0 }; }
+    j = i + 6;
+    while j < vec::len(&reply) {
+        vec::push(message, vec::get(&reply, j));
+        j = j + 1;
+    }
+    if event == 257 { return jit_status { kind: 1, position: pos }; }
+    return jit_status { kind: 2, position: 0 };
+}
