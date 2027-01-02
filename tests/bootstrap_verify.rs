@@ -70,6 +70,7 @@ fn self_hosted_verification_is_replayed_by_z3() {
     solver_process(dir);
     nonvacuity_and_blame(dir);
     rejection_before_output(dir);
+    function_contracts(dir);
     branch_joins(dir);
     bit_operations(dir);
     guarded_expressions(dir);
@@ -410,5 +411,39 @@ fn equivalent_addition_and_subtraction_checks(dir: &Path) {
                 assert_eq!(replay(dir, &comparison), "sat\nunsat\n", "{source}");
             }
         }
+    }
+}
+
+fn function_contracts(dir: &Path) {
+    let clamp = include_str!("../examples/verified/clamp.xeno");
+    checked(dir, clamp);
+    let invalid = clamp.replace("clamp(42, 0, 100)", "clamp(42, 100, 0)");
+    let pos = invalid.find("clamp(42,").unwrap();
+    refused(
+        solve(dir, &invalid),
+        &format!("byte {pos} call precondition obligation counterexample"),
+    );
+    for source in [
+        include_str!("../proof/examples/tail_room.xeno"),
+        include_str!("../proof/examples/remaining.xeno"),
+        include_str!("../proof/examples/framed_size.xeno"),
+        include_str!("../proof/examples/wide_echo.xeno"),
+        include_str!("../examples/verified/bitfield.xeno"),
+        include_str!("../examples/verified/alignment.xeno"),
+        "fn main()->i64 ensures result == 42; {noop();return echo(echo(42));}
+            fn noop(){return;} fn echo(x:i64)->i64 ensures result == old(x); {return x;}",
+        "fn main(){assert true || positive(0);return;}
+            fn positive(x:i64)->bool requires x > 0; {return true;}",
+    ] {
+        checked(dir, source);
+    }
+    // Callers must rely on the declared contract, even for a one-line function.
+    let opaque = "fn main(){assert plain(42)==42;return;} fn plain(x:i64)->i64{return x;}";
+    refused(solve(dir, opaque), "assertion obligation counterexample");
+    for source in [
+        "fn f(){f();return;} fn main(){return;}",
+        "fn a(){b();return;} fn b(){if false {a();} return;} fn main(){return;}",
+    ] {
+        refused(solve(dir, source), "unsupported recursion in verification");
     }
 }

@@ -12,6 +12,7 @@ fn temporary(temps: &Vec<i64>, id: i64) -> i64 {
     return value_id;
 }
 
+// Mode 1 proves main preconditions, 2 assumes postconditions, negative modes encode the call site.
 // The state holds the current path, return value and local bindings.
 fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     f: ProofFunction, start: i64, stop: i64, mode: i64) {
@@ -20,7 +21,7 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     let mut i = start;
     while i < stop {
         let op = proof_step(out, i);
-        assert op.kind >= 1 && op.kind <= 11 || op.kind >= 32;
+        assert op.kind >= 1 && op.kind <= 12 || op.kind >= 32;
         let path_id = vec::get(state, 0);
         if op.kind == 1 {
             remember(&mut temps, op.id, constant(smt, type_of(op.id), op.a));
@@ -30,6 +31,7 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
         if op.kind == 4 {
             let test = temporary(&temps, op.id);
             if op.a == 1 && mode == 1 { query(smt, path_id, test, op.pos, "main precondition", false); }
+            if op.a == 1 && mode < 0 { query(smt, path_id, test, -1 - mode, "call precondition", false); }
             if op.a == 2 && mode != 2 { query(smt, path_id, test, op.pos, "postcondition", false); }
             if op.a == 0 { query(smt, path_id, test, op.pos, "assertion", false); }
             vec::set(state, 0, binary(smt, 2, "and", path_id, test));
@@ -68,6 +70,10 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
             vec::set(state, 0, -1);
             vec::set(state, 1, 0);
         }
+        if op.kind == 12 {
+            prove_call(out, smt, state, &mut temps, i + 5, op);
+            i = i + op.b;
+        }
         if op.kind >= 32 {
             let id = operation(smt, path_id, op, temporary(&temps, op.a), temporary(&temps, op.b));
             remember(&mut temps, op.id, id);
@@ -81,7 +87,7 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
 fn publish_image(out: &Vec<i64>) {
     smt_line("(set-logic QF_BV)");
     let mut smt = solver_input();
-    let mut at = 2;
+    let mut at = vec::get(out, 2);
     while at < vec::len(out) {
         let f = proof_function(out, at);
         smt_line("(push 1)");
