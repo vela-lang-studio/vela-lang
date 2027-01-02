@@ -1,3 +1,5 @@
+fn native_cache_platform() -> str { return "linux-x86_64-elf64-sysv-native-v1"; }
+
 fn native_prefix(format: i64) -> str {
     if format == emit_archive() || format == emit_shared() { return "lib"; }
     return "";

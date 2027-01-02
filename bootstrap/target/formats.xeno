@@ -15,6 +15,12 @@ fn artifact_executable(format: i64) -> bool {
     return format == emit_exe() || format == emit_release();
 }
 
+fn artifact_cache_platform(format: i64) -> str {
+    if format == emit_wasm() { return "wasm32-xeno-io-v1"; }
+    if format == emit_exe() { return native_cache_platform(); }
+    return "";
+}
+
 fn artifact_prefix(format: i64) -> str {
     if format == emit_wasm() || format == emit_c() || format == emit_header() { return ""; }
     return native_prefix(format);

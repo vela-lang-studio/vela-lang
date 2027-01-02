@@ -2,12 +2,13 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
     return driver_format(name, false);
 }
 
-fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>, path: &Vec<u8>) {
+fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>,
+                path: &Vec<u8>, lock: &Vec<i64>) -> bool {
     pkg_check(options.verified == 0, "verification options require the full toolchain");
     pkg_check(options.emit != emit_release(), "--release requires the full toolchain");
     let data = driver_native(input, options, links, path);
     driver_publish_build(path, &data, options);
-    return;
+    return false;
 }
 
 fn main() {

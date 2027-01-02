@@ -88,10 +88,11 @@ fn driver_publish_build(path: &Vec<u8>, data: &Vec<u8>, options: driver_options)
 }
 
 // This advisory runs after all requested files have been published.
-fn driver_report_build(path: &Vec<u8>) {
+fn driver_report_build(path: &Vec<u8>, cached: bool) {
     let text = host_values(path);
     let mut report = vec::new();
-    pkg_text(&mut report, "built ");
+    if cached { pkg_text(&mut report, "cached "); }
+    else { pkg_text(&mut report, "built "); }
     pkg_append(&mut report, &text, pkg_all(&text));
     vec::push(&mut report, 10);
     let bytes = host_bytes(&report, 0);

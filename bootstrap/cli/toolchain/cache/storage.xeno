@@ -1,0 +1,49 @@
+// Cache files contain the artifact and a fixed-size checksum bound to the
+// slot. Only the normal build publisher can turn the bytes into an output.
+fn cache_checksum(path: &Vec<u8>, bytes: &Vec<u8>, size: i64) -> Vec<i64> {
+    let mut payload = vec::new(u8);
+    link_copy(&mut payload, path, link_span { start: 0, end: vec::len(path) });
+    vec::push(&mut payload, u8(0));
+    link_copy(&mut payload, bytes, link_span { start: 0, end: size });
+    return checksum_hex(payload);
+}
+
+fn cache_matches(path: &Vec<u8>, data: &mut Vec<u8>) -> bool {
+    let size = vec::len(data) - 64;
+    if size <= 0 { return false; }
+    let digest = cache_checksum(path, data, size);
+    let mut i = 64;
+    while i > 0 {
+        i = i - 1;
+        if vec::pop(data) != u8(vec::get(&digest, i)) { return false; }
+    }
+    return true;
+}
+
+// Each corrupt but readable record advances the candidate name. Keep
+// the original for inspection and bind replacements to their own names.
+fn cache_read(path: &mut Vec<u8>) -> Vec<u8> {
+    let mut data = vec::new(u8);
+    if vec::len(path) == 0 { return data; }
+    while fs::read_private(path, &mut data) {
+        if cache_matches(path, &mut data) { return data; }
+        vec::push(path, u8(43));
+    }
+    return vec::new(u8);
+}
+
+fn cache_store(path: &Vec<u8>, data: &Vec<u8>) {
+    if vec::len(path) == 0 || vec::len(data) == 0 { return; }
+    let digest = cache_checksum(path, data, vec::len(data));
+    let mut record = vec::new(u8);
+    link_copy(&mut record, data, link_span { start: 0, end: vec::len(data) });
+    let mut i = 0;
+    while i < vec::len(&digest) {
+        vec::push(&mut record, u8(vec::get(&digest, i)));
+        i = i + 1;
+    }
+    // Even an invalid entry may be the caller's explicit output, a tool,
+    // or a concurrent writer's product. Never replace an existing name.
+    let stored = fs::create(path, &record, false);
+    return;
+}
