@@ -1,23 +1,9 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
-use std::{fs, process::Command};
-use vela::certify;
+mod certificate_support;
 
-fn run_c(object: &[u8], source: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("entry.o"), object).unwrap();
-    fs::write(dir.path().join("caller.c"), source).unwrap();
-    let output = Command::new("cc")
-        .current_dir(dir.path())
-        .args([
-            "-std=c11", "-O2", "-Wall", "-Werror", "caller.c", "entry.o", "-o", "run",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let status = Command::new(dir.path().join("run")).status().unwrap();
-    assert!(status.success(), "{status}");
-}
+use certificate_support::{replay, run_c};
+use vela::certify;
 
 #[test]
 fn byte_input_ignores_all_unused_register_bits() {
@@ -65,20 +51,6 @@ fn big_endian_fields_match_all_byte_pairs_with_dirty_high_bits() {
         }
         "#,
     );
-}
-
-#[path = "support/axioms.rs"]
-mod axioms;
-
-fn replay(lean: &str, checks: &str, names: &[&str]) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("Checks.lean"), format!("{lean}\n{checks}")).unwrap();
-    let checked = Command::new("lean")
-        .current_dir(dir.path())
-        .args(["-DwarningAsError=true", "Checks.lean"])
-        .output()
-        .unwrap();
-    axioms::check(checked, names);
 }
 
 #[test]
@@ -300,6 +272,231 @@ fn narrow_division_checks_the_quotient_even_for_remainder_and_restores_rdx() {
                     if (split(x,y,1,a,b) != x%y) return 2;
                     if (split(x,y,2,a,b) != a/b) return 3;
                     if (split(x,y,3,a,b) != a%b) return 4;
+                }
+            return 0;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn all_integer_signatures_replay_one_hand_proof_and_preserve_c_boundary_values() {
+    let proof = r#"by
+  have twice (k : Narrow) (x : Word) : k.low (k.low x) = k.low x :=
+    (k.inRange _).mpr (k.range x)
+  have zero (p : Prop) [Decidable p] :
+      (if p then 1#64 else 0#64).toInt = 0 ↔ ¬ p := by
+    split <;> simp_all
+  constructor
+  · exact ⟨fun _ => 0, rfl⟩
+  · intro a old
+    simp [subject, conditions, eval, Unary.eval, Format.castTest, Format.low, Op.eval, CC.eval, twice, zero]
+    intro v
+    split <;> simp"#;
+    let mut checked = Vec::new();
+    for ty in ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64"] {
+        let source = format!(
+            r#"pub extern "C" fn pass(x:{ty})->{ty} ensures result == x; {{ return {ty}(x); }}"#
+        );
+        let hand = certify(&source, Some(proof)).unwrap();
+        let auto = certify(&source, None).unwrap();
+        assert_eq!(hand.object, auto.object, "{ty}");
+        let width = &ty[1..];
+        let (prefix, edges) = if ty.starts_with('i') {
+            ("", format!("INT{width}_MIN, -1, INT{width}_MAX"))
+        } else {
+            (
+                "u",
+                format!("UINT{width}_MAX, (uint{width}_t)INT{width}_MAX + 1u"),
+            )
+        };
+        run_c(
+            &hand.object,
+            &format!(
+                r#"
+                #include <stdint.h>
+                typedef {prefix}int{width}_t number;
+                number pass(number);
+                uint64_t dirty(uint64_t);
+                __asm__(".text\n dirty: jmp pass\n");
+                int main(void) {{
+                    const number cases[] = {{0, 1, {edges}}};
+                    const uint64_t mask = UINT{width}_MAX;
+                    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {{
+                        uint64_t want = (uint64_t)cases[i];
+                        if (pass(cases[i]) != cases[i]) return 1;
+                        if (dirty(want & mask) != want) return 2;
+                        if (dirty(want | ~mask) != want) return 3;
+                    }}
+                    return 0;
+                }}
+                "#,
+            ),
+        );
+        checked.push((source, hand.object));
+    }
+    for (source, _) in &checked {
+        for (other, object) in &checked {
+            if source == other {
+                continue;
+            }
+            for mode in [None, Some(proof)] {
+                let error = vela::check_certificate(source, object, mode).unwrap_err();
+                assert!(
+                    error.message.contains("certified object mismatch"),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_casts_check_each_intermediate_format_and_the_whole_source_number() {
+    for (from, value, inner) in [
+        ("u64", "18446744073709551615", "i64(x)"),
+        ("u64", "4294967296", "u32(x)"),
+        ("i64", "-1", "u64(x)"),
+        ("i64", "4294967297", "u16(x)"),
+        ("u16", "65535", "i16(x)"),
+        ("i16", "-1", "u8(x)"),
+        ("u8", "255", "i8(x)"),
+        ("i32", "32768", "i16(x)"),
+        ("u32", "2147483648", "i32(x)"),
+    ] {
+        let source = format!(
+            r#"pub extern "C" fn echo(x:{from})->{from}
+                 requires x == {from}({value});
+               {{ return {from}({inner}); }}"#
+        );
+        let error = certify(&source, None).unwrap_err();
+        assert_eq!(error.offset, source.find(inner), "{source}: {error:?}");
+        assert!(
+            error.message.contains("integer overflow")
+                && error.message.contains(&format!("x={value}")),
+            "{source}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn shifts_use_narrow_bit_patterns_and_the_full_signed_count() {
+    for n in ["8", "-1", "4294967296"] {
+        let src = format!(r#"pub extern "C" fn shift(x:i8)->i8 {{ return x << {n}; }}"#);
+        let error = certify(&src, None).unwrap_err();
+        assert!(
+            error.message.contains("shift count out of range"),
+            "{error:?}"
+        );
+    }
+    let source = r#"
+        pub extern "C" fn shift(x:i8, n:i64, y:u16, m:i64)->i64
+            requires 0 <= n && n < 8;
+            requires 0 <= m && m < 16;
+        {
+            let a = i64(x << n) + 128;
+            let b = i64(~x >> n) + 128;
+            let c = i64(~y << m);
+            let d = i64(y >> m);
+            return (a << 40) | (b << 32) | (c << 16) | d;
+        }
+    "#;
+    run_c(
+        &certify(source, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        int64_t shift(int8_t,int64_t,uint16_t,int64_t);
+        int main(void) {
+            for (int x = -128; x < 128; x++)
+                for (unsigned n = 0; n < 8; n++)
+                    for (unsigned m = 0; m < 16; m++) {
+                        uint16_t y = (uint16_t)((x + 128) * 257);
+                        int v = -1 - x;
+                        int rounded = v < 0 ? -((-v + (1 << n) - 1) >> n) : (v >> n);
+                        int64_t a = (uint8_t)(((uint8_t)x << n) + 128);
+                        int64_t b = rounded + 128;
+                        int64_t c = (uint16_t)((uint32_t)(uint16_t)~y << m);
+                        int64_t want = (a << 40) | (b << 32) | (c << 16) | (y >> m);
+                        if (shift(x,n,y,m) != want) return 1;
+                    }
+            return 0;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn a_local_call_retains_signed_adjustments_and_returns_the_full_product() {
+    let source = r#"
+        fn scaled(x:i16, gain:u8)->i32
+            requires gain > u8(0);
+            ensures result == i32(x) * i32(gain);
+        { return i32(x) * i32(gain); }
+
+        pub extern "C" fn calibrate(sample:i16, bias:i8, gain:u8, offset:u8)->i32
+            requires gain > u8(0);
+            ensures result == i32(sample) * i32(gain) + i32(bias) + i32(offset);
+        {
+            let adjust = i16(bias) + i16(offset);
+            let measurement = scaled(sample, gain);
+            return measurement + i32(adjust);
+        }
+    "#;
+    run_c(
+        &certify(source, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        int32_t calibrate(int16_t,int8_t,uint8_t,uint8_t);
+        uint64_t dirty(uint64_t,uint64_t,uint64_t,uint64_t);
+        __asm__(".text\n dirty: jmp calibrate\n");
+        int main(void) {
+            const uint64_t top = UINT64_C(0xff0080ff00ff0000);
+            for (int code = 0; code <= UINT16_MAX; code++) {
+                int sample = code - 32768;
+                int bias = (code & 255) - 128;
+                int gain = code % 255 + 1;
+                int offset = code >> 8;
+                int32_t expected = sample * gain + bias + offset;
+                if (calibrate(sample,bias,gain,offset) != expected) return 1;
+                if (dirty(top | (uint16_t)sample, top | (uint8_t)bias,
+                          top | gain, top | offset) != (uint64_t)expected) return 2;
+            }
+            return 0;
+        }
+        "#,
+    );
+}
+
+#[test]
+fn a_counted_loop_keeps_signed_state_and_an_unsigned_remaining_count() {
+    let source = r#"
+        pub extern "C" fn discard(x:i8, n:u8) -> i8
+            requires n < u8(8);
+            ensures result == x >> i64(n);
+        {
+            let mut remaining = n;
+            let mut bits = x;
+            while remaining > u8(0)
+                invariant remaining <= n;
+                invariant bits == x >> (i64(n) - i64(remaining));
+                decreases i64(remaining);
+            {
+                bits = bits >> 1;
+                remaining = remaining - u8(1);
+            }
+            return bits;
+        }
+    "#;
+    run_c(
+        &certify(source, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        int8_t discard(int8_t,uint8_t);
+        int main(void) {
+            for (int x = -128; x < 128; ++x)
+                for (unsigned n = 0; n < 8; ++n) {
+                    int want = x < 0 ? -((-x + (1 << n) - 1) >> n) : (x >> n);
+                    if (discard(x,n) != want) return 1;
                 }
             return 0;
         }

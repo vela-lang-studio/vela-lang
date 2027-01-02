@@ -1,23 +1,9 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
-use std::{fs, process::Command};
-use vela::certify;
+mod certificate_support;
 
-fn run_c(object: &[u8], source: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("entry.o"), object).unwrap();
-    fs::write(dir.path().join("caller.c"), source).unwrap();
-    let output = Command::new("cc")
-        .current_dir(dir.path())
-        .args([
-            "-std=c11", "-O2", "-Wall", "-Werror", "caller.c", "entry.o", "-o", "run",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let status = Command::new(dir.path().join("run")).status().unwrap();
-    assert!(status.success(), "{status}");
-}
+use certificate_support::{replay, run_c};
+use vela::certify;
 
 #[test]
 fn full_width_unsigned_literals_and_logic_keep_the_high_bit_across_c() {
@@ -113,21 +99,7 @@ fn unsigned_comparisons_order_both_halves_of_the_word_as_c_does() {
     );
 }
 
-#[path = "support/axioms.rs"]
-mod axioms;
-
 const PROOF: &str = include_str!("../proof/examples/cap_size.lean");
-
-fn replay(lean: &str, checks: &str, names: &[&str]) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("Checks.lean"), format!("{lean}\n{checks}")).unwrap();
-    let checked = Command::new("lean")
-        .current_dir(dir.path())
-        .args(["-DwarningAsError=true", "Checks.lean"])
-        .output()
-        .unwrap();
-    axioms::check(checked, names);
-}
 
 #[test]
 fn hand_proof_covers_all_unsigned_values_and_rejects_signed_substitutions() {
