@@ -112,7 +112,7 @@ fn imports_take_priority_over_exports_in_the_library() {
 }
 
 #[test]
-fn a_c_export_rejects_the_batch_before_any_binary_is_returned() {
+fn a_c_export_declared_in_a_test_rejects_the_batch_before_execution() {
     let project = calc();
     let root = project.path();
     fs::write(root.join("tests/a.xeno"), "fn main(){return;}").unwrap();
@@ -136,6 +136,11 @@ fn independently_linked_executables_are_returned_in_test_order() {
     let project = calc();
     let root = project.path();
     let tests = root.join("tests");
+    fs::write(
+        root.join("src/lib.xeno"),
+        r#"pub extern "C" fn answer()->i64 ensures result==42; {return 42;}"#,
+    )
+    .unwrap();
     fs::write(
         tests.join("b.xeno"),
         "fn main()->i64{io::write(255);return 17;}",
