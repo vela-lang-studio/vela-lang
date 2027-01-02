@@ -32,9 +32,36 @@ wc -c "$work/stage2.wasm" "$work/stage3.wasm"
 
 - 单文件导出标量签名的函数，项目应用只导出根入口，项目库只导出根包具有标量签名的公开函数。无入口的模块可由宿主直接调用其导出函数。独立运行脚本要求 `main`。C ABI、`env` 和 `fs` 等宿主专用操作在生成阶段被拒绝。
 - 八种定宽整数用 `i64` 槽保存，布尔值用 `i32`。入口检查布尔值及窄整数范围。模块自身检查算术、移位、转换和下标。所有返回路径汇合后检查后置条件。前置条件、`old`、循环不变式与断言同样在执行时检查。写入范围与下降量不在运行时求值。静态证明另见[自举验证器](bootstrap-verification.md)。
-- UTF-8 字符串保存在私有固定线性内存。十进制输出在模块内部完成，按实际使用情况导入 `xeno.read` 和 `xeno.write`。陷阱按[种子约定](wasm.md)使用 `xeno.fault` 及 `xeno.errors` 传递源码字节位置与消息。
+- UTF-8 字符串保存在私有固定线性内存。十进制输出在模块内部完成，按生成的函数体实际使用的接口依次导入 `xeno.read`、`xeno.write` 和 `xeno.write_err`。陷阱按[种子约定](wasm.md)使用 `xeno.fault` 及 `xeno.errors` 传递源码字节位置与消息。
 - 整数向量、数组、切片和结构体使用引擎的 GC 类型。可写数组借用先分离旧值，切片重借用保留同一缓冲区。结构体按源码顺序计算字段，按声明顺序构造不可变值。字段更新仅重建受影响的路径。字段编号取自共享类型表，不读取主机内存布局。
 - 按当前引擎限制拒绝超过 1,000 个参数、50,000 个局部槽或 10,000 个运行时结构体字段的输入。槽数包含参数、程序绑定和后端实际分配的临时量。仅用于布局查询的类型不占用运行时结构体。其他资源上限取决于引擎。
+
+## 独立的诊断字节
+
+`io::write_err(byte: i64) -> bool` 用 `xeno.write_err(i32) -> i32` 传出一个字节。宿主返回 1 表示写入成功，0 表示失败。返回 0 时程序仍可继续执行。该导入不授予进程、文件或参数访问能力。Wasm 和 JIT 仍拒绝 `process::write_stderr`。
+
+- 输入超出 `0..255` 时，模块在调用宿主前触发 `byte out of range`。宿主交给 Wasm 的 `i32` 既非 0 也非 1 时，触发 `invalid write_err result`。JavaScript 到 `i32` 的转换发生在此检查之前。
+- `xeno.fault` 的高位记录调用处的源码字节偏移，低八位分别为 9 和 16。正常返回时清零。只有使用这个导入的模块在 `xeno.errors` 末尾追加第 16 项。
+- 用上文的第三代编译器生成只有一个导入的模块。宿主记录实际收取的字节，下面的断言同时检查写入失败、成功和越界拒绝。
+
+```sh
+printf 'fn send(b: i64) -> bool { return io::write_err(b); }\n' > "$work/send.xeno"
+node --liftoff-only scripts/wasm.cjs "$work/stage3.wasm" < "$work/send.xeno" > "$work/send.wasm"
+node - "$work/send.wasm" <<'JS'
+const fs = require("node:fs")
+const assert = require("node:assert/strict")
+const m = new WebAssembly.Module(fs.readFileSync(process.argv[2]))
+assert.deepEqual(WebAssembly.Module.imports(m).map(i => [i.module, i.name]), [["xeno", "write_err"]])
+const seen = []
+const {send} = new WebAssembly.Instance(m, {xeno: {
+  write_err(b) { seen.push(b); return b === 255 ? 1 : 0 }
+}}).exports
+assert.equal(send(0n), 0)
+assert.equal(send(255n), 1)
+assert.throws(() => send(256n), WebAssembly.RuntimeError)
+assert.deepEqual(seen, [0, 255])
+JS
+```
 
 ## 对照与复查
 
@@ -48,3 +75,5 @@ CC=clang cargo test --release --offline --locked --test bootstrap_wasm second_ge
 [语义回归](../tests/bootstrap_wasm.rs)独立验证模块并从 JavaScript 传入参数，比较 Rust 解释器输出、原始字节和陷阱位置。两条原生自举路径各自用二代编译器构建 Wasm 生成器，对照 `examples/verified` 的全部源码、计数、定宽整数、锁定离线三包项目和拒绝宿主操作的反例。执行生成器时将 `PATH` 设为 `/nonexistent`。
 
 [固定点与规模回归](../tests/bootstrap_wasm_self.rs)检查不同种子路径的结果相等，并实跑 12,500 次结构体构造和更新、12,500 次短期切片访问及大布局查询。复查修复了临时槽耗尽和共享流入口误发中间标记的问题。后端负责模块编码，宿主负责引擎选择、字节流与错误展示。仍需信任前端、生成器、引擎和宿主。固定点能够检验重建稳定性，无法排除各代共有的错误。
+
+诊断字节的架构复查确认，导入签名与状态值检查集中在 [io.xeno](../bootstrap/backends/wasm/io.xeno)，[module.xeno](../bootstrap/backends/wasm/module.xeno) 统一计算首个用户函数索引。对照 `3b7c46e` 与 `5915d81`，19 个既有样例和 48 个未使用诊断的组合程序生成的模块逐字节相同。八种导入组合在 12 种函数数量下分别实跑两种宿主返回值，共 192 次，含函数索引跨过 127 的情形。独立复核还检查了临时槽复用、陷阱位置和十进制打印。宿主报告的成功与实际写入是否一致仍由宿主保证。
