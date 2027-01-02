@@ -219,11 +219,17 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
 }
 
 fn solver_inspect(input: Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
+    let mut position = vec::new();
+    return inspect_goal(input, total, responses, &mut position);
+}
+
+fn inspect_goal(input: Vec<i64>, total: bool, responses: &Vec<u8>, position: &mut Vec<i64>) -> Vec<i64> {
     let mut functions = type_table();
     let source = declared_source(input, &mut functions);
     let out = solver_program(&source, &mut functions, total);
     let goal = solver_responses(&out, responses, true);
     if vec::get(&goal, 1) == 0 { return solver_bytes(goal); }
+    vec::push(position, vec::get(&goal, smt_header()));
     let mut smt = solver_script(&out, vec::get(&goal, 2) + 1);
     if vec::get(&goal, 3) == 2 {
         smt_line(&mut smt, "(get-info :reason-unknown)");

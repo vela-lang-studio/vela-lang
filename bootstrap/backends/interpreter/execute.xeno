@@ -4,6 +4,12 @@ fn publish_image(out: &Vec<i64>) {
 }
 
 fn vm_execute(out: &Vec<i64>, skip_args: i64, stdin: bool) {
+    let source = vec::new();
+    vm_execute_source(out, skip_args, stdin, &source);
+    return;
+}
+
+fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<i64>) {
     let mut host = vm_host_state(skip_args, stdin);
     let mut f = vec::get(out, 1);
     let mut pc = vec::get(out, f + 1);
@@ -105,7 +111,9 @@ fn vm_execute(out: &Vec<i64>, skip_args: i64, stdin: bool) {
                 pc = vec::get(out, f + 1);
             }
             if op == 12 {
-                check(vec::get(&values, vm_slot(temps, a)) != 0, pos, vm_failure(b));
+                if vec::get(&values, vm_slot(temps, a)) == 0 {
+                    source_error(program, pos, vm_failure(b), "");
+                }
             }
             if op == 13 {
                 let value = vec::get(&values, vm_slot(temps, a));
