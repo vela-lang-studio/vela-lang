@@ -104,41 +104,34 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
     return 0;
 }
 
-fn runtime_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
-    let n = vec::len(args);
+// Only a local borrow followed by at most one simple load can bypass the
+// argument stack. A call or any other expression keeps the saved owner.
+fn direct_arguments(out: &mut Vec<i64>, args: &Vec<i64>, n: i64) -> bool {
+    if n > 2 || vec::get(out, 11) != vec::get(args, 0) { return false; }
     let end = vec::len(out);
-    if n <= 2 && vec::get(out, 11) == vec::get(args, 0) {
-        let at = vec::get(out, 12);
-        let addr = vec::get(out, at);
-        let mut saved = at + 2;
-        if addr == 0x85 { saved = at + 5; }
-        if n == 1 && saved == end {
-            vec::set(out, at, addr + 0x38); // load the owner address into rdi
-            return;
-        }
-        if n == 2 {
-            let value = last_operand(out, vec::get(args, 1), end);
-            if value == -1 && (end == saved + 4 || end == saved + 5) {
-                // Move the second load over the push and target rsi instead of rax.
-                let prefix = vec::get(out, saved + 1);
-                let operand = vec::get(out, saved + 3);
-                let last = vec::pop(out);
-                vec::set(out, at, addr + 0x38);
-                vec::set(out, saved, prefix);
-                vec::set(out, saved + 1, 0x8b);
-                vec::set(out, saved + 2, operand + 0x30);
-                if end == saved + 5 { vec::set(out, saved + 3, last); }
-                return;
-            }
-            if value >= 0 && value <= 0xffff_ffff && end == saved + 6 {
-                let discarded = vec::pop(out);
-                vec::set(out, at, addr + 0x38);
-                vec::set(out, saved, 0xbe); // mov esi, imm32
-                set_dword(out, saved + 1, value);
-                return;
-            }
+    let at = vec::get(out, 12);
+    let addr = vec::get(out, at);
+    let mut saved = at + 2;
+    if addr == 0x85 { saved = at + 5; }
+    if n == 1 && end != saved { return false; }
+    if n == 2 {
+        let value = last_operand(out, vec::get(args, 1), end);
+        if value == -1 && (end == saved + 4 || end == saved + 5) {
+            replace_push_load(out, saved + 1, end, 0x8b, 6); // mov rsi, source
+        } else {
+            if value < 0 || value > 0xffff_ffff || end != saved + 6 { return false; }
+            let discarded = vec::pop(out);
+            vec::set(out, saved, 0xbe); // mov esi, imm32
+            set_dword(out, saved + 1, value);
         }
     }
+    vec::set(out, at, addr + 0x38); // load the owner address into rdi
+    return true;
+}
+
+fn runtime_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
+    let n = vec::len(args);
+    if direct_arguments(out, args, n) { return; }
     if n == 3 { machine(out, "4889c25e5f"); } // mov rdx, rax / pop rsi / pop rdi
     if n == 2 { machine(out, "4889c65f"); } // mov rsi, rax / pop rdi
     if n == 1 { machine(out, "4889c7"); } // mov rdi, rax

@@ -204,7 +204,20 @@ fn mutable_loop_words_need_no_frame_accesses_between_calls() {
     let object = run(
         &session,
         source,
-        "int main(void) { return sum(-1)!=-1 || sum(0)!=0 || sum(1)!=29 || sum(4)!=41; }",
+        r#"
+        extern int64_t checked_sum(int64_t);
+        __asm__(".text\nchecked_sum:\n"
+                "push %r13; push %r14; push %r15\n"
+                "mov $101,%r13; mov $102,%r14; mov $103,%r15\n"
+                "call sum\n"
+                "cmp $101,%r13; jne 1f; cmp $102,%r14; jne 1f; cmp $103,%r15; je 2f\n"
+                "1: mov $-100,%rax\n"
+                "2: pop %r15; pop %r14; pop %r13; ret\n");
+        int main(void) {
+            return checked_sum(-1)!=-1 || checked_sum(0)!=0 ||
+                   checked_sum(1)!=29 || checked_sum(4)!=41;
+        }
+        "#,
     );
     let basic = source.replace("while b>0 {a=a+b; c=c+a; b=b-delta(b);}", "");
     let control = session.object(&basic, "control.o");
@@ -311,6 +324,40 @@ fn text_and_io_keep_the_last_argument_in_the_accumulator() {
     assert_eq!(
         count_ops(&object, &["push"]),
         count_ops(&basic, &["push"]) + 2
+    );
+}
+
+#[test]
+fn far_owners_and_overflowing_register_sets_keep_their_frame_slots() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn run(x:i64)->i64 {
+            let mut a=x;
+            let mut b=x+1;
+            let mut c=x+2;
+            let mut d=x+3;
+            let padding=[x;12];
+            let mut e=x+4;
+            let mut v=vec::new();
+            vec::push(&mut v,a);
+            vec::push(&mut v,d);
+            e=e+padding[10];
+            d=d+vec::get(&v,1);
+            return a+b+c+d+e+vec::len(&v)+vec::pop(&mut v);
+        }
+        pub extern "C" fn later(x:i64)->i64 {
+            let padding=[x;14];
+            let mut at=x+1;
+            let mut past=x+2;
+            at=at+1;
+            past=past+2;
+            return padding[13]+at+past;
+        }
+    "#;
+    run(
+        &session,
+        source,
+        "int main(void) {return run(2)!=34 || run(-2)!=2 || later(5)!=21;}",
     );
 }
 

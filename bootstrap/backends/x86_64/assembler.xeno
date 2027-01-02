@@ -19,6 +19,24 @@ fn machine(out: &mut Vec<i64>, hex: str) {
     return;
 }
 
+// Replace push rax / mov rax, source with op destination, source.
+// The caller has identified an adjacent register or [rbp+disp8] load.
+fn replace_push_load(out: &mut Vec<i64>, start: i64, end: i64, op: i64, dest: i64) {
+    let prefix = vec::get(out, start);
+    vec::set(out, start - 1, prefix);
+    if op == 0xaf {
+        vec::set(out, start, 0x0f); // imul keeps the original ModR/M and displacement
+        vec::set(out, start + 1, op);
+        return;
+    }
+    let operand = vec::get(out, start + 2);
+    let last = vec::pop(out);
+    vec::set(out, start, op);
+    vec::set(out, start + 1, operand + dest * 8);
+    if end == start + 4 { vec::set(out, start + 2, last); }
+    return;
+}
+
 fn dword(out: &mut Vec<i64>, n: i64) {
     vec::push(out, n & 255);
     vec::push(out, n >> 8 & 255);
