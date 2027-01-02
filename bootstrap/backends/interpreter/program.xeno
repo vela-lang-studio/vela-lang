@@ -34,7 +34,19 @@ fn vm_pos(out: &Vec<i64>) -> i64 {
     return vec::get(out, vec::get(out, 0));
 }
 
-// Instructions retain source positions and typed temporary numbers.
+// Operator codes are negative source tokens. Positive codes select the
+// other instructions. Call arguments, array items and string literals
+// follow their instruction as an inline payload.
+struct VmInstruction { op:i64, pos:i64, id:i64, a:i64, b:i64 }
+
+fn vm_instruction(out: &Vec<i64>, pc: i64) -> VmInstruction {
+    return VmInstruction {
+        op: vec::get(out, pc), pos: vec::get(out, pc + 1),
+        id: vec::get(out, pc + 2), a: vec::get(out, pc + 3),
+        b: vec::get(out, pc + 4)
+    };
+}
+
 fn vm_emit(out: &mut Vec<i64>, kind: i64, pos: i64, id: i64, a: i64, b: i64) {
     let slot = vec::get(out, 0) + 4;
     if (id >> 32) > vec::get(out, slot) { vec::set(out, slot, id >> 32); }

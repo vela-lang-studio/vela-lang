@@ -13,11 +13,12 @@ fn vm_execute(out: &Vec<i64>, skip_args: i64) {
     let mut temps = vm_enter(out, &mut values, &mut heap, f, vec::get(out, f));
     let mut steps = 0;
     while true {
-        let op = vec::get(out, pc);
-        let pos = vec::get(out, pc + 1);
-        let id = vec::get(out, pc + 2);
-        let a = vec::get(out, pc + 3);
-        let b = vec::get(out, pc + 4);
+        let ins = vm_instruction(out, pc);
+        let op = ins.op;
+        let pos = ins.pos;
+        let id = ins.id;
+        let a = ins.a;
+        let b = ins.b;
         check(steps < 1000000, pos, "interpreter instruction limit exceeded");
         steps = steps + 1;
         pc = pc + 5;
@@ -96,7 +97,7 @@ fn vm_execute(out: &Vec<i64>, skip_args: i64) {
             pc = pc + a;
         }
         if op == 15 {
-            let value = vm_builtin(out, &values, &mut heap, temps, pc, a, b, pos, skip_args);
+            let value = vm_builtin(out, &values, &mut heap, temps, pc, ins, skip_args);
             if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
             pc = pc + b;
         }
@@ -106,7 +107,7 @@ fn vm_execute(out: &Vec<i64>, skip_args: i64) {
             vec::set(&mut values, source, 0);
         }
         if op >= 17 && op <= 21 {
-            pc = pc + vm_sequence(out, &mut values, &mut heap, base, temps, pc - 5);
+            pc = pc + vm_sequence(out, &mut values, &mut heap, base, temps, pc, ins);
         }
         if op == 22 {
             let range = vm_borrow(&values, &heap, base, a, b);

@@ -52,3 +52,14 @@ fn vm_free(heap: &mut Vec<i64>, block: i64) {
     }
     return;
 }
+
+fn vm_copy(heap: &mut Vec<i64>, destination: i64, source: i64, count: i64, pos: i64) {
+    vm_work(heap, count, pos);
+    let mut i = 0;
+    while i < count {
+        let value = vec::get(heap, source + i);
+        vec::set(heap, destination + i, value);
+        i = i + 1;
+    }
+    return;
+}

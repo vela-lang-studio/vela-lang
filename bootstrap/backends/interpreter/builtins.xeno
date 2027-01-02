@@ -51,7 +51,10 @@ fn vm_operand(out: &Vec<i64>, values: &Vec<i64>, temps: i64, pc: i64) -> i64 {
 }
 
 fn vm_builtin(out: &Vec<i64>, values: &Vec<i64>, heap: &mut Vec<i64>, temps: i64, pc: i64,
-    kind: i64, count: i64, pos: i64, skip_args: i64) -> i64 {
+    ins: VmInstruction, skip_args: i64) -> i64 {
+    let kind = ins.a;
+    let count = ins.b;
+    let pos = ins.pos;
     let mut arg = 0;
     let mut second = 0;
     let mut third = 0;

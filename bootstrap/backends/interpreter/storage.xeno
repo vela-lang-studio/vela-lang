@@ -19,17 +19,6 @@ fn vm_storage(values: &mut Vec<i64>, heap: &mut Vec<i64>, slot: i64, count: i64,
     return block;
 }
 
-fn vm_copy(heap: &mut Vec<i64>, destination: i64, source: i64, count: i64, pos: i64) {
-    vm_work(heap, count, pos);
-    let mut i = 0;
-    while i < count {
-        let value = vec::get(heap, source + i);
-        vec::set(heap, destination + i, value);
-        i = i + 1;
-    }
-    return;
-}
-
 fn reserve_result(out: &mut Vec<i64>, count: i64) { return; }
 
 fn append_item(out: &mut Vec<i64>, items: &mut Vec<i64>, item: i64, index: i64) {
@@ -91,19 +80,19 @@ fn vm_project(values: &Vec<i64>, base: i64, projection: i64) -> i64 {
     return vm_start(root) + (projection >> 32);
 }
 
-fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base: i64, temps: i64, pc: i64) -> i64 {
-    let op = vec::get(out, pc);
-    let pos = vec::get(out, pc + 1);
-    let slot = vm_slot(temps, vec::get(out, pc + 2));
-    let a = vec::get(out, pc + 3);
-    let b = vec::get(out, pc + 4);
+fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base: i64, temps: i64, pc: i64, ins: VmInstruction) -> i64 {
+    let op = ins.op;
+    let pos = ins.pos;
+    let slot = vm_slot(temps, ins.id);
+    let a = ins.a;
+    let b = ins.b;
     if op == 17 {
         vm_work(heap, b, pos);
         let data = vm_storage(values, heap, slot, b, pos);
         let mut i = 0;
         while i < b {
             let mut item = a;
-            if item == 0 { item = vec::get(out, pc + 5 + i); }
+            if item == 0 { item = vec::get(out, pc + i); }
             vec::set(heap, data + i, vec::get(values, vm_slot(temps, item)));
             i = i + 1;
         }
@@ -127,6 +116,6 @@ fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base:
     }
     let address = vm_project(values, base, a) + index;
     if op == 20 { vec::set(values, slot, vec::get(heap, address)); }
-    else { vm_write_field(heap, address, vec::get(values, slot), type_of(vec::get(out, pc + 2)), pos); }
+    else { vm_write_field(heap, address, vec::get(values, slot), type_of(ins.id), pos); }
     return 0;
 }
