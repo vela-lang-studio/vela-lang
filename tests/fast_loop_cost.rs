@@ -5,6 +5,23 @@ mod direct_elf;
 use direct_elf::compare;
 
 #[test]
+fn lean_checks_the_mask_identities_and_detects_a_changed_low_bit() {
+    use std::{fs, process::Command};
+    let path = "proof/Mask.lean";
+    let source = fs::read_to_string(path).unwrap();
+    let replay = |file: &std::path::Path| Command::new("lean").arg(file).output().unwrap();
+    let valid = replay(path.as_ref());
+    assert!(valid.status.success(), "{valid:?}");
+    let changed = source.replace("x &&& 0xff :=", "x &&& 0xfe :=");
+    assert_ne!(changed, source);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Changed.lean");
+    fs::write(&file, changed).unwrap();
+    let invalid = replay(&file);
+    assert!(!invalid.status.success(), "{invalid:?}");
+}
+
+#[test]
 fn a_low_word_mask_needs_only_one_instruction_and_evaluates_the_input_once() {
     let size = |suffix: &str| {
         compare(
