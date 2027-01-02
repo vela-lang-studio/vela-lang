@@ -10,8 +10,8 @@ fn system_slot(layout: &mut Vec<i64>, count: i64) -> i64 {
 }
 
 // Both call directions share one map. Its header holds the next register,
-// next stack slot and total private argument words, followed by one slot
-// number per parameter in declaration order.
+// next stack slot and total private argument words, followed by a pair
+// of slot numbers per parameter. Only #[ptr_len] needs the second slot.
 fn system_layout(functions: &Vec<i64>, f: i64, result_words: i64) -> Vec<i64> {
     let mut layout = vec::new();
     let mut first = 0;
@@ -23,11 +23,14 @@ fn system_layout(functions: &Vec<i64>, f: i64, result_words: i64) -> Vec<i64> {
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let ty = vec::get(functions, i + 1);
-        check(!is_slice(ty), vec::get(functions, f), "object ABI does not support slices");
-        let count = words(functions, ty);
+        let mut count = words(functions, ty);
         total = total + count;
+        if is_slice(ty) { count = 1; }
         let slot = system_slot(&mut layout, count);
+        let mut length = 0;
+        if is_slice(ty) { length = system_slot(&mut layout, 1); }
         vec::push(&mut layout, slot);
+        vec::push(&mut layout, length);
         i = i + 2;
     }
     check(8 * (total + result_words) + 64 <= 0x7fff_ffff, vec::get(functions, f), "native frame too large");
@@ -50,11 +53,17 @@ fn export_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
     let result_words = record_words(functions, ret);
     let layout = system_layout(functions, f, result_words);
     machine(out, "554889e54151415051525657"); // frame / push r9, r8, rcx, rdx, rsi, rdi
+    check_export_buffers(out, functions, f, &layout);
     if result_words > 0 { reserve_result(out, result_words); }
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let ty = vec::get(functions, i + 1);
-        let offset = system_offset(vec::get(&layout, 3 + (i - first_parameter(f)) / 2));
+        let index = 3 + i - first_parameter(f);
+        let offset = system_offset(vec::get(&layout, index));
+        if is_slice(ty) {
+            machine(out, "ffb5"); // push length first, then data address
+            dword(out, system_offset(vec::get(&layout, index + 1)));
+        }
         if is_record(ty) {
             machine(out, "488db5"); // lea rsi, [rbp+offset]
             dword(out, offset);
@@ -126,7 +135,13 @@ fn import_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) -> i64 {
         let ty = vec::get(functions, i + 1);
         let size = words(functions, ty) * 8;
         offset = offset - size;
-        let dest = vec::get(&layout, 3 + (i - first_parameter(f)) / 2) * 8;
+        let index = 3 + i - first_parameter(f);
+        let dest = vec::get(&layout, index) * 8;
+        if is_slice(ty) {
+            machine(out, "488b85"); // mov rax, [rbp+offset+8]
+            dword(out, offset + 8);
+            store_on_stack(out, 8, vec::get(&layout, index + 1) * 8);
+        }
         if is_record(ty) {
             machine(out, "488db5"); // lea rsi, [rbp+offset]
             dword(out, offset);

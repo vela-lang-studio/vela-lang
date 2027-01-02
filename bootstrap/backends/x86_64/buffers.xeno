@@ -1,0 +1,95 @@
+// The caller supplies a pointer and an unsigned element count. Validate
+// them before any Xeno contract runs, without reading through the pointer.
+fn check_buffer(out: &mut Vec<i64>, pos: i64, ty: i64, data: i64, length: i64, save: bool) {
+    let item = element_type(ty);
+    let size = width(item) / 8;
+    machine(out, "488b85"); // mov rax, [rbp+data]
+    dword(out, system_offset(data));
+    machine(out, "488b8d"); // mov rcx, [rbp+length]
+    dword(out, system_offset(length));
+    machine(out, "4881f9"); // cmp rcx, limit
+    dword(out, max_count(item));
+    trap(out, 0x87, pos, rt_c_buffer_too_long());
+    machine(out, "4885c9"); // test rcx, rcx
+    let empty = branch(out, 0x84);
+    machine(out, "4885c0"); // test rax, rax
+    trap(out, 0x84, pos, rt_c_buffer_null());
+    if size > 1 {
+        vec::push(out, 0xa8); // test al, size - 1
+        vec::push(out, size - 1);
+        trap(out, 0x85, pos, rt_c_buffer_alignment());
+        machine(out, "486bc9"); // imul rcx, rcx, size
+        vec::push(out, size);
+    }
+    patch_here(out, empty);
+    machine(out, "4801c1"); // add rcx, rax
+    trap(out, 0x82, pos, rt_c_buffer_overflow());
+    if save {
+        vec::push(out, 0x6a); // push exclusive
+        if is_exclusive(ty) { vec::push(out, 1); } else { vec::push(out, 0); }
+        machine(out, "5150"); // push end / push start
+    }
+    return;
+}
+
+// Check each nonempty exclusive range against all its peers after every
+// basic check has passed. One scan loop keeps generated code linear in
+// the signature size. rsi points to range a, rdx to b, and r8 to the end.
+fn disjoint_buffers(out: &mut Vec<i64>, pos: i64) {
+    machine(out, "4889e64c8d45d0"); // mov rsi, rsp / lea r8, [rbp-48]
+    let outer = vec::len(out);
+    machine(out, "807e1000"); // cmp byte [rsi+16], 0
+    let shared = branch(out, 0x84);
+    machine(out, "488b06488b4e084839c8"); // mov rax, [rsi] / mov rcx, [rsi+8] / cmp rax, rcx
+    let empty = branch(out, 0x84);
+    machine(out, "4889e2"); // mov rdx, rsp
+    let inner = vec::len(out);
+    machine(out, "4839d6"); // cmp rsi, rdx
+    let same = branch(out, 0x84);
+    machine(out, "4c8b0a4c3b4a08"); // mov r9, [rdx] / cmp r9, [rdx+8]
+    let skip = branch(out, 0x84);
+    machine(out, "4939c9"); // cmp b.start, a.end
+    let past = branch(out, 0x83);
+    machine(out, "483b4208"); // cmp a.start, b.end
+    trap(out, 0x82, pos, rt_c_buffer_overlap());
+    patch_here(out, same);
+    patch_here(out, skip);
+    patch_here(out, past);
+    machine(out, "4883c2184c39c2"); // add rdx, 24 / cmp rdx, r8
+    let next = branch(out, 0x82);
+    patch(out, next, inner);
+    patch_here(out, shared);
+    patch_here(out, empty);
+    machine(out, "4883c6184c39c6"); // add rsi, 24 / cmp rsi, r8
+    let repeat = branch(out, 0x82);
+    patch(out, repeat, outer);
+    machine(out, "4c89c4"); // mov rsp, r8
+    return;
+}
+
+fn check_export_buffers(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, layout: &Vec<i64>) {
+    let mut count = 0;
+    let mut exclusive = false;
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        if is_slice(ty) {
+            count = count + 1;
+            if is_exclusive(ty) { exclusive = true; }
+        }
+        i = i + 2;
+    }
+    let compare = count > 1 && exclusive;
+    let pos = vec::get(functions, f);
+    i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        if is_slice(ty) {
+            let index = 3 + i - first_parameter(f);
+            check_buffer(out, pos, ty, vec::get(layout, index), vec::get(layout, index + 1), compare);
+        }
+        i = i + 2;
+    }
+    if compare { disjoint_buffers(out, pos); }
+    return;
+}
