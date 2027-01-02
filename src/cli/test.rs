@@ -53,6 +53,9 @@ impl Options {
             } else {
                 String::new()
             };
+            program
+                .check_execution_abi(self.engine == Engine::Interpreter)
+                .map_err(|e| failure(&test, e))?;
             programs.push((test, program, summary));
         }
         let mut report = io::stderr().lock();

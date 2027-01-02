@@ -3,5 +3,9 @@ pub fn build(input: Vec<i64>) -> Vec<i64> {
 }
 
 pub fn for_execution(input: Vec<i64>, info: &mut Vec<i64>) -> Vec<i64> {
-    return wasm_program(input, info);
+    return wasm_program(input, info, false);
+}
+
+pub fn for_test(input: Vec<i64>, info: &mut Vec<i64>) -> Vec<i64> {
+    return wasm_program(input, info, true);
 }

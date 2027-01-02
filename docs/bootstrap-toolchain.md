@@ -51,7 +51,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 
 两条命令均要求单文件，并遵守[受证 AMD64 子集](bootstrap-certificates.md)。`--proof` 指定手写证明项，检查源契约与指令的组合定理 `Certified`，不启动 Z3。省略时，先用 Z3 验证总正确性，再由 Lean 检查指令精化定理 `Preserves`。单独重放自动生成的 Lean 文件不能替代源契约证明。`verify --object` 检查读入的对象，`build --emit certified-obj` 检查内存中将要发布的同一份字节。两者均不接受普通 `--verified`、`--total`、`--lib`、`--allow-ffi`、`--link` 或 `--emit-smt` 选项。
 
-`verify --object` 另可指定 [`--linked IMAGE`](bootstrap-linked-function.md)。驱动从同一份对象和最终映像中比对函数，报告匹配长度与整个映像的 SHA-256。单独重放 Lean 文件仍只覆盖对象上的定理。
+`verify --object` 另可指定 [`--linked IMAGE`](bootstrap-linked-function.md)。驱动从同一份对象和最终映像中比对函数，报告匹配长度与整个映像的 SHA-256。单独重放 Lean 文件仍只覆盖对象上的定理。[链接器复验构建](bootstrap-verified-core.md)把受证范围函数与实际七包调用方链接，另查调用目标并重建两代。
 
 [宿主适配](../bootstrap/cli/toolchain/linux_tools.xeno)从 `/` 运行受信任的 Lean，清除 `LEAN_PATH` 和 `LEAN_SRC_PATH`，标准输入只传入生成的完整证明文件。默认查找 `lean`，也可指定 `--lean` 绝对路径。限制为 30 秒、超时后 1 秒强制结束，单个输出文件上限为 65,536 字节。非零退出、标准错误非空、定理数不符、未知公理和额外输出均失败。检查器、工具搜索路径和宿主运行环境属于可信基。详细限制见[证书模型](certificates.md)。
 
@@ -86,7 +86,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 - `verify` 对整个输入生成查询。`--total` 额外检查终止性。`build --verified` 在编译同一份快照前进行部分正确性检查，`build --total` 要求总正确性。仅在工具退出码为零、标准错误为空且[响应重放](../bootstrap/verification/replay.xeno)通过后发布结果。`--emit-smt` 只保存成功核验的查询，不能将回放文件替换为任意用户输入。
 - 项目验证摘要会带上快照选取的 `src/main.xeno` 或 `src/lib.xeno` 路径，包括自动选择的库。反例诊断可以复询第一条失败义务的前缀，恢复标量实参，未知结果则询问原因。复询不能将失败更改为成功，不额外发布结果。
 - Z3 单次查询 5 秒，进程使用 Z3 的 30 秒预算。外部工具的具体实现和宿主环境仍受信任。未知、超时、不支持的模型、外部调用和额外响应都不能产生验证成功的结果。源程序证明和[受证机器码](bootstrap-certificates.md)的范围分别说明。
-- [独立链接](bootstrap-linker.md)、[依赖编辑](bootstrap-edits.md)、`check`、`pack` 继续由同一份原生驱动实现。显式设置 `XENO_CACHE_DIR` 可启用[完整应用缓存](bootstrap-cache.md)。按包复用和部分种子选项尚未迁入。执行和产物目标的选择分开，未增加跨平台原生编译选项。
+- [独立链接](bootstrap-linker.md)、[依赖编辑](bootstrap-edits.md)、`check`、`pack` 继续由同一份原生驱动实现。显式设置 `XENO_CACHE_DIR` 可启用[完整应用缓存](bootstrap-cache.md)。连续编辑项目时可用 [`build --session`](bootstrap-session.md) 在内存中按包复用函数。部分种子选项仍待迁入。执行和产物目标的选择分开，未增加跨平台原生编译选项。
 
 ## 可复现证据
 
