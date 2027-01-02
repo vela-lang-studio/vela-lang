@@ -429,6 +429,7 @@ pub struct Function {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOp {
+    ProcessRun,
     ArgCount,
     Arg,
     File(FileOp),

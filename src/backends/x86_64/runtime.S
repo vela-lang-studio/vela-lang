@@ -1029,3 +1029,286 @@ failure c_buffer_alignment, "misaligned C buffer"
 failure c_buffer_overflow, "C buffer address overflow"
 failure c_buffer_overlap, "overlapping C buffers"
 .endif
+
+# process::run(command, input, output). r12 points at the process block.
+# Keep the argv pointers and pending output in two private vector slots.
+.equ .Lpr_argv, 0
+.equ .Lpr_bytes, 8
+.equ .Lpr_stdin, 16
+.equ .Lpr_stdout, 24
+.equ .Lpr_pipe, 32
+.equ .Lpr_status, 40
+.equ .Lpr_error, 48
+.equ .Lpr_pos, 56
+.equ .Lpr_frame, 64
+.global process_run
+process_run:
+    push rbx
+    push r13
+    push r14
+    push r15
+    sub rsp, .Lpr_frame
+    mov [rsp + .Lpr_pos], rcx
+    mov qword ptr [rsp + .Lpr_argv], 0
+    mov qword ptr [rsp + .Lpr_bytes], 0
+    mov qword ptr [rsp + .Lpr_stdin], -1
+    mov qword ptr [rsp + .Lpr_stdout], -1
+    mov r15, [rsi]
+    mov r14, rdx
+    mov r13, [rdi]
+    mov rbx, -22            # EINVAL
+    test r13, r13
+    jz .Lpr_done
+    mov rax, [r13]
+    test rax, rax
+    jz .Lpr_done
+    lea rsi, [r13 + 16]
+    add rax, rsi
+    cmp byte ptr [rax - 1], 0
+    jne .Lpr_done
+    mov rdx, rsi
+.Lpr_path:
+    cmp byte ptr [rdx], 0
+    je .Lpr_done
+    cmp byte ptr [rdx], 47
+    lea rdx, [rdx + 1]
+    jne .Lpr_path
+
+    mov r13, rax
+.Lpr_argument:
+    mov rdi, rsp
+    mov rcx, [rsp + .Lpr_pos]
+    call vec_push
+.Lpr_scan:
+    cmp byte ptr [rsi], 0
+    lea rsi, [rsi + 1]
+    jne .Lpr_scan
+    cmp rsi, r13
+    jb .Lpr_argument
+    mov rdi, rsp
+    xor esi, esi
+    mov rcx, [rsp + .Lpr_pos]
+    call vec_push
+
+    call .Lpr_memfd
+    test rax, rax
+    js .Lpr_failed
+    mov [rsp + .Lpr_stdin], rax
+    test r15, r15
+    jz .Lpr_output
+    mov rdi, rax
+    mov rdx, [r15]
+    lea rsi, [r15 + 16]
+    call .Lpr_send
+    test rax, rax
+    js .Lpr_failed
+    call .Lpr_rewind
+    test rax, rax
+    js .Lpr_failed
+.Lpr_output:
+    call .Lpr_memfd
+    test rax, rax
+    js .Lpr_failed
+    mov [rsp + .Lpr_stdout], rax
+    # The two memfds already exist, so the pipe writer is above fd 2.
+    lea rdi, [rsp + .Lpr_pipe]
+    mov esi, 0x80000        # O_CLOEXEC
+    mov eax, 293            # pipe2
+    syscall
+    test rax, rax
+    js .Lpr_failed
+    mov eax, 57             # fork
+    syscall
+    test rax, rax
+    jz .Lpr_child
+    mov rbx, rax
+    mov edi, [rsp + .Lpr_pipe + 4]
+    call .Lpr_close
+    test rbx, rbx
+    js .Lpr_report_done
+
+.Lpr_wait:
+    mov rdi, rbx
+    lea rsi, [rsp + .Lpr_status]
+    xor edx, edx
+    xor r10d, r10d
+    mov eax, 61             # wait4
+    syscall
+    cmp rax, -4             # EINTR
+    je .Lpr_wait
+    mov rbx, rax
+    test rax, rax
+    js .Lpr_report_done
+.Lpr_report:
+    mov edi, [rsp + .Lpr_pipe]
+    lea rsi, [rsp + .Lpr_error]
+    mov edx, 8
+    xor eax, eax            # read
+    syscall
+    cmp rax, -4
+    je .Lpr_report
+    mov rbx, rax
+    test rax, rax
+    jle .Lpr_report_done
+    mov rbx, -5             # EIO for an incomplete launch report
+    cmp rax, 8
+    cmove rbx, [rsp + .Lpr_error]
+.Lpr_report_done:
+    mov edi, [rsp + .Lpr_pipe]
+    call .Lpr_close
+    test rbx, rbx
+    js .Lpr_done
+    mov ebx, [rsp + .Lpr_status]
+    and ebx, 127
+    jz .Lpr_exit_code
+    add ebx, 256
+    jmp .Lpr_collect
+.Lpr_exit_code:
+    movzx ebx, byte ptr [rsp + .Lpr_status + 1]
+.Lpr_collect:
+    mov r13, [rsp + .Lpr_stdout]
+    mov rdi, r13
+    call .Lpr_rewind
+    test rax, rax
+    js .Lpr_failed
+.Lpr_grow:
+    lea rdi, [rsp + .Lpr_bytes]
+    mov rcx, [rsp + .Lpr_pos]
+    call vec_grow
+.Lpr_read:
+    mov rsi, [rsp + .Lpr_bytes]
+    mov rdx, [rsi + 8]
+    mov rax, [rsi]
+    sub rdx, 16
+    sub rdx, rax
+    jz .Lpr_grow
+    lea rsi, [rsi + rax + 16]
+    mov rdi, r13
+    xor eax, eax
+    syscall
+    cmp rax, -4
+    je .Lpr_read
+    test rax, rax
+    js .Lpr_failed
+    jz .Lpr_commit
+    mov rsi, [rsp + .Lpr_bytes]
+    add [rsi], rax
+    jmp .Lpr_read
+.Lpr_commit:
+    mov rax, [rsp + .Lpr_bytes]
+    xchg [r14], rax
+    mov [rsp + .Lpr_bytes], rax
+    jmp .Lpr_done
+.Lpr_failed:
+    mov rbx, rax
+.Lpr_done:
+    mov rdi, [rsp + .Lpr_stdout]
+    call .Lpr_close
+    mov rdi, [rsp + .Lpr_stdin]
+    call .Lpr_close
+    lea rax, [rsp + .Lpr_bytes]
+    call vec_drop
+    mov rax, rsp
+    call vec_drop
+    mov rax, rbx
+    add rsp, .Lpr_frame
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
+
+# Only use system calls in the child. execve closes the report pipe.
+.Lpr_child:
+    push 0
+    push 0
+    push 0
+    push 0
+    mov edi, 13             # SIGPIPE
+    mov rsi, rsp            # SIG_DFL, empty flags and mask
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13             # rt_sigaction
+    syscall
+    add rsp, 32
+    test rax, rax
+    js .Lpr_child_error
+    mov rdi, [rsp + .Lpr_stdin]
+    xor esi, esi
+    call .Lpr_redirect
+    test rax, rax
+    js .Lpr_child_error
+    mov rdi, [rsp + .Lpr_stdout]
+    mov esi, 1
+    call .Lpr_redirect
+    test rax, rax
+    js .Lpr_child_error
+    mov rsi, [rsp + .Lpr_argv]
+    add rsi, 16
+    mov rdi, [rsi]
+    mov rax, [r12]
+    mov rdx, [r12 + 8]
+    lea rdx, [rdx + rax*8 + 8]  # envp follows argv's terminating null
+    mov eax, 59             # execve
+    syscall
+.Lpr_child_error:
+    mov [rsp + .Lpr_error], rax
+    mov edi, [rsp + .Lpr_pipe + 4]
+    lea rsi, [rsp + .Lpr_error]
+    mov edx, 8
+    call .Lpr_send
+    mov edi, 127
+    mov eax, 60
+    syscall
+    ud2
+
+.Lpr_redirect:
+    mov eax, 33             # dup2
+    cmp rdi, rsi
+    jne .Lpr_duplicate
+    mov eax, 72             # fcntl(F_SETFD, 0) clears FD_CLOEXEC
+    mov esi, 2
+    xor edx, edx
+.Lpr_duplicate:
+    syscall
+    ret
+.Lpr_send:
+    xor eax, eax
+    test rdx, rdx
+    jz .Lpr_return
+.Lpr_write:
+    mov eax, 1
+    syscall
+    cmp rax, -4
+    je .Lpr_write
+    test rax, rax
+    js .Lpr_return
+    jz .Lpr_io_error
+    add rsi, rax
+    sub rdx, rax
+    jnz .Lpr_write
+    ret
+.Lpr_io_error:
+    mov rax, -5
+    ret
+.Lpr_memfd:
+    lea rdi, [rip + .Lpr_name]
+    mov esi, 1              # MFD_CLOEXEC
+    mov eax, 319
+    syscall
+    ret
+.Lpr_name:
+    .asciz "xeno"
+.Lpr_rewind:
+    xor esi, esi
+    xor edx, edx
+    mov eax, 8              # lseek(SEEK_SET)
+    syscall
+    ret
+.Lpr_close:
+    test rdi, rdi
+    js .Lpr_return
+    mov eax, 3
+    syscall
+.Lpr_return:
+    ret
