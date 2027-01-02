@@ -347,28 +347,34 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
     let mut nodes = vec::new();
     pkg_store_node(&mut nodes, app);
     let mut cursor = 0;
-    // Each frame holds a package number and its next sorted request.
+    // Choose all immediate children in reverse name order before visiting
+    // the first one. A negative stack entry marks its parent's completion.
     let mut stack = vec::new();
     let mut parents = vec::new();
+    let mut state = vec::new();
     vec::push(&mut parents, -1);
-    let mut finished = vec::new();
     vec::push(&mut stack, 0);
-    vec::push(&mut stack, app.edges.start);
-    vec::push(&mut finished, 0);
+    vec::push(&mut state, 0);
     pkg_text(out, "format = 1\n");
     while vec::len(&stack) > 0 {
-        let edge = vec::pop(&mut stack);
-        let id = vec::pop(&mut stack);
+        let mut id = vec::pop(&mut stack);
+        if id < 0 {
+            id = -id - 1;
+            lock_emit(out, data, requests, pkg_at(&nodes, id));
+            vec::set(&mut state, id, 2);
+        }
         let node = pkg_at(&nodes, id);
-        if edge == node.edges.end {
-            lock_emit(out, data, requests, node);
-            vec::set(&mut finished, id, 1);
-        } else {
-            vec::push(&mut stack, id);
-            vec::push(&mut stack, edge + 1);
+        let mut edge = node.edges.start;
+        if vec::get(&state, id) == 0 {
+            vec::set(&mut state, id, 1);
+            vec::push(&mut stack, -id - 1);
+            edge = node.edges.end;
+        }
+        while edge > node.edges.start {
+            edge = edge - 1;
             let request = pkg_request_at(requests, edge);
             let old = lock_find(data, &nodes, request.name);
-            if old >= 0 && vec::get(&finished, old) == 0 {
+            if old >= 0 && vec::get(&state, old) == 1 {
                 return lock_conflict("dependency cycle", data, requests, choices,
                     &nodes, &parents, id, old, request.name);
             }
@@ -380,7 +386,7 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
                     let pin = pkg_at(&nodes, old).origin;
                     if !pkg_vendor(data, pin) {
                         return lock_conflict("conflicting sources", data, requests, choices,
-                    &nodes, &parents, id, old, request.name);
+                            &nodes, &parents, id, old, request.name);
                     }
                     pkg_append(&mut target, data, pin);
                 } else {
@@ -388,7 +394,7 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
                     let selected = lock_pick(data, edge, request.req, listing, cursor, choices);
                     if selected.end == 0 {
                         return lock_conflict("no compatible vendor version", data, requests, choices,
-                    &nodes, &parents, id, old, request.name);
+                            &nodes, &parents, id, old, request.name);
                     }
                     cursor = cursor + vec::get(choices, cursor);
                     pkg_text(&mut target, "vendor:");
@@ -400,9 +406,10 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
             let mut child = node;
             if old >= 0 {
                 child = pkg_at(&nodes, old);
+                vec::push(&mut stack, old);
                 if !pkg_same(data, child.origin, &target, pkg_all(&target)) {
                     return lock_conflict("conflicting sources", data, requests, choices,
-                    &nodes, &parents, id, old, request.name);
+                        &nodes, &parents, id, old, request.name);
                 }
             } else {
                 child = lock_cached(root, &target, data, requests, cache);
@@ -410,15 +417,14 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
                     pkg_fail_at("dependency package name mismatch for ", data, request.name);
                 }
                 vec::push(&mut stack, pkg_count(&nodes));
-                vec::push(&mut stack, child.edges.start);
                 vec::push(&mut parents, id);
-                vec::push(&mut finished, 0);
+                vec::push(&mut state, 0);
                 pkg_store_node(&mut nodes, child);
             }
             if request.req.start != 0 {
                 if !lock_matches(data, request.req, child.version) {
                     return lock_conflict("version conflict", data, requests, choices,
-                    &nodes, &parents, id, old, request.name);
+                        &nodes, &parents, id, old, request.name);
                 }
             }
         }

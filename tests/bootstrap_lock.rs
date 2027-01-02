@@ -54,10 +54,10 @@ fn a_shared_path_library_is_locked_once_before_both_requesters() {
         &[
             "Xeno.toml",
             "src/main.xeno",
-            "scale/Xeno.toml",
-            "scale/src/lib.xeno",
             "../units/Xeno.toml",
             "../units/src/lib.xeno",
+            "scale/Xeno.toml",
+            "scale/src/lib.xeno",
         ],
     );
     let lock = run_app("project_lock", input).unwrap();
@@ -67,22 +67,16 @@ fn a_shared_path_library_is_locked_once_before_both_requesters() {
 
 fn offline_lock(versions: &[u8]) -> Vec<u8> {
     let root = std::path::Path::new("examples/offline");
-    let mut input = fixture::file_sequence(
-        root,
-        &[
-            "Xeno.toml",
-            "src/main.xeno",
-            "scale/Xeno.toml",
-            "scale/src/lib.xeno",
-        ],
-    );
+    let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
     fixture::read(&mut input, "./vendor/units", versions);
-    let units = "vendor/units/1.2.0";
-    let manifest = fs::read(root.join(units).join("Xeno.toml")).unwrap();
-    let source = fs::read(root.join(units).join("src/lib.xeno")).unwrap();
-    fixture::read(&mut input, &format!("./{units}/Xeno.toml"), &manifest);
-    fixture::read(&mut input, &format!("./{units}/src/lib.xeno"), &source);
-    fixture::checksum(&mut input, &manifest, &source);
+    vendor(&mut input, root, "units", "1.2.0");
+    for path in ["scale/Xeno.toml", "scale/src/lib.xeno"] {
+        fixture::read(
+            &mut input,
+            &format!("./{path}"),
+            &fs::read(root.join(path)).unwrap(),
+        );
+    }
     input
 }
 
@@ -216,19 +210,14 @@ fn a_later_constraint_can_reselect_a_shared_vendor_release_without_reopening_the
         &[
             "Xeno.toml",
             "src/main.xeno",
+            "tweak/Xeno.toml",
+            "tweak/src/lib.xeno",
             "scale/Xeno.toml",
             "scale/src/lib.xeno",
         ],
     );
     fixture::read(&mut input, "./vendor/units", b"1.1.0\x001.9.0\x00");
     vendor(&mut input, root, "units", "1.9.0");
-    for path in ["tweak/Xeno.toml", "tweak/src/lib.xeno"] {
-        fixture::read(
-            &mut input,
-            &format!("./{path}"),
-            &fs::read(root.join(path)).unwrap(),
-        );
-    }
     vendor(&mut input, root, "units", "1.1.0");
     let lock = run_app("project_lock", input).unwrap();
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
@@ -250,7 +239,7 @@ fn a_missing_transitive_release_skips_an_unrelated_broken_alternative() {
         "vendor/alpha/1.9.0",
         "alpha",
         "1.9.0",
-        "middle='1'\nz_missing='1'",
+        "middle='1'\nabsent='1'",
     );
     package(root, "vendor/alpha/1.0.0", "alpha", "1.0.0", "");
     package(root, "vendor/middle/1.9.0", "middle", "1.9.0", "");
@@ -265,23 +254,68 @@ fn a_missing_transitive_release_skips_an_unrelated_broken_alternative() {
         vendor(&mut input, root, name, "1.9.0");
     }
     let mut absent = input.clone();
-    fixture::send(&mut absent, b"./vendor/z_missing");
+    fixture::send(&mut absent, b"./vendor/absent");
     absent.extend(u16::MAX.to_le_bytes());
     let mut inaccessible = absent.clone();
-    fixture::read(&mut inaccessible, "./vendor", b"alpha\0middle\0z_missing\0");
+    fixture::read(&mut inaccessible, "./vendor", b"alpha\0middle\0absent\0");
     assert!(
         run_app("project_lock", inaccessible)
             .unwrap_err()
-            .contains("cannot list ./vendor/z_missing")
+            .contains("cannot list ./vendor/absent")
     );
     fixture::read(&mut absent, "./vendor", b"alpha\0middle\0");
     vendor(&mut absent, root, "alpha", "1.0.0");
     let recovered = run_app("project_lock", absent).unwrap();
-    fs::create_dir(root.join("vendor/z_missing")).unwrap();
-    fixture::read(&mut input, "./vendor/z_missing", b"");
+    fs::create_dir(root.join("vendor/absent")).unwrap();
+    fixture::read(&mut input, "./vendor/absent", b"");
     vendor(&mut input, root, "alpha", "1.0.0");
     let lock = run_app("project_lock", input).unwrap();
     assert_eq!(lock, recovered);
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
+}
+
+#[test]
+fn multiple_valid_solutions_keep_the_same_choice_priority_as_the_seed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    fs::write(
+        root.join("Xeno.toml"),
+        "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\na='1'\nz='1'",
+    )
+    .unwrap();
+    for (name, version, deps) in [
+        ("a", "1.9.0", "shared='2'"),
+        ("a", "1.0.0", "shared='1'"),
+        ("z", "1.9.0", "shared='1'"),
+        ("z", "1.0.0", "shared='2'"),
+        ("shared", "1.0.0", ""),
+        ("shared", "2.0.0", ""),
+    ] {
+        package(
+            root,
+            &format!("vendor/{name}/{version}"),
+            name,
+            version,
+            deps,
+        );
+    }
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    let expected = fs::read_to_string(root.join("Xeno.lock")).unwrap();
+    assert!(expected.contains("vendor:z/1.9.0") && expected.contains("vendor:a/1.0.0"));
+    let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
+    for name in ["z", "a"] {
+        fixture::read(
+            &mut input,
+            &format!("./vendor/{name}"),
+            b"1.0.0\x001.9.0\x00",
+        );
+        vendor(&mut input, root, name, "1.9.0");
+    }
+    fixture::read(&mut input, "./vendor/shared", b"1.0.0\x002.0.0\x00");
+    vendor(&mut input, root, "shared", "2.0.0");
+    vendor(&mut input, root, "a", "1.0.0");
+    vendor(&mut input, root, "shared", "1.0.0");
+    assert_eq!(run_app("project_lock", input).unwrap(), expected.as_bytes());
 }
