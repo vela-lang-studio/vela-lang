@@ -228,10 +228,10 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     let mut f = -1;
     let mut module = 0;
     if member < 0 {
-        f = lookup(s, functions, vec::get(state, 10), name);
+        f = lookup(s, functions, &state, vec::get(&state, 10), name);
     } else {
         module = imported_module(s, functions, vec::get(state, 10), name);
-        if module > 0 { f = lookup(s, functions, module, member); }
+        if module > 0 { f = lookup(s, functions, state, module, member); }
     }
     if f >= 0 && is_aggregate(vec::get(functions, f + 1)) {
         reserve_result(out, words(functions, vec::get(functions, f + 1)));

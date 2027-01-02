@@ -202,10 +202,35 @@ pub(super) fn check(session: &Session) {
     ] {
         reject(session, &packages(lib, middle, root), why);
     }
+    function_namespaces(session);
     record_namespaces(session);
     record_errors(session);
     record_visibility(session);
     malformed_inputs(session);
+}
+
+fn function_namespaces(session: &Session) {
+    let base = "pub fn Aa(n:i64)->i64{if n==0{return 30;}return BB(n-1);}
+                fn BB(n:i64)->i64{if n==0{return 34;}return Aa(n-1);}";
+    let calc = "pub fn BB()->i64{return base::Aa(3)+Aa()+Aa0();}
+                fn Aa()->i64{return 3;}
+                fn Aa0()->i64{return 4;}";
+    let main = "fn main()->i64{return calc::BB()+math::clamp(Aa(),0,1);}
+                fn Aa()->i64{return 9;}";
+    assert_eq!(
+        run(session, &packages(base, calc, main), b"").stdout,
+        b"42\n"
+    );
+    reject(
+        session,
+        &packages(base, calc, "fn main()->i64{return calc::Aa();}"),
+        "private function",
+    );
+    reject(
+        session,
+        &packages(base, &format!("{calc} fn BB(){{return;}}"), main),
+        "duplicate function",
+    );
 }
 
 fn record_namespaces(session: &Session) {

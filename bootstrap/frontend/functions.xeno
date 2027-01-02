@@ -1,42 +1,37 @@
-fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
-    let mut state = vec::new();
-    vec::push(&mut state, vec::get(functions, f + 2));
-    vec::push(&mut state, 0);
-    vec::push(&mut state, 0);
-    vec::push(&mut state, 0);
-    vec::push(&mut state, 0);
-    init_bindings(s, functions, &mut state, f);
-    vec::set(&mut state, 10, namespace(functions, f));
+fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
+    let base = vec::len(state);
+    init_bindings(s, functions, state, f);
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let name = vec::get(functions, i);
-        check(local(s, &state, name) < 0, name, "duplicate local");
-        bind(s, functions, &mut state, name, vec::get(functions, i + 1), false);
+        check(local(s, state, name) < 0, name, "duplicate local");
+        bind(s, functions, state, name, vec::get(functions, i + 1), false);
         i = i + 2;
     }
     begin_function(out, functions, f, words_before(&state, vec::len(&state)));
     let ret = vec::get(functions, f + 1);
-    while eat(s, &mut state, "requires") {
-        predicate(out, s, functions, &mut state, 1, 1);
+    while eat(s, state, "requires") {
+        predicate(out, s, functions, state, 1, 1);
     }
-    write_ranges(out, s, functions, &mut state);
-    let post = cursor(&state);
-    let first = vec::len(&state);
-    vec::set(&mut state, 7, first);
-    while eat(s, &mut state, "ensures") {
-        predicate(out, s, functions, &mut state, 3 + 2 * ret, 2);
+    write_ranges(out, s, functions, state);
+    let post = cursor(state);
+    let first = vec::len(state);
+    vec::set(state, 7, first);
+    while eat(s, state, "ensures") {
+        predicate(out, s, functions, state, 3 + 2 * ret, 2);
     }
-    measure(out, s, functions, &mut state);
-    let complete = block(out, s, functions, &mut state, ret);
+    measure(out, s, functions, state);
+    let complete = block(out, s, functions, state, ret);
     check(complete, vec::get(functions, f), "expected explicit return");
     // The return slot, parameters and hidden entry values survive owner cleanup.
     begin_postconditions(out);
-    vec::set(&mut state, 0, post);
-    while eat(s, &mut state, "ensures") {
-        predicate(out, s, functions, &mut state, 2 + 2 * ret, 2);
+    vec::set(state, 0, post);
+    while eat(s, state, "ensures") {
+        predicate(out, s, functions, state, 2 + 2 * ret, 2);
     }
-    check_uses(&state);
+    check_uses(state);
     end_function(out, ret);
+    while vec::len(state) > base { let discarded = vec::pop(state); }
     return;
 }
 
@@ -106,8 +101,11 @@ fn checked_bodies(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, allow_
     let mut f = vec::get(functions, 0);
     let mut entry = -1;
     let mut exported = false;
+    // Library selection compacted signatures, so the old offsets are no longer valid.
+    let mut state = function_names(s);
     while f < vec::len(functions) {
         let name = vec::get(functions, f);
+        add_function_name(s, &mut state, namespace(functions, f), name, f);
         if abi(functions, f) != 0 {
             check(allow_ffi || abi(functions, f) != 1, name, "C imports require --allow-ffi");
             let mut previous = vec::get(functions, 0);
@@ -141,7 +139,7 @@ fn checked_bodies(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, allow_
     begin_program(out, s, functions, entry);
     f = vec::get(functions, 0);
     while f < vec::len(functions) {
-        if abi(functions, f) != 1 { function(out, s, functions, f); }
+        if abi(functions, f) != 1 { function(out, s, functions, &mut state, f); }
         f = next_function(functions, f);
     }
     return entry;
