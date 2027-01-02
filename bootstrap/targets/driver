@@ -1,6 +1,7 @@
 sources
 ir/erase_ranges.xeno
 backends/x86_64/sources
+backends/x86_64/session/sources
 backends/header/sources
 linker/sources
 project/sources

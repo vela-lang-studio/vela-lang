@@ -1,0 +1,47 @@
+// Only the native project driver holds a session. The first complete build
+// supplies the baseline. Later builds compare against it, never against a
+// partially updated mixture of revisions. Nothing is decoded from disk.
+fn native_session_reused(session: &Vec<i64>) -> i64 {
+    if vec::len(session) == 0 { return 0; }
+    return vec::get(session, 5);
+}
+
+fn native_session_object(input: Vec<i64>, session: &mut Vec<i64>) -> Vec<u8> {
+    let mut functions = type_table();
+    vec::set(&mut functions, 6, 1);
+    let s = declared_source(input, &mut functions);
+    let mut state = function_names(&s);
+    let entry = checked_entry(&s, &functions, false, &mut state);
+    check(entry >= 0, 0, "an executable requires main");
+
+    let mut out = vec::new();
+    begin_program(&mut out, &s, &functions, entry);
+    let capture = vec::len(session) == 0;
+    let mut targets = vec::new();
+    let mut previous = vec::new();
+    let reuse = !capture && session_plan(session, &s, &functions, &state, &mut targets, &mut previous);
+    if capture { session_index(session, &s, &functions); }
+    let mut hits = 0;
+    let mut f = vec::get(&functions, 0);
+    while f < vec::len(&functions) {
+        let module = namespace(&functions, f);
+        if reuse && vec::get(&previous, f) > 0 {
+            let shift = vec::get(&functions, module) - vec::get(session, module);
+            replay_fragment(&mut out, f, session, vec::get(&previous, f), shift, &targets);
+            hits = hits + 1;
+        } else {
+            let save = capture && !standard_module(module);
+            let host = vec::get(&out, 5);
+            if save {
+                vec::set(&mut out, 5, 0);
+                vec::set(&mut out, 9, 1);
+            }
+            function(&mut out, &s, &functions, &mut state, f);
+            if save { save_fragment(&mut out, f, session, host); }
+        }
+        f = next_function(&functions, f);
+    }
+    end_program(&mut out, &functions, entry);
+    vec::set(session, 5, hits);
+    return native_object_bytes(&out);
+}

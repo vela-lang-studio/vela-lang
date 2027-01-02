@@ -229,15 +229,8 @@ def project_case(opts):
     return finish(rows)
 
 
-def project_trial(root, lang, size, *, use_cache=True):
+def project_sources(root, lang, size):
     rust = lang == "rust"
-    env = os.environ.copy()
-    env.update(XENO_CACHE_DIR=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
-               RUSTC=RUSTC, RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="", RUSTFLAGS="",
-               CARGO_INCREMENTAL="1")
-    if not use_cache:
-        env.pop("XENO_CACHE_DIR")
-        env.update(HOME=str(root), XDG_CACHE_HOME=str(root / "other-cache"))
     graph = {"app": ["alpha", "beta"], "alpha": ["shared"], "beta": ["shared"], "shared": []}
     manifest = "Cargo.toml" if rust else "Xeno.toml"
     extension = ".rs" if rust else ".xeno"
@@ -273,6 +266,19 @@ pub fn apply(x: i64) -> i64 {{
 pub fn base(x: i64) -> i64 {{ return private(x); }}
 """)
 
+    return edit
+
+
+def project_trial(root, lang, size, *, use_cache=True):
+    rust = lang == "rust"
+    env = os.environ.copy()
+    env.update(XENO_CACHE_DIR=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
+               RUSTC=RUSTC, RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="", RUSTFLAGS="",
+               CARGO_INCREMENTAL="1")
+    if not use_cache:
+        env.pop("XENO_CACHE_DIR")
+        env.update(HOME=str(root), XDG_CACHE_HOME=str(root / "other-cache"))
+    edit = project_sources(root, lang, size)
     app = root / "app"
     edit(0)
     if rust:

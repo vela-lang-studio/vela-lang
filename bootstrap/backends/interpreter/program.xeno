@@ -1,8 +1,13 @@
+fn c_linkage() -> bool { return true; }
+
+fn vm_program_limit(words: i64, pos: i64) {
+    check(words <= 1048576, pos, "interpreter program limit exceeded");
+    return;
+}
+
 // Function IDs already reserve five slots in the shared signature table.
 // Reuse those indices for position, entry, postconditions, locals and
 // temporaries. Slot zero tracks the current function, slot one the entry.
-fn c_linkage() -> bool { return true; }
-
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
@@ -15,7 +20,7 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
         if root != 0 { start = vec::get(functions, root); }
         error(start, "missing main function", "");
     }
-    check(vec::len(functions) <= 1048576, 0, "interpreter program limit exceeded");
+    vm_program_limit(vec::len(functions), 0);
     while vec::len(out) < vec::len(functions) { vec::push(out, 0); }
     vec::set(out, 1, entry);
     return;
@@ -52,7 +57,7 @@ fn vm_emit(out: &mut Vec<i64>, kind: i64, pos: i64, id: i64, a: i64, b: i64) {
     if (id >> 32) > vec::get(out, slot) { vec::set(out, slot, id >> 32); }
     let mut source = pos;
     if source < 0 { source = vm_pos(out); }
-    check(vec::len(out) <= 1048576 - 5, source, "interpreter program limit exceeded");
+    vm_program_limit(vec::len(out) + 5, source);
     vec::push(out, kind);
     vec::push(out, source);
     vec::push(out, id);
@@ -120,7 +125,7 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
 }
 
 fn vm_append(out: &mut Vec<i64>, args: &Vec<i64>, pos: i64) {
-    check(vec::len(out) + vec::len(args) <= 1048576, pos, "interpreter program limit exceeded");
+    vm_program_limit(vec::len(out) + vec::len(args), pos);
     let mut i = 0;
     while i < vec::len(args) {
         vec::push(out, vec::get(args, i));

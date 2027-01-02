@@ -96,21 +96,33 @@ fn library_input(functions: &Vec<i64>) -> bool {
 // Keep the checked entry and the emitted bodies together until the target
 // finalizes them. Some callers also need the program's import information.
 fn checked_bodies(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> i64 {
+    let mut state = function_names(s);
+    let entry = checked_entry(s, functions, allow_ffi, &mut state);
+    begin_program(out, s, functions, entry);
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if abi(functions, f) != 1 { function(out, s, functions, &mut state, f); }
+        f = next_function(functions, f);
+    }
+    return entry;
+}
+
+// Library selection compacted signatures. Every build must rebuild the name
+// index and check the whole program's entry, imports and C symbol namespace.
+fn checked_entry(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool, state: &mut Vec<i64>) -> i64 {
     let root = application(functions);
     let library = library_input(functions);
     let mut f = vec::get(functions, 0);
     let mut entry = -1;
     let mut exported = false;
-    // Library selection compacted signatures, so the old offsets are no longer valid.
-    let mut state = function_names(s);
     while f < vec::len(functions) {
         let name = vec::get(functions, f);
-        add_function_name(s, &mut state, namespace(functions, f), name, f);
+        add_function_name(s, state, namespace(functions, f), name, f);
         if abi(functions, f) != 0 {
             check(allow_ffi || abi(functions, f) != 1, name, "C imports require --allow-ffi");
             // C symbols share a namespace across all Xeno packages.
-            check(lookup(s, &state, -1, name) < 0, name, "duplicate C symbol");
-            add_function_name(s, &mut state, -1, name, f);
+            check(lookup(s, state, -1, name) < 0, name, "duplicate C symbol");
+            add_function_name(s, state, -1, name, f);
             if abi(functions, f) == 2 { exported = true; }
         }
         if matches(s, name, "main") && !standard_module(namespace(functions, f)) {
@@ -133,12 +145,6 @@ fn checked_bodies(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, allow_
         } else {
             check(exported, base, "missing main");
         }
-    }
-    begin_program(out, s, functions, entry);
-    f = vec::get(functions, 0);
-    while f < vec::len(functions) {
-        if abi(functions, f) != 1 { function(out, s, functions, &mut state, f); }
-        f = next_function(functions, f);
     }
     return entry;
 }

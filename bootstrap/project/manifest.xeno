@@ -13,100 +13,222 @@ fn pkg_request_at(requests: &Vec<i64>, index: i64) -> pkg_request {
     };
 }
 
-fn pkg_dependency(s: &Vec<i64>, at: i64, name: pkg_span, table: bool, requests: &mut Vec<i64>) -> i64 {
+fn pkg_new_request(s: &Vec<i64>, name: pkg_span, requests: &mut Vec<i64>) -> i64 {
     pkg_check(pkg_name(s, name), "invalid dependency name");
-    let mut m = at;
-    let mut path = pkg_span { start: 0, end: 0 };
-    let mut req = pkg_span { start: 0, end: 0 };
-    if !table && pkg_quote(pkg_byte(s, m)) {
-        req = pkg_string(s, m);
-        m = pkg_line(s, req.end + 1);
-    } else {
-        if !table { m = pkg_expect(s, m, "{"); }
-        while m < vec::len(s) && (table && vec::get(s, m) != 91 || !table && vec::get(s, m) != 125) {
-            let key = pkg_key(s, m);
-            let value = pkg_string(s, pkg_expect(s, pkg_after(s, m, key), "="));
-            if pkg_is(s, key, "path") {
-                pkg_check(path.start == 0, "duplicate dependency path");
-                path = value;
-            } else {
-                pkg_check(pkg_is(s, key, "version") && req.start == 0, "unknown or duplicate dependency field");
-                req = value;
-            }
-            if table {
-                m = pkg_line(s, value.end + 1);
-            } else {
-                m = pkg_space(s, value.end + 1);
-                if pkg_byte(s, m) != 125 { m = pkg_expect(s, m, ","); }
-            }
-        }
-        if !table { m = pkg_line(s, pkg_expect(s, m, "}")); }
-    }
-    pkg_check(path.start != 0 || req.start != 0, "missing dependency path or version");
+    let at = vec::len(requests);
     pkg_save_span(requests, name);
-    pkg_save_span(requests, path);
-    pkg_save_span(requests, req);
-    return m;
+    let empty = pkg_span { start: 0, end: 0 };
+    pkg_save_span(requests, empty);
+    pkg_save_span(requests, empty);
+    return at;
 }
 
-struct pkg_identity { name: pkg_span, version: pkg_span, end: i64, dependencies_end: i64 }
-
-fn pkg_package(s: &Vec<i64>, at: i64) -> pkg_identity {
-    let mut name = pkg_span { start: 0, end: 0 };
-    let mut version = name;
-    let mut i = at;
-    while i < vec::len(s) && vec::get(s, i) != 91 {
-        let key = pkg_key(s, i);
-        let value = pkg_string(s, pkg_expect(s, pkg_after(s, i, key), "="));
-        if pkg_is(s, key, "name") {
-            pkg_check(name.start == 0, "duplicate package name");
-            name = value;
-        } else {
-            pkg_check(pkg_is(s, key, "version") && version.start == 0, "unknown or duplicate package field");
-            version = value;
-        }
-        i = pkg_line(s, value.end + 1);
+fn pkg_dependency_field(s: &Vec<i64>, at: i64, inline: bool, requests: &mut Vec<i64>, start: i64) -> i64 {
+    let key = pkg_key(s, at);
+    let value = pkg_string(s, pkg_value_start(s, pkg_after(s, at, key), inline));
+    let mut pos = start + 2;
+    if !pkg_is(s, key, "path") {
+        pkg_check(pkg_is(s, key, "version"), "unknown dependency field");
+        pos = start + 4;
     }
-    pkg_check(name.start != 0 && version.start != 0, "missing package name or version");
-    pkg_check(pkg_name(s, name), "invalid package name");
-    let parsed = pkg_parse_version(s, version, false);
-    return pkg_identity { name: name, version: version, end: i, dependencies_end: -1 };
+    pkg_check(vec::get(requests, pos) == 0, "duplicate dependency field");
+    vec::set(requests, pos, value.start);
+    vec::set(requests, pos + 1, value.end);
+    return value.end + 1;
+}
+
+fn pkg_dependency(s: &Vec<i64>, at: i64, name: pkg_span, table: bool, requests: &mut Vec<i64>) -> i64 {
+    let start = pkg_new_request(s, name, requests);
+    let mut m = at;
+    if !table && pkg_quote(pkg_byte(s, m)) {
+        let req = pkg_string(s, m);
+        vec::set(requests, start + 4, req.start);
+        vec::set(requests, start + 5, req.end);
+        return req.end + 1;
+    }
+    if !table { m = pkg_trivia(s, pkg_expect(s, m, "{")); }
+    let mut end = at;
+    while m < vec::len(s) && (table && vec::get(s, m) != 91 || !table && vec::get(s, m) != 125) {
+        end = pkg_dependency_field(s, m, !table, requests, start);
+        if table { m = pkg_line(s, end); } else { m = pkg_inline_next(s, end); }
+    }
+    pkg_check(end != at, "missing dependency path or version");
+    if table { return end; }
+    return pkg_expect(s, m, "}");
+}
+
+// Index only dotted fields. A whole value or explicit subtable is always
+// a separate declaration, checked for duplicates by the graph consumer.
+fn pkg_dotted_request(s: &Vec<i64>, name: pkg_span, requests: &mut Vec<i64>, dotted: &mut Vec<i64>) -> i64 {
+    // Even a.path='' needs nine bytes. Keep at least one vacant slot.
+    if vec::len(dotted) == 0 {
+        while vec::len(dotted) <= vec::len(s) / 8 { vec::push(dotted, -1); }
+    }
+    let mut slot = pkg_name_hash(s, name, vec::len(dotted));
+    while vec::get(dotted, slot) >= 0 {
+        let offset = vec::get(dotted, slot);
+        if pkg_same(s, name, s, pkg_load_span(requests, offset)) { return offset; }
+        slot = (slot + 1) % vec::len(dotted);
+    }
+    let start = pkg_new_request(s, name, requests);
+    vec::set(dotted, slot, start);
+    return start;
+}
+
+struct pkg_item { name: pkg_span, end: i64 }
+
+fn pkg_dependency_item(s: &Vec<i64>, at: i64, inline: bool, requests: &mut Vec<i64>,
+                       dotted: &mut Vec<i64>) -> pkg_item {
+    let name = pkg_key(s, at);
+    let m = pkg_after(s, at, name);
+    let mut end = m;
+    if pkg_byte(s, m) == 46 {
+        let start = pkg_dotted_request(s, name, requests, dotted);
+        end = pkg_dependency_field(s, pkg_space(s, m + 1), inline, requests, start);
+    } else {
+        end = pkg_dependency(s, pkg_value_start(s, m, inline), name, false, requests);
+    }
+    return pkg_item { name: name, end: end };
+}
+
+// A single dependency may have two fields separated by unrelated declarations.
+fn pkg_locate(s: &Vec<i64>, wanted: &Vec<i64>, spans: &mut Vec<i64>, at: i64, item: pkg_item) {
+    if pkg_same(s, item.name, wanted, pkg_all(wanted)) {
+        pkg_save_span(spans, pkg_span { start: at, end: item.end });
+    }
+    return;
+}
+
+// The opening token identifies the dependency syntax, the end is the insertion point.
+struct pkg_identity { name: pkg_span, version: pkg_span, end: i64, dependencies: pkg_span }
+
+fn pkg_value_start(s: &Vec<i64>, at: i64, inline: bool) -> i64 {
+    if inline { return pkg_trivia(s, pkg_expect(s, pkg_trivia(s, at), "=")); }
+    return pkg_expect(s, at, "=");
+}
+
+fn pkg_inline_next(s: &Vec<i64>, at: i64) -> i64 {
+    let i = pkg_trivia(s, at);
+    if pkg_byte(s, i) == 125 { return i; }
+    return pkg_trivia(s, pkg_expect(s, i, ","));
+}
+
+fn pkg_package_field(s: &Vec<i64>, at: i64, current: pkg_identity, inline: bool) -> pkg_identity {
+    let mut identity = current;
+    let key = pkg_key(s, at);
+    let value = pkg_string(s, pkg_value_start(s, pkg_after(s, at, key), inline));
+    if pkg_is(s, key, "name") {
+        pkg_check(identity.name.start == 0, "duplicate package name");
+        identity.name = value;
+    } else {
+        pkg_check(pkg_is(s, key, "version") && identity.version.start == 0, "unknown or duplicate package field");
+        identity.version = value;
+    }
+    identity.end = value.end + 1;
+    return identity;
 }
 
 fn pkg_parse_manifest(s: &Vec<i64>, requests: &mut Vec<i64>) -> pkg_identity {
+    let empty = vec::new();
+    let mut spans = vec::new();
+    return pkg_scan_manifest(s, requests, &empty, &mut spans);
+}
+
+fn pkg_scan_manifest(s: &Vec<i64>, requests: &mut Vec<i64>, wanted: &Vec<i64>,
+                     spans: &mut Vec<i64>) -> pkg_identity {
     let missing = pkg_span { start: 0, end: 0 };
-    let mut identity = pkg_identity { name: missing, version: missing, end: 0, dependencies_end: -1 };
-    let mut dependencies = -1;
+    let mut dependencies = pkg_span { start: -1, end: -1 };
+    let mut identity = pkg_identity { name: missing, version: missing, end: 0, dependencies: dependencies };
+    let mut dotted = vec::new();
+    let mut inline_package = false;
+    let mut inline_dependencies = false;
     let mut m = pkg_start(s);
+    while m < vec::len(s) && vec::get(s, m) != 91 {
+        let line = m;
+        let table = pkg_key(s, m);
+        m = pkg_after(s, m, table);
+        if pkg_is(s, table, "dependencies") {
+            pkg_check(!inline_dependencies, "duplicate dependencies table");
+            if pkg_byte(s, m) == 46 {
+                dependencies.start = m;
+                let item = pkg_dependency_item(s, pkg_space(s, m + 1), false, requests, &mut dotted);
+                pkg_locate(s, wanted, spans, line, item);
+                m = pkg_line(s, item.end);
+                dependencies.end = m;
+            } else {
+                pkg_check(dependencies.end < 0, "duplicate dependencies table");
+                inline_dependencies = true;
+                dependencies.start = pkg_expect(s, m, "=");
+                m = pkg_trivia(s, pkg_expect(s, dependencies.start, "{"));
+                dependencies.end = dependencies.start + 1;
+                while pkg_byte(s, m) != 125 {
+                    let item = pkg_dependency_item(s, m, true, requests, &mut dotted);
+                    pkg_locate(s, wanted, spans, m, item);
+                    dependencies.end = item.end;
+                    m = pkg_inline_next(s, dependencies.end);
+                }
+                m = pkg_line(s, m + 1);
+            }
+        } else {
+            pkg_check(pkg_is(s, table, "package"), "unknown manifest field");
+            if pkg_byte(s, m) == 46 {
+                pkg_check(!inline_package, "duplicate package table");
+                identity = pkg_package_field(s, pkg_space(s, m + 1), identity, false);
+                m = pkg_line(s, identity.end);
+            } else {
+                pkg_check(identity.end == 0, "duplicate package table");
+                inline_package = true;
+                m = pkg_trivia(s, pkg_expect(s, pkg_expect(s, m, "="), "{"));
+                identity.end = m;
+                while pkg_byte(s, m) != 125 {
+                    identity = pkg_package_field(s, m, identity, true);
+                    m = pkg_inline_next(s, identity.end);
+                }
+                m = pkg_line(s, m + 1);
+            }
+        }
+    }
     while m < vec::len(s) {
+        let header = m;
         m = pkg_expect(s, m, "[");
         let table = pkg_key(s, m);
         m = pkg_after(s, m, table);
         if pkg_is(s, table, "package") {
             pkg_check(identity.end == 0, "duplicate package table");
-            identity = pkg_package(s, pkg_line(s, pkg_expect(s, m, "]")));
-            m = identity.end;
+            m = pkg_line(s, pkg_expect(s, m, "]"));
+            identity.end = m;
+            while m < vec::len(s) && vec::get(s, m) != 91 {
+                identity = pkg_package_field(s, m, identity, false);
+                m = pkg_line(s, identity.end);
+            }
         } else {
             pkg_check(pkg_is(s, table, "dependencies"), "unknown manifest table");
+            pkg_check(!inline_dependencies, "duplicate dependencies table");
             if pkg_byte(s, m) == 46 {
                 m = pkg_space(s, m + 1);
                 let key = pkg_key(s, m);
                 m = pkg_line(s, pkg_expect(s, pkg_after(s, m, key), "]"));
-                m = pkg_dependency(s, m, key, true, requests);
+                let end = pkg_dependency(s, m, key, true, requests);
+                pkg_locate(s, wanted, spans, header, pkg_item { name: key, end: end });
+                m = pkg_line(s, end);
             } else {
-                pkg_check(dependencies < 0, "duplicate dependencies table");
+                pkg_check(dependencies.end < 0, "duplicate dependencies table");
+                dependencies.start = header;
                 m = pkg_line(s, pkg_expect(s, m, "]"));
                 while m < vec::len(s) && vec::get(s, m) != 91 {
-                    let key = pkg_key(s, m);
-                    m = pkg_expect(s, pkg_after(s, m, key), "=");
-                    m = pkg_dependency(s, m, key, false, requests);
+                    let item = pkg_dependency_item(s, m, false, requests, &mut dotted);
+                    pkg_locate(s, wanted, spans, m, item);
+                    m = pkg_line(s, item.end);
                 }
-                dependencies = m;
+                dependencies.end = m;
             }
         }
     }
     pkg_check(identity.end != 0, "missing package table");
-    identity.dependencies_end = dependencies;
+    pkg_check(identity.name.start != 0 && identity.version.start != 0, "missing package name or version");
+    pkg_check(pkg_name(s, identity.name), "invalid package name");
+    let parsed = pkg_parse_version(s, identity.version, false);
+    identity.dependencies = dependencies;
     return identity;
 }
 

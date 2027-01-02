@@ -19,7 +19,7 @@ fn packed_push(out: &mut Vec<i64>, item: i64, pos: i64) {
     let room = branch(out, 0x82);
     patch_here(out, unmapped);
     vec::push(out, 0xb9); // mov ecx, pos
-    dword(out, pos);
+    source_position(out, pos);
     runtime_branch(out, 0xe8, rt_vec_grow());
     patch_here(out, room);
     let bits = width(item);
@@ -37,7 +37,7 @@ fn vector_access(out: &mut Vec<i64>, s: &Vec<i64>, member: i64, item: i64, pos: 
         return;
     }
     vec::push(out, 0xb9); // mov ecx, pos
-    dword(out, pos);
+    source_position(out, pos);
     if bits == 64 || matches(s, member, "len") {
         runtime_branch(out, 0xe8, vec_handler(s, member));
         return;
@@ -123,7 +123,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
             if vec::len(args) == 3 { vec::push(out, 0x5a); }
             if vec::len(args) >= 2 { vec::push(out, 0x5e); }
             machine(out, "5fb9"); // pop rdi / mov ecx, pos
-            dword(out, name);
+            source_position(out, name);
         }
         runtime_branch(out, 0xe8, target);
         return;

@@ -1,9 +1,28 @@
-// String values index immutable bytes following a literal instruction.
+// Strings point just past the instruction. Its operands count bytes for
+// the program and packed words for the interpreter's next instruction.
 fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
     let pos = vm_pos(out);
-    vm_emit(out, 14, pos, id, vec::len(bytes), 0);
-    vm_append(out, bytes, pos);
+    let len = vec::len(bytes);
+    let words = (len + 7) / 8;
+    vm_emit(out, 14, pos, id, len, words);
+    vm_program_limit(vec::len(out) + words, pos);
+    let mut i = 0;
+    while i < len {
+        let mut word = 0;
+        let mut shift = 0;
+        while shift < 64 && i < len {
+            word = word | (vec::get(bytes, i) << shift);
+            shift = shift + 8;
+            i = i + 1;
+        }
+        vec::push(out, word);
+    }
     return;
+}
+
+fn vm_literal_byte(out: &Vec<i64>, start: i64, index: i64) -> i64 {
+    let word = vec::get(out, start + (index >> 3));
+    return (word >> ((index & 7) * 8)) & 255;
 }
 
 fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
@@ -93,12 +112,12 @@ fn vm_builtin(out: &Vec<i64>, values: &Vec<i64>, heap: &mut Vec<i64>, temps: i64
     if kind == 5 { return len; }
     if kind == 6 {
         check(second >= 0 && second < len, pos, "text index out of bounds");
-        return vec::get(out, arg + second);
+        return vm_literal_byte(out, arg, second);
     }
     vm_work(heap, len, pos);
     let mut i = 0;
     while i < len {
-        vm_output_byte(vec::get(out, arg + i));
+        vm_output_byte(vm_literal_byte(out, arg, i));
         i = i + 1;
     }
     if kind == 4 { vm_output_byte(10); }

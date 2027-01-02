@@ -1,0 +1,117 @@
+// Preserve the table offsets so normal signature and layout accessors work.
+// Slots 5 and 6 in this copy hold the last hit count and source start.
+// The final EOF separates the last token from the following machine code.
+fn session_index(session: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(functions) {
+        vec::push(session, vec::get(functions, i));
+        i = i + 1;
+    }
+    vec::set(session, 6, i);
+    i = 0;
+    while i < vec::len(s) {
+        vec::push(session, vec::get(s, i));
+        i = i + 1;
+    }
+    vec::push(session, -1);
+    return;
+}
+
+// The module indexes must still denote the same packages and import lists.
+// The only package metadata that may move is the start of each source.
+fn session_graph(session: &Vec<i64>, types: &Vec<i64>) -> bool {
+    let count = vec::get(types, 3);
+    if count == 0 || count != vec::get(session, 3) || vec::get(types, 2) != vec::get(session, 2) {
+        return false;
+    }
+    let mut i = 16;
+    while i < 16 + count {
+        let module = vec::get(types, i);
+        if module != vec::get(session, i) { return false; }
+        let mut j = module + 1;
+        let mut stop = vec::get(types, 2);
+        if i + 1 < 16 + count { stop = vec::get(types, i + 1); }
+        while j < stop {
+            if vec::get(types, j) != vec::get(session, j) { return false; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Record types are positions in the table. Compare their layouts, ownership
+// and field names even if no called function mentions a record explicitly.
+fn session_layouts(session: &Vec<i64>, s: &Vec<i64>, types: &Vec<i64>) -> bool {
+    if vec::get(types, 0) != vec::get(session, 0) { return false; }
+    let mut ty = vec::get(types, 2);
+    while ty < vec::get(types, 0) {
+        let mut j = ty;
+        while j < next_record(types, ty) {
+            let x = vec::get(types, j);
+            let y = vec::get(session, j);
+            if j == ty + 4 || (j >= first_field(types, ty) && (j - first_field(types, ty)) % 4 == 0) {
+                if !same_spelling(s, x, session, vec::get(session, 6) + y)
+                    || source_module(types, x) != source_module(session, y) { return false; }
+            } else {
+                if x != y { return false; }
+            }
+            j = j + 1;
+        }
+        ty = j;
+    }
+    return true;
+}
+
+fn session_signature(types: &Vec<i64>, f: i64, session: &Vec<i64>, g: i64) -> bool {
+    if vec::get(types, f + 1) != vec::get(session, g + 1)
+        || vec::get(types, f + 3) != vec::get(session, g + 3)
+        || vec::get(types, f + 4) != vec::get(session, g + 4) { return false; }
+    let mut j = first_parameter(f) + 1;
+    while j < next_function(types, f) {
+        if vec::get(types, j) != vec::get(session, g + j - f) { return false; }
+        j = j + 2;
+    }
+    return true;
+}
+
+fn session_source(s: &Vec<i64>, start: i64, session: &Vec<i64>, prior: i64) -> bool {
+    let mut i = 0;
+    while byte(s, start + i) == byte(session, prior + i) {
+        if byte(s, start + i) < 0 { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Remap old call targets by module and spelling. Recheck everything on any
+// changed public signature. Private additions need not invalidate callers.
+fn session_plan(session: &Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, names: &Vec<i64>,
+                targets: &mut Vec<i64>, previous: &mut Vec<i64>) -> bool {
+    if !session_graph(session, types) || !session_layouts(session, s, types) { return false; }
+    let base = vec::get(session, 6);
+    zero_until(targets, base);
+    zero_until(previous, vec::len(types));
+    let mut i = 16;
+    while i < 16 + vec::get(types, 3) {
+        let m = vec::get(types, i);
+        if session_source(s, vec::get(types, m), session, base + vec::get(session, m)) {
+            vec::set(previous, m, 1);
+        }
+        i = i + 1;
+    }
+    let mut g = vec::get(session, 0);
+    while g < base {
+        let m = namespace(session, g);
+        let f = lookup_spelling(s, names, m, session, base + vec::get(session, g));
+        let same = !standard_module(m) && vec::get(previous, m) == 1;
+        if f >= 0 && session_signature(types, f, session, g) {
+            vec::set(targets, g, f);
+            if same { vec::set(previous, f, g); }
+        } else {
+            if same || (!standard_module(m) && vec::get(session, g + 4) > 0) { return false; }
+        }
+        g = next_function(session, g);
+    }
+    return true;
+}
