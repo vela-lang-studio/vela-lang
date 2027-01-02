@@ -675,7 +675,8 @@ fn separator(input: &Vec<i64>, pos: i64, b: i64) -> i64 {
 
 fn builtin_module(s: &Vec<i64>, name: i64) -> bool {
     return matches(s, name, "io") || matches(s, name, "vec") ||
-        matches(s, name, "text") || matches(s, name, "std");
+        matches(s, name, "text") || matches(s, name, "std") ||
+        matches(s, name, "fs") || matches(s, name, "env");
 }
 
 // Namespace zero is a standalone input. Standard modules use the packer's
