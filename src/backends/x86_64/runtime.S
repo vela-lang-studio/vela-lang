@@ -702,6 +702,14 @@ fs_mkdir:
     pop r14
     ret
 
+.Lprivate_mode:
+    mov eax, 0x180          # 0600
+    test rdx, rdx
+    jz .Lmode_ready
+    mov eax, 0x1c0          # 0700
+.Lmode_ready:
+    ret
+
 # Create a new regular file. Keep the inode anonymous until the write and fsync
 # succeed, then link it relative to the very same opened parent directory.
 # rdi = path slot, rsi = data slot, rdx = executable.
@@ -712,11 +720,8 @@ fs_create:
     push r14
     push r15
     mov r15, [rsi]
-    mov ebx, 0x180          # 0600
-    test rdx, rdx
-    jz .Lcreate_path
-    mov ebx, 0x1c0          # 0700
-.Lcreate_path:
+    call .Lprivate_mode
+    mov ebx, eax
     sub rsp, 4096
     mov rsi, rsp
     call .Lparent
@@ -724,18 +729,7 @@ fs_create:
     js .Lcreate_failed
     mov r13, rax
     mov edx, ebx
-    xor ebx, ebx
-    call .Lstage
-    test rax, rax
-    js .Lcreate_close_dir
-    mov rdi, rax
-    mov r10, r14
-    call .Lpublish
-    test rax, rax
-    sete bl
-    mov eax, 3
-    syscall
-.Lcreate_close_dir:
+    call .Lcreate_file
     mov rdi, r13
     mov eax, 3
     syscall
@@ -749,6 +743,22 @@ fs_create:
     pop r14
     pop r13
     pop rbx
+    ret
+
+# Create r14 in r13 from r15 at mode edx. Return success in ebx.
+.Lcreate_file:
+    xor ebx, ebx
+    call .Lstage
+    test rax, rax
+    js .Lcreate_done
+    mov rdi, rax
+    mov r10, r14
+    call .Lpublish
+    test rax, rax
+    sete bl
+    mov eax, 3
+    syscall
+.Lcreate_done:
     ret
 
 # Stage r15's bytes in directory r13 with mode edx. Return an fd or -1.
@@ -894,23 +904,35 @@ fs_create:
 .Lhex:
     .ascii "0123456789abcdef"
 
-# fs::replace(path, expected, data). Relative to the parent descriptor, stage
-# the change and recheck identity and metadata before the one final rename.
+# A zero mode requires the old bytes and preserves permissions (fs::replace).
+# fs::publish selects private permissions and may create a missing product.
 .equ .Lbefore, 4096        # x86-64 struct stat
 .equ .Lafter, 4240
 .equ .Loldfd, 4384
 .equ .Lnewfd, 4392
 .equ .Ltemporary, 4400
+.equ .Lmode, 4424
 .equ .Lreplace_frame, 4432
+.global fs_publish
+fs_publish:
+    call .Lprivate_mode
+    xor r8d, r8d
+    mov r9, [rsi]
+    jmp .Lupdate_file
 .global fs_replace
 fs_replace:
+    xor eax, eax
+    mov r8, [rsi]
+    mov r9, [rdx]
+.Lupdate_file:
     push rbx
     push r13
     push r14
     push r15
     sub rsp, .Lreplace_frame
-    mov rbx, [rsi]
-    mov r15, [rdx]
+    mov [rsp + .Lmode], eax
+    mov rbx, r8
+    mov r15, r9
     mov rsi, rsp
     call .Lparent
     test rax, rax
@@ -918,7 +940,15 @@ fs_replace:
     mov r13, rax
     call .Lold_file
     test rax, rax
-    js .Lreplace_parent
+    jns .Lreplace_existing
+    cmp rax, -2             # ENOENT
+    jne .Lreplace_parent
+    mov edx, [rsp + .Lmode]
+    test edx, edx
+    jz .Lreplace_parent
+    call .Lcreate_file
+    jmp .Lreplace_close_dir
+.Lreplace_existing:
     mov [rsp + .Loldfd], rax
     mov rdi, rax
     lea rsi, [rsp + .Lbefore]
@@ -934,7 +964,9 @@ fs_replace:
     and edx, 0xfe00
     cmp edx, 0x8000         # regular, no set-id or sticky bits
     jne .Lreplace_old
-    xor edx, edx
+    mov edx, [rsp + .Lmode]
+    test edx, edx
+    jnz .Lreplace_stage
     test rbx, rbx
     jz .Lreplace_size
     mov rdx, [rbx]
@@ -942,10 +974,13 @@ fs_replace:
     cmp rdx, [rsi + 48]
     jne .Lreplace_old
     mov edx, 0x180          # 0600
+.Lreplace_stage:
     call .Lstage
     test rax, rax
     js .Lreplace_old
     mov [rsp + .Lnewfd], rax
+    cmp dword ptr [rsp + .Lmode], 0
+    jne .Lreplace_ready
     mov rdi, rax
     mov esi, [rsp + .Lbefore + 24]
     and esi, 0x1ff
@@ -957,6 +992,7 @@ fs_replace:
     call .Lsame_bytes
     test eax, eax
     jz .Lreplace_new
+.Lreplace_ready:
     lea rdi, [rsp + .Ltemporary]
     call .Ltemp_name
     test eax, eax

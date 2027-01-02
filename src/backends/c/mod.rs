@@ -443,6 +443,7 @@ impl Emitter<'_> {
                     FileOp::CreateDir => "xeno_rt_fs_mkdir",
                     FileOp::ReplaceFile => "xeno_rt_fs_replace",
                     FileOp::CreateFile => "xeno_rt_fs_create",
+                    FileOp::PublishFile => "xeno_rt_fs_publish",
                     FileOp::ListDir => "xeno_rt_fs_list",
                     FileOp::ReadFile => "xeno_rt_fs_read",
                     FileOp::Lock => "xeno_rt_fs_lock",

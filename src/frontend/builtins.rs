@@ -64,6 +64,11 @@ pub(super) fn call(
             &[bytes, bytes, Bool],
             Bool,
         ),
+        ("fs", "publish") => (
+            Host(HostOp::File(FileOp::PublishFile)),
+            &[bytes, bytes, Bool],
+            Bool,
+        ),
         ("fs", "list") => (Host(HostOp::File(FileOp::ListDir)), &[bytes, buffer], Bool),
         ("fs", "read") => (Host(HostOp::File(FileOp::ReadFile)), &[bytes, buffer], Bool),
         ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
