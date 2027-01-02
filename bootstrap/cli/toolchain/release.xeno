@@ -15,8 +15,8 @@ fn driver_check_runtime_names(path: &Vec<u8>) {
     return;
 }
 
-// Objects before the last C source join it in the in-memory bundle. Moving
-// a weak definition across a source file would change which definition wins.
+// Keep the prefix through the last C source in order. Moving a weak definition
+// across a source file would change which definition wins.
 fn driver_last_source(links: &Vec<i64>) -> i64 {
     let mut i = vec::len(links);
     while i > 0 {
@@ -44,18 +44,18 @@ fn driver_release_inputs(links: &Vec<i64>, cwd: &Vec<u8>, sources: &mut Vec<u8>,
         } else {
             pkg_check(vec::len(libraries) == 0, "shared libraries must follow all objects and archives");
             let source = link_suffix(&path, name, ".c");
+            let archive = link_suffix(&path, name, ".a");
             if !source {
                 if link_suffix(&path, name, ".o") {
                     link_check_object(&data, false);
                 } else {
-                    pkg_check(link_suffix(&path, name, ".a"), "expected a .c, .o, .a or .so file");
-                    pkg_check(i > last, "C sources must precede archives");
+                    pkg_check(archive, "expected a .c, .o, .a or .so file");
                     let mut members = vec::new();
                     let index = archive_index(&data, link_span { start: 0, end: vec::len(&data) }, &mut members);
                 }
             }
             if i <= last {
-                if source {
+                if source || archive {
                     let empty = vec::new(u8);
                     link_add(sources, &path, &empty);
                 } else { link_add(sources, &path, &data); }
@@ -70,29 +70,38 @@ fn driver_release_inputs(links: &Vec<i64>, cwd: &Vec<u8>, sources: &mut Vec<u8>,
     return;
 }
 
-fn driver_release_objects(cc: &Vec<u8>, source: &Vec<u8>, header: &Vec<u8>, sources: &Vec<u8>) -> Vec<u8> {
+fn driver_release_link(cc: &Vec<u8>, source: &Vec<u8>, header: &Vec<u8>,
+                       sources: &Vec<u8>, args: &Vec<u8>) -> Vec<u8> {
     let object = driver_cc_compile(cc, source, false);
-    if vec::len(sources) == 0 { return object; }
+    if vec::len(sources) == 0 { return driver_cc_link(cc, &object, args); }
     let mut bundle = vec::new(u8);
     let mut application = vec::new(u8);
     link_text(&mut application, "program.o");
     link_add(&mut bundle, &application, &object);
+    let mut separate = false;
     let mut at = 0;
     while at < vec::len(sources) {
         let file = link_input(sources, at);
         let mut member = vec::new(u8);
-        archive_decimal(&mut member, at);
-        link_text(&mut member, ".o");
         let mut host = vec::new(u8);
-        if link_suffix(sources, file.name, ".c") {
-            let mut path = vec::new(u8);
-            link_copy(&mut path, sources, file.path);
-            host = driver_cc_host(cc, header, &path);
-        } else { link_copy(&mut host, sources, file.data); }
+        if link_suffix(sources, file.name, ".a") {
+            separate = true;
+            link_copy(&mut member, sources, file.path);
+        } else {
+            archive_decimal(&mut member, at);
+            link_text(&mut member, ".o");
+            if link_suffix(sources, file.name, ".c") {
+                let mut path = vec::new(u8);
+                link_copy(&mut path, sources, file.path);
+                host = driver_cc_host(cc, header, &path);
+            } else { link_copy(&mut host, sources, file.data); }
+        }
         link_add(&mut bundle, &member, &host);
         at = file.data.end;
     }
-    return link_archive(&bundle);
+    if separate { return driver_cc_link_files(cc, &bundle, args); }
+    let objects = link_archive(&bundle);
+    return driver_cc_link(cc, &objects, args);
 }
 
 fn driver_release(input: Vec<i64>, cc: &Vec<u8>, allow_ffi: bool, links: &Vec<i64>, output: &Vec<u8>) -> Vec<u8> {
@@ -113,8 +122,7 @@ fn driver_release(input: Vec<i64>, cc: &Vec<u8>, allow_ffi: bool, links: &Vec<i6
         header = host_bytes(&text, 0);
     }
     let source = c::executable(input, allow_ffi, vec::len(links) != 0);
-    let objects = driver_release_objects(cc, &source, &header, &hosts);
-    let mut image = driver_cc_link(cc, &objects, &args);
+    let mut image = driver_release_link(cc, &source, &header, &hosts, &args);
     link_finish_libraries(&mut image, &libraries, &path);
     return image;
 }
