@@ -33,7 +33,7 @@ cmp examples/offline/Xeno.lock "$d/demo/Xeno.lock"
 - 解释器 `run` 也会定位上述前端错误、C 导入、仅有 C 导出时缺少入口、断言和契约失败，以及算术、下标、切片和参数越界。调用栈、帧内存和指令上限会使用当前指令的位置。堆、工作量和程序大小上限仍可能只有字节位置。
 - `run --jit` 为 JIT 返回的程序陷阱提供源码位置。Node 启动失败、无效事件和没有源码位置的宿主错误不会指向用户文件。
 - `verify`、`verify --total`、`build --verified` 和 `build --total` 为需要诊断重放的首个失败证明义务提供位置，包括反例和求解器回答 `unknown`。缺少求解器、非预期协议回复和前置条件不一致等直接拒绝仍有原来的诊断。
-- `verify`、`verify --total`、`build --verified`、`build --total`、`run --jit` 和 `build --emit wasm` 已接入[相同的前端定位](#验证与-wasm-前端)。`test`、优化与独立 C、受证对象等入口中的其他编译包仍使用原诊断。未新增源码摘录或插入符。标准错误不可写时，退出状态和原始标准输出仍可用于判断失败。
+- `verify`、`verify --total`、`build --verified`、`build --total`、`run --jit` 和 `build --emit wasm` 已接入[相同的前端定位](#验证与-wasm-前端)。[输出 C、优化构建、无宿主和机器码证书](bootstrap-c-diagnostics.md)的共享前端也已接入。自动证书的首条失败义务按受检快照定位。`test` 的各个测试包仍使用原诊断。未新增源码摘录或插入符。标准错误不可写时，退出状态和原始标准输出仍可用于判断失败。
 
 ## 查看解释器的运行时错误
 
@@ -64,7 +64,7 @@ cargo test --locked --offline --test selfhost -- toolchain::diagnostics::interpr
 
 [项目加载器](../bootstrap/project/loader.xeno)按根包优先的顺序检查清单和来源，读取所选入口与依赖源码，同时保存路径、路径字节数和源码字节数。前端收到的源按依赖顺序排列。失败时[文件驱动](../bootstrap/cli/diagnostics.xeno)反向遍历同一批文件记录，匹配从文件首字节到文件末尾的闭区间。它只在命中的文件中扫描位置以前的字符。报告错误无需再次打开源码或读取锁。
 
-文件检查、直接原生前端、会话、解释器、验证、Wasm 和 JIT 入口都能把记录附在内存向量的 EOF 后。路径先按上述转义规则保存，定位模块可以独立输出字节。所有记录编码为负数，末字标明附表占用的长度，能够常数时间取得源码长度。[项目帧解码](../bootstrap/frontend/modules.xeno)保留每个包独立的 EOF，[标准库选择](../bootstrap/frontend/libraries.xeno)在追加库源码前暂存附表，保持被跳过的模块原有位置。文件表没有标准库记录。
+文件检查、直接原生前端、会话、解释器、验证、Wasm、JIT、C 和证书入口都能把记录附在内存向量的 EOF 后。路径先按上述转义规则保存，定位模块可以独立输出字节。所有记录编码为负数，末字标明附表占用的长度，能够常数时间取得源码长度。[项目帧解码](../bootstrap/frontend/modules.xeno)保留每个包独立的 EOF，[标准库选择](../bootstrap/frontend/libraries.xeno)在追加库源码前暂存附表，保持被跳过的模块原有位置。文件表没有标准库记录。
 
 [流式入口](../bootstrap/frontend/stream.xeno)只接收原始字节和[现有项目帧](bootstrap-modules.md)，没有文件名，也不增加宿主写入操作。用户输入的字节不能构造负数记录。文件驱动的无参数入口同样保持原协议。[缓存](bootstrap-cache.md)和验证器收到原始快照，[会话](../bootstrap/backends/x86_64/session/reuse.xeno)仅为基线保留源码字节和原有 EOF。路径长度不改变符号索引、代码位置和缓存输入。
 
@@ -147,6 +147,6 @@ Linux x86-64 上七组 79 项回归通过。直接自举三代和重新组装后
 
 在本页第一个示例的临时项目中，把 `check` 依次换成 `verify`、`run --jit` 和 `build --emit wasm`，均在第 3 行第 10 列报告 `absent`，不会生成目标文件。`--lib` 选择根库时，错误路径是 `src/lib.xeno`，与应用入口分开。截断的 UTF-8 仍给文件内字节位置。
 
-[定位测试](../tests/selfhost/toolchain/diagnostics.rs)覆盖两个输出流、锁和文件保留，[导入测试](../tests/bootstrap_wasm_self.rs)检查自定义入口和独立入口的真实模块。[日用对照](../scripts/bootstrap-parity.py)在种子、直接自举和两款优化编译器上核对七种命令。对照 `30efae1` 的三款自举工具，23 个样例分别运行六种命令，414 次的退出码和标准输出不变，位置与本轮 `check` 一致。另将标准错误重定向到 `/dev/full` 复核 36 次。直接自举工具对 16 份验证样例和三份标准库重建 Wasm，并各运行 `verify --total --emit-smt`，共 3,082 条查询、1,088,145 字节的 SMT 文件。前后两版的 Wasm、SMT 和验证摘要逐份相同。
+[定位测试](../tests/selfhost/toolchain/diagnostics.rs)覆盖两个输出流、锁和文件保留，[导入测试](../tests/bootstrap_wasm_self.rs)检查自定义入口和独立入口的真实模块。[日用对照](../scripts/bootstrap-parity.py)最初在种子、直接自举和两款优化编译器上核对七种命令。另加入 C、优化、无宿主和受证构建后为十一种。对照 `30efae1` 的三款自举工具，23 个样例分别运行六种命令，414 次的退出码和标准输出不变，位置与本轮 `check` 一致。另将标准错误重定向到 `/dev/full` 复核 36 次。直接自举工具对 16 份验证样例和三份标准库重建 Wasm，并各运行 `verify --total --emit-smt`，共 3,082 条查询、1,088,145 字节的 SMT 文件。前后两版的 Wasm、SMT 和验证摘要逐份相同。
 
 自举包之间使用受信任的内存协议。`Vec<i64>` 表示的源码是原始字节，只有驱动按当前快照构造文件表。接口不接受调用者伪造的负值记录。独立流式工具从 `io::read` 接收非负字节，结束符不计入源码。[Wasm 绑定表](../bootstrap/backends/wasm/program.xeno)只为实际源码位置留槽。复查发现此前会给文件路径也留一份槽，`6455aa4` 改为使用 `source_length`，附加 1,024 字节的测试路径不再改变槽数。
