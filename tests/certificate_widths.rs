@@ -95,3 +95,33 @@ fn big_endian_hand_proof_covers_all_raw_register_inputs() {
         ],
     );
 }
+
+const OCTET: &str = include_str!("../proof/examples/checked_octet.vela");
+
+#[test]
+fn narrowing_requires_a_proven_range_and_traps_outside_it() {
+    let cert = certify(OCTET, None).unwrap();
+    run_c(
+        &cert.object,
+        r#"
+        #include <stdint.h>
+        #include <signal.h>
+        #include <stdlib.h>
+        uint8_t checked_octet(uint16_t);
+        static void caught(int n) { _Exit(n == SIGILL ? 0 : 2); }
+        int main(void) {
+            for (unsigned n = 0; n <= UINT8_MAX; ++n)
+                if (checked_octet(n) != n) return 1;
+            if (signal(SIGILL, caught) == SIG_ERR) return 3;
+            checked_octet(256);
+            return 4;
+        }
+        "#,
+    );
+    let invalid = OCTET.replace("requires value <= u16(255);", "requires value == u16(256);");
+    let error = certify(&invalid, None).unwrap_err();
+    assert!(
+        error.message.contains("integer overflow") && error.message.contains("value=256"),
+        "{error:?}"
+    );
+}

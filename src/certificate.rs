@@ -489,6 +489,10 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::BitXor => "logic .bxor",
                 Op::Eq => "cmp .eq",
                 Op::Ne => "cmp .ne",
+                Op::Lt if !a.ty.signed() => "ucmp .lt",
+                Op::Le if !a.ty.signed() => "ucmp .le",
+                Op::Gt if !a.ty.signed() => "ucmp .gt",
+                Op::Ge if !a.ty.signed() => "ucmp .ge",
                 Op::Shl | Op::Shr if narrow(a.ty) => {
                     let shift = if *op == Op::Shl { "left" } else { "logical" };
                     return Ok(low_bits(
@@ -512,10 +516,6 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::Div if a.ty == Ty::U64 => "udiv .quot",
                 Op::Rem if a.ty == Ty::U64 => "udiv .rem",
                 Op::Shr if a.ty == Ty::U64 => "shift .logical",
-                Op::Lt if a.ty == Ty::U64 => "ucmp .lt",
-                Op::Le if a.ty == Ty::U64 => "ucmp .le",
-                Op::Gt if a.ty == Ty::U64 => "ucmp .gt",
-                Op::Ge if a.ty == Ty::U64 => "ucmp .ge",
                 _ if a.ty == Ty::U64 => {
                     return Err(Diagnostic::new(
                         expr.pos,
