@@ -63,16 +63,6 @@ fn link_is_library(data: &Vec<u8>, name: link_span) -> bool {
     return false;
 }
 
-fn link_same_bytes(a: &Vec<u8>, left: link_span, b: &Vec<u8>, right: link_span) -> bool {
-    if left.end - left.start != right.end - right.start { return false; }
-    let mut i = 0;
-    while i < left.end - left.start {
-        if vec::get(a, left.start + i) != vec::get(b, right.start + i) { return false; }
-        i = i + 1;
-    }
-    return true;
-}
-
 fn link_part(parts: &Vec<i64>, i: i64) -> link_span {
     return link_span { start: vec::get(parts, i), end: vec::get(parts, i + 1) };
 }

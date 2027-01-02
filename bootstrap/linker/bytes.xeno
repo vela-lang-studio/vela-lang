@@ -88,3 +88,21 @@ fn link_matches(data: &Vec<u8>, name: link_span, text: str) -> bool {
     }
     return true;
 }
+
+fn link_same_bytes(a: &Vec<u8>, left: link_span, b: &Vec<u8>, right: link_span) -> bool {
+    if left.end - left.start != right.end - right.start { return false; }
+    let mut i = 0;
+    while i < left.end - left.start {
+        if vec::get(a, left.start + i) != vec::get(b, right.start + i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn link_string(data: &Vec<u8>, table: link_span, offset: i64) -> link_span {
+    let first = link_region(table, offset, 1).start;
+    let mut i = first;
+    while i < table.end && link_byte(data, i) != 0 { i = i + 1; }
+    link_check(i < table.end, "unterminated link string");
+    return link_span { start: first, end: i };
+}

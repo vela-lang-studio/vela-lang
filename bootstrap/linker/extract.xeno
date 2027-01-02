@@ -1,0 +1,140 @@
+// Ordinary System V archives carry a big-endian 32-bit index in their
+// first member. Data for unselected objects stays in the input buffer.
+fn archive_read_word(data: &Vec<u8>, at: i64) -> i64 {
+    return (link_byte(data, at) << 24) | (link_byte(data, at + 1) << 16) |
+           (link_byte(data, at + 2) << 8) | link_byte(data, at + 3);
+}
+
+fn archive_payload(data: &Vec<u8>, image: link_span, at: i64) -> link_span {
+    let header = link_region(image, at - image.start, 60);
+    link_check(link_read(data, at + 58, 2) == 0x0a60, "invalid archive member header");
+    let mut size = 0;
+    let mut i = at + 48;
+    while i < at + 58 && link_byte(data, i) != 32 {
+        let byte = link_byte(data, i);
+        link_check(byte >= 48 && byte <= 57, "invalid archive member size");
+        size = size * 10 + byte - 48;
+        i = i + 1;
+    }
+    link_check(i > at + 48, "missing archive member size");
+    while i < at + 58 {
+        link_check(link_byte(data, i) == 32, "invalid archive member size");
+        i = i + 1;
+    }
+    let bytes = link_region(image, header.end - image.start, size);
+    if size % 2 != 0 {
+        link_check(bytes.end < image.end && link_byte(data, bytes.end) == 10, "invalid archive padding");
+    }
+    return bytes;
+}
+
+// Look up an index offset only at a known member boundary.
+fn archive_member(members: &Vec<i64>, at: i64) -> link_span {
+    let mut low = 0;
+    let mut high = vec::len(members) / 2;
+    while low < high {
+        let mid = (low + high) / 2;
+        let start = vec::get(members, mid * 2);
+        if start == at { return link_span { start: start + 60, end: vec::get(members, mid * 2 + 1) }; }
+        if start < at { low = mid + 1; } else { high = mid; }
+    }
+    link_check(false, "invalid archive index offset");
+    return link_span { start: 0, end: 0 };
+}
+
+fn archive_index(data: &Vec<u8>, image: link_span, members: &mut Vec<i64>) -> Vec<i64> {
+    link_check(image.end - image.start >= 68 &&
+               link_matches(data, link_span { start: image.start, end: image.start + 8 }, "!<arch>\n"),
+               "expected a regular archive");
+    let first = image.start + 8;
+    link_check(link_read(data, first, 2) == 0x202f, "missing archive index");
+    let table = archive_payload(data, image, first);
+    let n = table.end - table.start;
+    link_check(n >= 4, "invalid archive index");
+    let count = archive_read_word(data, table.start);
+    link_check(count > 0 && count <= (n - 4) / 4, "invalid archive index");
+    let mut p = table.start + archive_even(n);
+    while p < image.end {
+        let member = archive_payload(data, image, p);
+        if link_read(data, p, 2) != 0x2f2f {
+            vec::push(members, p);
+            vec::push(members, member.end);
+        }
+        p = member.start + archive_even(member.end - member.start);
+    }
+    let mut index = link_names();
+    let mut i = 0;
+    let mut name_at = 4 + 4 * count;
+    while i < count {
+        let offset = archive_read_word(data, table.start + 4 + i * 4);
+        let body = archive_member(members, image.start + offset);
+        let name = link_string(data, table, name_at);
+        link_check(name.start < name.end, "empty archive symbol");
+        if link_find(&index, data, name) == 0 {
+            link_insert(&mut index, data, name);
+            vec::push(&mut index, body.start);
+            vec::push(&mut index, body.end);
+        }
+        name_at = name.end + 1 - table.start;
+        i = i + 1;
+    }
+    return index;
+}
+
+fn archive_pull(out: &mut Vec<u8>, data: &Vec<u8>, index: &Vec<i64>, item: i64, units: &mut Vec<i64>,
+                placements: &mut Vec<i64>, globals: &mut Vec<i64>) {
+    let image = link_span { start: vec::get(index, item + 3), end: vec::get(index, item + 4) };
+    link_unit(out, data, image, units, placements, globals);
+    let name = link_span { start: vec::get(index, item + 1), end: vec::get(index, item + 2) };
+    let p = link_find(globals, data, name);
+    link_check(p != 0 && vec::get(globals, p + 3) != 0, "archive member does not define indexed symbol");
+    return;
+}
+
+// Globals are an append-only list. Loading a member can add new undefined
+// references, which are visited before advancing to the next link input.
+fn link_extract(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut Vec<i64>,
+                placements: &mut Vec<i64>, globals: &mut Vec<i64>, providers: &Vec<i64>,
+                shared: bool, whole: bool) {
+    let mut members = vec::new();
+    let index = archive_index(data, image, &mut members);
+    let mut i = 0;
+    if whole {
+        while i < vec::len(&members) {
+            let body = link_span { start: vec::get(&members, i) + 60, end: vec::get(&members, i + 1) };
+            link_unit(out, data, body, units, placements, globals);
+            i = i + 2;
+        }
+        return;
+    }
+    if !shared && link_main(data, globals) == 0 {
+        i = link_first_name();
+        while i < vec::len(&index) {
+            let name = link_span { start: vec::get(&index, i + 1), end: vec::get(&index, i + 2) };
+            if link_matches(data, name, "main") { archive_pull(out, data, &index, i, units, placements, globals); }
+            i = i + 5;
+        }
+    }
+    i = link_first_name();
+    while i < vec::len(globals) {
+        if vec::get(globals, i + 3) == 0 {
+            let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
+            let item = link_find(&index, data, name);
+            if item != 0 && link_find(providers, data, name) == 0 {
+                archive_pull(out, data, &index, item, units, placements, globals);
+            }
+        }
+        i = i + 6;
+    }
+    return;
+}
+
+fn link_has_object(inputs: &Vec<u8>) -> bool {
+    let mut i = 0;
+    while i < vec::len(inputs) {
+        let file = link_input(inputs, i);
+        if link_suffix(inputs, file.name, ".o") { return true; }
+        i = file.data.end;
+    }
+    return false;
+}

@@ -736,3 +736,91 @@ fn a_relocated_application_loads_a_shared_xeno_wrapper_over_an_anonymous_c_libra
     ]));
     ok(Command::new(s.path("moved/bin/client")).env_clear());
 }
+
+#[test]
+fn archive_extraction_follows_new_references_and_skips_unused_unresolved_members() {
+    let s = Session::bootstrap();
+    s.c_object(
+        "finish.o",
+        "#include <stdint.h>\nint64_t finish(int64_t n){return n+1;}",
+    );
+    let unused = "unused and unresolved.o";
+    s.xeno_object(
+        unused,
+        r#"extern "C" fn missing();pub extern "C" fn unused(){missing();return;}"#,
+    );
+    s.xeno_object(
+        "start.o",
+        r#"
+        extern "C" fn finish(n:i64)->i64;
+        pub extern "C" fn start(n:i64)->i64{return finish(n+1);}
+    "#,
+    );
+    s.xeno_object(
+        "app.o",
+        r#"extern "C" fn start(x:i64)->i64;fn main()->i64{return start(40);}"#,
+    );
+    let names = ["finish.o", unused, "start.o"];
+    let archive = s.run(&names);
+    assert!(archive.status.success(), "{archive:?}");
+    fs::write(s.path("lib.a"), archive.stdout).unwrap();
+    ok(Command::new("ar")
+        .current_dir(s.0.path())
+        .args(["crsD", "clean.a", "finish.o", "start.o"]));
+    for name in names {
+        fs::remove_file(s.path(name)).unwrap();
+    }
+    let linked = s.link_image("exe", "app", &["app.o", "lib.a"]);
+    assert!(linked.status.success(), "{linked:?}");
+    assert_eq!(ok(Command::new(s.path("app")).env_clear()), b"42\n");
+    let early = s.link_image("exe", "too_early", &["lib.a", "app.o"]);
+    assert_eq!(early.status.code(), Some(1), "{early:?}");
+    assert!(String::from_utf8_lossy(&early.stdout).contains("undefined symbol 'start'"));
+    let all = s.link_image("shared", "unused.so", &["lib.a"]);
+    assert_eq!(all.status.code(), Some(1), "{all:?}");
+    assert!(String::from_utf8_lossy(&all.stdout).contains("undefined symbol 'missing'"));
+    let clean = s.link_image("shared", "libops.so", &["clean.a"]);
+    assert!(clean.status.success(), "{clean:?}");
+    let symbols = String::from_utf8(ok(Command::new("nm")
+        .args(["-D", "--defined-only"])
+        .arg(s.path("libops.so"))))
+    .unwrap();
+    assert!(
+        symbols.contains(" T start") && symbols.contains(" T finish"),
+        "{symbols}"
+    );
+    let app = s.link_image("exe", "other", &["app.o", "libops.so"]);
+    assert!(app.status.success(), "{app:?}");
+    assert_eq!(ok(Command::new(s.path("other")).env_clear()), b"42\n");
+}
+
+#[test]
+fn an_archive_can_supply_main_and_indices_must_land_on_real_members() {
+    let s = Session::bootstrap();
+    s.xeno_object("entry.o", "fn main()->i64{return 42;}");
+    let archive = s.run(&["entry.o"]);
+    assert!(archive.status.success(), "{archive:?}");
+    let mut bytes = archive.stdout;
+    fs::write(s.path("libentry.a"), &bytes).unwrap();
+    let built = s.link_image("exe", "app", &["libentry.a"]);
+    assert!(built.status.success(), "{built:?}");
+    assert_eq!(ok(Command::new(s.path("app")).env_clear()), b"42\n");
+    for (at, change, reason) in [
+        (1, b"<thin>" as &[u8], "regular archive"),
+        (8, b"/SYM64/", "missing archive index"),
+        (68, &[255; 4], "invalid archive index"),
+        (72, &[0, 0, 0, 1], "invalid archive index offset"),
+    ] {
+        let saved = bytes[at..at + change.len()].to_vec();
+        bytes[at..at + change.len()].copy_from_slice(change);
+        fs::write(s.path("bad.a"), &bytes).unwrap();
+        let failed = s.link_image("exe", "failed", &["bad.a"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stdout).contains(reason),
+            "{failed:?}"
+        );
+        assert!(!s.path("failed").exists());
+        bytes[at..at + change.len()].copy_from_slice(&saved);
+    }
+}

@@ -3,6 +3,7 @@ inputs.xeno
 paths.xeno
 names.xeno
 archive.xeno
+extract.xeno
 elf64/reader.xeno
 elf64/program.xeno
 elf64/layout.xeno

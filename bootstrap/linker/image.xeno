@@ -11,14 +11,19 @@ fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
     let mut site = 0;
     if !shared { site = link_start(&mut out); }
 
+    let whole = shared && !link_has_object(inputs);
     let mut at = 0;
     while at < vec::len(inputs) {
         let file = link_input(inputs, at);
         if link_is_library(inputs, file.name) {
             link_dependency(inputs, file, &mut libraries, &mut providers);
         } else {
-            link_check(link_suffix(inputs, file.name, ".o"), "expected an object or shared library");
-            link_unit(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals);
+            if link_suffix(inputs, file.name, ".a") {
+                link_extract(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals, &providers, shared, whole);
+            } else {
+                link_check(link_suffix(inputs, file.name, ".o"), "expected an object, archive or shared library");
+                link_unit(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals);
+            }
         }
         at = file.data.end;
     }
