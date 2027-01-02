@@ -262,7 +262,20 @@ vec_grow:
     mov rdi, [rsp + 16]
     jmp _vec_allocation
 
-# The ELF entry preserves the initial stack pointer in r12.
+# Standalone ELF and C-hosted programs use the same process block in r12.
+# It contains argc, argv and the directory lock fd + 1 (zero means unlocked).
+.global host_enter
+host_enter:
+    pop rcx
+    mov rax, [rsp]
+    lea rdx, [rsp + 8]
+    push 0                  # preserve entry alignment
+    push 0
+    push rdx
+    push rax
+    mov r12, rsp
+    jmp rcx
+
 .global arg_count
 arg_count:
     mov rax, [r12]
@@ -280,7 +293,8 @@ arg:
     call arg_count
     cmp rdi, rax
     jae .Lbad_argument
-    mov rsi, [r12 + rdi*8 + 16]
+    mov rsi, [r12 + 8]
+    mov rsi, [rsi + rdi*8 + 8]
 .Largument_copy:
     push 0
     push rcx
@@ -523,6 +537,148 @@ fs_list:
     pop rbx
     ret
 
+# rdi = path, rsi = shared. Keep a single owned descriptor until unlock or exit.
+.global fs_lock
+fs_lock:
+    cmp qword ptr [r12 + 16], 0
+    jne .Llock_failed
+    push rsi
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Llock_path
+    mov rdi, rsp
+    mov esi, 0x10000        # O_DIRECTORY
+    call .Lopen
+    test rax, rax
+    js .Llock_path
+    add rsp, 4096
+    pop rsi
+    mov rdi, rax
+    neg esi
+    add esi, 2              # false = LOCK_EX, true = LOCK_SH
+.Llock_again:
+    mov eax, 73             # flock
+    syscall
+    cmp rax, -4
+    je .Llock_again
+    test rax, rax
+    jnz .Llock_close
+    inc rdi
+    mov [r12 + 16], rdi
+    mov eax, 1
+    ret
+.Llock_path:
+    add rsp, 4104
+    jmp .Llock_failed
+.Llock_close:
+    mov eax, 3
+    syscall
+.Llock_failed:
+    xor eax, eax
+    ret
+
+.global fs_unlock
+fs_unlock:
+    xor edi, edi
+    xchg rdi, [r12 + 16]
+    test rdi, rdi
+    jz .Llock_failed
+    dec rdi
+    mov eax, 3
+    syscall
+    test rax, rax
+    sete al
+    movzx eax, al
+    ret
+
+# getcwd returns a zero-terminated absolute path. Reuse argv's byte copy.
+.global fs_cwd
+fs_cwd:
+    push rdi
+    push rcx
+    sub rsp, 4096
+    mov rdi, rsp
+    mov esi, 4096
+    mov eax, 79
+    syscall
+    test rax, rax
+    jle .Lcwd_failed
+    cmp byte ptr [rsp], '/'
+    jne .Lcwd_failed
+    mov rsi, rsp
+    mov rcx, [rsp + 4096]
+    call .Largument_copy
+    mov [rsp], rax
+    mov rax, [rsp + 4104]
+    call vec_drop
+    mov rdx, [rsp + 4104]
+    mov rax, [rsp]
+    mov [rdx], rax
+    mov eax, 1
+    jmp .Lcwd_return
+.Lcwd_failed:
+    xor eax, eax
+.Lcwd_return:
+    add rsp, 4112
+    ret
+
+# Open the parent once. rdi = path slot, rsi = caller's PATH_MAX buffer.
+# Return the directory fd in rax (negative on failure) and leaf name in r14.
+.Lparent:
+    call .Lpath
+    test rax, rax
+    jz .Lparent_failed
+    lea r14, [rsi + rax]
+    cmp byte ptr [r14 - 1], '/'
+    je .Lparent_failed
+    lea rdi, [rip + .Ldot]
+.Lparent_scan:
+    cmp r14, rsi
+    je .Lparent_open
+    cmp byte ptr [r14 - 1], '/'
+    je .Lparent_split
+    dec r14
+    jmp .Lparent_scan
+.Lparent_split:
+    mov byte ptr [r14 - 1], 0
+    mov rdi, rsi
+    cmp byte ptr [rsi], 0
+    jne .Lparent_open
+    lea rdi, [rip + .Lroot]
+.Lparent_open:
+    mov esi, 0x10000        # O_DIRECTORY
+    jmp .Lopen
+.Lparent_failed:
+    mov rax, -1
+    ret
+
+.global fs_mkdir
+fs_mkdir:
+    push r14
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lparent
+    test rax, rax
+    js .Lmkdir_result
+    mov rdi, rax
+    mov rsi, r14
+    mov edx, 0x1c0          # 0700
+    mov eax, 258            # mkdirat
+    syscall
+    mov r14, rax
+    mov eax, 3
+    syscall
+    mov rax, r14
+.Lmkdir_result:
+    test rax, rax
+    sete al
+    movzx eax, al
+    add rsp, 4096
+    pop r14
+    ret
+
 # Create a new regular file. Keep the inode anonymous until the write and fsync
 # succeed, then link it relative to the very same opened parent directory.
 # rdi = path slot, rsi = data slot, rdx = executable.
@@ -540,76 +696,20 @@ fs_create:
 .Lcreate_path:
     sub rsp, 4096
     mov rsi, rsp
-    call .Lpath
-    test rax, rax
-    jz .Lcreate_failed
-    lea r14, [rsp + rax]
-    cmp byte ptr [r14 - 1], '/'
-    je .Lcreate_failed
-    lea rdi, [rip + .Ldot]
-.Lcreate_parent:
-    cmp r14, rsp
-    je .Lcreate_dir
-    cmp byte ptr [r14 - 1], '/'
-    je .Lcreate_split
-    dec r14
-    jmp .Lcreate_parent
-.Lcreate_split:
-    mov byte ptr [r14 - 1], 0
-    mov rdi, rsp
-    cmp byte ptr [rsp], 0
-    jne .Lcreate_dir
-    lea rdi, [rip + .Lroot]
-.Lcreate_dir:
-    mov esi, 0x10000        # O_DIRECTORY
-    call .Lopen
+    call .Lparent
     test rax, rax
     js .Lcreate_failed
     mov r13, rax
-    push 4                  # RESOLVE_NO_SYMLINKS
-    push rbx
-    push 0x490001           # O_TMPFILE | O_WRONLY | O_CLOEXEC
-    mov rdi, r13
-    lea rsi, [rip + .Ldot]
-    mov rdx, rsp
-    mov r10d, 24
-    mov eax, 437            # openat2
-    syscall
-    add rsp, 24
+    mov edx, ebx
     xor ebx, ebx
+    call .Lstage
     test rax, rax
     js .Lcreate_close_dir
     mov rdi, rax
-    test r15, r15
-    jz .Lcreate_sync
-    mov rdx, [r15]
-    lea rsi, [r15 + 16]
-.Lcreate_write:
-    test rdx, rdx
-    jz .Lcreate_sync
-    mov eax, 1
-    syscall
-    cmp rax, -4
-    je .Lcreate_write
-    test rax, rax
-    jle .Lcreate_close
-    add rsi, rax
-    sub rdx, rax
-    jmp .Lcreate_write
-.Lcreate_sync:
-    mov eax, 74             # fsync
-    syscall
-    test rax, rax
-    jnz .Lcreate_close
-    lea rsi, [rip + .Ldot + 1]
-    mov rdx, r13
     mov r10, r14
-    mov r8d, 0x1000         # AT_EMPTY_PATH
-    mov eax, 265            # linkat
-    syscall
+    call .Lpublish
     test rax, rax
     sete bl
-.Lcreate_close:
     mov eax, 3
     syscall
 .Lcreate_close_dir:
@@ -627,22 +727,302 @@ fs_create:
     pop r13
     pop rbx
     ret
+
+# Stage r15's bytes in directory r13 with mode edx. Return an fd or -1.
+.Lstage:
+    push 4                  # RESOLVE_NO_SYMLINKS
+    push rdx
+    push 0x490001           # O_TMPFILE | O_WRONLY | O_CLOEXEC
+    mov rdi, r13
+    lea rsi, [rip + .Ldot]
+    mov rdx, rsp
+    mov r10d, 24
+    mov eax, 437            # openat2
+    syscall
+    add rsp, 24
+    test rax, rax
+    js .Lstage_end
+    test r15, r15
+    jz .Lstage_end
+    mov rdi, rax
+    mov rdx, [r15]
+    lea rsi, [r15 + 16]
+.Lstage_write:
+    test rdx, rdx
+    jz .Lstage_written
+    mov eax, 1
+    syscall
+    cmp rax, -4
+    je .Lstage_write
+    test rax, rax
+    jle .Lstage_abort
+    add rsi, rax
+    sub rdx, rax
+    jmp .Lstage_write
+.Lstage_abort:
+    mov eax, 3
+    syscall
+    mov rax, -1
+    ret
+.Lstage_written:
+    mov rax, rdi
+.Lstage_end:
+    ret
+
+# Link the completed file rdi into directory r13 under name r10.
+.Lpublish:
+    mov eax, 74             # fsync
+    syscall
+    test rax, rax
+    jnz .Lpublish_end
+    lea rsi, [rip + .Ldot + 1]
+    mov rdx, r13
+    mov r8d, 0x1000         # AT_EMPTY_PATH
+    mov eax, 265            # linkat
+    syscall
+.Lpublish_end:
+    ret
+
+# Open and lock the existing name relative to the bound parent.
+.Lold_file:
+    push 4                  # RESOLVE_NO_SYMLINKS
+    push 0
+    push 0x80902            # O_RDWR | O_CLOEXEC | O_NOCTTY | O_NONBLOCK
+    mov rdi, r13
+    mov rsi, r14
+    mov rdx, rsp
+    mov r10d, 24
+    mov eax, 437
+    syscall
+    add rsp, 24
+    test rax, rax
+    js .Lold_return
+    mov rdi, rax
+    mov esi, 2              # LOCK_EX
+.Lold_again:
+    mov eax, 73
+    syscall
+    cmp rax, -4
+    je .Lold_again
+    test rax, rax
+    jnz .Lstage_abort
+    mov rax, rdi
+.Lold_return:
+    ret
+
+# Compare the descriptor in rdi with the expected byte vector in rbx.
+# Check EOF even if the stat size matched before staging.
+.Lsame_bytes:
+    sub rsp, 4096
+    xor r8d, r8d
+    test rbx, rbx
+    jz .Lcompare_next
+    mov r8, [rbx]
+    lea r9, [rbx + 16]
+.Lcompare_next:
+    mov rsi, rsp
+    mov edx, 4096
+    xor eax, eax
+    syscall
+    cmp rax, -4
+    je .Lcompare_next
+    cmp rax, r8
+    ja .Lcompare_bad
+    test rax, rax
+    jz .Lcompare_eof
+    sub r8, rax
+    mov rcx, rax
+    mov r10, rdi
+    mov rdi, r9
+    repe cmpsb
+    jne .Lcompare_bad
+    mov r9, rdi
+    mov rdi, r10
+    jmp .Lcompare_next
+.Lcompare_eof:
+    test r8, r8
+    sete al
+    movzx eax, al
+    jmp .Lcompare_end
+.Lcompare_bad:
+    xor eax, eax
+.Lcompare_end:
+    add rsp, 4096
+    ret
+
+# Write a fresh .xeno- prefix plus 16 hexadecimal digits to the buffer at rdi.
+.Ltemp_name:
+    mov esi, 8
+    xor edx, edx
+    mov eax, 318            # getrandom
+    syscall
+    cmp rax, 8
+    jne .Ltemp_failed
+    mov rdx, [rdi]
+    mov dword ptr [rdi], 0x6e65782e
+    mov word ptr [rdi + 4], 0x2d6f
+    mov byte ptr [rdi + 22], 0
+    mov ecx, 16
+    lea r8, [rip + .Lhex]
+.Ltemp_digit:
+    mov eax, edx
+    and eax, 15
+    mov al, [r8 + rax]
+    mov [rdi + rcx + 5], al
+    shr rdx, 4
+    dec ecx
+    jnz .Ltemp_digit
+    mov eax, 1
+    ret
+.Ltemp_failed:
+    xor eax, eax
+    ret
+.Lhex:
+    .ascii "0123456789abcdef"
+
+# fs::replace(path, expected, data). Relative to the parent descriptor, stage
+# the change and recheck identity and metadata before the one final rename.
+.equ .Lbefore, 4096        # x86-64 struct stat
+.equ .Lafter, 4240
+.equ .Loldfd, 4384
+.equ .Lnewfd, 4392
+.equ .Ltemporary, 4400
+.equ .Lreplace_frame, 4432
+.global fs_replace
+fs_replace:
+    push rbx
+    push r13
+    push r14
+    push r15
+    sub rsp, .Lreplace_frame
+    mov rbx, [rsi]
+    mov r15, [rdx]
+    mov rsi, rsp
+    call .Lparent
+    test rax, rax
+    js .Lreplace_bad
+    mov r13, rax
+    call .Lold_file
+    test rax, rax
+    js .Lreplace_parent
+    mov [rsp + .Loldfd], rax
+    mov rdi, rax
+    lea rsi, [rsp + .Lbefore]
+    mov eax, 5              # fstat
+    syscall
+    test rax, rax
+    jnz .Lreplace_old
+    cmp qword ptr [rsi + 16], 1
+    jne .Lreplace_old
+    mov edx, [rsi + 24]
+    test edx, 0x92          # at least one write bit
+    jz .Lreplace_old
+    and edx, 0xfe00
+    cmp edx, 0x8000         # regular, no set-id or sticky bits
+    jne .Lreplace_old
+    xor edx, edx
+    test rbx, rbx
+    jz .Lreplace_size
+    mov rdx, [rbx]
+.Lreplace_size:
+    cmp rdx, [rsi + 48]
+    jne .Lreplace_old
+    mov edx, 0x180          # 0600
+    call .Lstage
+    test rax, rax
+    js .Lreplace_old
+    mov [rsp + .Lnewfd], rax
+    mov rdi, rax
+    mov esi, [rsp + .Lbefore + 24]
+    and esi, 0x1ff
+    mov eax, 91             # fchmod
+    syscall
+    test rax, rax
+    jnz .Lreplace_new
+    mov rdi, [rsp + .Loldfd]
+    call .Lsame_bytes
+    test eax, eax
+    jz .Lreplace_new
+    lea rdi, [rsp + .Ltemporary]
+    call .Ltemp_name
+    test eax, eax
+    jz .Lreplace_new
+    mov rdi, [rsp + .Lnewfd]
+    lea r10, [rsp + .Ltemporary]
+    call .Lpublish
+    test rax, rax
+    jnz .Lreplace_new
+    mov rdi, r13
+    mov rsi, r14
+    lea rdx, [rsp + .Lafter]
+    mov r10d, 0x100         # AT_SYMLINK_NOFOLLOW
+    mov eax, 262            # newfstatat
+    syscall
+    test rax, rax
+    jnz .Lreplace_unlink
+    lea rsi, [rsp + .Lbefore]
+    mov rdi, rdx
+    mov ecx, 3              # st_dev, st_ino, st_nlink
+    repe cmpsq
+    jne .Lreplace_unlink
+    cmpsd                    # st_mode
+    jne .Lreplace_unlink
+    mov rax, [rsp + .Lbefore + 48]
+    cmp rax, [rsp + .Lafter + 48]
+    jne .Lreplace_unlink
+    mov rdi, r13
+    lea rsi, [rsp + .Ltemporary]
+    mov rdx, r13
+    mov r10, r14
+    mov eax, 264            # renameat
+    syscall
+    test rax, rax
+    jnz .Lreplace_unlink
+    mov ebx, 1
+    jmp .Lreplace_close
+.Lreplace_unlink:
+    mov rdi, r13
+    lea rsi, [rsp + .Ltemporary]
+    xor edx, edx
+    mov eax, 263            # unlinkat
+    syscall
+.Lreplace_new:
+    xor ebx, ebx
+.Lreplace_close:
+    mov rdi, [rsp + .Lnewfd]
+    mov eax, 3
+    syscall
+    jmp .Lreplace_close_old
+.Lreplace_old:
+    xor ebx, ebx
+.Lreplace_close_old:
+    mov rdi, [rsp + .Loldfd]
+    mov eax, 3
+    syscall
+    jmp .Lreplace_close_dir
+.Lreplace_parent:
+    xor ebx, ebx
+.Lreplace_close_dir:
+    mov rdi, r13
+    mov eax, 3
+    syscall
+    mov eax, ebx
+    jmp .Lreplace_done
+.Lreplace_bad:
+    xor eax, eax
+.Lreplace_done:
+    add rsp, .Lreplace_frame
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
 .Ldot:
     .asciz "."
 .Lroot:
     .asciz "/"
 
 .ifdef XENO_BOOTSTRAP_OBJECT
-# An object linked to a C entry point has argc and argv in separate words.
-.global c_arg
-c_arg:
-    call arg_count
-    cmp rdi, rax
-    jae .Lbad_argument
-    mov rsi, [r12 + 8]
-    mov rsi, [rsi + rdi*8 + 8]
-    jmp .Largument_copy
-
 failure c_buffer_too_long, "C buffer too long"
 failure c_buffer_null, "null C buffer"
 failure c_buffer_alignment, "misaligned C buffer"

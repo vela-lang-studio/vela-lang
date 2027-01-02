@@ -1,0 +1,28 @@
+// A single directory lock covers the snapshot used for an entire edit.
+// On an error the process exits and the host releases its descriptor.
+fn host_lock(root: &Vec<i64>, shared: bool) {
+    let name = host_bytes(root, 0);
+    if !fs::lock(&name, shared) { pkg_fail_at("cannot lock ", root, pkg_all(root)); }
+    return;
+}
+
+fn host_unlock() {
+    pkg_check(fs::unlock(), "cannot release directory lock");
+    return;
+}
+
+fn host_create(path: &Vec<i64>, data: &Vec<i64>) {
+    let name = host_bytes(path, 0);
+    let bytes = host_bytes(data, 0);
+    if !fs::create(&name, &bytes, false) { pkg_fail_at("cannot create ", path, pkg_all(path)); }
+    return;
+}
+
+fn host_publish(path: &Vec<i64>, previous: &Vec<i64>, next: &Vec<i64>) -> bool {
+    if pkg_same(previous, pkg_all(previous), next, pkg_all(next)) { return true; }
+    let name = host_bytes(path, 0);
+    let data = host_bytes(next, 0);
+    if host_missing(previous) { return fs::create(&name, &data, false); }
+    let old = host_bytes(previous, 0);
+    return fs::replace(&name, &old, &data);
+}

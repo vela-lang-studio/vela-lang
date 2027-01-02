@@ -85,6 +85,8 @@ impl Program {
             Vec::new(),
             0,
             &mut Io {
+                #[cfg(target_os = "linux")]
+                files: files::State::default(),
                 input,
                 output,
                 args,
@@ -129,6 +131,8 @@ impl Program {
 }
 
 struct Io<'a> {
+    #[cfg(target_os = "linux")]
+    files: files::State,
     args: &'a [&'a [u8]],
     input: &'a mut dyn Read,
     output: &'a mut dyn Write,
@@ -304,36 +308,16 @@ impl Frame<'_, '_, '_> {
     ) -> Result<Value, Diagnostic> {
         let io_error = |e: std::io::Error| Diagnostic::new(pos, e.to_string());
         match builtin {
-            Builtin::Host(HostOp::CreateFile) => {
+            Builtin::Host(HostOp::File(op)) => {
                 #[cfg(target_os = "linux")]
-                {
-                    let ok = files::create(
-                        &args[0].elements(),
-                        &args[1].elements(),
-                        args[2].number() != 0,
-                    );
-                    return Ok(Value::Number(i64::from(ok.is_some())));
-                }
+                return Ok(Value::Number(i64::from(
+                    self.io.files.call(op, args).is_some(),
+                )));
                 #[cfg(not(target_os = "linux"))]
-                return Err(Diagnostic::new(pos, "file operations require Linux"));
-            }
-            Builtin::Host(HostOp::ReadFile | HostOp::ListDir) => {
-                #[cfg(target_os = "linux")]
                 {
-                    let path = args[0].elements();
-                    let read = if builtin == Builtin::Host(HostOp::ListDir) {
-                        files::list
-                    } else {
-                        files::read
-                    };
-                    let Some(data) = read(&path) else {
-                        return Ok(Value::Number(0));
-                    };
-                    *args[1].vector().borrow_mut() = data;
-                    return Ok(Value::Number(1));
+                    let _ = op;
+                    return Err(Diagnostic::new(pos, "file operations require Linux"));
                 }
-                #[cfg(not(target_os = "linux"))]
-                return Err(Diagnostic::new(pos, "file operations require Linux"));
             }
             Builtin::Host(HostOp::ArgCount) => return Ok(Value::Number(self.io.args.len() as i64)),
             Builtin::Host(HostOp::Arg) => {

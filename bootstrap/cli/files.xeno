@@ -17,8 +17,6 @@ fn driver_ensure_lock(root: &Vec<i64>, locked: bool) {
     let old = project_read(&path);
     if !host_missing(&old) { return; }
     let lock = project_lock(root);
-    let bytes = host_bytes(&lock, 0);
-    let name = host_bytes(&path, 0);
-    pkg_check(fs::create(&name, &bytes, false), "cannot create Xeno.lock");
+    host_create(&path, &lock);
     return;
 }

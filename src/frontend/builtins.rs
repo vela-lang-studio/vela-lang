@@ -7,7 +7,7 @@ pub(super) fn call(
     pos: usize,
     args: Vec<Expr>,
 ) -> Result<Expr, Diagnostic> {
-    use crate::ir::HostOp;
+    use crate::ir::{FileOp, HostOp};
     use Builtin::*;
     use Ty::*;
     // Invalid receivers still get the ordinary arity or expected-vector diagnostic.
@@ -40,9 +40,22 @@ pub(super) fn call(
         ("io", "println") => (Println, &[printable], Unit),
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
-        ("fs", "create") => (Host(HostOp::CreateFile), &[bytes, bytes, Bool], Bool),
-        ("fs", "list") => (Host(HostOp::ListDir), &[bytes, buffer], Bool),
-        ("fs", "read") => (Host(HostOp::ReadFile), &[bytes, buffer], Bool),
+        ("fs", "lock") => (Host(HostOp::File(FileOp::Lock)), &[bytes, Bool], Bool),
+        ("fs", "unlock") => (Host(HostOp::File(FileOp::Unlock)), &[], Bool),
+        ("fs", "cwd") => (Host(HostOp::File(FileOp::CurrentDir)), &[buffer], Bool),
+        ("fs", "mkdir") => (Host(HostOp::File(FileOp::CreateDir)), &[bytes], Bool),
+        ("fs", "replace") => (
+            Host(HostOp::File(FileOp::ReplaceFile)),
+            &[bytes, bytes, bytes],
+            Bool,
+        ),
+        ("fs", "create") => (
+            Host(HostOp::File(FileOp::CreateFile)),
+            &[bytes, bytes, Bool],
+            Bool,
+        ),
+        ("fs", "list") => (Host(HostOp::File(FileOp::ListDir)), &[bytes, buffer], Bool),
+        ("fs", "read") => (Host(HostOp::File(FileOp::ReadFile)), &[bytes, buffer], Bool),
         ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
         ("env", "arg") => (Host(HostOp::Arg), &[Ty::I64], Vector(Integer::U8)),
         ("io", "read") => (Read, &[], Ty::I64),

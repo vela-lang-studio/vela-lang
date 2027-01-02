@@ -4,6 +4,9 @@ use xeno::project::{self, LockMode};
 #[path = "bootstrap_project/fixture.rs"]
 mod fixture;
 
+#[path = "bootstrap_project/edit.rs"]
+mod edit;
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[path = "bootstrap_project/stages.rs"]
 mod stages;

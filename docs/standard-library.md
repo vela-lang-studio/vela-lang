@@ -22,7 +22,7 @@
 
 ## 程序参数与本地文件
 
-[`env` 和 `fs`](host.md)使用 `Vec<u8>` 保留原始字节。`env::count()` 和 `env::arg(i)` 忽略程序名。`fs::read` 和 `fs::list` 只在成功后更新缓冲区。`fs::create` 独占创建文件。Linux x86-64 应用可从解释器、直接 ELF、优化原生路径和[两种自举编译器](bootstrap-driver.md)使用。契约与可移植的 Wasm 子集不包含宿主文件状态。
+[`env` 和 `fs`](host.md)使用 `Vec<u8>` 保留原始字节。`env::count()` 和 `env::arg(i)` 忽略程序名。`fs::read` 和 `fs::list` 只在成功后更新缓冲区。`fs::create` 独占创建文件。`fs::cwd` 和 `fs::mkdir` 处理工作目录和单层目录创建。`fs::lock`、`fs::unlock` 协调访问，`fs::replace` 按预期旧字节替换普通文件。Linux x86-64 应用可从解释器、直接 ELF、优化原生路径和[两种自举编译器](bootstrap-driver.md)使用。契约与可移植的 Wasm 子集不包含宿主文件状态。
 
 ## 数值与对齐
 

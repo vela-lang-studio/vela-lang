@@ -411,17 +411,18 @@ impl Emitter<'_> {
                     "host operations require an executable",
                 ));
             }
-            Builtin::Host(HostOp::CreateFile) => {
+            Builtin::Host(HostOp::File(op)) => {
                 *self.files = true;
-                "xeno_rt_fs_create"
-            }
-            Builtin::Host(HostOp::ListDir) => {
-                *self.files = true;
-                "xeno_rt_fs_list"
-            }
-            Builtin::Host(HostOp::ReadFile) => {
-                *self.files = true;
-                "xeno_rt_fs_read"
+                match op {
+                    FileOp::CurrentDir => "xeno_rt_fs_cwd",
+                    FileOp::CreateDir => "xeno_rt_fs_mkdir",
+                    FileOp::ReplaceFile => "xeno_rt_fs_replace",
+                    FileOp::CreateFile => "xeno_rt_fs_create",
+                    FileOp::ListDir => "xeno_rt_fs_list",
+                    FileOp::ReadFile => "xeno_rt_fs_read",
+                    FileOp::Lock => "xeno_rt_fs_lock",
+                    FileOp::Unlock => "xeno_rt_fs_unlock",
+                }
             }
             Builtin::Host(HostOp::ArgCount) => "xeno_rt_arg_count",
             Builtin::Host(HostOp::Arg) => "xeno_rt_arg",

@@ -431,9 +431,19 @@ pub struct Function {
 pub enum HostOp {
     ArgCount,
     Arg,
+    File(FileOp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOp {
+    Lock,
+    Unlock,
     ReadFile,
     ListDir,
     CreateFile,
+    ReplaceFile,
+    CreateDir,
+    CurrentDir,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

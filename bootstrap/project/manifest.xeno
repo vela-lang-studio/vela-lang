@@ -49,7 +49,7 @@ fn pkg_dependency(s: &Vec<i64>, at: i64, name: pkg_span, table: bool, requests: 
     return m;
 }
 
-struct pkg_identity { name: pkg_span, version: pkg_span, end: i64 }
+struct pkg_identity { name: pkg_span, version: pkg_span, end: i64, dependencies_end: i64 }
 
 fn pkg_package(s: &Vec<i64>, at: i64) -> pkg_identity {
     let mut name = pkg_span { start: 0, end: 0 };
@@ -70,13 +70,13 @@ fn pkg_package(s: &Vec<i64>, at: i64) -> pkg_identity {
     pkg_check(name.start != 0 && version.start != 0, "missing package name or version");
     pkg_check(pkg_name(s, name), "invalid package name");
     let parsed = pkg_parse_version(s, version, false);
-    return pkg_identity { name: name, version: version, end: i };
+    return pkg_identity { name: name, version: version, end: i, dependencies_end: -1 };
 }
 
 fn pkg_parse_manifest(s: &Vec<i64>, requests: &mut Vec<i64>) -> pkg_identity {
     let missing = pkg_span { start: 0, end: 0 };
-    let mut identity = pkg_identity { name: missing, version: missing, end: 0 };
-    let mut dependencies = false;
+    let mut identity = pkg_identity { name: missing, version: missing, end: 0, dependencies_end: -1 };
+    let mut dependencies = -1;
     let mut m = pkg_start(s);
     while m < vec::len(s) {
         m = pkg_expect(s, m, "[");
@@ -94,18 +94,19 @@ fn pkg_parse_manifest(s: &Vec<i64>, requests: &mut Vec<i64>) -> pkg_identity {
                 m = pkg_line(s, pkg_expect(s, pkg_after(s, m, key), "]"));
                 m = pkg_dependency(s, m, key, true, requests);
             } else {
-                pkg_check(!dependencies, "duplicate dependencies table");
-                dependencies = true;
+                pkg_check(dependencies < 0, "duplicate dependencies table");
                 m = pkg_line(s, pkg_expect(s, m, "]"));
                 while m < vec::len(s) && vec::get(s, m) != 91 {
                     let key = pkg_key(s, m);
                     m = pkg_expect(s, pkg_after(s, m, key), "=");
                     m = pkg_dependency(s, m, key, false, requests);
                 }
+                dependencies = m;
             }
         }
     }
     pkg_check(identity.end != 0, "missing package table");
+    identity.dependencies_end = dependencies;
     return identity;
 }
 

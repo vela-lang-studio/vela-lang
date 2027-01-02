@@ -1,0 +1,82 @@
+fn driver_default_name(root: &Vec<i64>) -> Vec<i64> {
+    let mut end = vec::len(root);
+    let mut start = end;
+    while start == end && end > 0 {
+        while end > 0 && vec::get(root, end - 1) == 47 { end = end - 1; }
+        start = end;
+        while start > 0 && vec::get(root, start - 1) != 47 { start = start - 1; }
+        if end == start + 1 && vec::get(root, start) == 46 { end = start; }
+    }
+    if end == 0 && pkg_byte(root, 0) != 47 {
+        let dir = host_cwd();
+        return driver_default_name(&dir);
+    }
+    let mut name = vec::new();
+    while start < end {
+        let mut b = vec::get(root, start);
+        if b == 45 { b = 95; }
+        vec::push(&mut name, b);
+        start = start + 1;
+    }
+    return name;
+}
+
+fn driver_vacant(path: &Vec<i64>, first: str, second: str) {
+    let entries = lock_listing(path);
+    let mut i = 0;
+    while i < vec::len(&entries) {
+        let entry = lock_next(&entries, i);
+        if pkg_is(&entries, entry, first) || pkg_is(&entries, entry, second) {
+            pkg_fail_at("already exists: ", &entries, entry);
+        }
+        i = entry.end + 1;
+    }
+    return;
+}
+
+fn driver_init() {
+    let mut dir = -1;
+    let mut name_index = -1;
+    let mut library = false;
+    let mut i = 1;
+    while i < env::count() {
+        let arg = driver_arg(i);
+        if driver_is(&arg, "--name") {
+            i = i + 1;
+            pkg_check(name_index < 0 && i < env::count(), "expected one package name");
+            name_index = i;
+        } else {
+            if driver_is(&arg, "--lib") {
+                pkg_check(!library, "duplicate --lib");
+                library = true;
+            } else {
+                pkg_check(dir < 0 && pkg_byte(&arg, 0) != 45, "expected a project directory");
+                dir = i;
+            }
+        }
+        i = i + 1;
+    }
+    let root = driver_arg(dir);
+    let mut name = vec::new();
+    if name_index < 0 { name = driver_default_name(&root); }
+    else { name = driver_arg(name_index); }
+    let manifest = project_init_manifest(&name);
+    let source = project_init_source(library);
+    let lock = project_init_lock(&root, &manifest, &source);
+    host_create_dirs(&root);
+    host_lock(&root, false);
+    driver_vacant(&root, "Xeno.toml", "Xeno.lock");
+    let src = pkg_join(&root, "src");
+    host_create_dirs(&src);
+    driver_vacant(&src, "main.xeno", "lib.xeno");
+    let mut file = "main.xeno";
+    if library { file = "lib.xeno"; }
+    let entry = pkg_join(&src, file);
+    let config = pkg_join(&root, "Xeno.toml");
+    let pins = pkg_join(&root, "Xeno.lock");
+    host_create(&config, &manifest);
+    host_create(&entry, &source);
+    host_create(&pins, &lock);
+    host_unlock();
+    return;
+}
