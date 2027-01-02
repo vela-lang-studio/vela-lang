@@ -333,6 +333,10 @@ impl Emitter {
         if source.signed() != target.signed() {
             self.bytes.extend([0x48, 0x85, 0xc0, 0x79, 2, 0x0f, 0x0b]); // test rax,rax; jns +2; ud2
         }
+        self.check_width(target);
+    }
+
+    fn check_width(&mut self, target: Ty) {
         if narrow(target) {
             self.bytes.extend([0x49, 0x89, 0xc3]); // mov r11,rax
             self.extend(target);
@@ -408,14 +412,15 @@ impl Emitter {
             }
             Op::Add => self.bytes.extend([0x4c, 0x01, 0xd8]),
             Op::Sub => self.bytes.extend([0x4c, 0x29, 0xd8]),
-            Op::Mul if lhs == Ty::U64 => {
+            Op::Mul if !lhs.signed() => {
                 self.bytes.extend([0x52, 0x49, 0xf7, 0xe3, 0x5a]); // push rdx; mul r11; pop rdx
             }
             Op::Mul => self.bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
             _ => return Err(Diagnostic::new(b.pos, "unsupported certified operation")),
         }
-        let skip_trap = if lhs == Ty::U64 { 0x73 } else { 0x71 }; // jae or jno
+        let skip_trap = if lhs.signed() { 0x71 } else { 0x73 }; // jno or jae
         self.bytes.extend([skip_trap, 2, 0x0f, 0x0b]);
+        self.check_width(lhs);
         Ok(())
     }
 }

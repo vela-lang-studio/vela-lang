@@ -180,3 +180,51 @@ fn mixed_width_hand_proof_establishes_the_complete_sum_range() {
         &["Vela.object_correct", "Vela.cannotSignExtendOneMoreByte"],
     );
 }
+
+#[test]
+fn arithmetic_checks_the_inner_width_before_widening_the_result() {
+    for expression in [
+        "u8(255) + u8(1)",
+        "u16(0) - u16(1)",
+        "u32(65536) * u32(65536)",
+        "i8(-128) - i8(1)",
+        "i16(32767) + i16(1)",
+        "i32(-2147483648) * i32(-1)",
+        "-i8(-128)",
+        "-u8(1)",
+    ] {
+        let src = format!(r#"pub extern "C" fn inner()->i64 {{ return i64({expression}); }}"#);
+        let error = certify(&src, None).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("integer overflow obligation counterexample"),
+            "{expression}: {error:?}"
+        );
+    }
+    let source = r#"
+        pub extern "C" fn adjust(x:i8, y:u8) -> i16
+            requires x != i8(-128);
+            requires y <= u8(127);
+            ensures i64(result) == 2 * i64(y) + i64(x);
+        {
+            let magnitude = -x;
+            let doubled = y * u8(2);
+            let base = i16(doubled) + i16(1);
+            return base - i16(magnitude) - i16(1);
+        }
+    "#;
+    run_c(
+        &certify(source, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        int16_t adjust(int8_t, uint8_t);
+        int main(void) {
+            for (int x = -127; x <= 127; ++x)
+                for (int y = 0; y < 128; ++y)
+                    if (adjust(x, y) != 2*y+x) return 1;
+            return 0;
+        }
+        "#,
+    );
+}

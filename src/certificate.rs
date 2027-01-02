@@ -416,6 +416,28 @@ fn low_bits(ty: Ty, value: String) -> String {
     }
 }
 
+fn cast(source: Ty, target: Ty, value: String) -> String {
+    format!(
+        ".unary (.cast {} {}) ({value})",
+        format_type(source),
+        format_type(target)
+    )
+}
+
+fn arithmetic(ty: Ty, op: &str, left: &str, right: &str) -> String {
+    let (name, carrier) = if ty.signed() {
+        ("arith", Ty::I64)
+    } else {
+        ("unsigned", Ty::U64)
+    };
+    let value = format!(".bin (.{name} .{op}) ({left}) ({right})");
+    if narrow(ty) {
+        cast(carrier, ty, value)
+    } else {
+        value
+    }
+}
+
 fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
     if !supports_scalar(expr.ty) {
         return Err(Diagnostic::new(
@@ -433,19 +455,8 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
         Kind::Int(n) if expr.ty.signed() => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
         Kind::Int(n) if expr.ty.is_integer() => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
-        Kind::Cast(v) => Ok(format!(
-            ".unary (.cast {} {}) ({})",
-            format_type(v.ty),
-            format_type(expr.ty),
-            reflect(v, f)?
-        )),
-        Kind::Neg(v) if !narrow(v.ty) => {
-            let arithmetic = if v.ty == Ty::U64 { "unsigned" } else { "arith" };
-            Ok(format!(
-                ".bin (.{arithmetic} .sub) (.lit 0) ({})",
-                reflect(v, f)?
-            ))
-        }
+        Kind::Cast(v) => Ok(cast(v.ty, expr.ty, reflect(v, f)?)),
+        Kind::Neg(v) => Ok(arithmetic(v.ty, "sub", ".lit 0", &reflect(v, f)?)),
         Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v, f)?)),
         Kind::Binary(Op::And, a, b) => Ok(format!(
             ".choose ({}) ({}) (.lit 0)",
@@ -461,6 +472,9 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
             let left = reflect(a, f)?;
             let right = reflect(b, f)?;
             let name = match op {
+                Op::Add => return Ok(arithmetic(a.ty, "add", &left, &right)),
+                Op::Sub => return Ok(arithmetic(a.ty, "sub", &left, &right)),
+                Op::Mul => return Ok(arithmetic(a.ty, "mul", &left, &right)),
                 Op::BitAnd => "logic .band",
                 Op::BitOr => "logic .bor",
                 Op::BitXor => "logic .bxor",
@@ -495,9 +509,6 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                     ));
                 }
                 Op::Shl => "shift .left",
-                Op::Add if a.ty == Ty::U64 => "unsigned .add",
-                Op::Sub if a.ty == Ty::U64 => "unsigned .sub",
-                Op::Mul if a.ty == Ty::U64 => "unsigned .mul",
                 Op::Div if a.ty == Ty::U64 => "udiv .quot",
                 Op::Rem if a.ty == Ty::U64 => "udiv .rem",
                 Op::Shr if a.ty == Ty::U64 => "shift .logical",
@@ -507,9 +518,6 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                         "unsupported certified unsigned operation",
                     ));
                 }
-                Op::Add => "arith .add",
-                Op::Sub => "arith .sub",
-                Op::Mul => "arith .mul",
                 Op::Div => "div .quot",
                 Op::Rem => "div .rem",
                 Op::Shr => "shift .right",
