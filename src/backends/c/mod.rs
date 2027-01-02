@@ -416,6 +416,7 @@ impl Emitter<'_> {
                 match op {
                     FileOp::CurrentDir => "xeno_rt_fs_cwd",
                     FileOp::CreateDir => "xeno_rt_fs_mkdir",
+                    FileOp::ReplaceFile => "xeno_rt_fs_replace",
                     FileOp::CreateFile => "xeno_rt_fs_create",
                     FileOp::ListDir => "xeno_rt_fs_list",
                     FileOp::ReadFile => "xeno_rt_fs_read",

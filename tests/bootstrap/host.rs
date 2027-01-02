@@ -77,6 +77,10 @@ fn a_bootstrapped_writer_can_publish_a_file_once() {
             let name=env::arg(0);
             assert fs::create(&name,&data,false);
             assert !fs::create(&name,&name,true);
+            let empty=vec::new(u8);
+            assert !fs::replace(&name,&empty,&empty);
+            assert fs::replace(&name,&data,&empty);
+            assert fs::replace(&name,&empty,&data);
             return 42;
         }",
         );

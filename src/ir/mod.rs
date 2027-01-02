@@ -441,6 +441,7 @@ pub enum FileOp {
     ReadFile,
     ListDir,
     CreateFile,
+    ReplaceFile,
     CreateDir,
     CurrentDir,
 }

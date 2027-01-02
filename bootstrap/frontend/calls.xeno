@@ -48,35 +48,33 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
             check(n == 0, name, "invalid arguments");
             return 2;
         }
-        if matches(s, member, "lock") {
-            check(n == 2, name, "invalid arguments");
-            let path = type_of(vec::get(args, 0));
-            if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
-            require_kind(type_of(vec::get(args, 1)), 2, second_pos);
-            return 2;
-        }
         if matches(s, member, "cwd") {
             check(n == 1, name, "invalid arguments");
             require_kind(type_of(vec::get(args, 0)), vector_type(9, 2), first_pos);
             return 2;
         }
-        if matches(s, member, "mkdir") {
-            check(n == 1, name, "invalid arguments");
-            let path = type_of(vec::get(args, 0));
-            if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
-            return 2;
-        }
         let create = matches(s, member, "create");
-        check(create || matches(s, member, "read") || matches(s, member, "list"), name, "unknown builtin");
-        check(create && n == 3 || !create && n == 2, name, "invalid arguments");
+        let replace = matches(s, member, "replace");
+        let mkdir = matches(s, member, "mkdir");
+        let lock = matches(s, member, "lock");
+        check(create || replace || mkdir || lock || matches(s, member, "read") || matches(s, member, "list"),
+            name, "unknown builtin");
+        let mut count = 2;
+        if mkdir { count = 1; }
+        if create || replace { count = 3; }
+        check(n == count, name, "invalid arguments");
         let path = type_of(vec::get(args, 0));
-        let data = type_of(vec::get(args, 1));
         if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
-        if create {
+        if mkdir { return 2; }
+        let data = type_of(vec::get(args, 1));
+        if create || replace {
             if !accepts(data, bytes) { require_kind(data, bytes, second_pos); }
-            require_kind(type_of(vec::get(args, 2)), 2, last_pos);
+            let last = type_of(vec::get(args, 2));
+            if create { require_kind(last, 2, last_pos); }
+            if replace && !accepts(last, bytes) { require_kind(last, bytes, last_pos); }
         } else {
-            require_kind(data, vector_type(9, 2), second_pos);
+            if lock { require_kind(data, 2, second_pos); }
+            else { require_kind(data, vector_type(9, 2), second_pos); }
         }
         return 2;
     }

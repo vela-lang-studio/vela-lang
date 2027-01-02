@@ -540,3 +540,155 @@ fn directory_locks_are_exclusive_or_shared_scoped_and_do_not_leak_descriptors() 
         );
     }
 }
+
+#[test]
+fn replacement_requires_the_exact_live_writable_file_and_preserves_ordinary_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("store")).unwrap();
+    symlink("store", root.join("alias")).unwrap();
+    let original = (0u8..=255).cycle().take(8193).collect::<Vec<_>>();
+    for name in ["file", "keep", "readonly", "special", "hard", "expected"] {
+        fs::write(root.join("store").join(name), &original).unwrap();
+    }
+    let file = root.join("store/file");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o751)).unwrap();
+    fs::set_permissions(
+        root.join("store/readonly"),
+        fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    fs::set_permissions(
+        root.join("store/special"),
+        fs::Permissions::from_mode(0o4755),
+    )
+    .unwrap();
+    fs::hard_link(root.join("store/hard"), root.join("hard2")).unwrap();
+    symlink("store/keep", root.join("soft")).unwrap();
+    let src = "fn main()->i64 {
+        let path=env::arg(0);
+        let expected=env::arg(1);
+        let mut old=vec::new(u8);
+        assert fs::read(&expected,&mut old);
+        let empty=vec::new(u8);
+        let mut i=2;
+        while i<env::count() {
+            let bad=env::arg(i);
+            assert !fs::replace(&bad,&old,&empty);
+            i=i+1;
+        }
+        vec::set(&mut old,8192,u8(1));
+        assert !fs::replace(&path,&old,&empty);
+        let last=vec::pop(&mut old);
+        assert !fs::replace(&path,&old,&empty);
+        vec::push(&mut old,u8(0));
+        assert fs::replace(&path,&old,&empty);
+        assert !fs::replace(&path,&old,&old);
+        assert fs::replace(&path,&empty,&old);
+        assert fs::replace(&path,&old,&old);
+        return 42;
+    }";
+    for out in run(
+        root,
+        src,
+        &[
+            "store/file",
+            "store/expected",
+            "soft",
+            "alias/keep",
+            "store/readonly",
+            "store/hard",
+            "store/special",
+            "store",
+            "store/missing",
+            "missing/path",
+            "",
+            "/",
+        ],
+    ) {
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o751
+    );
+    for file in fs::read_dir(root.join("store")).unwrap() {
+        assert_eq!(fs::read(file.unwrap().path()).unwrap(), original);
+    }
+    assert_eq!(fs::read_dir(root.join("store")).unwrap().count(), 6);
+    assert!(root.join("soft").is_symlink());
+    assert!(!root.join("store/missing").exists());
+}
+
+#[test]
+fn concurrent_replacements_have_one_winner_across_the_three_native_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let seed = env!("CARGO_BIN_EXE_xeno");
+    fs::write(
+        root.join("attempt.xeno"),
+        "fn main()->i64 {
+        let path=env::arg(0);
+        let snapshot=env::arg(1);
+        let payload=env::arg(2);
+        let mut expected=vec::new(u8);
+        assert fs::read(&snapshot,&mut expected);
+        if fs::replace(&path,&expected,&payload) {return 1;}
+        return 0;
+    }",
+    )
+    .unwrap();
+    for (exe, flag) in [("direct", &[][..]), ("release", &["--release"][..])] {
+        let out = Command::new(seed)
+            .current_dir(root)
+            .args(["build", "attempt.xeno", "-o", exe])
+            .args(flag)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    for len in [0, 1, 4095, 4096, 4097, 65537] {
+        fs::write(root.join("old"), vec![42; len]).unwrap();
+        fs::copy(root.join("old"), root.join("data")).unwrap();
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            let start = &start;
+            let jobs = (0..6)
+                .map(|n| {
+                    scope.spawn(move || {
+                        let mut cmd = match n % 3 {
+                            0 => {
+                                let mut cmd = Command::new(seed);
+                                cmd.args(["run", "attempt.xeno", "--"]);
+                                cmd
+                            }
+                            1 => Command::new(root.join("direct")),
+                            _ => Command::new(root.join("release")),
+                        };
+                        start.wait();
+                        let out = cmd
+                            .current_dir(root)
+                            .args(["data", "old", &format!("won{n}")])
+                            .output()
+                            .unwrap();
+                        assert!(out.status.success(), "{out:?}");
+                        if out.stdout == b"1\n" {
+                            return Some(format!("won{n}"));
+                        }
+                        assert_eq!(out.stdout, b"0\n");
+                        None
+                    })
+                })
+                .collect::<Vec<_>>();
+            let winners = jobs
+                .into_iter()
+                .filter_map(|j| j.join().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(winners.len(), 1, "{winners:?}");
+            assert_eq!(fs::read_to_string(root.join("data")).unwrap(), winners[0]);
+        });
+        assert_eq!(fs::read_dir(root).unwrap().count(), 5);
+    }
+}
