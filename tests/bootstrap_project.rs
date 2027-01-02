@@ -1,6 +1,13 @@
 use std::fs;
 use xeno::project::{self, LockMode};
 
+#[path = "bootstrap_project/fixture.rs"]
+mod fixture;
+use fixture::{checksum, file_sequence, offline, read, send};
+fn bundle(input: &[u8]) -> Result<Vec<u8>, String> {
+    fixture::run(&loader_source(), input)
+}
+
 // Supply file reads to an ordinary Xeno program and check the requested paths.
 const HOST: &str = concat!(
     include_str!("bootstrap_project/files.xeno"),
@@ -10,44 +17,6 @@ const HOST: &str = concat!(
 fn loader_source() -> String {
     let project = fs::read_to_string("bootstrap/project.xeno").unwrap();
     format!("{project}\n{HOST}")
-}
-
-fn send(input: &mut Vec<u8>, bytes: &[u8]) {
-    input.extend(u16::try_from(bytes.len()).unwrap().to_le_bytes());
-    input.extend(bytes);
-}
-
-fn read(input: &mut Vec<u8>, path: &str, bytes: &[u8]) {
-    send(input, path.as_bytes());
-    send(input, bytes);
-}
-
-fn checksum(input: &mut Vec<u8>, manifest: &[u8], source: &[u8]) {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    for bytes in [manifest, source] {
-        send(input, bytes);
-        digest.update((bytes.len() as u64).to_le_bytes());
-        digest.update(bytes);
-    }
-    send(input, format!("{:x}", digest.finalize()).as_bytes());
-}
-
-fn bundle(input: &[u8]) -> Result<Vec<u8>, String> {
-    let source = loader_source();
-    let loader =
-        xeno::compile(&source).unwrap_or_else(|d| panic!("{}", d.render("loader", &source)));
-    let mut output = Vec::new();
-    if let Err(error) = loader.run(&mut &input[..], &mut output) {
-        let message = String::from_utf8(output).unwrap();
-        assert!(
-            message.starts_with("#error project "),
-            "{}\n{message}",
-            error.render("loader", &source)
-        );
-        return Err(message);
-    }
-    Ok(output)
 }
 
 #[test]
@@ -128,19 +97,6 @@ fn a_matching_but_invalid_locked_version_is_rejected() {
             assert!(reason.contains("version"), "{reason}");
         }
     }
-}
-
-fn file_sequence(root: &std::path::Path, files: &[&str]) -> Vec<u8> {
-    let mut input = Vec::new();
-    send(&mut input, b".");
-    for file in files {
-        read(
-            &mut input,
-            &format!("./{file}"),
-            &fs::read(root.join(file)).unwrap(),
-        );
-    }
-    input
 }
 
 #[test]
@@ -319,34 +275,6 @@ fn pinned_vendor_contents_are_checked_before_any_bundle_bytes_are_emitted() {
             assert!(output.contains(" 1 0\nfn main()"));
         }
     }
-}
-
-fn offline() -> (Vec<u8>, Vec<u8>) {
-    let root = std::path::Path::new("examples/offline");
-    let mut input = file_sequence(
-        root,
-        &[
-            "Xeno.lock",
-            "Xeno.toml",
-            "src/main.xeno",
-            "scale/Xeno.toml",
-            "scale/src/lib.xeno",
-            "vendor/units/1.2.0/Xeno.toml",
-            "vendor/units/1.2.0/src/lib.xeno",
-        ],
-    );
-    let units = fs::read_to_string(root.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
-    let manifest = fs::read(root.join("vendor/units/1.2.0/Xeno.toml")).unwrap();
-    checksum(&mut input, &manifest, units.as_bytes());
-    let scale = fs::read_to_string(root.join("scale/src/lib.xeno")).unwrap();
-    let answer = fs::read_to_string(root.join("src/main.xeno")).unwrap();
-    let expected = format!(
-        "#!xeno-project-v1\n3\nunits {} 0\n{units}\nscale {} 1 0\n{scale}\nanswer {} 2 1 0\n{answer}\n",
-        units.len(),
-        scale.len(),
-        answer.len()
-    );
-    (input, expected.into_bytes())
 }
 
 #[test]
