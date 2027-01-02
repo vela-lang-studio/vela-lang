@@ -98,6 +98,16 @@ impl Session {
         fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    fn install_entry(&self, name: &str, entry: &str) {
+        let source = fs::read_to_string(self.path("link.xeno")).unwrap();
+        fs::write(
+            self.path(&format!("{name}.xeno")),
+            source.replace(ENTRY, entry),
+        )
+        .unwrap();
+        self.install(name);
+    }
+
     fn xeno_object(&self, file: &str, source: &str) {
         if !self.path("driver").exists() {
             let driver = ok(Command::new("scripts/bootstrap-native-source.py").arg("--driver"));
@@ -140,9 +150,7 @@ impl Session {
 
     fn link_image(&self, kind: &str, output: &str, inputs: &[&str]) -> Output {
         if !self.path("image").exists() {
-            let source = fs::read_to_string(self.path("link.xeno")).unwrap();
-            fs::write(self.path("image.xeno"), source.replace(ENTRY, IMAGE_ENTRY)).unwrap();
-            self.install("image");
+            self.install_entry("image", IMAGE_ENTRY);
         }
         Command::new(self.path("image"))
             .current_dir(self.0.path())

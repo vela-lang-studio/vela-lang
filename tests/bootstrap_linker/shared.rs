@@ -204,3 +204,88 @@ fn a_relocated_application_loads_a_shared_xeno_wrapper_over_an_anonymous_c_libra
     ]));
     ok(Command::new(s.path("moved/bin/client")).env_clear());
 }
+
+#[test]
+fn absolute_input_names_preserve_raw_path_bytes_and_cannot_escape_the_root() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Session::bootstrap();
+    s.install_entry(
+        "absolute",
+        r#"
+    fn main() {
+        let cwd=env::arg(0);
+        let mut i=1;
+        while i<env::count() {
+            let path=env::arg(i);
+            let name=link_absolute(&cwd,&path);
+            let mut j=0;
+            while j<vec::len(&name) {
+                io::write(i64(vec::get(&name,j)));
+                j=j+1;
+            }
+            io::write(0);
+            i=i+1;
+        }
+        return;
+    }"#,
+    );
+    let actual = ok(Command::new(s.path("absolute"))
+        .env_clear()
+        .args([
+            "/work/bundle/bin",
+            "../one/./libA.so",
+            "/a//b/../../../../c",
+            "./app",
+            "../../../..",
+            "/",
+        ])
+        .arg(std::ffi::OsStr::from_bytes(b"../path\xff/libA.so")));
+    assert_eq!(actual,b"/work/bundle/one/libA.so\0/c\0/work/bundle/bin/app\0/\0/\0/work/bundle/path\xff/libA.so\0");
+}
+
+#[test]
+fn shadow_candidates_use_the_first_occurrence_of_each_library_directory() {
+    let s = Session::bootstrap();
+    s.install_entry(
+        "shadows",
+        r#"
+    fn main() {
+        let cwd=env::arg(0);
+        let mut files=vec::new(u8);
+        let empty=vec::new(u8);
+        let mut i=1;
+        while i<env::count() {
+            let path=env::arg(i);
+            let name=link_absolute(&cwd,&path);
+            link_add(&mut files,&name,&empty);
+            i=i+1;
+        }
+        let check=link_shadows(&files);
+        let mut j=0;
+        while j<vec::len(&check) {
+            io::write(i64(vec::get(&check,j)));
+            j=j+1;
+        }
+        return;
+    }"#,
+    );
+    let run = |args: &[&str]| {
+        ok(Command::new(s.path("shadows"))
+            .env_clear()
+            .arg("/work/bundle/bin")
+            .args(args))
+    };
+    let checks = run(&[
+        "entry.o",
+        "../one/libA.so",
+        "../ignore/archive.a",
+        "../two/libB.so",
+        "/work/bundle/./two//libC.so",
+        "../one/libD.so",
+        "../three/../three/libE.so.2.11",
+        "../two/other.o",
+    ]);
+    assert_eq!(checks,b"/work/bundle/one/libB.so\0/work/bundle/one/libC.so\0/work/bundle/one/libE.so.2.11\0/work/bundle/two/libE.so.2.11\0");
+    assert!(run(&["libA.so", "./libB.so.1", "../other/obj.o"]).is_empty());
+    assert_eq!(run(&["/x.so", "/lib/y.so"]), b"/y.so\0");
+}
