@@ -38,24 +38,25 @@ static inline long xeno_rt_redirect(long fd, long dest) {
     return xeno_rt_sys(33, fd, dest, 0, 0); // dup2
 }
 
-static _Noreturn void xeno_rt_exec(char **argv, long in, long out, int report) {
+static _Noreturn void xeno_rt_exec(char **argv, long in, long out, long err, int report) {
     long action[4] = {0};
     long result = xeno_rt_sys(13, 13, (long)action, 0, 8); // SIGPIPE to SIG_DFL
     if (result >= 0) result = xeno_rt_redirect(in, 0);
     if (result >= 0) result = xeno_rt_redirect(out, 1);
+    if (result >= 0 && err >= 0) result = xeno_rt_redirect(err, 2);
     if (result >= 0) result = xeno_rt_sys(59, (long)argv[0], (long)argv, (long)xeno_rt_environment, 0);
     xeno_rt_send(report, &result, sizeof result);
     xeno_rt_sys(60, 127, 0, 0, 0);
     __builtin_unreachable();
 }
 
-static inline long xeno_rt_wait(char **argv, long in, long out) {
+static inline long xeno_rt_wait(char **argv, long in, long out, long err) {
     int fds[2], status;
     // Both input and output already exist, so the pipe writer is above fd 2.
     long result = xeno_rt_sys(293, (long)fds, 0x80000, 0, 0); // pipe2(O_CLOEXEC)
     if (result < 0) return result;
     long child = xeno_rt_sys(57, 0, 0, 0, 0); // fork
-    if (!child) xeno_rt_exec(argv, in, out, fds[1]);
+    if (!child) xeno_rt_exec(argv, in, out, err, fds[1]);
     xeno_rt_close(fds[1]);
     result = child;
     if (child > 0) {
@@ -98,8 +99,12 @@ static inline long xeno_rt_capture(long fd, xeno_rt_vec *out, size_t pos) {
     return result;
 }
 
-static inline int64_t xeno_rt_process_run(const xeno_rt_vec *command, const xeno_rt_vec *input,
-                                          xeno_rt_vec *output, size_t pos) {
+static inline long xeno_rt_memfd(void) {
+    return xeno_rt_sys(319, (long)"xeno", 1, 0, 0); // memfd_create(MFD_CLOEXEC)
+}
+
+static inline int64_t xeno_rt_process(const xeno_rt_vec *command, const xeno_rt_vec *input,
+                                      xeno_rt_vec *output, size_t pos, _Bool quiet) {
     char *bytes = command->data;
     if (!command->len || bytes[command->len - 1] != 0) return -22;
     size_t i = 0;
@@ -113,18 +118,34 @@ static inline int64_t xeno_rt_process_run(const xeno_rt_vec *command, const xeno
     for (i = 0; i < command->len; ++i)
         if (!i || !bytes[i - 1]) argv[next++] = bytes + i;
 
-    long in = xeno_rt_sys(319, (long)"xeno", 1, 0, 0); // memfd_create(MFD_CLOEXEC)
-    long out = -1, result = in;
+    long in = xeno_rt_memfd(), out = -1, err = -1;
+    long result = in;
     if (result >= 0) result = xeno_rt_send(in, input->data, input->len);
     if (result >= 0) result = xeno_rt_sys(8, in, 0, 0, 0);
-    if (result >= 0) result = out = xeno_rt_sys(319, (long)"xeno", 1, 0, 0);
-    if (result >= 0) result = xeno_rt_wait(argv, in, out);
+    if (result >= 0) result = out = xeno_rt_memfd();
+    if (result >= 0 && quiet) result = err = xeno_rt_memfd();
+    if (result >= 0) result = xeno_rt_wait(argv, in, out, err);
+    if (result >= 0 && quiet) {
+        long size = xeno_rt_sys(8, err, 0, 2, 0); // lseek(SEEK_END)
+        if (size != 0) result = size < 0 ? size : -4096;
+    }
     if (result >= 0) {
         long captured = xeno_rt_capture(out, output, pos);
         if (captured < 0) result = captured;
     }
     xeno_rt_close(in);
+    xeno_rt_close(err);
     xeno_rt_close(out);
     free(argv);
     return result;
+}
+
+static inline int64_t xeno_rt_process_run(const xeno_rt_vec *command, const xeno_rt_vec *input,
+                                          xeno_rt_vec *output, size_t pos) {
+    return xeno_rt_process(command, input, output, pos, 0);
+}
+
+static inline int64_t xeno_rt_process_run_quiet(const xeno_rt_vec *command, const xeno_rt_vec *input,
+                                                xeno_rt_vec *output, size_t pos) {
+    return xeno_rt_process(command, input, output, pos, 1);
 }

@@ -1044,7 +1044,7 @@ failure c_buffer_overflow, "C buffer address overflow"
 failure c_buffer_overlap, "overlapping C buffers"
 .endif
 
-# process::run(command, input, output). r12 points at the process block.
+# process::run and process::run_quiet. r12 points at the process block.
 # Keep the argv pointers and pending output in two private vector slots.
 .equ .Lpr_argv, 0
 .equ .Lpr_bytes, 8
@@ -1054,9 +1054,17 @@ failure c_buffer_overlap, "overlapping C buffers"
 .equ .Lpr_status, 40
 .equ .Lpr_error, 48
 .equ .Lpr_pos, 56
-.equ .Lpr_frame, 64
+.equ .Lpr_stderr, 64
+.equ .Lpr_quiet, 72
+.equ .Lpr_frame, 80
+.global process_run_quiet
+process_run_quiet:
+    mov r8d, 1
+    jmp .Lpr_enter
 .global process_run
 process_run:
+    xor r8d, r8d
+.Lpr_enter:
     push rbx
     push r13
     push r14
@@ -1067,6 +1075,8 @@ process_run:
     mov qword ptr [rsp + .Lpr_bytes], 0
     mov qword ptr [rsp + .Lpr_stdin], -1
     mov qword ptr [rsp + .Lpr_stdout], -1
+    mov qword ptr [rsp + .Lpr_stderr], -1
+    mov [rsp + .Lpr_quiet], r8d
     mov r15, [rsi]
     mov r14, rdx
     mov r13, [rdi]
@@ -1124,7 +1134,14 @@ process_run:
     test rax, rax
     js .Lpr_failed
     mov [rsp + .Lpr_stdout], rax
-    # The two memfds already exist, so the pipe writer is above fd 2.
+    cmp dword ptr [rsp + .Lpr_quiet], 0
+    je .Lpr_pipe_open
+    call .Lpr_memfd
+    test rax, rax
+    js .Lpr_failed
+    mov [rsp + .Lpr_stderr], rax
+.Lpr_pipe_open:
+    # At least two memfds exist, so the pipe writer is above fd 2.
     lea rdi, [rsp + .Lpr_pipe]
     mov esi, 0x80000        # O_CLOEXEC
     mov eax, 293            # pipe2
@@ -1172,6 +1189,18 @@ process_run:
     call .Lpr_close
     test rbx, rbx
     js .Lpr_done
+    mov rdi, [rsp + .Lpr_stderr]
+    test rdi, rdi
+    js .Lpr_code
+    xor esi, esi
+    mov edx, 2              # lseek(SEEK_END)
+    mov eax, 8
+    syscall
+    test rax, rax
+    js .Lpr_failed
+    mov rbx, -4096          # nonempty stderr, outside the negative errno range
+    jnz .Lpr_done
+.Lpr_code:
     mov ebx, [rsp + .Lpr_status]
     and ebx, 127
     jz .Lpr_exit_code
@@ -1200,6 +1229,8 @@ process_run:
 .Lpr_failed:
     mov rbx, rax
 .Lpr_done:
+    mov rdi, [rsp + .Lpr_stderr]
+    call .Lpr_close
     mov rdi, [rsp + .Lpr_stdout]
     call .Lpr_close
     mov rdi, [rsp + .Lpr_stdin]
@@ -1241,6 +1272,14 @@ process_run:
     call .Lpr_redirect
     test rax, rax
     js .Lpr_child_error
+    mov rdi, [rsp + .Lpr_stderr]
+    test rdi, rdi
+    js .Lpr_exec
+    mov esi, 2
+    call .Lpr_redirect
+    test rax, rax
+    js .Lpr_child_error
+.Lpr_exec:
     mov rsi, [rsp + .Lpr_argv]
     add rsi, 16
     mov rdi, [rsi]

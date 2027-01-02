@@ -429,7 +429,7 @@ pub struct Function {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOp {
-    ProcessRun,
+    ProcessRun { quiet: bool },
     ArgCount,
     Arg,
     File(FileOp),

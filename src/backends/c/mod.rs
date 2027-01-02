@@ -424,9 +424,13 @@ impl Emitter<'_> {
                     "host operations require an executable",
                 ));
             }
-            Builtin::Host(HostOp::ProcessRun) => {
+            Builtin::Host(HostOp::ProcessRun { quiet }) => {
                 self.runtime.process = true;
-                "xeno_rt_process_run"
+                if quiet {
+                    "xeno_rt_process_run_quiet"
+                } else {
+                    "xeno_rt_process_run"
+                }
             }
             Builtin::Host(HostOp::File(op)) => {
                 self.runtime.files = true;

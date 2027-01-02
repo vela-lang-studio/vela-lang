@@ -40,7 +40,7 @@ fn compile_helper(dir: &Path, name: &str, source: &str) {
     );
 }
 
-pub fn check_status(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -54,6 +54,12 @@ pub fn check_status(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         int main(int argc, char **argv) {
             if (argc != 2 || write(1,"!",1)!=1) return 2;
             if (argv[1][0]=='s') raise(SIGPIPE);
+            if (argv[1][0]=='e') {
+                char block[4096]={0};
+                for (int i=0; i<64; ++i)
+                    if (write(2,block,sizeof block)!=(ssize_t)sizeof block) return 3;
+                return argv[1][1]=='0' ? 0 : 127;
+            }
             return atoi(argv[1]);
         }
     "#,
@@ -61,25 +67,38 @@ pub fn check_status(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
     fs::write(dir.join("empty"), []).unwrap();
     fs::write(dir.join("invalid"), []).unwrap();
     fs::set_permissions(dir.join("invalid"), fs::Permissions::from_mode(0o700)).unwrap();
-    for mut run in hosted(dir, PROBE) {
-        run.args(["cmd", "empty"]);
-        for (command, expected) in [
-            (&b""[..], &b"-22\n*"[..]),
-            (b"\0", b"-22\n*"),
-            (b"\0/bin/cat\0", b"-22\n*"),
-            (b"/bin/cat", b"-22\n*"),
-            (b"cat\0", b"-22\n*"),
-            (b"cat\0/a\0", b"-22\n*"),
-            (b"./missing\0", b"-2\n*"),
-            (b"./empty\0", b"-13\n*"),
-            (b"./invalid\0", b"-8\n*"),
-            (b"./worker name\0sig\0", b"269\n!"),
-            (b"./worker name\x00127\0", b"127\n!"),
-            (b"./worker name\x00255\0", b"255\n!"),
-            (b"/bin/true\0", b"0\n"),
-        ] {
-            fs::write(dir.join("cmd"), command).unwrap();
-            assert_eq!(ok(&mut run), expected, "{run:?}, {command:?}");
+    for quiet in [false, true] {
+        let builtin = if quiet { "run_quiet" } else { "run" };
+        let source = PROBE.replace("process::run", &format!("process::{builtin}"));
+        for mut run in hosted(dir, &source) {
+            run.args(["cmd", "empty"]);
+            if quiet {
+                for arg in ["e0", "e127"] {
+                    fs::write(dir.join("cmd"), format!("./worker name\0{arg}\0")).unwrap();
+                    let result = child::output(&mut run);
+                    assert!(result.status.success(), "{run:?}");
+                    assert!(result.stderr.is_empty(), "{run:?} forwarded child stderr");
+                    assert_eq!(result.stdout, b"-4096\n*", "{run:?}");
+                }
+            }
+            for (command, expected) in [
+                (&b""[..], &b"-22\n*"[..]),
+                (b"\0", b"-22\n*"),
+                (b"\0/bin/cat\0", b"-22\n*"),
+                (b"/bin/cat", b"-22\n*"),
+                (b"cat\0", b"-22\n*"),
+                (b"cat\0/a\0", b"-22\n*"),
+                (b"./missing\0", b"-2\n*"),
+                (b"./empty\0", b"-13\n*"),
+                (b"./invalid\0", b"-8\n*"),
+                (b"./worker name\0sig\0", b"269\n!"),
+                (b"./worker name\x00127\0", b"127\n!"),
+                (b"./worker name\x00255\0", b"255\n!"),
+                (b"/bin/true\0", b"0\n"),
+            ] {
+                fs::write(dir.join("cmd"), command).unwrap();
+                assert_eq!(ok(&mut run), expected, "{run:?}, {command:?}");
+            }
         }
     }
 }
@@ -148,6 +167,9 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             let mut i=0;
             while i<12 {
                 if i%2==0 { assert fs::lock(&here,false); }
+                let quiet=process::run_quiet(&command,&data,&mut output);
+                assert quiet== -4096;
+                assert vec::len(&output)==0;
                 let code=process::run(&command,&data,&mut output);
                 assert code==269;
                 assert vec::len(&output)==1;
