@@ -84,6 +84,14 @@ scripts/bootstrap-toolchain.sh -o "$d/xeno"
 
 使用 [`build --emit c`](docs/bootstrap-c-library.md) 可生成带 Xeno 运行时的 C11 源码。`scripts/bootstrap-toolchain-c.sh "$d/xeno"` 可从 C 重建完整工具链并对照原生结果。
 
+已有自举工具还可[优化构建](docs/bootstrap-cc.md#优化应用)编译器自身。以下命令先后用两代工具编译完整项目，核对直接 ELF、C 源码及优化程序。`CC` 可选择 GCC 或 Clang。保留的程序可以直接用于后续开发。
+
+```sh
+CC=clang scripts/bootstrap-release.sh "$d/xeno" -o "$d/xeno-opt"
+"$d/xeno-opt" build examples/offline --locked --release -o "$d/answer"
+"$d/answer"
+```
+
 也可以分别复验最小的原生和 C 编译器。
 
 ```sh
