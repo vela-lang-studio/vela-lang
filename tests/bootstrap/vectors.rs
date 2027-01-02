@@ -8,6 +8,7 @@ pub(super) fn check(session: &Session) {
     );
     reject_invalid_uses(session);
     every_width(session);
+    runtime_checks(session);
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     if let super::Format::Elf = session.format {
         packed_storage(session);
@@ -113,7 +114,97 @@ fn every_width(session: &Session) {
     }
 }
 
+fn runtime_checks(session: &Session) {
+    const SOURCE: &str = "
+        fn mark()->i16 {io::write(66); return i16(-3);}
+        fn main()->i64 {
+            let mut data=vec::new(i16);
+            let state=io::read();
+            if state>0 {vec::push(&mut data,i16(-32768));}
+            if state==2 {let drained=vec::pop(&mut data);}
+            let op=io::read();
+            let mut at=io::read()-1;
+            if at==2 {at=4294967296;}
+            if at==3 {at=-9223372036854775808;}
+            if at==4 {at=9223372036854775807;}
+            io::write(65);
+            let mut v=data;
+            if op==0 {return i64(vec::pop(&mut v));}
+            if op==1 {vec::set(&mut v,at,mark());}
+            return i64(vec::get(&v,at));
+        }";
+    let program = session.compile_program(SOURCE);
+    for state in 0..3 {
+        for op in 0..3 {
+            for index in 0..6 {
+                let out = session.compare(SOURCE, &program, &[state, op, index]);
+                let ok = state == 1 && (op == 0 || index == 1);
+                assert_eq!(out.status.success(), ok);
+                let mut expected = if op == 1 {
+                    b"AB".to_vec()
+                } else {
+                    b"A".to_vec()
+                };
+                if ok {
+                    expected.extend_from_slice(if op == 1 { b"-3\n" } else { b"-32768\n" });
+                }
+                assert_eq!(out.stdout, expected);
+            }
+        }
+    }
+    let source = include_str!("../../examples/verified/owned_bytes.vela");
+    session.expect_erased(source, "modifies data[at..at + 1];");
+    session.trap(
+        &source.replace("== next;", "!= next;"),
+        "postcondition failed",
+    );
+    session.trap(
+        &source.replace("data, 0, u8(0)", "data, 2, u8(0)"),
+        "precondition failed",
+    );
+}
+
 fn reject_invalid_uses(session: &Session) {
+    for (declaration, reason) in [
+        (
+            "struct Bad{v:Vec<u8>}",
+            "expected an integer or struct field",
+        ),
+        (
+            "fn f(v:&Vec<bool>){return;}",
+            "expected an integer vector element type",
+        ),
+        (
+            "fn f(v:&Vec<u8>)->&Vec<u8>{return v;}",
+            "cannot return a borrow",
+        ),
+        (
+            "fn f()->Vec<i8>{return vec::new(u8);}",
+            "expected Vec<i8>, found Vec<u8>",
+        ),
+        (
+            "fn f(v:&mut Vec<u8>) ensures old(v)==v; {return;}",
+            "old needs a copyable value",
+        ),
+        (
+            "fn f(v:&mut Vec<u8>) requires vec::pop(v)==u8(0); {return;}",
+            "calls are not allowed",
+        ),
+        (
+            "fn f(v:Vec<u8>) ensures vec::len(&v)==0; {return;}",
+            "postconditions cannot borrow owned vector parameters",
+        ),
+        (
+            "fn f(v:&mut Vec<u8>) modifies v[0..vec::get(v,0)]; {return;}",
+            "expected i64, found u8",
+        ),
+        (
+            "fn f(v:&Vec<i32>) decreases vec::get(v,0); {return;}",
+            "expected i64, found i32",
+        ),
+    ] {
+        session.reject_at_seed_offset(&format!("{declaration} fn main(){{return;}}"), reason);
+    }
     for (body, reason) in [
         (
             "let x=vec::new(io::read());",

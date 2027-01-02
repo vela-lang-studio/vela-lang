@@ -1716,7 +1716,7 @@ fn range_diagnostics(session: &Session) {
         ("xs[0..1]; requires true", "expected {"),
         ("xs[0..1]; ensures true; modifies xs[0..1]", "expected {"),
         ("xs[0..1]; decreases 1; modifies xs[0..1]", "expected {"),
-        ("xs[0..u8(1)]", "expected integer"),
+        ("xs[0..u8(1)]", "expected i64, found u8"),
         ("xs[0..(1<2)]", "expected integer"),
         ("xs[0..vec::pop(xs)]", "calls are not allowed"),
         ("xs[io::read()..1]", "calls are not allowed"),

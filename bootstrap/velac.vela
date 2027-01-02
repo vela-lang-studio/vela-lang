@@ -1836,6 +1836,12 @@ fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     return;
 }
 
+fn require_bound(ty: i64, pos: i64) {
+    check(is_integer(ty), pos, "expected integer");
+    require_kind(ty, 14, pos);
+    return;
+}
+
 fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
     if !matches(s, cursor(state), "modifies") { return; }
     let mut seen = vec::new();
@@ -1853,10 +1859,10 @@ fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &
         vec::set(&mut seen, index, 1);
         expect(s, state, "[");
         let first = value(out, s, functions, state);
-        check(type_of(first) == 14, vec::get(state, 4), "expected integer");
+        require_bound(type_of(first), vec::get(state, 4));
         expect(s, state, "..");
         let stop = value(out, s, functions, state);
-        check(type_of(stop) == 14, vec::get(state, 4), "expected integer");
+        require_bound(type_of(stop), vec::get(state, 4));
         expect(s, state, "]");
         expect(s, state, ";");
     }
@@ -1871,7 +1877,7 @@ fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         let temporary = vec::get(state, 1);
         vec::set(state, 3, -3);
         let rank = value(out, s, functions, state);
-        check(type_of(rank) == 14, vec::get(state, 4), "expected integer");
+        require_bound(type_of(rank), vec::get(state, 4));
         expect(s, state, ";");
         vec::set(state, 1, temporary);
         vec::set(state, 3, 0);
