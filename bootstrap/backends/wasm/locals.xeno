@@ -1,0 +1,78 @@
+fn wasm_slot(out: &Vec<i64>, pos: i64) -> i64 {
+    return vec::get(out, 5) + pos;
+}
+
+fn wasm_binding(out: &Vec<i64>, state: &Vec<i64>, i: i64) -> i64 {
+    return vec::get(out, wasm_slot(out, vec::get(state, i)));
+}
+
+// Negative tags reserve local declarations and deferred function indices.
+// The module writer separates them from instruction bytes.
+fn wasm_local(out: &mut Vec<i64>, ty: i64) -> i64 {
+    wasm_gc_use(out, ty);
+    let index = vec::get(out, 4);
+    check(index < 50000, vec::get(out, 3), "too many Wasm locals");
+    vec::set(out, 4, index + 1);
+    vec::push(out, -1);
+    vec::push(out, ty);
+    return index;
+}
+
+fn wasm_index(out: &mut Vec<i64>, op: i64, index: i64) {
+    vec::push(out, op);
+    wasm_u(out, index);
+    return;
+}
+
+fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
+    if declaration {
+        let index = wasm_local(out, type_of(id));
+        let key = wasm_slot(out, vec::get(state, i));
+        vec::set(out, key, index);
+    }
+    let slot = wasm_binding(out, state, i);
+    wasm_index(out, 0x21, slot);
+    return;
+}
+
+fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
+    let slot = wasm_binding(out, state, i);
+    wasm_index(out, 0x20, slot);
+    if is_owner(type_of(id)) { wasm_clear(out, slot, 1); }
+    return;
+}
+
+fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
+    let index = vec::get(out, f);
+    vec::push(out, -2);
+    vec::push(out, index);
+    return;
+}
+
+fn wasm_get(out: &mut Vec<i64>, slot: i64) {
+    wasm_index(out, 0x20, slot);
+    return;
+}
+
+fn wasm_set(out: &mut Vec<i64>, slot: i64) {
+    wasm_index(out, 0x21, slot);
+    return;
+}
+
+fn wasm_i64(out: &mut Vec<i64>, n: i64) {
+    vec::push(out, 0x42);
+    wasm_i(out, n);
+    return;
+}
+
+// A complete arithmetic operation needs at most two inputs and one
+// intermediate result. Other expressions remain on the operand stack.
+fn wasm_scratch(out: &mut Vec<i64>) -> i64 {
+    if vec::get(out, 9) == 0 {
+        let start = wasm_local(out, 14);
+        let second = wasm_local(out, 14);
+        let third = wasm_local(out, 14);
+        vec::set(out, 9, start + 1);
+    }
+    return vec::get(out, 9) - 1;
+}

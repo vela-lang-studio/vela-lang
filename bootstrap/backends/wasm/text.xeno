@@ -1,0 +1,100 @@
+// Text stays in private fixed memory. A value encodes the byte length
+// above the address in the same i64 lane.
+fn wasm_memory(out: &mut Vec<i64>) -> i64 {
+    if vec::get(out, 13) == 0 { vec::set(out, 13, 1); }
+    return vec::get(out, 13) - 1;
+}
+
+fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
+    let offset = wasm_memory(out);
+    let size = vec::len(bytes);
+    check(offset + size <= 0xffff_ffff, vec::get(out, 3), "Wasm text exceeds address space");
+    vec::set(out, 13, offset + size + 1);
+    vec::push(out, -5);
+    vec::push(out, size);
+    wasm_bytes(out, bytes, 0, size);
+    wasm_i64(out, (size << 32) | offset);
+    return;
+}
+
+fn wasm_memory_section(image: &mut Vec<i64>, bytes: i64) {
+    let mut memory = vec::new();
+    let pages = (bytes + 65535) / 65536;
+    vec::push(&mut memory, 1);
+    vec::push(&mut memory, 1);
+    wasm_u(&mut memory, pages);
+    wasm_u(&mut memory, pages);
+    wasm_section(image, 5, &memory);
+    return;
+}
+
+fn wasm_data_section(image: &mut Vec<i64>, data: &Vec<i64>) {
+    let mut section = vec::new();
+    vec::push(&mut section, 1);
+    vec::push(&mut section, 0);
+    vec::push(&mut section, 0x41);
+    vec::push(&mut section, 0);
+    vec::push(&mut section, 0x0b);
+    wasm_u(&mut section, vec::len(data));
+    wasm_bytes(&mut section, data, 0, vec::len(data));
+    wasm_section(image, 11, &section);
+    return;
+}
+
+fn wasm_text_length(out: &mut Vec<i64>) {
+    wasm_i64(out, 32);
+    vec::push(out, 0x88);
+    return;
+}
+
+fn wasm_load_byte(out: &mut Vec<i64>, text_slot: i64, index: i64) {
+    wasm_get(out, text_slot);
+    wasm_get(out, index);
+    vec::push(out, 0x7c);
+    vec::push(out, 0xa7);
+    vec::push(out, 0x2d);
+    vec::push(out, 0);
+    vec::push(out, 0);
+    return;
+}
+
+fn wasm_text_byte(out: &mut Vec<i64>, pos: i64) {
+    let used = wasm_memory(out);
+    let slot = wasm_scratch(out);
+    wasm_set(out, slot + 1);
+    wasm_index(out, 0x22, slot);
+    wasm_text_length(out);
+    wasm_get(out, slot + 1);
+    vec::push(out, 0x58);
+    wasm_trap(out, pos, 10);
+    wasm_load_byte(out, slot, slot + 1);
+    vec::push(out, 0xad);
+    return;
+}
+
+fn wasm_print_text(out: &mut Vec<i64>) {
+    let used = wasm_memory(out);
+    let slot = wasm_scratch(out);
+    let index = slot + 1;
+    wasm_set(out, slot);
+    wasm_i64(out, 0);
+    wasm_set(out, index);
+    vec::push(out, 0x03);
+    vec::push(out, 0x40);
+    wasm_get(out, index);
+    wasm_get(out, slot);
+    wasm_text_length(out);
+    vec::push(out, 0x54);
+    vec::push(out, 0x04);
+    vec::push(out, 0x40);
+    wasm_load_byte(out, slot, index);
+    vec::push(out, -3);
+    wasm_get(out, index);
+    wasm_i64(out, 1);
+    vec::push(out, 0x7c);
+    wasm_set(out, index);
+    wasm_index(out, 0x0c, 1);
+    vec::push(out, 0x0b);
+    vec::push(out, 0x0b);
+    return;
+}

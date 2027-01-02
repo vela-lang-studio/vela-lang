@@ -1,0 +1,69 @@
+// Type 0 is a mutable array of i64 cells. A vector at type 1 owns
+// a non-null array and an i32 length. Only checked code creates them.
+fn wasm_gc_use(out: &mut Vec<i64>, ty: i64) {
+    if is_record(ty) { wasm_record_type(out, ty); }
+    if is_slice(ty) && vec::get(out, 14) < 3 { vec::set(out, 14, 3); }
+    if is_vector(ty) && vec::get(out, 14) < 2 { vec::set(out, 14, 2); }
+    if is_array(ty) && vec::get(out, 14) == 0 { vec::set(out, 14, 1); }
+    return;
+}
+
+fn wasm_ref(out: &mut Vec<i64>, id: i64) {
+    vec::push(out, 0x63);
+    wasm_i(out, id);
+    return;
+}
+
+fn wasm_gc_types(sigs: &mut Vec<i64>, count: i64) {
+    if count > 0 {
+        vec::push(sigs, 0x5e);
+        vec::push(sigs, 0x7e);
+        vec::push(sigs, 1);
+    }
+    if count > 1 {
+        vec::push(sigs, 0x5f);
+        vec::push(sigs, 2);
+        vec::push(sigs, 0x64);
+        vec::push(sigs, 0);
+        vec::push(sigs, 1);
+        vec::push(sigs, 0x7f);
+        vec::push(sigs, 1);
+    }
+    if count > 2 {
+        vec::push(sigs, 0x5f);
+        vec::push(sigs, 3);
+        wasm_ref(sigs, 0);
+        vec::push(sigs, 0);
+        vec::push(sigs, 0x7f);
+        vec::push(sigs, 0);
+        vec::push(sigs, 0x7f);
+        vec::push(sigs, 0);
+    }
+    return;
+}
+
+fn wasm_gc(out: &mut Vec<i64>, op: i64, ty: i64) {
+    vec::push(out, 0xfb);
+    vec::push(out, op);
+    if ty >= 0 { wasm_u(out, ty); }
+    return;
+}
+
+fn wasm_field(out: &mut Vec<i64>, ty: i64, index: i64) {
+    wasm_gc(out, 2, ty);
+    wasm_u(out, index);
+    return;
+}
+
+fn wasm_clear(out: &mut Vec<i64>, slot: i64, ty: i64) {
+    vec::push(out, 0xd0);
+    wasm_i(out, ty);
+    wasm_set(out, slot);
+    return;
+}
+
+fn wasm_i32(out: &mut Vec<i64>, n: i64) {
+    vec::push(out, 0x41);
+    wasm_i(out, n);
+    return;
+}
