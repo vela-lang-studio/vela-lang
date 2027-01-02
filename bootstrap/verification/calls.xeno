@@ -68,7 +68,7 @@ fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
         let current = proof_function(&out, vec::get(&out, f));
-        if (vec::get(out, 3) & 2) != 0 { index_writes(out, current); }
+        if (vec::get(out, 3) & 6) != 0 { index_writes(out, current); }
         let mut i = current.body;
         while i < current.post {
             let op = proof_step(out, i);
@@ -95,8 +95,9 @@ fn prove_call(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     let mut i = 0;
     while i < op.b {
         let arg = vec::get(out, args + i);
-        let mut value_id = 0;
-        if arg < 0 { value_id = vec::get(state, -arg); } else { value_id = temporary(temps, arg); }
+        let mut id = arg;
+        if arg < 0 { id = vec::get(out, -arg + 2); }
+        let value_id = temporary(temps, id);
         push_binding(&mut called, as_type(value_id, vec::get(out, at + 7 + i)));
         i = i + 1;
     }
@@ -114,12 +115,7 @@ fn prove_call(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     while i < op.b {
         let arg = vec::get(out, args + i);
         if arg < 0 {
-            let inner = write_range(&called, proof_slot(i));
-            prove_forward(smt, vec::get(&called, 0), write_range(state, -arg), inner, op.pos);
-            freshen_slot(smt, &mut called, proof_slot(i), false);
-            let value_id = vec::get(&called, proof_slot(i));
-            let actual = as_type(value_id, type_of(vec::get(state, -arg)));
-            vec::set(state, -arg, actual);
+            write_back(smt, state, &mut called, temps, proof_step(out, -arg), proof_slot(i), op.pos);
         }
         i = i + 1;
     }

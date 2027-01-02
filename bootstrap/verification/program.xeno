@@ -36,7 +36,9 @@ fn proof_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
     return;
 }
 
-fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, param_words: i64) {
+    // Logical bindings count parameters, independent of their native size.
+    let params = vec::get(functions, f + 3);
     let at = vec::len(out);
     vec::set(out, 0, at);
     vec::set(out, f, at);
@@ -90,6 +92,8 @@ fn save_operand(out: &mut Vec<i64>) { return; }
 // 17 is a UTF-8 literal, 18 reads a length, and 19 reads a UTF-8 byte.
 // 20..24 cover vector creation, get, push, pop and set. Set carries a third operand.
 // 25 binds one exclusive parameter to its entry write range.
+// 26 constructs an array. 27 checks bounds before 28 reads or 29 writes.
+// 30 selects a slice and 31 limits a vector window to 64 KiB.
 // Operators use their source token bytes. The type is carried by each temporary.
 struct ProofStep { kind: i64, pos: i64, id: i64, a: i64, b: i64 }
 
@@ -100,7 +104,7 @@ fn proof_step(out: &Vec<i64>, i: i64) -> ProofStep {
 
 fn after_step(i: i64, op: ProofStep) -> i64 {
     if op.kind == 12 || op.kind == 16 { return i + 5 + op.b; }
-    if op.kind == 17 { return i + 5 + op.a; }
+    if op.kind == 17 || op.kind == 26 { return i + 5 + op.a; }
     if op.kind == 24 { return i + 6; }
     return i + 5;
 }

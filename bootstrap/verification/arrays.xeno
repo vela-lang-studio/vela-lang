@@ -1,0 +1,112 @@
+// Each array is an immutable element map with a fixed length. The proof
+// result has no native return area, even for a multi-word aggregate.
+fn reserve_result(out: &mut Vec<i64>, count: i64) { return; }
+
+fn append_item(out: &mut Vec<i64>, items: &mut Vec<i64>, item: i64, index: i64) {
+    vec::push(items, item);
+    return;
+}
+
+fn emit_list(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, items: &Vec<i64>) {
+    mark_sequence(out, 4);
+    record_step(out, 26, 0, id, vec::len(items), 0);
+    let mut i = 0;
+    while i < vec::len(items) {
+        vec::push(out, vec::get(items, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn emit_repeat(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, item: i64) {
+    mark_sequence(out, 4);
+    record_step(out, 26, 0, id, 1, 0);
+    vec::push(out, item);
+    return;
+}
+
+fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) {
+    record_step(out, 27, pos, ty, base, index);
+    return;
+}
+
+fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, id: i64) {
+    record_step(out, 18, 0, id, base, 0);
+    return;
+}
+
+fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i64) {
+    record_step(out, 28, 0, id, base, index);
+    return;
+}
+
+fn binding_slot(state: &Vec<i64>, binding: i64) -> i64 {
+    return proof_slot((binding - locals_start(state)) / local_size());
+}
+
+fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, index: i64, id: i64) {
+    if vec::len(fields) != 0 { unsupported(out); }
+    record_step(out, 28, 0, id, -binding_slot(state, binding), index);
+    return;
+}
+
+fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) {
+    if vec::len(fields) != 0 || index == 0 { unsupported(out); }
+    record_step(out, 29, vec::get(state, i), id, binding_slot(state, i), index);
+    return;
+}
+
+// A repeated initializer consumes a single evaluated item even for 64 KiB.
+fn array_value(out: &Vec<i64>, smt: &mut Vec<i64>, temps: &Vec<i64>, start: i64, op: ProofStep) -> i64 {
+    let ty = type_of(op.id);
+    let n = array_count(ty);
+    assert op.a == 1 || op.a == n;
+    let size = constant(smt, 14, n);
+    let id = begin_sequence(smt, ty, size);
+    let mut i = op.a - 1;
+    while i > 0 {
+        smt_text(smt, "(ite (= i ");
+        bit_literal(smt, 14, i);
+        smt_text(smt, ") ");
+        term(smt, temporary(temps, vec::get(out, start + i)));
+        smt_text(smt, " ");
+        i = i - 1;
+    }
+    term(smt, temporary(temps, vec::get(out, start)));
+    while i < op.a { smt_byte(smt, 41); i = i + 1; }
+    smt_byte(smt, 10);
+    return id;
+}
+
+fn prove_array(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, temps: &mut Vec<i64>,
+    at: i64, op: ProofStep, assume: bool) {
+    if op.kind == 26 {
+        let id = array_value(out, smt, temps, at + 5, op);
+        remember(temps, op.id, id);
+        return;
+    }
+    let index = temporary(temps, op.b);
+    if op.kind == 27 {
+        let mut size = 0;
+        if is_array(op.id) {
+            size = constant(smt, 14, array_count(op.id));
+        } else {
+            size = sequence_length(smt, temporary(temps, op.a));
+        }
+        let valid = binary(smt, 2, "bvult", index, size);
+        arithmetic(smt, state, assume, valid, op.pos, "array index");
+        if op.id < 0 { prove_write(smt, state, -op.id, index, op.pos); }
+        return;
+    }
+    if op.kind == 28 {
+        let mut source = 0;
+        if op.a < 0 { source = vec::get(state, -op.a); } else { source = temporary(temps, op.a); }
+        remember(temps, op.id, element_at(smt, source, index));
+        return;
+    }
+    let source = vec::get(state, op.a);
+    let size = sequence_length(smt, source);
+    let value = temporary(temps, op.id);
+    vec::set(state, op.a, store_element(smt, source, index, value, size));
+    return;
+}

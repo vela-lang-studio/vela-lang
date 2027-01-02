@@ -32,7 +32,7 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     while i < stop {
         let op = proof_step(out, i);
         let mut next = after_step(i, op);
-        assert op.kind >= 1 && op.kind <= 25 || op.kind >= 32;
+        assert op.kind >= 1;
         let path_id = vec::get(state, 0);
         if op.kind == 1 {
             remember(&mut temps, op.id, constant(smt, type_of(op.id), op.a));
@@ -102,6 +102,10 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
             prove_sequence(out, smt, state, &mut temps, i, op, mode == 4);
         }
         if op.kind == 25 { prove_range(smt, state, &temps, op); }
+        if op.kind >= 26 && op.kind <= 29 {
+            prove_array(out, smt, state, &mut temps, i, op, mode == 4);
+        }
+        if op.kind == 30 || op.kind == 31 { prove_window(smt, state, &mut temps, op, mode == 4); }
         if op.kind >= 32 {
             let id = operation(smt, state, mode == 4, op, temporary(&temps, op.a), temporary(&temps, op.b));
             remember(&mut temps, op.id, id);
@@ -147,7 +151,14 @@ fn prove_program(out: &Vec<i64>, smt: &mut Vec<i64>) {
             i = 0;
             while i < f.params {
                 let ty = vec::get(out, at + 7 + i);
-                if is_exclusive(ty) { vec::set(&mut candidate, proof_slot(i), arbitrary(smt, ty)); }
+                if is_exclusive(ty) {
+                    let mut value_id = arbitrary(smt, ty);
+                    if is_slice(ty) {
+                        let length = sequence_length(smt, vec::get(&state, proof_slot(i)));
+                        value_id = with_length(smt, value_id, length);
+                    }
+                    vec::set(&mut candidate, proof_slot(i), value_id);
+                }
                 i = i + 1;
             }
             prove_steps(out, smt, &mut candidate, f, f.post, f.stop, 2);

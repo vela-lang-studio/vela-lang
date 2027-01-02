@@ -7,6 +7,7 @@ fn mark_sequence(out: &mut Vec<i64>, feature: i64) {
 fn proof_sequence(out: &mut Vec<i64>, ty: i64) -> bool {
     if ty == 3 { mark_sequence(out, 1); return true; }
     if is_vector(ty) { mark_sequence(out, 2); return true; }
+    if is_indexed(ty) { mark_sequence(out, 4); return true; }
     return false;
 }
 
@@ -51,12 +52,13 @@ fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) { return; }
 fn as_type(id: i64, ty: i64) -> i64 {
     let from = type_of(id);
     if from == ty { return id; }
-    assert is_vector(from) && is_vector(ty) && element_type(from) == element_type(ty);
+    assert element_type(from) == element_type(ty);
+    assert is_vector(from) && is_vector(ty) || (is_indexed(from) || is_vector(from)) && is_slice(ty);
     return id - from + ty;
 }
 
 fn sequence_length(smt: &mut Vec<i64>, source: i64) -> i64 {
-    if is_vector(type_of(source)) { return source - type_of(source) + 14; }
+    if type_of(source) != 3 { return source - type_of(source) + 14; }
     // The shared text model reserves index -1 for the logical byte length.
     let id = define(smt, 14);
     smt_text(smt, "(select ");
