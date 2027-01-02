@@ -12,5 +12,7 @@ host/dirs.xeno
 host/publish.xeno
 assembler/x86_64/sources
 pack/sources
+target/formats.xeno
+target/linux_x86_64.xeno
 cli/sources
 cli/native.xeno

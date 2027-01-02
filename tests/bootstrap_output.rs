@@ -1,0 +1,115 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::OnceLock,
+};
+
+fn ok(result: Output) -> Vec<u8> {
+    assert!(result.status.success(), "{result:?}");
+    result.stdout
+}
+
+// Exercise the packaged driver's source selection and public output API
+// independently of which formats are exposed by its command parser.
+fn probe() -> &'static Path {
+    static PROBE: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    &PROBE
+        .get_or_init(|| {
+            let d = tempfile::tempdir().unwrap();
+            let packed = ok(Command::new("scripts/bootstrap-native-source.py")
+                .arg("--driver")
+                .output()
+                .unwrap());
+            let source = String::from_utf8(packed).unwrap();
+            let entry = r#"fn main() {
+            let mut links = vec::new();
+            let mut options = driver_options_for(&mut links, 2);
+            let format = env::arg(2);
+            options.emit = i64(vec::get(&format, 0)) - 48;
+            let mut entry = vec::new();
+            let input = driver_source(options, false, &mut entry);
+            let path = driver_build_path(&input, options, &entry, &links);
+            let mut i = 0;
+            while i < vec::len(&path) {
+                io::write(i64(vec::get(&path, i)));
+                i = i + 1;
+            }
+            return;
+        }"#;
+            let source = source.replace("fn main() {\n    driver_main();\n    return;\n}", entry);
+            fs::write(d.path().join("probe.xeno"), source).unwrap();
+            ok(Command::new(env!("CARGO_BIN_EXE_xeno"))
+                .current_dir(d.path())
+                .args(["build", "probe.xeno", "-o", "probe"])
+                .output()
+                .unwrap());
+            let path = d.path().join("probe");
+            (d, path)
+        })
+        .1
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new(probe())
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .arg("check")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn single_files_use_the_last_stem_in_the_working_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    fs::create_dir(dir.join("nested")).unwrap();
+    for (file, expected) in [
+        ("nested/程序.part.xeno", "./.xeno/程序.part"),
+        ("nested/-flag.xeno", "./.xeno/-flag"),
+        ("nested/.dotfile", "./.xeno/.dotfile"),
+        ("nested/plain", "./.xeno/plain"),
+        ("nested/trailing.", "./.xeno/trailing"),
+    ] {
+        fs::write(dir.join(file), "fn main() { return; }").unwrap();
+        assert_eq!(ok(run(dir, &[file, "0"])), expected.as_bytes());
+    }
+    assert!(!dir.join(".xeno").exists());
+}
+
+#[test]
+fn formats_match_the_seed_target_names() {
+    use xeno::ArtifactFormat::{C, Header, Native, Wasm};
+    use xeno::NativeTarget::{Executable, Freestanding, Object, Shared, Static};
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    fs::write(dir.join("unit.xeno"), "fn main() { return; }").unwrap();
+    for (id, format) in [
+        ("0", Native(Executable)),
+        ("1", Native(Object)),
+        ("2", Header { library: false }),
+        ("3", Native(Static)),
+        ("4", Native(Shared)),
+        ("5", Wasm),
+        ("6", Native(Object)),
+        ("7", C),
+        ("8", Native(Freestanding)),
+        ("9", Native(Executable)),
+    ] {
+        let expected = Path::new("./.xeno").join(format.file_name("unit".as_ref()));
+        assert_eq!(
+            ok(run(dir, &["unit.xeno", id])),
+            expected.as_os_str().as_encoded_bytes()
+        );
+    }
+    let result = run(dir, &["unit.xeno", ":"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("unknown output format"),
+        "{result:?}"
+    );
+}

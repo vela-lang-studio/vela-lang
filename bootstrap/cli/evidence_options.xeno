@@ -1,5 +1,3 @@
-fn emit_certified() -> i64 { return 6; }
-
 fn evidence_arg(arg: &Vec<i64>) -> bool {
     return driver_is(arg, "--object") || driver_is(arg, "--proof")
         || driver_is(arg, "--emit-lean") || driver_is(arg, "--lean");

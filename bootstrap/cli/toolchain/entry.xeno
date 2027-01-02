@@ -1,5 +1,3 @@
-fn emit_wasm() -> i64 { return 5; }
-
 fn driver_build_format(name: &Vec<i64>) -> i64 {
     if driver_is(name, "certified-obj") { return emit_certified(); }
     if driver_is(name, "wasm") { return emit_wasm(); }
