@@ -296,3 +296,26 @@ fn c_clients_use_the_generated_header_for_calls_in_both_directions() {
         assert!(out.status.success(), "{name}: {out:?}");
     }
 }
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_stale_array_extent_fails_even_when_padding_hides_the_layout_change() {
+    let source = include_str!("../examples/ffi/arrays.xeno");
+    let header = run(&compiler(&header_source()), &library(source)).unwrap();
+    let header = String::from_utf8(header).unwrap();
+    // Three bytes plus one byte of padding leave size and offsets unchanged.
+    let stale = header.replace("octets[4];", "octets[3];");
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("stale.c");
+    std::fs::write(&path, stale).unwrap();
+    let out = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+        .args(["-std=c11", "-fsyntax-only"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("struct Address.octets type"),
+        "{out:?}"
+    );
+}
