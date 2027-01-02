@@ -1,0 +1,190 @@
+use super::Session;
+use std::fmt::Write;
+use std::fs;
+use std::path::Path;
+use xeno::project::{self, LockMode, Project};
+
+fn bundle(project: &Project) -> String {
+    let packages = project.packages();
+    let mut input = format!("#!xeno-project-v1\n{}\n", packages.len());
+    for p in packages {
+        write!(
+            input,
+            "{} {} {}",
+            p.name,
+            p.source.len(),
+            p.dependencies.len()
+        )
+        .unwrap();
+        for dep in &p.dependencies {
+            let i = packages.iter().position(|q| &q.name == dep).unwrap();
+            write!(input, " {i}").unwrap();
+        }
+        write!(input, "\n{}\n", p.source).unwrap();
+    }
+    input
+}
+
+fn packages(base: &str, calc: &str, main: &str) -> Project {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, deps, source) in [
+        ("base", "", base),
+        ("calc", "base = { path = '../base' }", calc),
+        ("app", "calc = { path = 'calc' }", main),
+    ] {
+        let (dir, entry) = if name == "app" {
+            (tmp.path().to_owned(), "main")
+        } else {
+            (tmp.path().join(name), "lib")
+        };
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Xeno.toml"),
+            format!("[package]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(format!("src/{entry}.xeno")), source).unwrap();
+    }
+    project::resolve(&tmp.path().join("Xeno.toml"), LockMode::Default).unwrap()
+}
+
+fn run(session: &Session, project: &Project, input: &[u8]) -> std::process::Output {
+    let source = bundle(project);
+    let program = project
+        .compile()
+        .unwrap_or_else(|err| panic!("{}", project.render(&err)));
+    let output = session.run("stage2", source.as_bytes());
+    assert!(output.status.success(), "{output:?}");
+    session.install(&output.stdout, "program");
+    session.compare(&source, &program, input)
+}
+
+fn reject(session: &Session, project: &Project, why: &str) {
+    let pos = project.compile().unwrap_err().offset.unwrap();
+    session.reject_bytes(
+        bundle(project).as_bytes(),
+        &format!("#error byte {pos} {why}"),
+    );
+}
+
+pub(super) fn check(session: &Session) {
+    let offline =
+        project::resolve(Path::new("examples/offline/Xeno.toml"), LockMode::Locked).unwrap();
+    assert_eq!(run(session, &offline, b"").stdout, b"42\n");
+    let base =
+        "pub fn value()->i64{return helper();} fn helper()->i64{return math::min(42,21);} // 末尾";
+    let calc = "pub fn value()->i64{return base::value()+helper();}fn helper()->i64{return 20;}";
+    let main = "fn helper()->i64{return 1;} fn main()->i64{return calc::value()+helper();}";
+    assert_eq!(
+        run(session, &packages(base, calc, main), b"").stdout,
+        b"42\n"
+    );
+
+    // Library failures retain their position even after UTF-8 comments and an unterminated last line.
+    for (unit, reason) in [
+        (
+            "pub fn value()->i64{let n=1;return n/(n-1);}",
+            "division by zero",
+        ),
+        (
+            "pub fn value()->i64{return mem::align_up(7,3);}",
+            "precondition failed",
+        ),
+    ] {
+        let result = run(session, &packages(base, unit, main), b"");
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains(reason));
+    }
+    for (lib, middle, root, why) in [
+        (
+            base,
+            calc,
+            "fn main()->i64{return base::value();}",
+            "not a direct dependency",
+        ),
+        (
+            base,
+            calc,
+            "fn main()->i64{return calc::helper();}",
+            "private function",
+        ),
+        (
+            base,
+            calc,
+            "fn main()->i64{return calc::missing();}",
+            "unknown function",
+        ),
+        (
+            base,
+            calc,
+            "fn main()->i64{return value();}",
+            "unknown function",
+        ),
+        (base, calc, "", "missing main"),
+        (
+            base,
+            "fn main(){return;}",
+            main,
+            "a library cannot define main",
+        ),
+        (
+            base,
+            "fn f(){return;} fn f(){return;}",
+            main,
+            "duplicate function",
+        ),
+        (base, "fn f(){return;", main, "expected }"),
+        (
+            base,
+            "pub fn value()->i64{return 1;} fn unused(){let x=\"计算\"; absent(); return;}",
+            main,
+            "unknown function",
+        ),
+        (
+            base,
+            "pub fn value()->i64{return base::helper();}",
+            main,
+            "private function",
+        ),
+        (
+            base,
+            "pub fn value()->i64{return app::helper();}",
+            main,
+            "not a direct dependency",
+        ),
+        ("", calc, main, "expected a function"),
+    ] {
+        reject(session, &packages(lib, middle, root), why);
+    }
+    malformed_inputs(session);
+}
+
+fn malformed_inputs(session: &Session) {
+    let app = "fn main(){return;}";
+    for name in [
+        "fs", "env", "io", "text", "vec", "std", "math", "bytes", "mem", "fn", "u8",
+    ] {
+        let source = format!("#!xeno-project-v1\n1\n{name} {} 0\n{app}\n", app.len());
+        session.reject_bytes(source.as_bytes(), "invalid package name");
+    }
+    for (header, why) in [
+        ("0\n", "empty project"),
+        ("1\nx 1 0\n", "truncated package source"),
+        ("1\nx 0 1 0\n\n", "expected earlier dependency"),
+        ("2\nx 0 0\n\nx 0 0\n\n", "duplicate package"),
+        ("2\nx 0 0\n\ny 0 2 0 0\n\n", "duplicate dependency"),
+        ("1\nx 0 0\n\n\n", "trailing project bytes"),
+        ("1\nx 0 0\n", "expected project delimiter"),
+        ("1\nx 0 0 \n\n", "expected project delimiter"),
+        ("1\nx  0 0\n\n", "expected decimal project field"),
+        ("1\nx 99999999999999999999 0\n", "project field too large"),
+        ("1\nx -1 0\n", "expected decimal project field"),
+    ] {
+        let input = format!("#!xeno-project-v1\n{header}");
+        session.reject_bytes(input.as_bytes(), why);
+    }
+    session.reject_bytes(
+        b"#!xeno-project-v1\n1\nx 1 0\n\xff\n",
+        "#error byte 0 invalid UTF-8",
+    );
+}

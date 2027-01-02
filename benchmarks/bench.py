@@ -13,7 +13,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-VELA = Path(os.environ.get("VELA", ROOT / "target/release/vela")).resolve()
+XENO = Path(os.environ.get("XENO", ROOT / "target/release/xeno")).resolve()
 SEEDS = (17, 59)
 
 
@@ -63,7 +63,7 @@ def finish(rows):
 
 def programs(helpers, body):
     # The generated helper functions are byte-identical. Only the entry ABI differs.
-    vela = f"{helpers}\nfn main() -> i64 {{\n    let mut x = io::read();\n{body}    return x;\n}}\n"
+    xeno = f"{helpers}\nfn main() -> i64 {{\n    let mut x = io::read();\n{body}    return x;\n}}\n"
     rust = f"""{helpers}
 fn main() {{
     use std::io::Read;
@@ -73,7 +73,7 @@ fn main() {{
 {body}    println!("{{}}", x);
 }}
 """
-    return {"vela": vela, "rust": rust}
+    return {"xeno": xeno, "rust": rust}
 
 
 def functions(size, edit=0):
@@ -94,11 +94,11 @@ def functions(size, edit=0):
 
 
 def build_cmd(lang, src, out, stage):
-    if lang == "vela":
+    if lang == "xeno":
         if stage == "check":
-            return [VELA, "check", src]
+            return [XENO, "check", src]
         flags = ["--release"] if stage == "release" else []
-        return [VELA, "build", src, *flags, "-o", out]
+        return [XENO, "build", src, *flags, "-o", out]
     level = 3 if stage == "release" else 0
     emit = "metadata" if stage == "check" else "link"
     return [RUSTC, "--edition=2024", "-C", "panic=abort", "-C", "debuginfo=0",
@@ -121,7 +121,7 @@ def compile_case(opts, size):
             for lang in names:
                 with tempfile.TemporaryDirectory() as folder:
                     root = Path(folder)
-                    src = root / ("main.rs" if lang == "rust" else "main.vela")
+                    src = root / ("main.rs" if lang == "rust" else "main.xeno")
                     src.write_text(sources[lang])
                     out = root / "app"
                     elapsed = run(build_cmd(lang, src, out, stage))[0]
@@ -190,7 +190,7 @@ def workloads(scale):
 
 
 def execution_order(opts):
-    for i, (timed, names) in enumerate(orders(opts, ["vela", "rust"]), -opts.warmups):
+    for i, (timed, names) in enumerate(orders(opts, ["xeno", "rust"]), -opts.warmups):
         yield timed, names, (i // 2) % len(SEEDS)
 
 
@@ -200,7 +200,7 @@ def runtime_case(opts, n, sources, expected):
         root = Path(folder)
         for timed, names in orders(opts, list(sources)):
             for lang in names:
-                src = root / ("main.rs" if lang == "rust" else "main.vela")
+                src = root / ("main.rs" if lang == "rust" else "main.xeno")
                 src.write_text(sources[lang])
                 exe = root / lang
                 exe.unlink(missing_ok=True)
@@ -218,7 +218,7 @@ def runtime_case(opts, n, sources, expected):
 
 
 def project_case(opts):
-    rows = {"vela": {}, "rust": {}}
+    rows = {"xeno": {}, "rust": {}}
     for timed, names in orders(opts, list(rows)):
         for lang in names:
             with tempfile.TemporaryDirectory() as folder:
@@ -232,12 +232,12 @@ def project_case(opts):
 def project_trial(root, lang, size):
     rust = lang == "rust"
     env = os.environ.copy()
-    env.update(VELA_CACHE_DIR=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
+    env.update(XENO_CACHE_DIR=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
                RUSTC=RUSTC, RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="", RUSTFLAGS="",
                CARGO_INCREMENTAL="1")
     graph = {"app": ["alpha", "beta"], "alpha": ["shared"], "beta": ["shared"], "shared": []}
-    manifest = "Cargo.toml" if rust else "Vela.toml"
-    extension = ".rs" if rust else ".vela"
+    manifest = "Cargo.toml" if rust else "Xeno.toml"
+    extension = ".rs" if rust else ".xeno"
     helpers = "\n".join(
         f"fn f{i}(x: i64) -> i64 {{ if x < 0 {{ return x + {i}; }} return x; }}"
         for i in range(size)
@@ -278,9 +278,9 @@ pub fn base(x: i64) -> i64 {{ return private(x); }}
         command = [cargo, "build", "--offline", "--locked", "--quiet"]
         exe = root / "target/debug/app"
     else:
-        run([VELA, "lock"], cwd=app, env=env)
-        command = [VELA, "build", "--locked"]
-        exe = app / ".vela/app"
+        run([XENO, "lock"], cwd=app, env=env)
+        command = [XENO, "build", "--locked"]
+        exe = app / ".xeno/app"
     times = {}
     for stage, change, answer in [("cold", None, 42), ("unchanged", None, 42),
                                   ("edit", 1, 44), ("restore", 0, 42)]:
@@ -288,7 +288,7 @@ pub fn base(x: i64) -> i64 {{ return private(x); }}
             edit(change)
         elapsed, _, stderr = run(command, cwd=app, env=env)
         if not rust and (b"cached " in stderr) != (stage in ("unchanged", "restore")):
-            raise RuntimeError(f"unexpected Vela cache result: {stage}, {stderr!r}")
+            raise RuntimeError(f"unexpected Xeno cache result: {stage}, {stderr!r}")
         times[stage] = elapsed
         execute(exe, 21, answer)
     return times
@@ -302,11 +302,11 @@ def stage_cases(opts):
     tool_path = next(msg["executable"] for msg in messages if msg.get("executable"))
     rows = {}
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "main.vela"
+        path = Path(folder) / "main.xeno"
         for size in opts.sizes:
-            path.write_text(functions(size)[0]["vela"])
+            path.write_text(functions(size)[0]["xeno"])
             rows[size] = {}
-            for timed, _ in orders(opts, ("vela",)):
+            for timed, _ in orders(opts, ("xeno",)):
                 for line in run([tool_path, path])[1].decode().splitlines():
                     stage, ns = line.split()
                     record(rows[size], stage, int(ns)/1e6, timed)
@@ -330,8 +330,8 @@ def main():
         parser.error("samples must be positive and warmups nonnegative")
     if any(n <= 0 for n in getattr(opts, "sizes", [])) or min(getattr(opts, "size", 1), getattr(opts, "scale", 1)) <= 0:
         parser.error("sizes and scale must be positive")
-    if not VELA.is_file():
-        parser.error("run cargo build --release --locked first or set VELA")
+    if not XENO.is_file():
+        parser.error("run cargo build --release --locked first or set XENO")
     data = {
         "options": vars(opts),
         "system": platform.platform(),

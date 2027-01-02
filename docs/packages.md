@@ -1,12 +1,12 @@
-# Vela 项目与离线依赖
+# Xeno 项目与离线依赖
 
-一个 Vela 包由 `Vela.toml` 定义。根目录存在 `src/main.vela` 时构建应用，否则使用 `src/lib.vela` 构建[独立库](project-libraries.md)。双入口时可向 `check`、`verify`、`build` 传入 `--lib` 选择库。依赖包总是使用 `src/lib.vela`。项目解析器直接读本地文件，按包保留源码和路径，不执行依赖自带的构建脚本。构建种子工具本身仍使用 Cargo。
+一个 Xeno 包由 `Xeno.toml` 定义。根目录存在 `src/main.xeno` 时构建应用，否则使用 `src/lib.xeno` 构建[独立库](project-libraries.md)。双入口时可向 `check`、`verify`、`build` 传入 `--lib` 选择库。依赖包总是使用 `src/lib.xeno`。项目解析器直接读本地文件，按包保留源码和路径，不执行依赖自带的构建脚本。构建种子工具本身仍使用 Cargo。
 
-[`vela add` 和 `vela remove`](project-deps.md) 可以编辑根包的直接依赖并同步锁文件。路径以根清单所在目录为准，版本来自项目内的 `vendor/`。
+[`xeno add` 和 `xeno remove`](project-deps.md) 可以编辑根包的直接依赖并同步锁文件。路径以根清单所在目录为准，版本来自项目内的 `vendor/`。
 
 ## 一个可移植的项目
 
-[离线示例](../examples/offline/Vela.toml)把应用、路径库、版本库和锁文件放在一起，复制整个目录即可保留解析结果。根清单如下。
+[离线示例](../examples/offline/Xeno.toml)把应用、路径库、版本库和锁文件放在一起，复制整个目录即可保留解析结果。根清单如下。
 
 ```toml
 [package]
@@ -19,13 +19,13 @@ units = "^1.0"
 ```
 
 ```text
-Vela.toml
-Vela.lock
-src/main.vela
-scale/Vela.toml
-scale/src/lib.vela
-vendor/units/1.2.0/Vela.toml
-vendor/units/1.2.0/src/lib.vela
+Xeno.toml
+Xeno.lock
+src/main.xeno
+scale/Xeno.toml
+scale/src/lib.xeno
+vendor/units/1.2.0/Xeno.toml
+vendor/units/1.2.0/src/lib.xeno
 ```
 
 应用中的 `scale::twice()` 指向路径库的公开函数。`scale` 同时要求 `units = ">=1.1, <2"`。应用直接声明了 `units`，也可以引用它的公开函数。两个调用使用同一份 `units 1.2.0`，解释执行得到 `14 * 2 + 14 = 42`。
@@ -38,18 +38,22 @@ fn main() -> i64
 }
 ```
 
+## 测试项目
+
+在 `tests/*.xeno` 中为每个测试编写独立的 `fn main()`。使用 [`xeno test --locked --offline`](project-tests.md) 运行，支持 `--jit` 和 `--native`。加 `--verified` 或 `--total` 时，全部测试与依赖检查成功后才执行首个测试。测试入口共用根项目的依赖快照和锁。
+
 ## 包内和跨包调用
 
 同一包内直接写 `helper()`，可以在函数声明前调用它。跨包写 `包名::函数名()`，并且必须同时满足两条条件。
 
 1. 调用方的清单直接声明了这个包。即使某个传递依赖也出现在锁文件中，仍需显式声明才能调用它。
-2. 被调函数以 `pub fn` 声明。普通 `fn` 只在包内可见。不同包可以有同名函数。`pub` 仅改变 Vela 包间可见性，不导出 C 符号。
+2. 被调函数以 `pub fn` 声明。普通 `fn` 只在包内可见。不同包可以有同名函数。`pub` 仅改变 Xeno 包间可见性，不导出 C 符号。
 
 [按值结构体](records.md)以 `pub struct` 公开，字段随类型公开。直接依赖者使用 `units::Code` 指定类型，或 `units::Code { n: u16(42) }` 构造值。库可以仅声明类型。
 
-应用必须定义 `main`，库禁止定义 `main`。单文件入口 `vela::compile` 仍允许没有 `main` 的函数库。`io`、`vec`、`text`、`math`、`mem`、`bytes` 和 `std` 为保留模块名。编译器随附的[数值与对齐函数](standard-library.md)和[字节序函数](bytes.md)可在任何包中直接调用，不写入依赖表或锁文件。它们的源码嵌入种子工具，变更将改变工具指纹。
+应用必须定义 `main`，库禁止定义 `main`。单文件入口 `xeno::compile` 仍允许没有 `main` 的函数库。`io`、`vec`、`text`、`math`、`mem`、`bytes` 和 `std` 为保留模块名。编译器随附的[数值与对齐函数](standard-library.md)和[字节序函数](bytes.md)可在任何包中直接调用，不写入依赖表或锁文件。它们的源码嵌入种子工具，变更将改变工具指纹。
 
-升级时若旧包名被新关键字或模块名占用，先在包清单、引用方的依赖表和源码中同步改名，再运行 `vela lock`。旧锁仍可作为版本选择依据，未变的依赖继续核对摘要。锁与清单不一致时，`--locked` 会拒绝并保留旧锁。含路径分隔符等非法名称的锁不会被覆盖。
+升级时若旧包名被新关键字或模块名占用，先在包清单、引用方的依赖表和源码中同步改名，再运行 `xeno lock`。旧锁仍可作为版本选择依据，未变的依赖继续核对摘要。锁与清单不一致时，`--locked` 会拒绝并保留旧锁。含路径分隔符等非法名称的锁不会被覆盖。
 
 `Project::compile()` 逐包解析，每份源文件单独分词、收集签名和检查函数体。直接依赖决定哪些命名空间可见。所有调用按全局函数编号进入同一个带类型的程序，沿用单文件的类型和所有权检查、解释器和 IR 验证器。运行和验证使用同一份程序，各自独立给出结果。
 
@@ -65,7 +69,7 @@ fn main() -> i64
 
 ## 锁文件
 
-提交项目的 [Vela.lock](../examples/offline/Vela.lock) 和构建所需的本地依赖。锁文件记录格式版本、每个包的名字、版本、来源、直接边和版本库内容摘要。路径来源相对根目录记录，移动整个项目不会写入主机路径。
+提交项目的 [Xeno.lock](../examples/offline/Xeno.lock) 和构建所需的本地依赖。锁文件记录格式版本、每个包的名字、版本、来源、直接边和版本库内容摘要。路径来源相对根目录记录，移动整个项目不会写入主机路径。
 
 | 解析模式 | 读取和写入行为 |
 | --- | --- |
@@ -77,11 +81,11 @@ fn main() -> i64
 
 ## 构建和缓存
 
-`vela::project::init` 创建最小应用，`init_library` 创建最小库。每次构建先调用 `resolve` 获取当前文件快照。每个包的 `fingerprint` 来自清单、入口名称、源码、来源和按名称排列的直接依赖指纹。编辑一个库会沿依赖边向上传播变化。根包指纹未变时可复用整体构建产物，发生变化时再次调用输出生成函数。普通开发 ELF 使用[按包增量构建](incremental.md)，重新解析所有签名，只对未命中的包检查正文并发射指令。复用包的调用、字面量和源码位置按本轮布局重新定位。
+`xeno::project::init` 创建最小应用，`init_library` 创建最小库。每次构建先调用 `resolve` 获取当前文件快照。每个包的 `fingerprint` 来自清单、入口名称、源码、来源和按名称排列的直接依赖指纹。编辑一个库会沿依赖边向上传播变化。根包指纹未变时可复用整体构建产物，发生变化时再次调用输出生成函数。普通开发 ELF 使用[按包增量构建](incremental.md)，重新解析所有签名，只对未命中的包检查正文并发射指令。复用包的调用、字面量和源码位置按本轮布局重新定位。
 
 `Project::build` 接受 `native`、`object` 或 `wasm`，以及调用方提供的额外输入字节和输出生成函数。额外输入必须能区分所有会改变产物的编译选项、目标平台、外部工具和链接文件内容。调用方应使用同一次解析得到的源码快照。缓存键还包含当前工具可执行文件的摘要、项目根目录、根包指纹和目标类别。切换目标或修改输入会产生新缓存项。恢复先前的输入时可以重用旧产物。
 
-缓存依次采用 `VELA_CACHE_DIR`、`$XDG_CACHE_HOME/vela`、`$HOME/.cache/vela`。`Project::build_in` 可单独指定缓存目录。使用包目录之外、无符号链接且不含 `..` 的绝对路径。Unix 上缓存目录必须归当前有效用户所有，且组和其他用户不可写。推荐给工具指定尚不存在的专用子目录。
+缓存依次采用 `XENO_CACHE_DIR`、`$XDG_CACHE_HOME/xeno`、`$HOME/.cache/xeno`。`Project::build_in` 可单独指定缓存目录。使用包目录之外、无符号链接且不含 `..` 的绝对路径。Unix 上缓存目录必须归当前有效用户所有，且组和其他用户不可写。推荐给工具指定尚不存在的专用子目录。
 
 生成函数向独立临时目录中的新目标路径写文件。失败、空输出、符号链接或非普通文件不能作为命中项。成功后再保存摘要，复用前核对文件内容及 Unix 权限。损坏的缓存项会被跳过并保留，清理旧产物由缓存目录所有者负责。缓存目录及其上级必须可信，校验不能防御可同时改写产物和摘要的进程。并发构建可能重复生成相同输入的产物。
 
@@ -98,19 +102,19 @@ fn main() -> i64
 在仓库根目录构建种子后，用以下命令运行离线项目。示例锁已提交。
 
 ```sh
-vela="$PWD/target/release/vela"
-"$vela" tree examples/offline --locked
-"$vela" check examples/offline --locked
-"$vela" verify examples/offline --locked
-"$vela" build examples/offline --locked --verified
-examples/offline/.vela/answer
-"$vela" run examples/offline --jit --locked
-"$vela" build examples/offline --emit wasm --locked
-node scripts/wasm.cjs examples/offline/.vela/answer.wasm
+xeno="$PWD/target/release/xeno"
+"$xeno" tree examples/offline --locked
+"$xeno" check examples/offline --locked
+"$xeno" verify examples/offline --locked
+"$xeno" build examples/offline --locked --verified
+examples/offline/.xeno/answer
+"$xeno" run examples/offline --jit --locked
+"$xeno" build examples/offline --emit wasm --locked
+node scripts/wasm.cjs examples/offline/.xeno/answer.wasm
 ```
 
-`vela init demo` 创建应用和锁，`vela init --lib calc` 创建库和锁。可用 `--name` 选择包名，默认从目录名推导并把连字符换成下划线。在项目目录内可省略输入路径，也可以显式传目录或 `Vela.toml`。修改清单后，`vela lock` 优先复用已有版本，`vela tree` 按依赖顺序打印直接边，`vela update` 重新解析和接受本地版本内容。所有项目命令都离线工作，`--offline` 可显式标记此意图。需要已有匹配锁时使用 `--locked`。
+`xeno init demo` 创建应用和锁，`xeno init --lib calc` 创建库和锁。可用 `--name` 选择包名，默认从目录名推导并把连字符换成下划线。在项目目录内可省略输入路径，也可以显式传目录或 `Xeno.toml`。修改清单后，`xeno lock` 优先复用已有版本，`xeno tree` 按依赖顺序打印直接边，`xeno update` 重新解析和接受本地版本内容。所有项目命令都离线工作，`--offline` 可显式标记此意图。需要已有匹配锁时使用 `--locked`。
 
-默认输出位于项目根目录的 `.vela/`，单文件构建使用当前目录的 `.vela/`。用 `-o` 指定输出路径。编译和链接成功后才发布文件，拒绝覆盖 Vela 源码、清单、锁、符号链接和链接输入。请把命令行显式指定的其他文件路径视为可替换的构建输出。SMT 证据路径必须尚不存在。
+默认输出位于项目根目录的 `.xeno/`，单文件构建使用当前目录的 `.xeno/`。用 `-o` 指定输出路径。编译和链接成功后才发布文件，拒绝覆盖 Xeno 源码、清单、锁、符号链接和链接输入。请把命令行显式指定的其他文件路径视为可替换的构建输出。SMT 证据路径必须尚不存在。
 
 [命令行测试](../tests/driver.rs)使用真实 ELF 和 Wasm 产物，检查命中、删除输出后恢复、编辑路径依赖、恢复原内容和验证构建失败。原生开发构建和 Wasm 构建均缓存完整产物。Linux x86-64 的普通原生开发构建还会保存已检查的包片段。`--verified` 和 `--total` 始终重建完整 IR，验证成功后才可复用应用。单文件、C 代码和依赖外部 C 工具链的构建重新生成，以免隐式头文件、编译器或链接输入变化导致错误复用。验证构建在查询缓存前对当前输入重新做静态验证。通过 `Project::root()`、`packages()` 和 `app()` 访问只读快照。修改文件后重新解析。

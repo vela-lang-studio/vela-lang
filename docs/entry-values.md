@@ -2,7 +2,7 @@
 
 `old(expression)` 只在 `ensures` 中表示一次函数入口的观察。它使调用者能将返回值和输出参数与调用前的输入联系起来。
 
-[弹出末元素](../examples/verified/take.vela)给出了两条独立保证。调用方可以推导出向量恰好缩短一个元素，且函数返回原来的末元素。
+[弹出末元素](../examples/verified/take.xeno)给出了两条独立保证。调用方可以推导出向量恰好缩短一个元素，且函数返回原来的末元素。
 
 ```rust
 fn take(xs: &mut Vec<i64>) -> i64
@@ -35,9 +35,9 @@ ensures result == old(vec::len(xs) == 0 || vec::get(xs, 0) == 0);
 [前端](../src/parse.rs)为每次观察分配一个紧随形参的隐藏局部槽，不引入可写的用户绑定。解释器、开发 ELF、优化 C 和 Wasm 共用这份顺序。验证器在被调函数的入口和每个调用点分别绑定观察，证明求值安全，再为返回值和独占输出创建新符号。只有已验证的后置条件能把调用前后的值联系起来。对全体候选返回值的规格安全检查同样保留入口观察。
 
 ```sh
-vela verify examples/verified/take.vela --total
-vela run examples/verified/take.vela
-vela run examples/verified/take.vela --jit
+xeno verify examples/verified/take.xeno --total
+xeno run examples/verified/take.xeno
+xeno run examples/verified/take.xeno --jit
 cargo test --locked --test entry_values
 ```
 

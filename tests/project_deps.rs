@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn vela(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vela"))
+fn xeno(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xeno"))
         .env("PATH", "")
         .current_dir(dir)
         .args(args)
@@ -12,7 +12,7 @@ fn vela(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn ok(dir: &Path, args: &[&str]) -> String {
-    let out = vela(dir, args);
+    let out = xeno(dir, args);
     assert!(out.status.success(), "{args:?}: {out:?}");
     String::from_utf8(out.stdout).unwrap()
 }
@@ -20,11 +20,11 @@ fn ok(dir: &Path, args: &[&str]) -> String {
 fn library(dir: &Path, name: &str, version: &str, deps: &str) {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(
-        dir.join("Vela.toml"),
+        dir.join("Xeno.toml"),
         format!("[package]\nname='{name}'\nversion='{version}'\n[dependencies]\n{deps}"),
     )
     .unwrap();
-    fs::write(dir.join("src/lib.vela"), "pub fn answer()->i64{return 42;}").unwrap();
+    fs::write(dir.join("src/lib.xeno"), "pub fn answer()->i64{return 42;}").unwrap();
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn adding_a_path_dependency_makes_it_callable_in_locked_mode() {
     let app = root.join("app");
     library(&root.join("my lib"), "answers", "1.2.0", "");
     fs::write(
-        app.join("src/main.vela"),
+        app.join("src/main.xeno"),
         "fn main()->i64{return answers::answer();}",
     )
     .unwrap();
@@ -43,12 +43,12 @@ fn adding_a_path_dependency_makes_it_callable_in_locked_mode() {
         &app,
         &["add", "answers", "--path", "../my lib", "--offline"],
     );
-    let manifest = fs::read_to_string(app.join("Vela.toml")).unwrap();
+    let manifest = fs::read_to_string(app.join("Xeno.toml")).unwrap();
     assert!(
         manifest.contains("answers = { path = \"../my lib\" }"),
         "{manifest}"
     );
-    let lock = fs::read_to_string(app.join("Vela.lock")).unwrap();
+    let lock = fs::read_to_string(app.join("Xeno.lock")).unwrap();
     assert!(lock.contains("path:../my lib"), "{lock}");
     assert_eq!(ok(&app, &["run", "--locked"]), "42\n");
 }
@@ -57,9 +57,9 @@ fn adding_a_path_dependency_makes_it_callable_in_locked_mode() {
 fn adding_a_vendor_requirement_keeps_compatible_pins_and_comments_offline() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    vela::project::init(root, "app").unwrap();
+    xeno::project::init(root, "app").unwrap();
     let original = "# keep header\n[package] # app\nname='app'\nversion='0.1.0'\n\n[dependencies]\n# use stable units\nunits  =  '^1' # keep pin\n";
-    fs::write(root.join("Vela.toml"), original).unwrap();
+    fs::write(root.join("Xeno.toml"), original).unwrap();
     library(&root.join("vendor/units/1.0.0"), "units", "1.0.0", "");
     ok(root, &["lock"]);
     library(&root.join("vendor/units/1.8.0"), "units", "1.8.0", "");
@@ -75,7 +75,7 @@ fn adding_a_vendor_requirement_keeps_compatible_pins_and_comments_offline() {
         root,
         &["add", "mathlib", "--version", ">=1.1, <1.5", "--offline"],
     );
-    let manifest = fs::read_to_string(root.join("Vela.toml")).unwrap();
+    let manifest = fs::read_to_string(root.join("Xeno.toml")).unwrap();
     assert_eq!(manifest, format!("{original}mathlib = \">=1.1, <1.5\"\n"));
     let tree = ok(root, &["tree", "--locked"]);
     assert_eq!(
@@ -89,14 +89,14 @@ fn project_selection_is_explicit_and_relative_paths_use_the_manifest_directory()
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let app = root.join("app");
-    vela::project::init(&app, "app").unwrap();
+    xeno::project::init(&app, "app").unwrap();
     library(&app.join("src dir/lib"), "lib", "1.0.2", "");
     ok(
         root,
         &[
             "add",
             "--project",
-            "app/Vela.toml",
+            "app/Xeno.toml",
             "lib",
             "--path",
             "src dir/lib",
@@ -104,7 +104,7 @@ fn project_selection_is_explicit_and_relative_paths_use_the_manifest_directory()
             "^1",
         ],
     );
-    let manifest = fs::read_to_string(app.join("Vela.toml")).unwrap();
+    let manifest = fs::read_to_string(app.join("Xeno.toml")).unwrap();
     assert!(
         manifest.contains(r#"lib = { path = "src dir/lib", version = "^1" }"#),
         "{manifest}"
@@ -115,43 +115,43 @@ fn project_selection_is_explicit_and_relative_paths_use_the_manifest_directory()
         ok(&app, &["tree", "--locked"]),
         "lib 1.0.2\nunits 2.3.4\napp 0.1.0 -> lib, units\n"
     );
-    assert!(!root.join("Vela.lock").exists());
+    assert!(!root.join("Xeno.lock").exists());
 }
 
 #[test]
 fn removing_a_direct_dependency_keeps_shared_transitive_packages_and_prunes_orphans() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    vela::project::init(root, "app").unwrap();
+    xeno::project::init(root, "app").unwrap();
     let original = "[package]\nname='app'\nversion='0.1.0'\n\n[dependencies]\nunits='1'\n# scale still needs units\nscale = { path='scale' } # keep\n";
-    fs::write(root.join("Vela.toml"), original).unwrap();
+    fs::write(root.join("Xeno.toml"), original).unwrap();
     library(&root.join("scale"), "scale", "1.0.0", "units='1'");
     library(&root.join("vendor/units/1.0.0"), "units", "1.0.0", "");
     ok(root, &["lock"]);
     library(&root.join("vendor/units/1.5.0"), "units", "1.5.0", "");
     ok(root, &["remove", "units", "--offline"]);
     assert_eq!(
-        fs::read_to_string(root.join("Vela.toml")).unwrap(),
+        fs::read_to_string(root.join("Xeno.toml")).unwrap(),
         original.replace("units='1'\n", "")
     );
     assert_eq!(
         ok(root, &["tree", "--locked"]),
         "units 1.0.0\nscale 1.0.0 -> units\napp 0.1.0 -> scale\n"
     );
-    ok(root, &["remove", "scale", "--project", "Vela.toml"]);
+    ok(root, &["remove", "scale", "--project", "Xeno.toml"]);
     assert_eq!(ok(root, &["tree", "--locked"]), "app 0.1.0\n");
-    assert!(root.join("scale/src/lib.vela").is_file());
-    assert!(root.join("vendor/units/1.0.0/src/lib.vela").is_file());
+    assert!(root.join("scale/src/lib.xeno").is_file());
+    assert!(root.join("vendor/units/1.0.0/src/lib.xeno").is_file());
 }
 
 #[test]
 fn editing_crlf_and_inline_manifests_preserves_unrelated_text_and_notes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    vela::project::init(root, "app").unwrap();
+    xeno::project::init(root, "app").unwrap();
     library(&root.join("vendor/units/1.2.3"), "units", "1.2.3", "");
     library(&root.join("vendor/scale/1.2.3"), "scale", "1.2.3", "");
-    let config = root.join("Vela.toml");
+    let config = root.join("Xeno.toml");
     for original in [
         "# heading\r\n[package]\r\nname='app'\r\nversion='0.1.0'\r\n[dependencies]\r\n# local note\r\nunits='1' # units\r\n",
         "dependencies = { units='1' } # local note\n[package]\nname='app'\nversion='0.1.0'\n",
@@ -175,8 +175,8 @@ fn editing_crlf_and_inline_manifests_preserves_unrelated_text_and_notes() {
 fn removing_a_dependency_keeps_bom_and_notes_but_never_uses_hashes_inside_strings() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    vela::project::init(root, "app").unwrap();
-    let path = root.join("Vela.toml");
+    xeno::project::init(root, "app").unwrap();
+    let path = root.join("Xeno.toml");
     let original = "\u{feff}# heading\n[package]\nname='app'\nversion='0.1.0'\n# note\n[dependencies.old] # address\npath='missing#part' # note";
     fs::write(&path, original).unwrap();
     ok(root, &["remove", "old"]);
@@ -202,7 +202,7 @@ fn concurrent_additions_are_serialized_without_losing_successful_changes() {
     let children: Vec<_> = names
         .iter()
         .map(|name| {
-            Command::new(env!("CARGO_BIN_EXE_vela"))
+            Command::new(env!("CARGO_BIN_EXE_xeno"))
                 .current_dir(app)
                 .args(["add", name, "--path", name])
                 .stderr(std::process::Stdio::piped())
@@ -222,11 +222,11 @@ fn concurrent_additions_are_serialized_without_losing_successful_changes() {
 }
 
 fn rejected(root: &Path, args: &[&str], reason: &str) {
-    let manifest = root.join("Vela.toml");
-    let lock = root.join("Vela.lock");
+    let manifest = root.join("Xeno.toml");
+    let lock = root.join("Xeno.lock");
     let original = fs::read(&manifest).ok();
     let previous = fs::read(&lock).ok();
-    let output = vela(root, args);
+    let output = xeno(root, args);
     assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(reason),
@@ -252,7 +252,7 @@ fn read_only_files_are_not_replaced_and_read_only_projects_still_run_locked() {
     let root = tmp.path();
     ok(root, &["init", "--name", "app"]);
     library(&root.join("lib"), "lib", "1.0.0", "");
-    for file in ["Vela.toml", "Vela.lock"] {
+    for file in ["Xeno.toml", "Xeno.lock"] {
         let path = root.join(file);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
         rejected(root, &["add", "lib", "--path", "lib"], "read-only");
@@ -264,7 +264,7 @@ fn read_only_files_are_not_replaced_and_read_only_projects_still_run_locked() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     }
     ok(root, &["add", "lib", "--path", "lib"]);
-    for file in ["Vela.toml", "Vela.lock"] {
+    for file in ["Xeno.toml", "Xeno.lock"] {
         let path = root.join(file);
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -272,7 +272,7 @@ fn read_only_files_are_not_replaced_and_read_only_projects_still_run_locked() {
         );
     }
     fs::set_permissions(root, fs::Permissions::from_mode(0o555)).unwrap();
-    let out = vela(root, &["run", "--locked", "--offline"]);
+    let out = xeno(root, &["run", "--locked", "--offline"]);
     fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(out.stdout, b"42\n", "{out:?}");
     assert!(out.status.success());
@@ -288,10 +288,10 @@ fn dependency_edits_reject_linked_inputs_even_in_ancestor_components() {
     library(&root.join("local/lib"), "lib", "1.0.0", "");
     let add = ["add", "lib", "--path", "local/lib"];
     for file in [
-        "Vela.toml",
-        "Vela.lock",
-        "local/lib/Vela.toml",
-        "local/lib/src/lib.vela",
+        "Xeno.toml",
+        "Xeno.lock",
+        "local/lib/Xeno.toml",
+        "local/lib/src/lib.xeno",
     ] {
         let path = root.join(file);
         let real = path.with_extension("original");
@@ -333,7 +333,7 @@ fn an_edit_never_severs_a_hard_link_or_replaces_a_non_file() {
     ok(root, &["init", "--name", "app"]);
     library(&root.join("lib"), "lib", "1.0.0", "");
     let args = ["add", "lib", "--path", "lib"];
-    for name in ["Vela.toml", "Vela.lock"] {
+    for name in ["Xeno.toml", "Xeno.lock"] {
         let path = root.join(name);
         let other = root.join("elsewhere");
         fs::hard_link(&path, &other).unwrap();
@@ -352,7 +352,7 @@ fn an_edit_never_severs_a_hard_link_or_replaces_a_non_file() {
 fn malformed_edits_fail_before_writing_the_manifest_or_a_first_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    vela::project::init(root, "app").unwrap();
+    xeno::project::init(root, "app").unwrap();
     library(&root.join("src#lib"), "lib", "1.0.2", "");
     for (args, reason) in [
         (vec!["add", "lib"], "requires"),
@@ -384,13 +384,13 @@ fn malformed_edits_fail_before_writing_the_manifest_or_a_first_lock() {
         ),
         (vec!["remove", "lib"], "no direct dependency"),
         (
-            vec!["remove", "lib", "--project", "src/main.vela"],
-            "expected Vela.toml",
+            vec!["remove", "lib", "--project", "src/main.xeno"],
+            "expected Xeno.toml",
         ),
     ] {
         rejected(root, &args, reason);
     }
-    assert!(!root.join("Vela.lock").exists());
+    assert!(!root.join("Xeno.lock").exists());
     ok(root, &["add", "lib", "--path", "src#lib"]);
     rejected(root, &["add", "lib@1"], "already exists");
 }
@@ -468,11 +468,11 @@ fn removing_a_key_cannot_hide_an_invalid_original_manifest() {
     let root = tmp.path();
     ok(root, &["init", "--name", "app"]);
     fs::write(
-        root.join("Vela.toml"),
+        root.join("Xeno.toml"),
         "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nold={path='old', typo=42}\n",
     )
     .unwrap();
-    rejected(root, &["remove", "old"], "Vela.toml");
+    rejected(root, &["remove", "old"], "Xeno.toml");
 }
 
 #[cfg(unix)]
@@ -498,10 +498,10 @@ fn dependency_edits_keep_graph_errors_and_invalid_locks_visible() {
     ok(root, &["add", "units@1"]);
     library(&root.join("vendor/units/1.9.0"), "units", "1.9.0", "");
     let add = ["add", "lib", "--path", "lib"];
-    fs::write(pin.join("src/lib.vela"), "# changed\n").unwrap();
+    fs::write(pin.join("src/lib.xeno"), "# changed\n").unwrap();
     rejected(root, &add, "checksum mismatch");
     fs::rename(&pin, root.join("missing")).unwrap();
-    rejected(root, &add, "pinned in Vela.lock is missing");
+    rejected(root, &add, "pinned in Xeno.lock is missing");
     library(&pin, "units", "1.0.0", "");
 
     library(&root.join("lib"), "lib", "1.0.0", "app={path='..'}");
@@ -518,7 +518,7 @@ fn dependency_edits_keep_graph_errors_and_invalid_locks_visible() {
     ok(root, &["remove", "units"]);
     rejected(root, &["remove", "units"], "no direct dependency");
 
-    fs::write(root.join("Vela.lock"), "format=2\npackage=[]\n").unwrap();
+    fs::write(root.join("Xeno.lock"), "format=2\npackage=[]\n").unwrap();
     rejected(root, &["remove", "lib"], "unsupported lock file");
     rejected(root, &["add", "units@1"], "unsupported lock file");
 }
@@ -595,7 +595,7 @@ fn editing_a_crlf_manifest_preserves_a_continued_requirement() {
             "",
         );
     }
-    let path = root.join("Vela.toml");
+    let path = root.join("Xeno.toml");
     for bom in ["", "\u{feff}"] {
         for ending in ["", "\r\n"] {
             let text = format!(

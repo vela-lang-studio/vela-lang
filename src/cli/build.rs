@@ -3,7 +3,7 @@ use super::{evidence::Evidence, input::Input};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use vela::NativeTarget;
+use xeno::NativeTarget;
 
 fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
     let (root, name) = match input {
@@ -13,7 +13,7 @@ fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
         ),
         Input::Project(p) => (p.root(), p.app().name.as_ref()),
     };
-    let dir = root.join(".vela");
+    let dir = root.join(".xeno");
     if dir.is_symlink() {
         return Err(format!("{} is a symlink", dir.display()));
     }
@@ -24,13 +24,13 @@ fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn elf(input: &Input<'_>, program: &vela::Program, out: &Path) -> Result<(), String> {
+fn elf(input: &Input<'_>, program: &xeno::Program, out: &Path) -> Result<(), String> {
     let bytes = program.emit_elf().map_err(|err| input.render(err))?;
     write_elf(out, bytes)
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn write_elf(out: &Path, bytes: Vec<u8>) -> Result<(), String> {
+pub(super) fn write_elf(out: &Path, bytes: Vec<u8>) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::write(out, bytes)
         .and_then(|_| fs::set_permissions(out, fs::Permissions::from_mode(0o755)))
@@ -38,7 +38,7 @@ fn write_elf(out: &Path, bytes: Vec<u8>) -> Result<(), String> {
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-fn elf(_: &Input<'_>, _: &vela::Program, _: &Path) -> Result<(), String> {
+fn elf(_: &Input<'_>, _: &xeno::Program, _: &Path) -> Result<(), String> {
     Err("the development backend requires Linux x86-64".into())
 }
 
@@ -140,7 +140,7 @@ impl Options {
             Target::Native(NativeTarget::Freestanding) => (".bare.o", None),
             Target::C => (".c", None),
             // Library names such as stdint must not shadow C headers on the include path.
-            Target::Header if input.library().is_some() => (".vela.h", None),
+            Target::Header if input.library().is_some() => (".xeno.h", None),
             Target::Header => (".h", None),
         };
         let report = |err| input.render(err);

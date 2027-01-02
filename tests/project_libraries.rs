@@ -2,23 +2,23 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn vela(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vela"))
+fn xeno(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xeno"))
         .args(args)
         .current_dir(dir)
-        .env("VELA_CACHE_DIR", dir.join(".test-cache"))
+        .env("XENO_CACHE_DIR", dir.join(".test-cache"))
         .output()
         .unwrap()
 }
 
 fn ok(dir: &Path, args: &[&str]) -> Output {
-    let out = vela(dir, args);
+    let out = xeno(dir, args);
     assert!(out.status.success(), "{args:?}: {out:?}");
     out
 }
 
 fn rejected(dir: &Path, args: &[&str], reason: &str) {
-    let out = vela(dir, args);
+    let out = xeno(dir, args);
     assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
     assert!(
         String::from_utf8_lossy(&out.stderr).contains(reason),
@@ -40,7 +40,7 @@ fn a_new_locked_library_is_ready_to_use_as_a_path_dependency() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     ok(root, &["init", "--lib", "my-lib"]);
-    assert!(!root.join("my-lib/src/main.vela").exists());
+    assert!(!root.join("my-lib/src/main.xeno").exists());
     assert_eq!(
         ok(root, &["tree", "my-lib", "--locked"]).stdout,
         b"my_lib 0.1.0\n"
@@ -50,7 +50,7 @@ fn a_new_locked_library_is_ready_to_use_as_a_path_dependency() {
     let app = root.join("app");
     ok(&app, &["add", "my_lib", "--path", "../my-lib"]);
     fs::write(
-        app.join("src/main.vela"),
+        app.join("src/main.xeno"),
         "fn main() -> i64 { return my_lib::answer(); }",
     )
     .unwrap();
@@ -64,28 +64,28 @@ fn an_existing_library_can_manage_and_verify_its_own_locked_graph() {
     let lib = root.join("calc");
     fs::create_dir_all(lib.join("src")).unwrap();
     fs::write(
-        lib.join("Vela.toml"),
+        lib.join("Xeno.toml"),
         "[package]\nname='calc'\nversion='1.2.0'\n",
     )
     .unwrap();
     fs::write(
-        lib.join("src/lib.vela"),
+        lib.join("src/lib.xeno"),
         "pub fn total() -> i64 ensures result == 43; { return units::answer() + 1; }",
     )
     .unwrap();
     ok(root, &["init", "base", "--lib", "--name", "units"]);
     ok(&lib, &["lock"]);
-    let original = fs::read(lib.join("Vela.lock")).unwrap();
+    let original = fs::read(lib.join("Xeno.lock")).unwrap();
     ok(&lib, &["add", "units", "--path", "../base", "--offline"]);
     assert_eq!(
         ok(&lib, &["tree", "--locked"]).stdout,
         b"units 0.1.0\ncalc 1.2.0 -> units\n"
     );
     ok(&lib, &["check", "--locked"]);
-    let proof = ok(root, &["verify", "calc/Vela.toml", "--total", "--locked"]);
+    let proof = ok(root, &["verify", "calc/Xeno.toml", "--total", "--locked"]);
     assert!(String::from_utf8_lossy(&proof.stdout).contains("total correctness"));
     ok(&lib, &["remove", "units"]);
-    assert_eq!(fs::read(lib.join("Vela.lock")).unwrap(), original);
+    assert_eq!(fs::read(lib.join("Xeno.lock")).unwrap(), original);
 }
 
 #[test]
@@ -96,14 +96,14 @@ fn changing_an_application_to_a_library_never_reuses_its_cached_entry() {
     let build = ["build", "demo", "--locked", "--emit", "wasm"];
     ok(root, &build);
     fs::rename(
-        root.join("demo/src/main.vela"),
-        root.join("demo/src/lib.vela"),
+        root.join("demo/src/main.xeno"),
+        root.join("demo/src/lib.xeno"),
     )
     .unwrap();
     rejected(
         root,
         &build,
-        "src/lib.vela:1:4: error: a library cannot define main",
+        "src/lib.xeno:1:4: error: a library cannot define main",
     );
 }
 
@@ -122,10 +122,10 @@ fn commands_requiring_main_reject_a_library_before_opening_outputs() {
         rejected(
             root,
             args,
-            "calc/src/lib.vela: an application with main is required",
+            "calc/src/lib.xeno: an application with main is required",
         );
     }
-    assert!(!root.join("calc/.vela").exists());
+    assert!(!root.join("calc/.xeno").exists());
     assert!(!root.join(".test-cache").exists());
 }
 
@@ -136,13 +136,13 @@ fn a_c_caller_can_link_a_verified_library_including_its_dependency() {
     let root = temp.path();
     init_calc(root);
     fs::write(
-        root.join("calc/src/lib.vela"),
+        root.join("calc/src/lib.xeno"),
         r#"pub extern "C" fn calc_answer() -> i64 ensures result == 42; { return units::answer(); }"#,
     ).unwrap();
     ok(root, &["build", "calc", "--locked", "--emit", "header"]);
     fs::write(
         root.join("client.c"),
-        "#include \"calc.vela.h\"\nint main(void) { return calc_answer() == 42 ? 0 : 1; }\n",
+        "#include \"calc.xeno.h\"\nint main(void) { return calc_answer() == 42 ? 0 : 1; }\n",
     )
     .unwrap();
     for (target, name) in [
@@ -156,8 +156,8 @@ fn a_c_caller_can_link_a_verified_library_including_its_dependency() {
         );
         let link = Command::new("cc")
             .current_dir(root)
-            .args(["-std=c11", "-Icalc/.vela", "client.c", "-o", "client"])
-            .arg(root.join("calc/.vela").join(name))
+            .args(["-std=c11", "-Icalc/.xeno", "client.c", "-o", "client"])
+            .arg(root.join("calc/.xeno").join(name))
             .output()
             .unwrap();
         assert!(link.status.success(), "{link:?}");
@@ -176,7 +176,7 @@ fn wasm_exports_only_public_scalar_functions_of_the_root_library() {
     let root = temp.path();
     init_calc(root);
     fs::write(
-        root.join("calc/src/lib.vela"),
+        root.join("calc/src/lib.xeno"),
         "pub fn at_most(x: i64) -> i64 { return math::min(helper(), x); }
          fn helper() -> i64 { return units::answer(); }
          pub fn text_length(s: str) -> i64 { return text::len(s); }
@@ -191,7 +191,7 @@ fn wasm_exports_only_public_scalar_functions_of_the_root_library() {
         .current_dir(root)
         .args(["-e", r#"
             const assert = require('node:assert/strict');
-            const bytes = require('node:fs').readFileSync('calc/.vela/calc.wasm');
+            const bytes = require('node:fs').readFileSync('calc/.xeno/calc.wasm');
             const mod = new WebAssembly.Module(bytes);
             const api = new WebAssembly.Instance(mod).exports;
             const names = WebAssembly.Module.exports(mod).filter(e => e.kind === 'function').map(e => e.name);
@@ -206,12 +206,12 @@ fn wasm_exports_only_public_scalar_functions_of_the_root_library() {
 
 #[test]
 fn missing_program_entries_are_diagnosed_at_the_library_root() {
-    use vela::NativeTarget;
-    use vela::project::{LockMode, resolve};
+    use xeno::NativeTarget;
+    use xeno::project::{LockMode, resolve};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     init_calc(root);
-    let project = resolve(&root.join("calc/Vela.toml"), LockMode::Locked).unwrap();
+    let project = resolve(&root.join("calc/Xeno.toml"), LockMode::Locked).unwrap();
     let program = project.compile().unwrap();
     for (target, reason) in [
         (NativeTarget::Executable, "missing main function"),
@@ -222,7 +222,7 @@ fn missing_program_entries_are_diagnosed_at_the_library_root() {
     ] {
         let error = project.render(&program.emit_c(target).unwrap_err());
         assert!(
-            error.contains(&format!("calc/src/lib.vela:1:1: error: {reason}")),
+            error.contains(&format!("calc/src/lib.xeno:1:1: error: {reason}")),
             "{error}"
         );
     }
@@ -233,13 +233,13 @@ fn a_missing_root_names_both_possible_sources_without_changing_the_lock() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     ok(root, &["init", "--lib", "calc"]);
-    let lock = root.join("calc/Vela.lock");
+    let lock = root.join("calc/Xeno.lock");
     let original = fs::read(&lock).unwrap();
-    fs::remove_file(root.join("calc/src/lib.vela")).unwrap();
+    fs::remove_file(root.join("calc/src/lib.xeno")).unwrap();
     rejected(
         root,
         &["update", "calc"],
-        "expected src/main.vela or src/lib.vela",
+        "expected src/main.xeno or src/lib.xeno",
     );
     assert_eq!(fs::read(&lock).unwrap(), original);
 }
@@ -252,29 +252,29 @@ fn project_verification_names_the_selected_entry_even_if_both_files_exist() {
     let check = ["verify", "dual", "--locked", "--total"];
     let proof = ok(root, &check);
     assert!(
-        String::from_utf8_lossy(&proof.stdout).contains("dual/src/lib.vela"),
+        String::from_utf8_lossy(&proof.stdout).contains("dual/src/lib.xeno"),
         "{proof:?}"
     );
     fs::write(
-        root.join("dual/src/lib.vela"),
+        root.join("dual/src/lib.xeno"),
         "pub fn broken()->i64 ensures result==2; {return 1;}",
     )
     .unwrap();
     fs::write(
-        root.join("dual/src/main.vela"),
+        root.join("dual/src/main.xeno"),
         "fn main()->i64 ensures result==1; {return 1;}",
     )
     .unwrap();
     let proof = ok(root, &check);
     let summary = String::from_utf8_lossy(&proof.stdout);
     assert!(
-        summary.contains("dual/src/main.vela") && !summary.contains("lib.vela"),
+        summary.contains("dual/src/main.xeno") && !summary.contains("lib.xeno"),
         "{summary}"
     );
     let build = ok(root, &["build", "dual", "--verified", "--emit", "wasm"]);
-    assert!(String::from_utf8_lossy(&build.stderr).contains("dual/src/main.vela"));
-    fs::remove_file(root.join("dual/src/main.vela")).unwrap();
-    rejected(root, &check, "dual/src/lib.vela");
+    assert!(String::from_utf8_lossy(&build.stderr).contains("dual/src/main.xeno"));
+    fs::remove_file(root.join("dual/src/main.xeno")).unwrap();
+    rejected(root, &check, "dual/src/lib.xeno");
 }
 
 #[test]
@@ -284,17 +284,17 @@ fn generated_library_headers_cannot_hide_the_standard_headers_they_use() {
     for name in ["stdint", "stddef"] {
         ok(root, &["init", "--lib", name]);
         fs::write(
-            root.join(name).join("src/lib.vela"),
+            root.join(name).join("src/lib.xeno"),
             r#"pub struct Pair { word:u16 }
             pub extern "C" fn v_get(p:Pair)->u16 {return p.word;}"#,
         )
         .unwrap();
         ok(root, &["build", name, "--locked", "--emit", "header"]);
-        let dir = root.join(name).join(".vela");
+        let dir = root.join(name).join(".xeno");
         assert!(!dir.join(format!("{name}.h")).exists());
         fs::write(
             root.join("client.c"),
-            format!("#include \"{name}.vela.h\"\nuint16_t (*check)(struct Pair)=v_get;\n"),
+            format!("#include \"{name}.xeno.h\"\nuint16_t (*check)(struct Pair)=v_get;\n"),
         )
         .unwrap();
         let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
@@ -314,16 +314,16 @@ fn a_dual_project_can_select_and_verify_the_library_with_the_same_dependency_loc
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     init_calc(root);
-    let lock = root.join("calc/Vela.lock");
+    let lock = root.join("calc/Xeno.lock");
     let before = fs::read(&lock).unwrap();
-    let lib = root.join("calc/src/lib.vela");
+    let lib = root.join("calc/src/lib.xeno");
     fs::write(
         &lib,
         "pub fn get()->i64 ensures result==41; {return units::answer();}",
     )
     .unwrap();
     fs::write(
-        root.join("calc/src/main.vela"),
+        root.join("calc/src/main.xeno"),
         "fn main()->i64 { return 7; }",
     )
     .unwrap();
@@ -331,7 +331,7 @@ fn a_dual_project_can_select_and_verify_the_library_with_the_same_dependency_loc
     ok(root, &["verify", "calc", "--total", "--locked"]);
     rejected(
         root,
-        &["verify", "calc/Vela.toml", "--total", "--lib", "--locked"],
+        &["verify", "calc/Xeno.toml", "--total", "--lib", "--locked"],
         "postcondition",
     );
     fs::write(
@@ -348,9 +348,9 @@ fn a_dual_project_can_select_and_verify_the_library_with_the_same_dependency_loc
         let out = ok(root, &args);
         let diag = String::from_utf8_lossy(&out.stderr);
         let entry = if is_lib {
-            "src/lib.vela"
+            "src/lib.xeno"
         } else {
-            "src/main.vela"
+            "src/main.xeno"
         };
         assert!(diag.contains(entry), "{diag}");
         assert_eq!(diag.contains("cached "), i >= 2, "{diag}");
@@ -360,7 +360,7 @@ fn a_dual_project_can_select_and_verify_the_library_with_the_same_dependency_loc
             "api.main() === 7n && !api.get"
         };
         let probe=Command::new("node").current_dir(root).arg("-e").arg(format!(
-            "const mod=new WebAssembly.Module(require('fs').readFileSync('calc/.vela/calc.wasm'));const api=new WebAssembly.Instance(mod).exports;if(!({expr})) process.exit(1);"
+            "const mod=new WebAssembly.Module(require('fs').readFileSync('calc/.xeno/calc.wasm'));const api=new WebAssembly.Instance(mod).exports;if(!({expr})) process.exit(1);"
         )).output().unwrap();
         assert!(probe.status.success(), "{diag}: {probe:?}");
     }
@@ -372,23 +372,23 @@ fn explicit_library_selection_never_falls_back_or_changes_the_manifest() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     ok(root, &["init", "app"]);
-    let manifest = root.join("app/Vela.toml");
+    let manifest = root.join("app/Xeno.toml");
     let before = fs::read(&manifest).unwrap();
     for command in ["check", "build", "verify"] {
-        rejected(root, &[command, "app", "--lib"], "app/src/lib.vela");
+        rejected(root, &[command, "app", "--lib"], "app/src/lib.xeno");
         rejected(
             root,
-            &[command, "app/src/main.vela", "--lib"],
+            &[command, "app/src/main.xeno", "--lib"],
             "--lib requires a project",
         );
         rejected(root, &[command, "app", "--lib", "--lib"], "--lib");
     }
     rejected(root, &["run", "app", "--lib"], "--lib");
-    assert!(!root.join("app/.vela").exists());
+    assert!(!root.join("app/.xeno").exists());
     assert_eq!(fs::read(&manifest).unwrap(), before);
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink("main.vela", root.join("app/src/lib.vela")).unwrap();
+        std::os::unix::fs::symlink("main.xeno", root.join("app/src/lib.xeno")).unwrap();
         rejected(root, &["check", "app", "--lib"], "symlink");
     }
 }

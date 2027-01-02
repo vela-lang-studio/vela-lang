@@ -1,13 +1,42 @@
 #!/usr/bin/env python3
-"""Assemble the runtime once and print a single self-contained Vela source file."""
+"""Pack Xeno library sources and, for native output, the fixed runtime."""
 
+import argparse
+import sys
 from pathlib import Path
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 
+
+# Preserve all UTF-8 bytes, including CRLF, for the compiler's source positions.
+def xeno_string(data):
+    escapes = {"\\": "\\\\", '"': '\\"', "\t": "\\t", "\r": "\\r", "\n": "\\n", "\0": "\\0"}
+    return '"' + "".join(escapes.get(c, c) for c in data.decode("utf-8")) + '"'
+
+
+cli = argparse.ArgumentParser(description=__doc__)
+cli.add_argument("--c", action="store_true", help="pack the C emitter without assembling runtime code")
+args = cli.parse_args()
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 root = Path(__file__).resolve().parents[1]
-frontend, _ = (root / "bootstrap/velac.vela").read_text().split("\n// C11 backend\n")
-backend = (root / "bootstrap/x86_64.vela").read_text()
+source = (root / "bootstrap/xenoc.xeno").read_text(encoding="utf-8")
+if not args.c:
+    source, _ = source.split("\n// C11 backend\n")
+    source += "\n" + (root / "bootstrap/x86_64.xeno").read_text(encoding="utf-8")
+
+# The order defines the logical source ranges after the user's input file.
+libraries = ("math", "mem", "bytes")
+print(source)
+print(f"fn library_count() -> i64 {{ return {len(libraries)}; }}")
+for part in ("name", "source"):
+    print(f"fn library_{part}(id: i64) -> str {{")
+    for index, name in enumerate(libraries, 1):
+        text = name.encode() if part == "name" else (root / f"std/{name}.xeno").read_bytes()
+        print(f"    if id == {index} {{ return {xeno_string(text)}; }}")
+    print('    return "";\n}')
+if args.c:
+    sys.exit(0)
+
 with TemporaryDirectory() as work:
     check_output(["as", "--64", root / "src/fast/runtime.S", "-o", "runtime.o"], cwd=work)
     check_output(["ld", "-nostdlib", "-Ttext=0", "--entry=0", "-o", "runtime", "runtime.o"], cwd=work)
@@ -15,8 +44,6 @@ with TemporaryDirectory() as work:
     image = (Path(work) / "image").read_bytes()
     symbols = check_output(["nm", "--defined-only", "-g", "runtime"], cwd=work, text=True)
 
-print(frontend)
-print(backend)
 print(f'fn runtime_image() -> str {{ return "{image.hex()}"; }}')
 for line in sorted(symbols.splitlines()):
     offset, kind, name = line.split()

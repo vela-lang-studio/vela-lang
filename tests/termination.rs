@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn decreases_is_ghost_code_even_when_its_arithmetic_would_trap() {
@@ -164,7 +164,7 @@ fn mutually_recursive_calls_use_the_callees_measure_and_actual_argument_order() 
 
 #[test]
 fn the_termination_example_proves_both_subcalls_and_an_early_loop_return() {
-    let source = include_str!("../examples/verified/termination.vela");
+    let source = include_str!("../examples/verified/termination.xeno");
     let program = compile(source).unwrap();
     program.verify_total().unwrap();
     let mut output = Vec::new();

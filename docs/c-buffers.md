@@ -1,6 +1,6 @@
 # 从 C 借用连续缓冲区
 
-[替换网络字](../examples/ffi/wire.vela)在调用方的内存中按大端序写入两个字节，返回原来的无符号 16 位数。函数不需要分配器，结构体布局也不参与传参。
+[替换网络字](../examples/ffi/wire.xeno)在调用方的内存中按大端序写入两个字节，返回原来的无符号 16 位数。函数不需要分配器，结构体布局也不参与传参。
 
 ```rust
 pub extern "C" fn v_exchange_be(#[ptr_len] packet: &mut [u8], at: i64, value: u16) -> u16
@@ -25,22 +25,22 @@ uint16_t v_exchange_be(uint8_t *, size_t, int64_t, uint16_t);
 
 ## 参数与调用规则
 
-| Vela 形参 | 在 C 中占据的连续位置 |
+| Xeno 形参 | 在 C 中占据的连续位置 |
 | --- | --- |
 | `#[ptr_len] data: &[u16]` | `const uint16_t *`、`size_t` |
 | `#[ptr_len] out: &mut [i32]` | `int32_t *`、`size_t` |
 | `value: u64` | `uint64_t` |
 
-长度始终是**元素数**。`uint16_t a[4]` 应传 `a, 4`，使用 `sizeof a` 会把长度误写为八。八种定宽整数都可作元素。单段最多 65,536 字节，含 `u16` 时最多 32,768 项，含 `i64` 时最多 8,192 项。每个切片形参都需独立标记。Vela 内部按一个参数传递，如 `v_exchange_be(&mut packet[1..], 0, u16(42))`。借用无法存入局部或字段，也无法作为返回值。指针和长度的顺序固定，其他 C 接口可由适配函数转换。
+长度始终是**元素数**。`uint16_t a[4]` 应传 `a, 4`，使用 `sizeof a` 会把长度误写为八。八种定宽整数都可作元素。单段最多 65,536 字节，含 `u16` 时最多 32,768 项，含 `i64` 时最多 8,192 项。每个切片形参都需独立标记。Xeno 内部按一个参数传递，如 `v_exchange_be(&mut packet[1..], 0, u16(42))`。借用无法存入局部或字段，也无法作为返回值。指针和长度的顺序固定，其他 C 接口可由适配函数转换。
 
-[双向示例](../examples/ffi/buffers.vela)接受可写输出和只读输入，写帧头，再把剩余区间交给 [C 函数](../examples/ffi/buffers.c)复制。C 通过回调 `v_tag` 写入帧尾。共享区间可以互相重叠。若任一方独占，则两个非空区间必须分离。Vela 代码的借用检查更保守，同一根变量的两段仍可能被拒绝。
+[双向示例](../examples/ffi/buffers.xeno)接受可写输出和只读输入，写帧头，再把剩余区间交给 [C 函数](../examples/ffi/buffers.c)复制。C 通过回调 `v_tag` 写入帧尾。共享区间可以互相重叠。若任一方独占，则两个非空区间必须分离。Xeno 代码的借用检查更保守，同一根变量的两段仍可能被拒绝。
 
 ## 调用方承担的条件
 
 - 非空段来自单个有效的 C 数组或对象，具有足够多且已初始化、类型相符的元素。对齐、生命周期和读写权限覆盖整个调用。允许空段用 `NULL, 0` 表示。
 - 独占段只通过当前借用访问。共享段在借用期间不被修改。规则延伸到回调、全局别名和其他线程。被调用的 C 代码不得留存指针、改变分配或越过给定长度。
 - 导出入口先检查长度、空指针、对齐、地址回绕和同一次调用的区间冲突。通过这些检查无法判断实际分配大小或全局别名是否合法。[原生错误行为](native.md)是常规对象中报错退出、无宿主对象中触发机器陷阱。无法信任的长度应由宿主按实际分配先行验证。
-- 当前目标是 Linux x86-64，依赖 `uintptr_t` 对平坦地址的表示。详见[接口决策](adr/0008-c-buffers.md)。无宿主目标允许导出，禁止导入。普通导入构建需要 `--allow-ffi`，链接可执行文件还需显式 `--link`。含 C ABI 的程序无法生成直接开发 ELF、Wasm 或 JIT 模块。解释器允许从 Vela 主程序调用导出，拒绝导入。
+- 当前目标是 Linux x86-64，依赖 `uintptr_t` 对平坦地址的表示。详见[接口决策](adr/0008-c-buffers.md)。无宿主目标允许导出，禁止导入。普通导入构建需要 `--allow-ffi`，链接可执行文件还需显式 `--link`。含 C ABI 的程序无法生成直接开发 ELF、Wasm 或 JIT 模块。解释器允许从 Xeno 主程序调用导出，拒绝导入。
 
 ## 复验
 
@@ -49,20 +49,20 @@ uint16_t v_exchange_be(uint8_t *, size_t, int64_t, uint16_t);
 ```sh
 set -eu
 cargo build --release --offline --locked
-vela="${CARGO_TARGET_DIR:-$PWD/target}/release/vela"
+xeno="${CARGO_TARGET_DIR:-$PWD/target}/release/xeno"
 d=$(mktemp -d)
-export VELA_CACHE_DIR="$d/cache"
-"$vela" verify examples/ffi/wire.vela --total --emit-smt "$d/wire.smt2"
+export XENO_CACHE_DIR="$d/cache"
+"$xeno" verify examples/ffi/wire.xeno --total --emit-smt "$d/wire.smt2"
 z3 "$d/wire.smt2" >"$d/results"
 sort "$d/results" | uniq -c
-"$vela" build examples/ffi/wire.vela --emit header -o "$d/wire.h"
-"$vela" build examples/ffi/buffers.vela --emit header -o "$d/buffers.h"
-if "$vela" build examples/ffi/buffers.vela --emit obj -o "$d/denied.o" 2>"$d/denied"; then exit 2; fi
+"$xeno" build examples/ffi/wire.xeno --emit header -o "$d/wire.h"
+"$xeno" build examples/ffi/buffers.xeno --emit header -o "$d/buffers.h"
+if "$xeno" build examples/ffi/buffers.xeno --emit obj -o "$d/denied.o" 2>"$d/denied"; then exit 2; fi
 grep -q -- '--allow-ffi' "$d/denied"
 test ! -e "$d/denied.o"
 for gen in gcc clang; do
-    CC="$gen" "$vela" build examples/ffi/wire.vela --total --emit freestanding -o "$d/wire-$gen.o"
-    CC="$gen" "$vela" build examples/ffi/buffers.vela --allow-ffi --emit obj -o "$d/buffers-$gen.o"
+    CC="$gen" "$xeno" build examples/ffi/wire.xeno --total --emit freestanding -o "$d/wire-$gen.o"
+    CC="$gen" "$xeno" build examples/ffi/buffers.xeno --allow-ffi --emit obj -o "$d/buffers-$gen.o"
     test -z "$(nm -u "$d/wire-$gen.o")"
     for caller in gcc clang; do
         for name in wire buffers; do

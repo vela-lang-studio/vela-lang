@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 const REPLACE: &str = "fn replace(xs: &mut Vec<i64>, at: i64, value: i64)
     requires 0 <= at && at < vec::len(xs);
@@ -259,7 +259,7 @@ fn vector_bounds_are_independent_of_element_updates_in_the_solver() {
 
 #[test]
 fn clearing_a_payload_preserves_a_network_header_and_an_end_marker() {
-    let src = include_str!("../examples/verified/write_range.vela");
+    let src = include_str!("../examples/verified/write_range.xeno");
     let valid = compile(src).unwrap();
     valid.verify_total().unwrap();
     let mut out = Vec::new();

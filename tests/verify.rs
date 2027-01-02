@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn unchecked_parameters_expose_overflow_even_in_an_uncalled_function() {
@@ -259,10 +259,10 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
     #[cfg(unix)]
     {
         use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
-        if let Ok(expected) = env::var("VELA_EXPECT_VERIFICATION_ERROR") {
+        if let Ok(expected) = env::var("XENO_EXPECT_VERIFICATION_ERROR") {
             // The isolated child has no concurrent spawns that could inherit
             // a writable descriptor for the executable.
-            let body = env::var("VELA_SOLVER_OUTPUT_SCRIPT").unwrap();
+            let body = env::var("XENO_SOLVER_OUTPUT_SCRIPT").unwrap();
             if !body.is_empty() {
                 let binary = std::path::PathBuf::from(env::var_os("PATH").unwrap()).join("z3");
                 fs::write(&binary, format!("#!/bin/sh\ninput=$(/bin/cat)\n{body}\n")).unwrap();
@@ -308,8 +308,8 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
                     "--exact",
                     "a_missing_or_inconclusive_solver_never_produces_evidence",
                 ])
-                .env("VELA_EXPECT_VERIFICATION_ERROR", expected)
-                .env("VELA_SOLVER_OUTPUT_SCRIPT", body)
+                .env("XENO_EXPECT_VERIFICATION_ERROR", expected)
+                .env("XENO_SOLVER_OUTPUT_SCRIPT", body)
                 .env("PATH", &dir)
                 .output()
                 .unwrap();
@@ -334,7 +334,7 @@ fn proof_size_remains_linear_for_long_arithmetic_expressions() {
 
 #[test]
 fn the_clamp_example_verifies_and_prints_its_promised_result() {
-    let source = include_str!("../examples/verified/clamp.vela");
+    let source = include_str!("../examples/verified/clamp.xeno");
     let program = compile(source).unwrap();
     program.verify().unwrap();
     let mut output = Vec::new();

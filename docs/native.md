@@ -8,24 +8,24 @@
 
 ```sh
 cargo build --release
-vela="$PWD/target/release/vela"
+xeno="$PWD/target/release/xeno"
 d=$(mktemp -d)
 ```
 
-**从 C 调用 Vela。** [数学库](../examples/ffi/math.vela)把 `v_add` 导出为 C 符号。[C 调用者](../examples/ffi/caller.c)引用生成的头文件，用两个有符号整数调用该函数。成功时打印 `42` 并退出。
+**从 C 调用 Xeno。** [数学库](../examples/ffi/math.xeno)把 `v_add` 导出为 C 符号。[C 调用者](../examples/ffi/caller.c)引用生成的头文件，用两个有符号整数调用该函数。成功时打印 `42` 并退出。
 
 ```sh
-"$vela" build examples/ffi/math.vela --emit header -o "$d/vela_math.h"
-"$vela" build examples/ffi/math.vela --emit obj -o "$d/math.o"
+"$xeno" build examples/ffi/math.xeno --emit header -o "$d/xeno_math.h"
+"$xeno" build examples/ffi/math.xeno --emit obj -o "$d/math.o"
 cc -std=c11 -O3 -I"$d" examples/ffi/caller.c "$d/math.o" -o "$d/caller"
 "$d/caller"
 nm -g --defined-only "$d/math.o"
 ```
 
-**从 Vela 调用 C。** [Vela 入口](../examples/ffi/use_host.vela)声明 `c_add` 并传入 20 和 22。先检查[外部实现](../examples/ffi/host.c)，再显式允许链接。成功时打印 `42`。
+**从 Xeno 调用 C。** [Xeno 入口](../examples/ffi/use_host.xeno)声明 `c_add` 并传入 20 和 22。先检查[外部实现](../examples/ffi/host.c)，再显式允许链接。成功时打印 `42`。
 
 ```sh
-"$vela" build examples/ffi/use_host.vela --release --allow-ffi \
+"$xeno" build examples/ffi/use_host.xeno --release --allow-ffi \
     --link examples/ffi/host.c -o "$d/answer"
 "$d/answer"
 ```
@@ -33,16 +33,16 @@ nm -g --defined-only "$d/math.o"
 **检查无宿主对象。** `nm -u` 应无输出。下面的[独立入口](../examples/ffi/entry_x86_64_linux.s)调用目标文件的导出函数，用 Linux x86-64 退出系统调用报告答案是否为 42。退出状态 0 表示结果正确。只有测试入口使用该系统调用，目标文件自身不依赖 libc 或操作系统。这里只验收当前机器上的对象与独立链接，不涵盖设备启动、中断或其他架构。
 
 ```sh
-"$vela" build examples/ffi/math.vela --emit freestanding -o "$d/bare.o"
+"$xeno" build examples/ffi/math.xeno --emit freestanding -o "$d/bare.o"
 nm -u "$d/bare.o"
 cc -nostdlib -static examples/ffi/entry_x86_64_linux.s "$d/bare.o" -o "$d/run-bare"
 "$d/run-bare"
 ```
 
-**检查 C 输出。** 无外部依赖的[循环程序](../examples/count.vela)可生成单个翻译单元，用系统 C 编译器独立重编译。该命令应输出 `42`。
+**检查 C 输出。** 无外部依赖的[循环程序](../examples/count.xeno)可生成单个翻译单元，用系统 C 编译器独立重编译。该命令应输出 `42`。
 
 ```sh
-"$vela" build examples/count.vela --emit c -o "$d/count.c"
+"$xeno" build examples/count.xeno --emit c -o "$d/count.c"
 cc -std=c11 -O3 "$d/count.c" -o "$d/count"
 "$d/count"
 ```
@@ -57,19 +57,19 @@ pub extern "C" fn v_add(x: i64, y: i64) -> i64 {
 }
 ```
 
-- 导入声明以分号结束，无函数体。导出必须有完整函数体，使用 [Vela 的显式返回和契约规则](language.md)。普通函数在 C 中具有内部链接，使用编译器分配的名称。
+- 导入声明以分号结束，无函数体。导出必须有完整函数体，使用 [Xeno 的显式返回和契约规则](language.md)。普通函数在 C 中具有内部链接，使用编译器分配的名称。
 - 八种[定宽整数](integers.md)对应 `<stdint.h>` 中同宽同符号的整数，按值传递。无结果函数对应 `void`，空参数列表生成 `(void)`。[公开结构体](records.md)支持按值互调，可以包含嵌套结构体或[定长数组成员](arrays.md)。数组不能直接放在 C 函数的参数或返回类型位置。生成的 C11 声明检查字段和布局。[标注 `#[ptr_len]` 的切片形参](c-buffers.md)展开为元素指针与 `size_t` 元素数。拒绝布尔值、裸指针、借用返回值、其他聚合类型和可变参数。
-- 同一程序不能重复声明同一符号。外部名称不可使用 `main`、以下划线或 `vela_rt_` 开头的名字、C11 关键字、后端保留的标准类型、宏及常用库名。建议使用项目专属前缀。前端不枚举第三方库和目标平台的所有专有符号，集成方仍需检查最终链接。
+- 同一程序不能重复声明同一符号。外部名称不可使用 `main`、以下划线或 `xeno_rt_` 开头的名字、C11 关键字、后端保留的标准类型、宏及常用库名。建议使用项目专属前缀。前端不枚举第三方库和目标平台的所有专有符号，集成方仍需检查最终链接。
 - 常规对象和无宿主对象都要求至少一个导出。常规对象可保留 C 导入供最终链接解析。无宿主对象不允许 C 导入，额外使用 `-ffreestanding`，关闭栈保护和展开表。发布前要求 `nm -u` 结果为空，编译器可能生成的结构体拷贝由局部符号实现。执行失败时触发机器陷阱，不输出诊断。常规对象与可执行文件的陷阱会向标准错误写入源码字节偏移及原因，并以状态 1 结束整个进程，调用方不能当作普通错误返回值恢复。
 - 解释器遇到任何 C 导入都会在执行前拒绝。原生可执行文件需显式提供可信链接输入。每个 `--link` 参数接受一个普通 `.c`、`.o` 或 `.a` 文件，按指定次序传给编译器。直接传入的 `.c` 会强制包含生成的声明，签名不符时编译失败。预编译对象和静态库需要提供者按同一头文件、ABI 和工具链约定编译，链接器无法替代源级类型检查。
 - 允许外部调用意味着信任该实现的类型、内存访问、副作用和返回行为。导入声明、链接成功或运行时契约检查都不能证明外部代码安全。编译器、链接器、构建环境和提供的文件也在信任范围内。
 
 ## 向量、文本和字节流
 
-原生路径覆盖[当前标准库](standard-library.md)的 12 项内建操作和用 Vela 编写的数值、对齐与[字节序函数](bytes.md)。以下示例反转包括零和非 UTF-8 字节的输入，输出应为 `ff 00 61`。
+原生路径覆盖[当前标准库](standard-library.md)的 12 项内建操作和用 Xeno 编写的数值、对齐与[字节序函数](bytes.md)。以下示例反转包括零和非 UTF-8 字节的输入，输出应为 `ff 00 61`。
 
 ```sh
-"$vela" build examples/bytes.vela --release -o "$d/reverse"
+"$xeno" build examples/bytes.xeno --release -o "$d/reverse"
 printf 'a\000\377' | "$d/reverse" | od -An -tx1
 ```
 

@@ -1,8 +1,8 @@
 # 多个局部变量的循环证书
 
-[advance_by.vela](../proof/examples/advance_by.vela) 接收有符号 64 位起点 `start` 与非负步数 `count`。当 `start ≤ INT64_MAX - count` 时，[手写 Lean 证明](../proof/examples/advance_by.lean)保证 Linux AMD64 System V 目标函数返回精确的 `start + count`，恢复调用者栈，并在最多 `count + 1` 次循环头访问内返回。这个上界包括最后一次退出检查。证明覆盖所有满足前置的输入，没有展开次数限制。
+[advance_by.xeno](../proof/examples/advance_by.xeno) 接收有符号 64 位起点 `start` 与非负步数 `count`。当 `start ≤ INT64_MAX - count` 时，[手写 Lean 证明](../proof/examples/advance_by.lean)保证 Linux AMD64 System V 目标函数返回精确的 `start + count`，恢复调用者栈，并在最多 `count + 1` 次循环头访问内返回。这个上界包括最后一次退出检查。证明覆盖所有满足前置的输入，没有展开次数限制。
 
-```vela
+```xeno
 pub extern "C" fn advance_by(start: i64, count: i64) -> i64
     requires count >= 0;
     requires start <= 9223372036854775807 - count;
@@ -30,19 +30,19 @@ pub extern "C" fn advance_by(start: i64, count: i64) -> i64
 
 ```sh
 cargo build --locked
-vela=target/debug/vela
-src=proof/examples/advance_by.vela
+xeno=target/debug/xeno
+src=proof/examples/advance_by.xeno
 proof=proof/examples/advance_by.lean
 out=$(mktemp -d)
-"$vela" verify "$src" --total --emit-smt "$out/total.smt2"
+"$xeno" verify "$src" --total --emit-smt "$out/total.smt2"
 z3 "$out/total.smt2"
-"$vela" build "$src" --emit certified-obj -o "$out/advance_by.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/advance_by.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/advance_by.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/advance_by.o" --proof "$proof"
 lean -DwarningAsError=true "$out/Replay.lean"
 objdump --disassemble=advance_by --insn-width=16 "$out/advance_by.o"
 cargo test --locked --test certificate_loops --test certificate_state -- --test-threads=2
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 | 路径 | 契约与终止性 | Lean 对实际指令的结论 |
@@ -70,12 +70,12 @@ python3 scripts/check-certificates.py "$vela"
 ```sh
 {
   cat proof/Compiler.lean proof/Loop.lean
-  printf '\nend Vela\n'
+  printf '\nend Xeno\n'
   for name in Locals.distinct Locals.writeView Locals.writeAt Locals.loadCorrect \
     Locals.storesCorrect Locals.releaseCorrect headerFrame actualHeaderRegisters \
     stackBound byteBound translation finishWithin returnWithin link actualHeaderVisit
   do
-    echo "#print axioms Vela.Loop.$name"
+    echo "#print axioms Xeno.Loop.$name"
   done
 } | lean -DwarningAsError=true --stdin
 ```
@@ -104,7 +104,7 @@ python3 scripts/check-certificates.py "$vela"
 
 ## 支持范围与可信基
 
-- 每个目标文件只处理一个 `pub extern "C"` 函数，至多六个 `i64` 参数，返回 `i64`。循环路径支持一个或多个 `i64` 局部声明、一个带显式 `invariant` 和 `decreases` 的顶层 `while`，随后直接 `return`。局部可以只读，循环体接受对可变局部的顺序赋值，可重复写同一变量，也支持[按条件执行更新](certificate-branches.md)。
+- 每个目标文件只处理一个 `pub extern "C"` 函数，至多六个整数参数，返回整数，遵循[证书的类型限制](certificates.md)。循环路径支持一个或多个整数局部声明、一个带显式 `invariant` 和 `decreases` 的顶层 `while`，随后直接 `return`。局部可以只读，循环体接受对可变局部的顺序赋值，可重复写同一变量，也支持[按条件执行更新](certificate-branches.md)。
 - 声明、`while`、循环体赋值、条件分支及 `return` 合计最多 256 条。该上限只约束源码规模。超出容量、超时、求解未知、证明不完整或工具缺失时拒绝发证。循环内声明、嵌套循环、多个循环、提前返回、函数级度量、调用和堆操作仍未建模。
 - 沿用[单函数证书的可信基](certificates.md#支持范围与可信基)。仍需信任前端、IR 到 Lean 表达式的对应、ELF 构造和提取、Lean 工具链及机器模型与 AMD64 的对应。自动路径另信任总正确性验证器和 Z3。重放应使用可信的本地输入和工具链。
 - 假设外部 C 调用遵守 ABI，返回地址有效，有足够的物理栈空间，执行期间代码和栈不受异步干扰。链接字节对照与 C 执行属于实测。定理不覆盖链接器、装载器、调用者、硬件、运行耗时或其他后端。

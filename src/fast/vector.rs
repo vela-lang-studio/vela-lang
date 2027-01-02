@@ -1,5 +1,11 @@
 //! Owners store a nullable pointer to a mapping. A borrow points to the owner slot.
-use super::{Block, Builtin, Diagnostic, Emitter, Expr, Kind, Op, Stmt, rt};
+use super::{Block, Builtin, Diagnostic, Emitter, Expr, Kind, Op, Stmt, Ty, rt};
+
+// The SIB scale selects the element size. Every mapping is page-aligned with
+// a 16-byte header, so a starting offset below capacity fits one full element.
+fn scale(item: Ty) -> u8 {
+    ((item.bits() / 8).trailing_zeros() as u8) << 6
+}
 
 fn nonempty(test: &Expr) -> Option<usize> {
     if let Kind::Binary(Op::Gt | Op::Ne, left, right) = &test.kind
@@ -33,6 +39,17 @@ fn scan(expr: &Expr, action: &mut Option<(Builtin, usize)>) -> bool {
 }
 
 impl Emitter<'_> {
+    // RAX points to an owner slot. Save the current length below the data
+    // address while the bounds are evaluated. An unallocated vector has both zero.
+    pub(super) fn save_vector_elements(&mut self) {
+        self.bytes.extend([0x48, 0x8b, 0x00]); // mov rax, [rax]
+        self.bytes.extend([0x31, 0xc9, 0x48, 0x85, 0xc0]); // xor ecx, ecx / test rax, rax
+        self.bytes.extend([0x74, 7]); // jz save
+        self.bytes.extend([0x48, 0x8b, 0x08]); // mov rcx, [rax]
+        self.bytes.extend([0x48, 0x83, 0xc0, 16]); // add rax, header bytes
+        self.bytes.extend([0x51, 0x50]); // push rcx / push rax
+    }
+
     pub(super) fn vector_loop(&mut self, test: &Expr, body: &Block) {
         let mut action = None;
         if !scan(test, &mut action) || action.is_some() {
@@ -74,20 +91,45 @@ impl Emitter<'_> {
         }
     }
 
-    fn append(&mut self, id: usize, pos: usize) {
-        self.bytes.extend([0x4a, 0x8d, 0x14, 0xcd, 16, 0, 0, 0]); // lea rdx, [8*r9+16]
-        self.bytes.extend([0x4c, 0x39, 0xd2]); // cmp rdx, r10
-        let fast = self.short_jump(0x72); // jb append
-        self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
+    // An empty or full mapping grows before the store. The common i64 path
+    // uses the same runtime entry as the bootstrapped compiler.
+    fn grow_and_push(&mut self, id: usize, item: Ty, pos: usize) {
         self.borrow(id, 7);
         self.bytes.push(0xb9);
         self.source_position(pos);
-        self.runtime(rt::VEC_PUSH);
+        if item.bits() == 64 {
+            self.runtime(rt::VEC_PUSH);
+        } else {
+            self.runtime(rt::VEC_GROW);
+            self.store_vector(item, 0x40); // mov [rax+rcx*width+16], sil/si/esi
+            self.bytes.extend([0x74, scale(item) | 8, 16]);
+            self.bytes.extend([0x48, 0xff, 0x00]); // inc qword ptr [rax]
+        }
+    }
+
+    // The byte register sil requires a REX prefix even when no register is high.
+    fn store_vector(&mut self, item: Ty, rex: u8) {
+        if item.bits() == 16 {
+            self.bytes.push(0x66);
+        }
+        self.bytes
+            .push(if item.bits() == 64 { rex | 8 } else { rex });
+        self.bytes.push(if item.bits() == 8 { 0x88 } else { 0x89 });
+    }
+
+    fn append(&mut self, id: usize, item: Ty, pos: usize) {
+        self.bytes
+            .extend([0x4a, 0x8d, 0x14, scale(item) | 0x0d, 16, 0, 0, 0]); // lea rdx, [r9*width+16]
+        self.bytes.extend([0x4c, 0x39, 0xd2]); // cmp rdx, r10
+        let fast = self.short_jump(0x72); // jb append
+        self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
+        self.grow_and_push(id, item, pos);
         // A successful append updates the owner slot and may relocate the mapping.
         self.load_cursor(id, true, false);
         let done = self.short_jump(0xeb);
         self.finish_jump(fast);
-        self.bytes.extend([0x49, 0x89, 0x04, 0x10]); // mov [r8+rdx], rax
+        self.store_vector(item, 0x41);
+        self.bytes.extend([0x04, 0x10]); // mov [r8+rdx], al/ax/eax/rax
         self.bytes.extend([0x49, 0xff, 0xc1]); // inc r9
         self.bytes.extend([0x4d, 0x89, 0x08]); // mov [r8], r9
         self.finish_jump(done);
@@ -107,6 +149,7 @@ impl Emitter<'_> {
         pos: usize,
     ) -> Result<(), Diagnostic> {
         use Builtin::*;
+        let item = args[0].ty.sequence_element();
         if matches!(builtin, VecLen | VecPop | VecPush)
             && let Kind::Borrow(id) = args[0].kind
         {
@@ -115,12 +158,13 @@ impl Emitter<'_> {
                     VecLen => self.bytes.extend([0x4c, 0x89, 0xc8]), // mov rax, r9
                     VecPush => {
                         self.expr(&args[1])?;
-                        self.append(id, pos);
+                        self.append(id, item, pos);
                     }
                     VecPop => {
                         self.bytes.extend([0x49, 0xff, 0xc9]); // dec r9
                         self.bytes.extend([0x4d, 0x89, 0x08]); // mov [r8], r9
-                        self.bytes.extend([0x4b, 0x8b, 0x44, 0xc8, 16]); // mov rax, [r8+8*r9+16]
+                        self.load_integer(item, true);
+                        self.bytes.extend([0x44, scale(item) | 8, 16]); // [r8+r9*width+16]
                     }
                     _ => unreachable!(),
                 }
@@ -137,14 +181,22 @@ impl Emitter<'_> {
             .extend([0x5f, 0x5e, 0x5a][..args.len()].iter().rev());
         self.bytes.push(0xb9);
         self.source_position(pos);
-        self.runtime(match builtin {
-            VecLen => rt::VEC_LEN,
-            VecPop => rt::VEC_POP,
-            VecPush => rt::VEC_PUSH,
-            VecGet => rt::VEC_GET,
-            VecSet => rt::VEC_SET,
-            _ => unreachable!(),
-        });
+        match builtin {
+            VecLen => self.runtime(rt::VEC_LEN),
+            VecGet if item.bits() == 64 => self.runtime(rt::VEC_GET),
+            VecSet if item.bits() == 64 => self.runtime(rt::VEC_SET),
+            VecGet => {
+                self.runtime(rt::VEC_INDEX);
+                self.load_integer(item, false);
+                self.bytes.extend([0x44, scale(item) | 0x30, 16]); // [rax+rsi*width+16]
+            }
+            VecSet => {
+                self.runtime(rt::VEC_INDEX);
+                self.store_vector(item, 0x40);
+                self.bytes.extend([0x54, scale(item) | 0x30, 16]); // mov [rax+rsi*width+16], dl/dx/edx
+            }
+            _ => unreachable!("push and pop require an exclusive owner slot"),
+        }
         Ok(())
     }
 
@@ -156,6 +208,7 @@ impl Emitter<'_> {
         pos: usize,
     ) -> Result<(), Diagnostic> {
         use Builtin::*;
+        let item = args[0].ty.sequence_element();
         if op == VecPush {
             // The exclusive borrow keeps the owner slot stable across this expression.
             self.expr(&args[1])?;
@@ -171,7 +224,8 @@ impl Emitter<'_> {
         let unmapped = self.short_jump(0x74); // jz grow/empty
         self.bytes.extend([0x48, 0x8b, 0x08]); // mov rcx, [rax]
         let fast = if op == VecPush {
-            self.bytes.extend([0x48, 0x8d, 0x14, 0xcd, 16, 0, 0, 0]); // lea rdx, [8*rcx+16]
+            self.bytes
+                .extend([0x48, 0x8d, 0x14, scale(item) | 0x0d, 16, 0, 0, 0]); // lea rdx, [rcx*width+16]
             self.bytes.extend([0x48, 0x3b, 0x50, 8]); // cmp rdx, [rax+8]
             self.short_jump(0x72) // jb append
         } else {
@@ -179,22 +233,25 @@ impl Emitter<'_> {
             self.short_jump(0x73) // no borrow: a last element exists
         };
         self.finish_jump(unmapped);
-        self.borrow(id, 7); // rdi = &owner
-        self.bytes.push(0xb9);
-        self.source_position(pos);
-        self.runtime(if op == VecPop {
-            rt::VEC_POP
+        if op == VecPop {
+            // Only the empty case reaches the runtime trap.
+            self.borrow(id, 7);
+            self.bytes.push(0xb9);
+            self.source_position(pos);
+            self.runtime(rt::VEC_POP);
         } else {
-            rt::VEC_PUSH
-        });
+            self.grow_and_push(id, item, pos);
+        }
         let done = self.short_jump(0xeb); // jmp end
         self.finish_jump(fast);
         if op == VecPush {
-            self.bytes.extend([0x48, 0x89, 0x34, 0x10]); // mov [rax+rdx], rsi
+            self.store_vector(item, 0x40);
+            self.bytes.extend([0x34, 0x10]); // mov [rax+rdx], sil/si/esi/rsi
             self.bytes.extend([0x48, 0xff, 0xc1, 0x48, 0x89, 0x08]); // inc rcx / mov [rax], rcx
         } else {
             self.bytes.extend([0x48, 0x89, 0x08]); // mov [rax], rcx
-            self.bytes.extend([0x48, 0x8b, 0x44, 0xc8, 16]); // mov rax, [rax+8*rcx+16]
+            self.load_integer(item, false);
+            self.bytes.extend([0x44, scale(item) | 8, 16]); // [rax+rcx*width+16]
         }
         self.finish_jump(done);
         Ok(())

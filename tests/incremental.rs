@@ -3,25 +3,25 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-use vela::project::{LockMode, resolve};
+use xeno::project::{LockMode, resolve};
 
 fn package(root: &Path, name: &str, deps: &str, src: &str) {
     let path = root.join(name);
     fs::create_dir_all(path.join("src")).unwrap();
     fs::write(
-        path.join("Vela.toml"),
+        path.join("Xeno.toml"),
         format!("[package]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}"),
     )
     .unwrap();
     let file = if name == "app" { "main" } else { "lib" };
-    fs::write(path.join(format!("src/{file}.vela")), src).unwrap();
+    fs::write(path.join(format!("src/{file}.xeno")), src).unwrap();
 }
 
 fn command(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vela"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xeno"));
     command
         .current_dir(root)
-        .env("VELA_CACHE_DIR", root.join("cache"))
+        .env("XENO_CACHE_DIR", root.join("cache"))
         .args(["build", "app"]);
     command
 }
@@ -34,8 +34,8 @@ fn build(root: &Path, compiled: usize, reused: usize) -> Output {
         String::from_utf8_lossy(&output.stderr).contains(&report),
         "{output:?}"
     );
-    let file = root.join("app/.vela/app");
-    let project = resolve(&root.join("app/Vela.toml"), LockMode::Locked).unwrap();
+    let file = root.join("app/.xeno/app");
+    let project = resolve(&root.join("app/Xeno.toml"), LockMode::Locked).unwrap();
     let clean = project.compile().unwrap().emit_elf().unwrap();
     assert_eq!(fs::read(&file).unwrap(), clean);
     Command::new(file).output().unwrap()
@@ -161,7 +161,7 @@ fn an_unchanged_import_signature_reuses_previously_checked_function_bodies() {
         String::from_utf8_lossy(&edited.stderr).contains("checked_functions=1"),
         "{edited:?}"
     );
-    let output = Command::new(root.join("app/.vela/app")).output().unwrap();
+    let output = Command::new(root.join("app/.xeno/app")).output().unwrap();
     assert_eq!(output.stdout, b"43\n");
 }
 
@@ -174,7 +174,7 @@ fn changed_bindings_and_ownership_cannot_reuse_previously_valid_callers() {
     let main = "fn unused(){ let x = lib::answer(); let y = x; let z = x; return; } fn main()->i64 { return 7; }";
     package(root, "app", "lib={path='../lib'}", main);
     assert_eq!(build(root, 2, 0).stdout, b"7\n");
-    let published = root.join("app/.vela/app");
+    let published = root.join("app/.xeno/app");
     let previous = fs::read(&published).unwrap();
     for (library, error) in [
         (
@@ -199,7 +199,7 @@ fn changed_bindings_and_ownership_cannot_reuse_previously_valid_callers() {
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let diagnostic = String::from_utf8_lossy(&out.stderr);
         assert!(
-            diagnostic.contains("app/src/main.vela:1:") && diagnostic.contains(error),
+            diagnostic.contains("app/src/main.xeno:1:") && diagnostic.contains(error),
             "{out:?}"
         );
         assert_eq!(fs::read(&published).unwrap(), previous);
@@ -319,13 +319,13 @@ fn verification_still_checks_uncalled_bodies_after_partial_and_complete_cache_hi
                 "",
                 &format!("pub fn x()->i64 {{ return 42; }}{extra}"),
             );
-            let path = root.join("app/.vela/app");
+            let path = root.join("app/.xeno/app");
             let before = fs::read(&path).unwrap();
             let out = command(root).arg("--locked").arg(option).output().unwrap();
             assert_eq!(out.status.code(), Some(1), "{out:?}");
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(
-                err.contains(reason) && err.contains("app/src/main.vela"),
+                err.contains(reason) && err.contains("app/src/main.xeno"),
                 "{err}"
             );
             assert_eq!(fs::read(&path).unwrap(), before);
@@ -342,12 +342,12 @@ fn vendor_updates_relink_callers_and_locked_builds_check_the_current_checksum() 
         let path = root.join("app/vendor/lib").join(version);
         fs::create_dir_all(path.join("src")).unwrap();
         fs::write(
-            path.join("Vela.toml"),
+            path.join("Xeno.toml"),
             format!("[package]\nname='lib'\nversion='{version}'"),
         )
         .unwrap();
         fs::write(
-            path.join("src/lib.vela"),
+            path.join("src/lib.xeno"),
             format!("pub fn x()->i64 {{ return {answer}; }}"),
         )
         .unwrap();
@@ -366,9 +366,9 @@ fn vendor_updates_relink_callers_and_locked_builds_check_the_current_checksum() 
         locked.status.success() && locked.stderr.starts_with(b"cached "),
         "{locked:?}"
     );
-    let file = root.join("app/.vela/app");
+    let file = root.join("app/.xeno/app");
     assert_eq!(Command::new(&file).output().unwrap().stdout, b"42\n");
-    resolve(&root.join("app/Vela.toml"), LockMode::Update).unwrap();
+    resolve(&root.join("app/Xeno.toml"), LockMode::Update).unwrap();
     assert_eq!(build(root, 1, 1).stdout, b"43\n");
     vendor("1.1.0", 44);
     let invalid = command(root).arg("--locked").output().unwrap();
@@ -395,11 +395,11 @@ fn concurrent_builds_with_different_layouts_can_share_a_package_safely() {
             "lib={path='../lib'}",
             r#"fn main()->i64 { io::print("answer "); return 42 + lib::x(); }"#,
         );
-        let project = resolve(&root.join("app/Vela.toml"), LockMode::Default).unwrap();
+        let project = resolve(&root.join("app/Xeno.toml"), LockMode::Default).unwrap();
         let clean = project.compile().unwrap().emit_elf().unwrap();
         let child = command(&root)
             .arg("--locked")
-            .env("VELA_CACHE_DIR", &cache)
+            .env("XENO_CACHE_DIR", &cache)
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -408,7 +408,7 @@ fn concurrent_builds_with_different_layouts_can_share_a_package_safely() {
     for (i, (root, clean, child)) in builds.into_iter().enumerate() {
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{out:?}");
-        let file = root.join("app/.vela/app");
+        let file = root.join("app/.xeno/app");
         assert_eq!(fs::read(&file).unwrap(), clean);
         let run = Command::new(file).output().unwrap();
         assert_eq!(run.stdout, format!("answer {}\n", 42 + i).as_bytes());
@@ -510,7 +510,7 @@ fn a_constructor_cannot_take_the_import_slot_of_a_removed_function() {
         "fn main()->i64{let p=lib::T{x:2};return lib::old()+p.x;}",
     );
     assert_eq!(build(root, 2, 0).stdout, b"42\n");
-    let out = root.join("app/.vela/app");
+    let out = root.join("app/.xeno/app");
     let old = fs::read(&out).unwrap();
     package(
         root,
@@ -573,7 +573,7 @@ fn slice_element_types_invalidate_callers_even_when_descriptor_sizes_match() {
     assert_eq!(build(root, 2, 0).stdout, b"42\n");
     package(root, "lib", "", &library.replace("_be", "_le"));
     assert_eq!(build(root, 1, 1).stdout, b"10752\n");
-    let output = root.join("app/.vela/app");
+    let output = root.join("app/.xeno/app");
     let old = fs::read(&output).unwrap();
     for ty in ["u16", "i8"] {
         package(
@@ -615,4 +615,60 @@ fn a_change_to_exclusive_access_invalidates_callers_with_shared_views() {
     assert_eq!(build(root, 2, 0).stdout, b"42\n");
     package(root, "lib", "", &exclusive.replace("_be", "_le"));
     assert_eq!(build(root, 1, 1).stdout, b"0\n");
+}
+
+#[test]
+fn inferred_vector_elements_and_borrow_permissions_participate_in_the_import_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    package(
+        root,
+        "app",
+        "values={path='../values'}",
+        "fn main()->i64 {let mut v=values::make();return i64(vec::pop(&mut v));}",
+    );
+    let change = |ty: &str| {
+        package(
+            root,
+            "values",
+            "",
+            &format!(
+                "pub fn make()->Vec<{ty}> {{
+            let mut v=vec::new({ty});
+            vec::push(&mut v,{ty}(7));vec::push(&mut v,{ty}(42));
+            return v;
+        }}"
+            ),
+        )
+    };
+    for ty in ["u8", "i16", "u16", "i32", "u32", "i64", "u64"] {
+        change(ty);
+        assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    }
+    package(
+        root,
+        "app",
+        "values={path='../values'}",
+        "fn main()->i64 {let v=vec::new(u8);return values::count(&v);}",
+    );
+    let access = |ty: &str| {
+        package(
+            root,
+            "values",
+            "",
+            &format!("pub fn count(a:{ty})->i64 {{return vec::len(a);}}"),
+        )
+    };
+    access("&Vec<u8>");
+    assert_eq!(build(root, 2, 0).stdout, b"0\n");
+    for ty in ["&mut Vec<u8>", "&Vec<i8>"] {
+        access(ty);
+        let out = command(root).output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains(&format!("expected {ty}, found &Vec<u8>")),
+            "{out:?}"
+        );
+    }
 }

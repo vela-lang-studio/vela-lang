@@ -1,11 +1,11 @@
-use vela::compile;
+use xeno::compile;
 
 fn execute(source: &str, input: &[u8]) -> Result<Vec<u8>, String> {
-    let program = compile(source).map_err(|e| e.render("program.vela", source))?;
+    let program = compile(source).map_err(|e| e.render("program.xeno", source))?;
     let mut output = Vec::new();
     program
         .run(&mut &*input, &mut output)
-        .map_err(|e| e.render("program.vela", source))?;
+        .map_err(|e| e.render("program.xeno", source))?;
     Ok(output)
 }
 
@@ -28,7 +28,7 @@ fn byte_streams_preserve_nuls_non_utf8_and_eof() {
 #[test]
 fn immutable_text_uses_utf8_byte_lengths_and_checked_indexing() {
     let source = r#"
-        fn label() -> str { return "Vela 船\n\"\\\0"; }
+        fn label() -> str { return "Xeno 船\n\"\\\0"; }
         fn main() {
             let s = label();
             io::print(s);
@@ -39,7 +39,7 @@ fn immutable_text_uses_utf8_byte_lengths_and_checked_indexing() {
     "#;
     assert_eq!(
         execute(source, b"").unwrap(),
-        "Vela 船\n\"\\\u{0}12\nV".as_bytes()
+        "Xeno 船\n\"\\\u{0}12\nX".as_bytes()
     );
     for i in [-1, 3] {
         let source = format!(r#"fn main()->i64 {{ return text::byte("abc", {i}); }}"#);
@@ -150,7 +150,7 @@ fn standard_precondition_errors_resolve_to_the_embedded_source() {
     let source = "fn main() -> i64 { return math::abs(-9223372036854775808); }";
     let err = execute(source, b"").unwrap_err();
     assert!(
-        err.starts_with("std/math.vela:")
+        err.starts_with("std/math.xeno:")
             && err.contains("precondition failed")
             && err.contains("requires x !="),
         "{err}"
@@ -256,7 +256,7 @@ fn only_referenced_standard_bodies_join_the_user_program() {
 #[test]
 fn certificates_report_the_unsupported_call_in_a_single_function_using_the_library() {
     let source = r#"pub extern "C" fn page(n:i64) -> i64 { return mem::align_down(n, 4096); }"#;
-    let err = vela::certify(source, None).unwrap_err();
+    let err = xeno::certify(source, None).unwrap_err();
     assert!(
         err.message.contains("unsupported certified expression"),
         "{err:?}"

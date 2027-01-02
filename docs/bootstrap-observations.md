@@ -1,6 +1,6 @@
 # 自举编译器的序列契约
 
-[单文件 C11 编译器](bootstrap.md)和 [Linux x86-64 直接 ELF 编译器](bootstrap-native.md)共用 [Vela 前端](../bootstrap/velac.vela)。两者都能编译 [drain](../examples/verified/drain.vela)、[text_bytes](../examples/verified/text_bytes.vela) 和 [returned](../examples/verified/returned.vela)，各程序正常返回并输出 `42` 和换行。
+[单文件 C11 编译器](bootstrap.md)和 [Linux x86-64 直接 ELF 编译器](bootstrap-native.md)共用 [Xeno 前端](../bootstrap/xenoc.xeno)。两者都能编译 [drain](../examples/verified/drain.xeno)、[text_bytes](../examples/verified/text_bytes.xeno) 和 [returned](../examples/verified/returned.xeno)，各程序正常返回并输出 `42` 和换行。
 
 ## 运行规则
 
@@ -19,7 +19,7 @@
 
 所有者可在前置条件里写 `vec::len(&xs)`。借用参数可在前后置条件里直接读取。传入独占借用会保持独占直至这次调用的全部参数求值完毕。例如对 `xs: &mut Vec<i64>`，`vec::get(xs, vec::len(xs) - 1)` 会发生冲突。写成 `vec::get(&xs, vec::len(&xs) - 1)` 可在两处共享读取，调用前仍要保证非空。
 
-返回路径先保存结果，再清理局部所有者及按值传入的向量。后置条件不能借用这些按值参数。返回向量可以在后置条件中通过 `&result` 共享读取，禁止按值使用或写成 `&mut result`。C 发射器取 `returned` 的地址，[直接 ELF 发射器](../bootstrap/x86_64.vela)取栈帧内返回槽的地址。读取不会转移所有权。返回的文本可直接作为 `result` 使用。
+返回路径先保存结果，再清理局部所有者及按值传入的向量。后置条件不能借用这些按值参数。返回向量可以在后置条件中通过 `&result` 共享读取，禁止按值使用或写成 `&mut result`。C 发射器取 `returned` 的地址，[直接 ELF 发射器](../bootstrap/x86_64.xeno)取栈帧内返回槽的地址。读取不会转移所有权。返回的文本可直接作为 `result` 使用。
 
 前端按每个局部绑定记录本轮首次在确定写入前的读取位置，以及本轮是否已经确定写入。两个分支都能继续执行时，任一分支发生移动就可能失去所有权，只有两个分支都写入才算确定写入。需要旧值的向量必须在每一条回到循环头的路径上可用。若每轮都先重新赋值，可以在本轮末尾移走它。内层循环可能执行零次，它的写入不能保证外层已重新初始化。移动冲突定位到读取处，显式借用定位到 `&`。
 
@@ -36,7 +36,7 @@ CC=clang cargo test --locked --test bootstrap
 
 ## 从旧二代升级
 
-保留旧二代 ELF 和新版完整自举源码时，直接执行 `./old < new.vela > upgraded`，成功后设置执行权限。C 路径还需要用宿主 C 编译器编译产出的源码。下面从 Git 历史还原一次对照，种子只建立旧版和新版的第一代。初始生成完整原生编译器源码需要 Python 和 GNU binutils。升级时，过渡代使用旧编译器携带的固定运行时。当新版改变运行时时，从下一次重建开始比较连续两代和独立对照。生成 C 的规则若有变化，过渡源码也可能不同。两条路径都用重建产物再编一代来验证固定点。
+保留旧二代 ELF 和新版完整自举源码时，直接执行 `./old < new.xeno > upgraded`，成功后设置执行权限。C 路径还需要用宿主 C 编译器编译产出的源码。下面从 Git 历史还原一次对照，种子只建立旧版和新版的第一代。初始生成完整原生编译器源码需要 Python 和 GNU binutils。升级时，过渡代使用旧编译器携带的固定运行时。当新版改变运行时时，从下一次重建开始比较连续两代和独立对照。生成 C 的规则若有变化，过渡源码也可能不同。两条路径都用重建产物再编一代来验证固定点。
 
 ```sh
 set -eu
@@ -44,14 +44,14 @@ old=eda196d
 new=771c698
 cc=${CC:-gcc}
 work=$(mktemp -d)
-cargo build --locked --bin vela --target-dir "$work/seed"
+cargo build --locked --bin xeno --target-dir "$work/seed"
 for rev in "$old" "$new"; do
     mkdir "$work/$rev"
     git archive "$rev" bootstrap scripts/bootstrap-native-source.py src/fast/runtime.S src/native/runtime.h |
         tar -x -C "$work/$rev"
     "$work/$rev/scripts/bootstrap-native-source.py" > "$work/$rev.vela"
-    "$work/seed/debug/vela" build "$work/$rev.vela" -o "$work/$rev-stage1"
-    "$work/seed/debug/vela" build "$work/$rev/bootstrap/velac.vela" --release -o "$work/$rev-c1"
+    "$work/seed/debug/xeno" build "$work/$rev.vela" -o "$work/$rev-stage1"
+    "$work/seed/debug/xeno" build "$work/$rev/bootstrap/velac.vela" --release -o "$work/$rev-c1"
 done
 git archive "$new" examples/verified | tar -x -C "$work"
 cd "$work"

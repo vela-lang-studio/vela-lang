@@ -1,7 +1,7 @@
 #[path = "support/slices.rs"]
 mod support;
 use support::{check, trapped};
-use vela::compile;
+use xeno::compile;
 
 const SAMPLE: &str = "fn last(xs:&[u16])->u16
     requires xs.len() > 0;
@@ -24,7 +24,7 @@ fn main()->i64 ensures result==42; {
 #[test]
 fn a_slice_parameter_accepts_different_lengths_and_nested_arrays() {
     let p = compile(SAMPLE).unwrap();
-    for run in [vela::Program::run, vela::Program::run_jit] {
+    for run in [xeno::Program::run, xeno::Program::run_jit] {
         let mut out = Vec::new();
         run(&p, &mut &b""[..], &mut out).unwrap();
         assert_eq!(out, b"42\n");

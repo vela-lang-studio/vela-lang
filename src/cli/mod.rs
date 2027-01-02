@@ -2,22 +2,25 @@ mod build;
 mod evidence;
 mod input;
 mod output;
+mod test;
 use input::Input;
 use std::{io, io::Write, path::Path};
-use vela::project::{Entry, LockMode};
+use xeno::project::{Entry, LockMode};
 
-const USAGE: &str = "usage: vela init [dir] [--name NAME] [--lib]
-       vela add NAME --path DIR [--version REQ] [--project PATH] [--offline]
-       vela add (NAME@REQ | NAME --version REQ) [--project PATH] [--offline]
-       vela remove NAME [--project PATH] [--offline]
-       vela <lock|update|tree> [project]
-       vela check [input] [--lib]
-       vela build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
-       vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
-       vela run [input] [--jit]
-       vela verify [input] [--lib] [--total] [--emit-smt FILE]
-       vela verify FILE --object OBJ [--proof PROOF]
-input: file.vela, project directory, or Vela.toml (default: current directory)
+const USAGE: &str = "usage: xeno init [dir] [--name NAME] [--lib]
+       xeno add NAME --path DIR [--version REQ] [--project PATH] [--offline]
+       xeno add (NAME@REQ | NAME --version REQ) [--project PATH] [--offline]
+       xeno remove NAME [--project PATH] [--offline]
+       xeno <lock|update|tree> [project]
+       xeno check [input] [--lib]
+       xeno build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       xeno build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
+       xeno run [input] [--jit]
+       xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
+       xeno verify [input] [--lib] [--total] [--emit-smt FILE]
+       xeno verify FILE --object OBJ [--proof PROOF]
+       xeno --version
+input: file.xeno, project directory, or Xeno.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
 
 fn value<'a>(flag: &str, flags: &mut impl Iterator<Item = &'a str>) -> Result<&'a str, String> {
@@ -33,9 +36,13 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     }
     let command = args[0].as_str();
     match command {
+        "--version" | "-V" if args.len() == 1 => {
+            return writeln!(io::stdout().lock(), "xeno {}", env!("CARGO_PKG_VERSION"))
+                .map_err(|err| err.to_string());
+        }
         "init" => return input::init(&args[1..]),
         "add" | "remove" => return input::dependency(command, &args[1..]),
-        "build" | "check" | "run" | "verify" | "lock" | "update" | "tree" => {}
+        "build" | "check" | "run" | "test" | "verify" | "lock" | "update" | "tree" => {}
         _ => return Err(USAGE.into()),
     }
     let (mut path, mut smt) = (None, None);
@@ -43,6 +50,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let mut total = false;
     let mut evidence = evidence::Evidence::default();
     let mut build = build::Options::default();
+    let mut tests = test::Options::default();
     let mut jit = false;
     let mut entry = Entry::Auto;
     let mut mode = if command == "update" {
@@ -61,6 +69,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
             option if command == "build" && option.starts_with('-') => {
                 build.option(option, &mut flags)?
             }
+            option if command == "test" && option.starts_with('-') => tests.option(option)?,
             "--jit" if command == "run" && !jit => jit = true,
             "--total" if command == "verify" && !total => total = true,
             "--proof" if command == "verify" => evidence.option(flag, &mut flags)?,
@@ -75,6 +84,11 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         }
     }
     let path = path.unwrap_or(".");
+    if command == "test" {
+        let manifest = input::manifest(Path::new(path))
+            .ok_or("test requires a project directory or Xeno.toml")?;
+        return tests.run(&Entry::PreferLibrary.resolve(&manifest, mode)?);
+    }
     build.validate(path)?;
     evidence.validate(object.is_some(), path)?;
     if object.is_some() && (smt.is_some() || total) {
@@ -83,7 +97,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let input = Input::open(path, mode, entry)?;
     if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {
-            return Err("expected a project directory or Vela.toml".into());
+            return Err("expected a project directory or Xeno.toml".into());
         };
         if command == "tree" {
             for package in p.packages() {
@@ -123,36 +137,52 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         }
         writeln!(io::stdout().lock(), "{summary}").map_err(|err| err.to_string())?;
     } else if command == "run" {
-        let run = if jit {
-            vela::Program::run_jit
-        } else {
-            vela::Program::run
-        };
-        let mut output = io::stdout().lock();
-        run(&program, &mut io::stdin().lock(), &mut output).map_err(report)?;
-        output.flush().map_err(|err| err.to_string())?;
+        run(&program, jit, &mut io::stdin().lock(), report)?;
     }
     Ok(())
 }
 
+fn run(
+    program: &xeno::Program,
+    jit: bool,
+    input: &mut dyn io::Read,
+    report: impl FnOnce(xeno::Diagnostic) -> String,
+) -> Result<(), String> {
+    let execute = if jit {
+        xeno::Program::run_jit
+    } else {
+        xeno::Program::run
+    };
+    let mut output = io::stdout().lock();
+    execute(program, input, &mut output).map_err(report)?;
+    output.flush().map_err(|err| err.to_string())
+}
+
 fn verify_ir(
     input: &Input<'_>,
-    program: &vela::Program,
+    program: &xeno::Program,
     total: bool,
-) -> Result<(vela::Verification, String), String> {
+) -> Result<(xeno::Verification, String), String> {
+    let (proof, mut summary) = verify_program(program, total).map_err(|err| input.render(err))?;
+    if let Input::Project(p) = input {
+        summary.push_str(&format!(" from {}", p.app().path.display()));
+    }
+    Ok((proof, summary))
+}
+
+fn verify_program(
+    program: &xeno::Program,
+    total: bool,
+) -> Result<(xeno::Verification, String), xeno::Diagnostic> {
     let (proof, scope) = if total {
-        (program.verify_total(), "total")
+        (program.verify_total()?, "total")
     } else {
-        (program.verify(), "partial")
+        (program.verify()?, "partial")
     };
-    let proof = proof.map_err(|err| input.render(err))?;
-    let mut summary = format!(
+    let summary = format!(
         "verified {}, {} queries ({scope} correctness)",
         proof.scope(),
         proof.obligations
     );
-    if let Input::Project(p) = input {
-        summary.push_str(&format!(" from {}", p.app().path.display()));
-    }
     Ok((proof, summary))
 }

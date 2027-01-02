@@ -31,8 +31,8 @@ impl Evidence {
             return Err("proof options require --emit certified-obj or verify --object".into());
         }
         let input = Path::new(path);
-        if certified && (input.is_dir() || input.file_name() == Some("Vela.toml".as_ref())) {
-            return Err("certified objects require one Vela source file".into());
+        if certified && (input.is_dir() || input.file_name() == Some("Xeno.toml".as_ref())) {
+            return Err("certified objects require one Xeno source file".into());
         }
         Ok(())
     }
@@ -46,11 +46,11 @@ impl Evidence {
 
     pub fn verify(&self, input: &Input<'_>, object: &str) -> Result<(), String> {
         let Input::File { source, .. } = input else {
-            return Err("certified objects require one Vela source file".into());
+            return Err("certified objects require one Xeno source file".into());
         };
         let proof = self.proof()?;
         let bytes = fs::read(object).map_err(|e| format!("{object}: {e}"))?;
-        let checked = vela::check_certificate(source, &bytes, proof.as_deref())
+        let checked = xeno::check_certificate(source, &bytes, proof.as_deref())
             .map_err(|e| input.render(e))?;
         let scope = if proof.is_some() {
             "Lean contract and code"
@@ -85,10 +85,10 @@ impl Evidence {
 
     pub fn build(&self, input: &Input<'_>, out: &Path) -> Result<(), String> {
         let Input::File { source, .. } = input else {
-            return Err("certified objects require one Vela source file".into());
+            return Err("certified objects require one Xeno source file".into());
         };
         let proof = self.proof()?;
-        let cert = vela::certify(source, proof.as_deref()).map_err(|e| input.render(e))?;
+        let cert = xeno::certify(source, proof.as_deref()).map_err(|e| input.render(e))?;
         let witness = self
             .lean
             .as_deref()

@@ -70,8 +70,8 @@ pub fn edit_dependency(
     let root = resolve::project_root(manifest)?;
     #[cfg(unix)]
     let _guard = super::lock_directory(&root, LockMode::Default)?;
-    let manifest = root.join("Vela.toml");
-    let lock_path = root.join("Vela.lock");
+    let manifest = root.join("Xeno.toml");
+    let lock_path = root.join("Xeno.lock");
     let previous = Lock::read(&lock_path, LockMode::Default)?;
     let original = read_text(&manifest)?;
     resolve::Manifest::parse(&manifest, &original)?;

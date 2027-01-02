@@ -2,7 +2,7 @@
 "use strict";
 
 const fs = require("node:fs");
-const pipe = process.argv[1] === "vela-pipe";
+const pipe = process.argv[1] === "xeno-pipe";
 if (!pipe && process.argv.length !== 3) {
     console.error("usage: node scripts/wasm.cjs <file.wasm>");
     process.exit(1);
@@ -30,7 +30,7 @@ function send(code, offset) {
 }
 
 function position() {
-    return Number((api?.["vela.fault"]?.value ?? 0n) >> 8n);
+    return Number((api?.["xeno.fault"]?.value ?? 0n) >> 8n);
 }
 
 function read() {
@@ -39,8 +39,8 @@ function read() {
     return readExact(2).readInt16LE();
 }
 
-function write(value) {
-    if (pipe) send(value, position());
+function write(value, offset) {
+    if (pipe) send(value, offset ?? position());
     else {
         byte[0] = value;
         fs.writeSync(1, byte);
@@ -50,17 +50,20 @@ function write(value) {
 try {
     const bytes = pipe ? readExact(readExact(4).readUInt32LE()) : fs.readFileSync(process.argv[2]);
     compiled = new WebAssembly.Module(bytes);
-    api = new WebAssembly.Instance(compiled, {vela: {read, write}}).exports;
+    api = new WebAssembly.Instance(compiled, {xeno: {read, write}}).exports;
     if (typeof api.main !== "function") throw new Error("missing main function");
     const result = api.main();
-    if (result !== undefined)
-        for (const value of Buffer.from(result + "\n")) write(value);
+    if (result !== undefined) {
+        // A successful return clears the fault position before the host prints main's result.
+        const entry = pipe ? Number(process.argv[2]) : 0;
+        for (const value of Buffer.from(result + "\n")) write(value, entry);
+    }
     if (pipe) send(258, 0);
 } catch (error) {
-    const fault = api?.["vela.fault"]?.value ?? 0n;
+    const fault = api?.["xeno.fault"]?.value ?? 0n;
     let message = error.message;
     if (fault & 255n) {
-        const [errors] = WebAssembly.Module.customSections(compiled, "vela.errors");
+        const [errors] = WebAssembly.Module.customSections(compiled, "xeno.errors");
         message = Buffer.from(errors).toString().split("\0")[Number(fault & 255n) - 1];
     }
     if (pipe) {

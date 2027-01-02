@@ -6,7 +6,7 @@ impl Record {
         if self.c_abi {
             format!("struct {}", self.name)
         } else {
-            format!("struct vela_rt_s{id}")
+            format!("struct xeno_rt_s{id}")
         }
     }
 
@@ -14,7 +14,7 @@ impl Record {
         if self.c_abi {
             self.fields[index].name.clone()
         } else {
-            format!("vela_rt_m{index}")
+            format!("xeno_rt_m{index}")
         }
     }
 }
@@ -22,7 +22,7 @@ impl Record {
 impl Program {
     pub(super) fn declare_records(&self, out: &mut String, exported_only: bool) {
         if !exported_only {
-            // Vela calls pass arrays by value. C only sees arrays as members.
+            // Xeno calls pass arrays by value. C only sees arrays as members.
             for a in &self.arrays {
                 let ty = c_type(self, Ty::Array(*a));
                 let item = c_type(self, a.element());
@@ -39,7 +39,7 @@ impl Program {
             let count = record.fields.len();
             let guard = record
                 .c_abi
-                .then(|| format!("vela_rt_decl_{}", record.name));
+                .then(|| format!("xeno_rt_decl_{}", record.name));
             if let Some(guard) = &guard {
                 writeln!(out, "#ifndef {guard}\n#define {guard} {count}").unwrap();
             }
@@ -99,7 +99,7 @@ impl Program {
 }
 
 impl Emitter<'_> {
-    // Array fields have the C member layout, while Vela temporaries use a
+    // Array fields have the C member layout, while Xeno temporaries use a
     // by-value wrapper. Both ends have the exact checked element type and extent.
     pub(super) fn assign_field(&mut self, target: &str, ty: Ty, value: &str) {
         if let Ty::Array(a) = ty {
@@ -172,6 +172,12 @@ impl Emitter<'_> {
         };
         let (data, len) = if let Ty::Array(a) = view.base.ty {
             (self.array_items(&view.base)?, a.count.to_string())
+        } else if view.base.ty.is_vector_borrow() {
+            let owner = self.expr(&view.base)?;
+            (
+                format!("(({qual}{ty} *)({owner})->data)"),
+                format!("xeno_rt_vec_len({owner})"),
+            )
         } else {
             let base = self.expr(&view.base)?;
             (
@@ -190,9 +196,12 @@ impl Emitter<'_> {
             len.clone()
         };
         if view.start.is_some() || view.end.is_some() {
-            self.line(format_args!("if ((uint64_t)({lo}) > (uint64_t)({hi}) || (uint64_t)({hi}) > (uint64_t)({len})) vela_rt_fail({pos}, \"slice out of bounds\");"));
+            self.line(format_args!("if ((uint64_t)({lo}) > (uint64_t)({hi}) || (uint64_t)({hi}) > (uint64_t)({len})) xeno_rt_fail({pos}, \"slice out of bounds\");"));
         }
-        // A zero-length C buffer may be null, even after another empty reborrow.
+        if let Some(limit) = view.limit() {
+            self.line(format_args!("if ((uint64_t)({hi}) - (uint64_t)({lo}) > {limit}) xeno_rt_fail({pos}, \"slice out of bounds\");"));
+        }
+        // An empty vector or a zero-length C buffer may have null data.
         let ptr = if view.start.is_some() {
             format!("({lo}) ? {data} + ({lo}) : {data}")
         } else {
@@ -215,7 +224,7 @@ impl Emitter<'_> {
         write: bool,
     ) -> Result<String, Diagnostic> {
         let i = self.expr(index)?;
-        self.line(format_args!("if ((uint64_t)({i}) >= (uint64_t)({base}).len) vela_rt_fail({pos}, \"array index out of bounds\");"));
+        self.line(format_args!("if ((uint64_t)({i}) >= (uint64_t)({base}).len) xeno_rt_fail({pos}, \"array index out of bounds\");"));
         let qual = if write { "" } else { "const " };
         let ty = c_type(self.program, ty);
         Ok(format!("(({qual}{ty} *)({base}).data)[{i}]"))
@@ -229,7 +238,7 @@ impl Emitter<'_> {
     ) -> Result<String, Diagnostic> {
         let i = self.expr(index)?;
         self.line(format_args!(
-            "if ((uint64_t)({i}) >= {}) vela_rt_fail({pos}, \"array index out of bounds\");",
+            "if ((uint64_t)({i}) >= {}) xeno_rt_fail({pos}, \"array index out of bounds\");",
             a.count
         ));
         Ok(i)

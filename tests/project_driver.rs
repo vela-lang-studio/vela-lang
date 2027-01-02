@@ -1,8 +1,8 @@
 use std::path::Path;
-use vela::project::{LockMode, Project, resolve};
+use xeno::project::{LockMode, Project, resolve};
 
 fn offline() -> Project {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/offline/Vela.toml");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/offline/Xeno.toml");
     resolve(&manifest, LockMode::Locked).unwrap()
 }
 
@@ -37,13 +37,13 @@ fn packages(units: &str, calc: &str, main: &str) -> Project {
         let dir = root.join(dir);
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(
-            dir.join("Vela.toml"),
+            dir.join("Xeno.toml"),
             format!("[package]\nname = '{name}'\nversion = '1.0.0'\n[dependencies]\n{deps}\n"),
         )
         .unwrap();
-        fs::write(dir.join(format!("src/{entry}.vela")), source).unwrap();
+        fs::write(dir.join(format!("src/{entry}.xeno")), source).unwrap();
     }
-    resolve(&root.join("Vela.toml"), LockMode::Default).unwrap()
+    resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap()
 }
 
 const UNITS: &str = "pub fn value() -> i64 { return 14; }";
@@ -60,7 +60,7 @@ fn diagnostics_render_file_local_unicode_columns_from_the_compiled_snapshot() {
     let error = project.compile().unwrap_err();
     let rendered = project.render(&error);
     assert!(
-        rendered.contains("calc/src/lib.vela:2:26: error: unknown function 'absent'"),
+        rendered.contains("calc/src/lib.xeno:2:26: error: unknown function 'absent'"),
         "{rendered}"
     );
     assert!(
@@ -79,7 +79,7 @@ fn library_main_is_rejected_even_if_the_app_has_an_entry() {
     let error = project.compile().unwrap_err();
     let rendered = project.render(&error);
     assert!(
-        rendered.contains("calc/src/lib.vela:1:4")
+        rendered.contains("calc/src/lib.xeno:1:4")
             && error.message.contains("library")
             && error.message.contains("main"),
         "{rendered}"
@@ -89,13 +89,13 @@ fn library_main_is_rejected_even_if_the_app_has_an_entry() {
 #[test]
 fn only_project_applications_require_a_main_function_at_compile_time() {
     let library = "pub fn start() { return; }";
-    vela::compile(library).unwrap();
+    xeno::compile(library).unwrap();
     for main in [library, "", "// no entry\n"] {
         let project = packages(UNITS, CALC, main);
         let error = project.compile().unwrap_err();
         let rendered = project.render(&error);
         assert!(
-            rendered.contains("src/main.vela:1:1: error: missing main function"),
+            rendered.contains("src/main.xeno:1:1: error: missing main function"),
             "{rendered}"
         );
     }
@@ -129,7 +129,7 @@ fn only_direct_dependencies_and_public_functions_are_visible() {
         let err = project.compile().unwrap_err();
         let rendered = project.render(&err);
         assert!(
-            err.message.contains(reason) && rendered.contains("src/main.vela:2:12"),
+            err.message.contains(reason) && rendered.contains("src/main.xeno:2:12"),
             "{rendered}"
         );
     }
@@ -166,12 +166,12 @@ fn cross_package_preconditions_are_proved_at_the_call_and_checked_in_the_callee(
     let program = invalid.compile().unwrap();
     let proof = invalid.render(&program.verify().unwrap_err());
     assert!(
-        proof.contains("src/main.vela:2:12") && proof.contains("call precondition"),
+        proof.contains("src/main.xeno:2:12") && proof.contains("call precondition"),
         "{proof}"
     );
     let runtime = invalid.render(&program.run(&mut &b""[..], &mut Vec::new()).unwrap_err());
     assert!(
-        runtime.contains("calc/src/lib.vela:2:16") && runtime.contains("precondition failed"),
+        runtime.contains("calc/src/lib.xeno:2:16") && runtime.contains("precondition failed"),
         "{runtime}"
     );
 }
@@ -190,7 +190,7 @@ fn runtime_and_static_arithmetic_errors_point_to_the_same_dependency_operator() 
     ] {
         let rendered = project.render(&error);
         assert!(
-            rendered.contains("calc/src/lib.vela:2:15") && rendered.contains("division by zero"),
+            rendered.contains("calc/src/lib.xeno:2:15") && rendered.contains("division by zero"),
             "{rendered}"
         );
     }
@@ -202,7 +202,7 @@ fn entry_result_write_errors_point_to_main_even_when_libraries_come_first() {
     let program = project.compile().unwrap();
     let error = program.run(&mut &b""[..], &mut &mut [][..]).unwrap_err();
     let rendered = project.render(&error);
-    assert!(rendered.contains("src/main.vela:1:4"), "{rendered}");
+    assert!(rendered.contains("src/main.xeno:1:4"), "{rendered}");
 }
 
 #[test]
@@ -210,11 +210,11 @@ fn a_library_eof_and_lex_error_never_spill_into_the_next_file() {
     for (source, expected) in [
         (
             "pub fn value() -> i64 { return 42;\n",
-            "calc/src/lib.vela:2:1: error: expected '}'",
+            "calc/src/lib.xeno:2:1: error: expected '}'",
         ),
         (
             "pub fn value() -> i64 {\n  let x = \"unterminated",
-            "calc/src/lib.vela:2:11: error: unterminated string literal",
+            "calc/src/lib.xeno:2:11: error: unterminated string literal",
         ),
     ] {
         let project = packages(UNITS, source, MAIN);
@@ -231,7 +231,7 @@ fn vector_ownership_is_checked_across_imported_signatures() {
     let project = packages(UNITS, calc, main);
     let rendered = project.render(&project.compile().unwrap_err());
     assert!(
-        rendered.contains("src/main.vela:2:19") && rendered.contains("moved vector"),
+        rendered.contains("src/main.xeno:2:19") && rendered.contains("moved vector"),
         "{rendered}"
     );
 }
@@ -272,14 +272,14 @@ fn same_named_functions_keep_distinct_contracts_across_shared_imports() {
         let dir = root.join(name);
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(
-            dir.join("Vela.toml"),
+            dir.join("Xeno.toml"),
             format!("[package]\nname = '{name}'\nversion = '1.0.0'\n[dependencies]\n{deps}\n"),
         )
         .unwrap();
         let entry = if name == "app" { "main" } else { "lib" };
-        fs::write(dir.join(format!("src/{entry}.vela")), source).unwrap();
+        fs::write(dir.join(format!("src/{entry}.xeno")), source).unwrap();
     }
-    let project = resolve(&root.join("app/Vela.toml"), LockMode::Default).unwrap();
+    let project = resolve(&root.join("app/Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(output(&project), b"8\n");
     project.compile().unwrap().verify().unwrap();
 }
@@ -293,7 +293,7 @@ fn imported_arity_errors_identify_the_function_and_call_site() {
     );
     let rendered = project.render(&project.compile().unwrap_err());
     assert!(
-        rendered.contains("src/main.vela:2:12")
+        rendered.contains("src/main.xeno:2:12")
             && rendered.contains("'calc::value' expects 0 arguments, found 1"),
         "{rendered}"
     );
@@ -348,7 +348,7 @@ fn several_packages_share_checked_standard_functions_without_manifest_edges() {
         .run(&mut &b""[..], &mut Vec::new())
         .unwrap_err();
     assert!(
-        bad.render(&error).starts_with("std/mem.vela:"),
+        bad.render(&error).starts_with("std/mem.xeno:"),
         "{}",
         bad.render(&error)
     );
@@ -358,12 +358,12 @@ fn several_packages_share_checked_standard_functions_without_manifest_edges() {
 fn names_in_comments_and_strings_do_not_import_standard_code() {
     let plain = "fn main() -> i64 { return 42; }";
     let comment = "fn main() -> i64 { return 42; } // math::min(x, y) mem::align_up(x, 2)";
-    let a = vela::compile(plain).unwrap();
-    let b = vela::compile(comment).unwrap();
+    let a = xeno::compile(plain).unwrap();
+    let b = xeno::compile(comment).unwrap();
     assert_eq!(a.emit_wasm().unwrap(), b.emit_wasm().unwrap());
     assert_eq!(a.verify().unwrap().smt2, b.verify().unwrap().smt2);
     let output = |literal: &str| {
-        vela::compile(&format!("fn main(){{ io::print(\"{literal}\"); return; }}"))
+        xeno::compile(&format!("fn main(){{ io::print(\"{literal}\"); return; }}"))
             .unwrap()
             .emit_wasm()
             .unwrap()

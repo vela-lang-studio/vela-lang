@@ -583,8 +583,9 @@ fn slice_limits(session: &Session) {
 }
 
 fn packed_frame(session: &Session) {
-    // Resolve this one fixture's namespace before passing a single file to stage two.
-    let library = include_str!("../../std/bytes.vela");
-    let example = include_str!("../../examples/verified/packed_frame.vela").replace("bytes::", "");
-    session.expect(&format!("{library}\n{example}"), b"", b"42\n");
+    session.expect(
+        include_str!("../../examples/verified/packed_frame.xeno"),
+        b"",
+        b"42\n",
+    );
 }

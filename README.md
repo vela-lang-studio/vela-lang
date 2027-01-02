@@ -1,6 +1,6 @@
-# Vela
+# Xeno
 
-Vela 是一门系统级编程语言，采用显式返回、强类型和函数契约。目标包括无需显式生命周期标记的内存安全、Rattle 式端到端验证、快速原生构建、C ABI 双向互操作和自举。
+Xeno 是一门系统级编程语言，采用显式返回、强类型和函数契约。目标包括无需显式生命周期标记的内存安全、Rattle 式端到端验证、快速原生构建、C ABI 双向互操作和自举。
 
 ```rust
 fn double(x: i64) -> i64
@@ -15,53 +15,55 @@ fn main() -> i64 {
 }
 ```
 
+原有项目可按[迁移说明](docs/xeno.md)改名并复用锁文件。
+
 ## 从源码运行
 
-使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，机器码证明和完整测试还需要 Lean 4.19.0，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。在仓库根目录执行以下命令。
+使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，机器码证明和完整测试还需要 Lean 4.19.0，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。自举打包需要 Python 3，Linux 上的内存上限测试使用 util-linux 的 `prlimit`。在仓库根目录执行以下命令。
 
 ```sh
 cargo build --release --locked
-target/release/vela check examples/count.vela
-target/release/vela run examples/count.vela
-target/release/vela run examples/verified/alignment.vela
-target/release/vela verify examples/verified/clamp.vela
-target/release/vela verify examples/verified/termination.vela --total
-target/release/vela verify examples/verified/returned.vela --total
-target/release/vela verify examples/verified/byte_order.vela --total
-target/release/vela verify examples/verified/packet.vela --total
-target/release/vela run examples/offline --jit --locked
-target/release/vela build examples/offline --locked --verified
-examples/offline/.vela/answer
-target/release/vela build examples/count.vela --release
-.vela/count
-target/release/vela build examples/bytes.vela --emit wasm
-printf abc | node scripts/wasm.cjs .vela/bytes.wasm
+target/release/xeno check examples/count.xeno
+target/release/xeno run examples/count.xeno
+target/release/xeno run examples/verified/alignment.xeno
+target/release/xeno verify examples/verified/clamp.xeno
+target/release/xeno verify examples/verified/termination.xeno --total
+target/release/xeno verify examples/verified/returned.xeno --total
+target/release/xeno verify examples/verified/byte_order.xeno --total
+target/release/xeno verify examples/verified/packet.xeno --total
+target/release/xeno run examples/offline --jit --locked
+target/release/xeno build examples/offline --locked --verified
+examples/offline/.xeno/answer
+target/release/xeno build examples/count.xeno --release
+.xeno/count
+target/release/xeno build examples/bytes.xeno --emit wasm
+printf abc | node scripts/wasm.cjs .xeno/bytes.wasm
 cargo test --locked
 ```
 
-`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、结构体、数组、[切片读写](examples/verified/packed_frame.vela)、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
+`check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、结构体、数组、[切片读写](examples/verified/packed_frame.xeno)、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
 
 ## 复核原生目标文件
 
 ```sh
-python3 scripts/check-certificates.py target/release/vela
+python3 scripts/check-certificates.py target/release/xeno
 ```
 
-脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)、[按请求分配额度](proof/examples/quota_grant.lean)、[计算剩余容量](proof/examples/tail_room.lean)、[获批后扣除额度](proof/examples/remaining.lean)和[计算带头尾的帧大小](proof/examples/framed_size.lean)十份手写证明，独立重放 Lean 定理，将 C 调用者与全部目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的专用后端，支持独立入口、[一次本地调用](docs/certificate-calls.md)、[调用前的局部计算](docs/certificate-prefix.md)及[返回后的计算](docs/certificate-resume.md)。普通构建与一般 C 代码不在这项证明内。
+脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)、[按请求分配额度](proof/examples/quota_grant.lean)、[计算剩余容量](proof/examples/tail_room.lean)、[获批后扣除额度](proof/examples/remaining.lean)、[计算带头尾的帧大小](proof/examples/framed_size.lean)、[限制无符号容量](proof/examples/cap_size.lean)、[计算区间末端](proof/examples/window_end.lean)、[网络字节序](proof/examples/be16.lean)、[受检窄化](proof/examples/checked_octet.lean)、[字段相加](proof/examples/field_sum.lean)和[窄返回值再扩展](proof/examples/wide_echo.lean)十六份手写证明，独立重放 Lean 定理，将 C 调用者与全部目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[定宽整数证明](docs/certificate-widths.md)覆盖八种整数签名。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的专用后端，支持独立入口、[一次本地调用](docs/certificate-calls.md)、[调用前的局部计算](docs/certificate-prefix.md)及[返回后的计算](docs/certificate-resume.md)。普通构建与一般 C 代码不在这项证明内。
 
 ## 复现自举
 
 ```sh
-export VELA="$PWD/target/release/vela"
+export XENO="$PWD/target/release/xeno"
 scripts/bootstrap-native.sh
 scripts/bootstrap.sh
 scripts/bootstrap-native.sh --cross
 ```
 
-用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[调用借用切片](docs/bootstrap-slices.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)与[写入范围声明](docs/bootstrap-ranges.md)。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
+用 Xeno 编写的[单文件编译器](bootstrap/xenoc.xeno)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[调用借用切片](docs/bootstrap-slices.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)、[写入范围声明](docs/bootstrap-ranges.md)、[数值、对齐与字节序标准库](docs/bootstrap-stdlib.md)、[整数向量](docs/bootstrap-vectors.md)和[多包应用流](docs/bootstrap-modules.md)。初始打包使用 Python 3，直接路径另需 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
 
 ## 文档
 
-[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [定宽整数](docs/integers.md) · [结构体和布局](docs/records.md) · [定长数组](docs/arrays.md) · [切片](docs/slices.md) · [项目构建](docs/packages.md) · [独立开发库](docs/project-libraries.md) · [添加与移除离线依赖](docs/project-deps.md) · [增量构建](docs/incremental.md) · [直接 ELF](docs/fast.md) · [开发构建的整数与向量](docs/fast-integers.md) · [优化与 C ABI](docs/native.md) · [C 缓冲区](docs/c-buffers.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [字节序](docs/bytes.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [序列契约](docs/heap-proof.md) · [入口值](docs/entry-values.md) · [写入范围](docs/write-ranges.md) · [机器码证书](docs/certificates.md) · [本地调用证明](docs/certificate-calls.md) · [分支证明及栈上界](docs/certificate-joins.md) · [循环与回跳证明](docs/certificate-loops.md) · [多个局部的更新](docs/certificate-state.md) · [循环内分支](docs/certificate-branches.md) · [指令数上界](docs/certificate-steps.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
+[核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [定宽整数](docs/integers.md) · [结构体和布局](docs/records.md) · [定长数组](docs/arrays.md) · [整数向量](docs/typed-vectors.md) · [切片](docs/slices.md) · [向量窗口](docs/vector-windows.md) · [项目构建](docs/packages.md) · [项目测试](docs/project-tests.md) · [独立开发库](docs/project-libraries.md) · [添加与移除离线依赖](docs/project-deps.md) · [增量构建](docs/incremental.md) · [直接 ELF](docs/fast.md) · [开发构建的整数与向量](docs/fast-integers.md) · [优化与 C ABI](docs/native.md) · [C 缓冲区](docs/c-buffers.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [字节序](docs/bytes.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [序列契约](docs/heap-proof.md) · [入口值](docs/entry-values.md) · [写入范围](docs/write-ranges.md) · [机器码证书](docs/certificates.md) · [本地调用证明](docs/certificate-calls.md) · [分支证明及栈上界](docs/certificate-joins.md) · [循环与回跳证明](docs/certificate-loops.md) · [多个局部的更新](docs/certificate-state.md) · [循环内分支](docs/certificate-branches.md) · [指令数上界](docs/certificate-steps.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 
 [无标注安全模型调研](https://github.com/vela-lang-studio/vela-lang/blob/91bff32172eb042f1ba86b4585a3310fcfc9edbb/docs/research/safety.md) · [性能与后端调研](https://github.com/vela-lang-studio/vela-lang/blob/94887591d51cbda42ba20b3f816603102b48990f/docs/research/backends.md) · [形式化验证调研](https://github.com/vela-lang-studio/vela-lang/blob/85cca650b35ed51575eca5a2615babb003c99326/docs/research/proofs.md)

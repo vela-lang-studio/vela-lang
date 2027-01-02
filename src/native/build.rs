@@ -15,7 +15,7 @@ impl Staging {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!(".vela-{}-{id}", std::process::id()));
+            let dir = parent.join(format!(".xeno-{}-{id}", std::process::id()));
             match builder.create(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,

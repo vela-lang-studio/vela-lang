@@ -1,6 +1,6 @@
 # 切片与紧凑字节
 
-`&[T]` 让一个函数读取不同长度的连续数据，`&mut [T]` 允许就地修改。当前切片与其所有者一样最多包含 65,536 字节，例如 `&[u64]` 最长 8,192 项。`T` 可以是八种定宽整数之一。视图可以从定长数组、嵌套的数组字段或其他切片取得。无需分配向量，也不消耗所有者。
+`&[T]` 让一个函数读取不同长度的连续数据，`&mut [T]` 允许就地修改。当前单个切片最多覆盖 65,536 字节，例如 `&[u64]` 最长 8,192 项。`T` 可以是八种定宽整数之一。视图可以从定长数组、嵌套的数组字段、[整数向量](vector-windows.md)或其他切片取得。无需分配向量，也不消耗所有者。
 
 ```rust
 fn word_at(buf: &[u8], i: i64) -> u16
@@ -19,7 +19,7 @@ fn main() -> i64 {
 
 ## 表达式
 
-- `&a` 和 `&a[..]` 借用全部元素。`&h.payload[1..4]` 包含下标 1、2、3。省略起点时取零，省略终点时取当前长度。`&a[n..n]` 允许空区间，`n` 可以等于数组长度。
+- 数组的 `&a` 和 `&a[..]` 借用全部元素。向量用 `&v[..]` 取得切片，`&v` 保留向量借用类型。`&h.payload[1..4]` 包含下标 1、2、3。省略起点时取零，省略终点时取当前长度。`&a[n..n]` 允许空区间，`n` 可以等于数组长度。
 - 端点为 `i64`，从左到右各求值一次，然后在完整的 64 位上检查 `0 <= lo <= hi <= len`。不满足时报告 `slice out of bounds`，位置在左方括号。被调用函数不会运行。
 - `s.len()` 为 `i64`，`s[i]` 复制一个元素。即便底层数组更大，也必须证明或检查 `0 <= i < s.len()`。失败报告 `array index out of bounds`。借用单个元素的写法 `&a[i]` 不可用，单项视图可用 `&a[i..i+1]`。
 - 切片只能作为调用借用使用。可转发 `s`、借用 `&s[1..]`，也可在契约中读取或用 `old(s[i])` 保存一个入口值。不能将借用保存在局部、结构体或返回值中。C ABI 上的每个切片形参都须显式写出 [`#[ptr_len]`](c-buffers.md)。共享切片不能作为独占切片传递。
@@ -56,19 +56,19 @@ fn put(s: &mut [u8], x: u8)
 
 直接接收调用者的数组见[原生缓冲区](c-buffers.md)。下面的例子展示按值传入带固定数组的结构体。
 
-[公开接口](../examples/ffi/header.vela)接收九字节的结构体，借用偏移之后的字节，读出大端整数或返回写入指定数值后的新结构体。[C 调用者](../examples/ffi/header.c)对八个合法位置分别枚举全部 65,536 个值，核对读回结果与九个字节。切片不会出现在生成的头文件里。以下命令从仓库根目录运行。
+[公开接口](../examples/ffi/header.xeno)接收九字节的结构体，借用偏移之后的字节，读出大端整数或返回写入指定数值后的新结构体。[C 调用者](../examples/ffi/header.c)对八个合法位置分别枚举全部 65,536 个值，核对读回结果与九个字节。切片不会出现在生成的头文件里。以下命令从仓库根目录运行。
 
 ```sh
 set -eu
 cargo build --locked
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
 d=$(mktemp -d)
-source=examples/ffi/header.vela
-"$vela" verify "$source" --total --emit-smt "$d/header.smt2"
+source=examples/ffi/header.xeno
+"$xeno" verify "$source" --total --emit-smt "$d/header.smt2"
 z3 "$d/header.smt2" | sort | uniq -c
-"$vela" build "$source" --emit header -o "$d/header.h"
+"$xeno" build "$source" --emit header -o "$d/header.h"
 for backend in gcc clang; do
-    CC="$backend" "$vela" build "$source" --total --emit freestanding -o "$d/header.o"
+    CC="$backend" "$xeno" build "$source" --total --emit freestanding -o "$d/header.o"
     test -z "$(nm -u "$d/header.o")"
     nm -g --defined-only "$d/header.o"
     for client in gcc clang; do

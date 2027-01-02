@@ -1,7 +1,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
-use vela::compile;
+use xeno::compile;
 
 pub static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

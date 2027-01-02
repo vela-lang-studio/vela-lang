@@ -1,15 +1,15 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::certify;
+use xeno::certify;
 
 fn run_caller(object: &[u8], caller: &str) {
     let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("vela.o"), object).unwrap();
+    fs::write(temp.path().join("xeno.o"), object).unwrap();
     fs::write(temp.path().join("caller.c"), caller).unwrap();
     let link = Command::new("cc")
         .current_dir(temp.path())
-        .args(["-std=c11", "-O2", "caller.c", "vela.o", "-o", "run"])
+        .args(["-std=c11", "-O2", "caller.c", "xeno.o", "-o", "run"])
         .output()
         .unwrap();
     assert!(
@@ -64,7 +64,7 @@ fn branch_assignments_reach_a_shared_return_and_postconditions() {
 
 #[test]
 fn manual_proof_checks_a_join_and_rejects_a_wrong_assignment() {
-    let source = fs::read_to_string("proof/examples/magnitude.vela").unwrap();
+    let source = fs::read_to_string("proof/examples/magnitude.xeno").unwrap();
     let proof = fs::read_to_string("proof/examples/magnitude.lean").unwrap();
     let cert = certify(&source, Some(&proof)).unwrap();
     run_caller(
@@ -98,12 +98,12 @@ fn the_certificate_proves_a_linear_limit_for_repeated_joins() {
     let temp = tempfile::tempdir().unwrap();
     let proof = cert.lean
         + r#"
-example : Vela.text.length ≤ Vela.subject.codeBound := Vela.object_correct.1
+example : Xeno.text.length ≤ Xeno.subject.codeBound := Xeno.object_correct.1
 set_option maxRecDepth 8192 in
-example : Vela.text.length < 2000 := by decide
-example : Vela.StackBound Vela.subject Vela.text := Vela.object_correct.2.1
+example : Xeno.text.length < 2000 := by decide
+example : Xeno.StackBound Xeno.subject Xeno.text := Xeno.object_correct.2.1
 set_option maxRecDepth 8192 in
-example : Vela.subject.stackWords = 32 := by decide
+example : Xeno.subject.stackWords = 32 := by decide
 "#;
     fs::write(temp.path().join("Bound.lean"), proof).unwrap();
     let lean = Command::new("lean")

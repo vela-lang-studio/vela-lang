@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
-use vela::compile;
+use xeno::compile;
 
 fn in_engine(source: &str, checks: &str) {
     check_module(
@@ -42,7 +42,7 @@ fn standalone_main_returns_a_signed_i64_without_host_imports() {
 #[test]
 fn wasm_uses_signed_shifts_and_traps_before_the_engine_can_mask_a_count() {
     in_engine(
-        include_str!("../examples/verified/bitfield.vela"),
+        include_str!("../examples/verified/bitfield.xeno"),
         "assert.equal(api.main(), 42n);
          assert.equal(api.replace_byte(0n, 7n, 128n), -9223372036854775808n);
          assert.equal(api.replace_byte(-1n, 0n, 0n), -256n);",
@@ -176,7 +176,7 @@ fn contracts_guard_every_return_and_loop_test() {
 fn jit_runs_main_and_preserves_the_interpreter_entry_convention() {
     for (source, expected) in [
         ("fn main() -> i64 { return 7 * 6; }", "42\n"),
-        (include_str!("../examples/verified/bitfield.vela"), "42\n"),
+        (include_str!("../examples/verified/bitfield.xeno"), "42\n"),
         ("fn main() { return; }", ""),
     ] {
         let mut output = Vec::new();
@@ -269,10 +269,10 @@ fn byte_io_uses_only_required_imports_and_rejects_values_outside_the_stream() {
     check_module(
         "fn read()->i64 { return io::read(); }",
         "assert.deepEqual(WebAssembly.Module.imports(mod), [
-            { module: 'vela', name: 'read', kind: 'function' }
+            { module: 'xeno', name: 'read', kind: 'function' }
         ]);
         let byte = 255;
-        const {read} = new WebAssembly.Instance(mod, {vela: {read: () => byte}}).exports;
+        const {read} = new WebAssembly.Instance(mod, {xeno: {read: () => byte}}).exports;
         assert.equal(read(), 255n);
         byte = -1;
         assert.equal(read(), -1n);
@@ -282,11 +282,11 @@ fn byte_io_uses_only_required_imports_and_rejects_values_outside_the_stream() {
         "fn write(n:i64) { io::write(n); return; }
         fn main() { write(255); return; }",
         "assert.deepEqual(WebAssembly.Module.imports(mod), [
-            { module: 'vela', name: 'write', kind: 'function' }
+            { module: 'xeno', name: 'write', kind: 'function' }
         ]);
         let bytesOut = [];
         const {write, main} = new WebAssembly.Instance(mod,
-            {vela: {write: b => bytesOut.push(b)}}).exports;
+            {xeno: {write: b => bytesOut.push(b)}}).exports;
         main();
         write(0n);
         for (const n of [-1n, 256n, 1n<<32n])
@@ -345,7 +345,7 @@ fn print_uses_wasm_formatting_for_decimal_extremes_and_raw_utf8() {
     check_module(
         source,
         "assert.deepEqual(WebAssembly.Module.imports(mod), [
-        { module: 'vela', name: 'write', kind: 'function' }
+        { module: 'xeno', name: 'write', kind: 'function' }
     ]);",
     );
 }
@@ -438,7 +438,7 @@ fn vector_access_is_limited_by_length_even_when_capacity_remains() {
 
 #[test]
 fn standalone_runner_reverses_binary_input_and_identifies_missing_entries() {
-    let source = include_str!("../examples/bytes.vela");
+    let source = include_str!("../examples/bytes.xeno");
     let input = b"x\0\xff\xc3\xa9";
     let reversed = b"\xa9\xc3\xff\0x";
     let program = compile(source).unwrap();
@@ -451,7 +451,7 @@ fn standalone_runner_reverses_binary_input_and_identifies_missing_entries() {
 
     let run = |source: &str| {
         let bytes = compile(source).unwrap().emit_wasm().unwrap();
-        let path = std::env::temp_dir().join(format!("vela-module-{}.wasm", std::process::id()));
+        let path = std::env::temp_dir().join(format!("xeno-module-{}.wasm", std::process::id()));
         {
             let mut file = std::fs::File::create_new(&path).unwrap();
             file.write_all(&bytes).unwrap();
@@ -504,7 +504,7 @@ fn wasm_rejects_native_c_linkage_before_running_any_code() {
         r#"pub extern "C" fn v_read() -> i64 { return 1; }"#,
     ] {
         let src = format!("{declaration} fn main() {{ io::write(0); return; }}");
-        let p = vela::compile(&src).unwrap();
+        let p = xeno::compile(&src).unwrap();
         assert!(matches!(p.emit_wasm(), Err(e) if e.message.contains("C ABI")));
         let mut out = Vec::new();
         assert!(p.run_jit(&mut &b""[..], &mut out).is_err());
@@ -526,7 +526,7 @@ fn interpreter_and_jit_flush_prompts_before_requesting_input() {
     }
     let src = r#"fn main()->i64 { io::print("ready"); return io::read(); }"#;
     let p = compile(src).unwrap();
-    for run in [vela::Program::run, vela::Program::run_jit] {
+    for run in [xeno::Program::run, xeno::Program::run_jit] {
         let mut input = &b"*"[..];
         let err = run(&p, &mut input, &mut Full).unwrap_err();
         assert_eq!(input, b"*");
@@ -580,7 +580,7 @@ fn jit_reports_checked_arithmetic_before_widening_the_result() {
 #[test]
 fn wasm_shifts_and_masks_preserve_narrow_operand_widths() {
     in_engine(
-        include_str!("../examples/integers.vela"),
+        include_str!("../examples/integers.xeno"),
         "assert.equal(api.main(), 42n);
          assert.equal(api.be16(255n, 255n), 65535n);",
     );
@@ -667,7 +667,7 @@ fn implicit_math_dependencies_are_private_even_beside_a_same_named_export() {
 
 #[test]
 fn wasm_result_contracts_can_observe_a_vector_before_the_caller_reads_it() {
-    let src = include_str!("../examples/verified/returned.vela");
+    let src = include_str!("../examples/verified/returned.xeno");
     in_engine(src, "assert.equal(api.main(), 42n);");
     in_engine(
         &src.replace("values, value", "values, 0"),
@@ -678,22 +678,22 @@ fn wasm_result_contracts_can_observe_a_vector_before_the_caller_reads_it() {
 #[test]
 fn wasm_keeps_records_private_and_preserves_old_values_on_field_updates() {
     in_engine(
-        include_str!("../examples/verified/counter.vela"),
+        include_str!("../examples/verified/counter.xeno"),
         "assert.equal(api.advance, undefined); assert.equal(api.main(), 42n);",
     );
 }
 
 #[test]
 fn record_initializers_read_each_operand_once_in_source_order_with_vectors() {
-    let program = compile(include_str!("../examples/record_io.vela")).unwrap();
+    let program = compile(include_str!("../examples/record_io.xeno")).unwrap();
     let mut out = Vec::new();
     program.run_jit(&mut &[2, 39][..], &mut out).unwrap();
     assert_eq!(out, b"42\n");
     check_module(
-        include_str!("../examples/record_io.vela"),
+        include_str!("../examples/record_io.xeno"),
         "
         let data=[2,39];
-        const api = new WebAssembly.Instance(mod, {vela:{read:()=>data.shift()}}).exports;
+        const api = new WebAssembly.Instance(mod, {xeno:{read:()=>data.shift()}}).exports;
         assert.equal(api.main(),42n);
         assert.equal(data.length,0);
     ",
@@ -703,7 +703,7 @@ fn record_initializers_read_each_operand_once_in_source_order_with_vectors() {
 #[test]
 fn nested_immutable_record_values_are_rebuilt_only_along_the_updated_path() {
     in_engine(
-        include_str!("../examples/verified/packet.vela"),
+        include_str!("../examples/verified/packet.xeno"),
         "assert.equal(api.main(),42n);",
     );
 }
@@ -746,7 +746,7 @@ fn oversized_runtime_structs_have_a_diagnostic_before_writing_wasm() {
 #[test]
 fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
     in_engine(
-        include_str!("../examples/verified/take.vela"),
+        include_str!("../examples/verified/take.xeno"),
         "assert.equal(api.main(), 42n);",
     );
 }

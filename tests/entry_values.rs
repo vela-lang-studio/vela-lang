@@ -1,8 +1,8 @@
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn a_postcondition_reads_an_element_before_the_body_removes_it() {
-    let source = include_str!("../examples/verified/take.vela");
+    let source = include_str!("../examples/verified/take.xeno");
     let program = compile(source).unwrap();
     let mut output = Vec::new();
     program.run(&mut &b""[..], &mut output).unwrap();
@@ -41,7 +41,7 @@ fn old_values_are_eager_after_preconditions_and_before_any_body_effect() {
         ),
     ] {
         let prog = compile(&p).unwrap();
-        for run in [vela::Program::run, vela::Program::run_jit] {
+        for run in [xeno::Program::run, xeno::Program::run_jit] {
             let mut out = Vec::new();
             let err = run(&prog, &mut &b""[..], &mut out).unwrap_err();
             assert_eq!(err.message, reason);
@@ -120,7 +120,7 @@ fn a_certified_function_must_not_discard_an_unmodeled_entry_obligation() {
     { return x; }"#;
     compile(source).unwrap().verify_total().unwrap();
     for proof in [None, Some("by rfl")] {
-        let err = vela::certify(source, proof).unwrap_err();
+        let err = xeno::certify(source, proof).unwrap_err();
         assert!(err.message.contains("old"), "{err:?}");
     }
 }
@@ -144,7 +144,7 @@ fn a_guard_inside_old_short_circuits_for_an_empty_input() {
     }";
     let program = compile(source).unwrap();
     program.verify_total().unwrap();
-    for run in [vela::Program::run, vela::Program::run_jit] {
+    for run in [xeno::Program::run, xeno::Program::run_jit] {
         let mut out = Vec::new();
         run(&program, &mut &b""[..], &mut out).unwrap();
         assert_eq!(out, b"42\n");

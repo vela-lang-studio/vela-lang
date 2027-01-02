@@ -1,9 +1,16 @@
 //! Find recursion and loop-carried writes, including effects in subexpressions.
-use super::{Block, Builtin, Diagnostic, Expr, Function, Kind, Stmt};
+use super::{Block, Builtin, Diagnostic, Expr, Function, Kind, Stmt, Ty};
+
+// A single replacement or resize dominates every element-only write in a loop.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Change {
+    Elements,
+    Value,
+}
 
 pub(super) enum Effect {
     Call(usize),
-    Write(usize),
+    Write(usize, Change),
 }
 
 pub(super) fn components(functions: &[Function], total: bool) -> Result<Vec<usize>, Diagnostic> {
@@ -96,11 +103,11 @@ pub(super) fn block(
                 if let Some(e) = &path.element {
                     expression(functions, &e.index, visit)?;
                 }
-                visit(Effect::Write(*id));
+                visit(Effect::Write(*id, Change::Elements));
                 value
             }
             Stmt::Assign(id, e) => {
-                visit(Effect::Write(*id));
+                visit(Effect::Write(*id, Change::Value));
                 e
             }
             Stmt::If(test, yes, no) => {
@@ -126,9 +133,17 @@ pub(super) fn expression(
     let args = match &expr.kind {
         Kind::Call(id, args) => {
             visit(Effect::Call(*id));
+            let callee = &functions[*id];
             for (i, arg) in args.iter().enumerate() {
-                if let Some(slot) = write_slot(&functions[*id], i, arg) {
-                    visit(Effect::Write(slot));
+                if let Some(slot) = write_slot(callee, i, arg) {
+                    let change = if matches!(arg.ty, Ty::Slice(_))
+                        || callee.modifies.iter().any(|r| r.param == i)
+                    {
+                        Change::Elements
+                    } else {
+                        Change::Value
+                    };
+                    visit(Effect::Write(slot, change));
                 }
             }
             args
@@ -136,7 +151,8 @@ pub(super) fn expression(
         Kind::Builtin(op, args) => {
             use Builtin::*;
             match op {
-                VecPop | VecPush | VecSet => visit(Effect::Write(borrow_slot(&args[0])?)),
+                VecPop | VecPush => visit(Effect::Write(borrow_slot(&args[0])?, Change::Value)),
+                VecSet => visit(Effect::Write(borrow_slot(&args[0])?, Change::Elements)),
                 VecNew | VecLen | VecGet | TextLen | TextByte | Read | Write | Print | Println => {}
             }
             args

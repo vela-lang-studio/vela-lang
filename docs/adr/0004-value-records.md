@@ -2,7 +2,7 @@
 
 系统编程中的用户需要在写程序时就知道每个字段的位置，并能与既有 C 头文件对照。首个目标选 Linux x86-64 System V，限定支持有明确整数表示的按值结构体。声明顺序也是布局顺序。类型只引用此前已完成布局的类型，排除按值循环定义。名字和包标识决定类型身份。`pub` 显式控制包间可见性，只有进入 C 签名时才要求可用的公共 C 名字。
 
-参考了 [C11 草案 N1570 的 6.7.2.1 和 6.2.6.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)、[System V AMD64 ABI 的 3.1 和 3.2](https://refspecs.linuxfoundation.org/elf/x86_64-SysV-psABI.pdf#page=13) 以及 [Rust Reference 的 C 表示布局](https://doc.rust-lang.org/reference/type-layout.html#the-c-representation)。C 本身没有规定所有平台的填充数量。Vela 在这一目标上固定大小、对齐与字段偏移，并在 C 输出内检查。C 的参数与返回位置交由各目标 C 编译器按 ABI 选择。
+参考了 [C11 草案 N1570 的 6.7.2.1 和 6.2.6.1](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)、[System V AMD64 ABI 的 3.1 和 3.2](https://refspecs.linuxfoundation.org/elf/x86_64-SysV-psABI.pdf#page=13) 以及 [Rust Reference 的 C 表示布局](https://doc.rust-lang.org/reference/type-layout.html#the-c-representation)。C 本身没有规定所有平台的填充数量。Xeno 在这一目标上固定大小、对齐与字段偏移，并在 C 输出内检查。C 的参数与返回位置交由各目标 C 编译器按 ABI 选择。
 
 ## 取舍
 

@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 const PRELUDE: &str = "
     fn consume(v: Vec<i64>) { return; }

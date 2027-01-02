@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vela::{NativeTarget, compile};
+use xeno::{NativeTarget, compile};
 
 #[test]
 fn interpreter_refuses_c_imports_before_running_even_unused_calls() {
@@ -17,7 +17,7 @@ fn interpreter_refuses_c_imports_before_running_even_unused_calls() {
 }
 
 #[test]
-fn exported_functions_still_obey_vela_call_and_return_rules() {
+fn exported_functions_still_obey_xeno_call_and_return_rules() {
     let source = r#"
         fn main()->i64 { setup(); return v_add(19, 23); }
         pub extern "C" fn v_add(x:i64, y:i64)->i64 { return x + y; }
@@ -71,7 +71,7 @@ fn c_declarations_reject_reserved_symbols_but_internal_names_are_hygienic() {
     for name in [
         "main",
         "_start",
-        "vela_rt_f0",
+        "xeno_rt_f0",
         "switch",
         "inline",
         "int64_t",
@@ -115,7 +115,7 @@ impl ArtifactDir {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "vela-native-test-{}-{}",
+            "xeno-native-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -205,8 +205,8 @@ fn run_native(source: &str) -> Output {
 fn optimized_programs_run_independently_and_observe_both_entry_signatures() {
     for (source, expected) in [
         ("fn main()->i64 { return 42; }", "42\n"),
-        (include_str!("../examples/verified/bitfield.vela"), "42\n"),
-        (include_str!("../examples/integers.vela"), "42\n"),
+        (include_str!("../examples/verified/bitfield.xeno"), "42\n"),
+        (include_str!("../examples/integers.xeno"), "42\n"),
         ("fn main() { return; }", ""),
     ] {
         let result = run_native(source);
@@ -397,7 +397,7 @@ fn arithmetic_matches_the_interpreter_including_traps_and_byte_locations() {
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            format!("vela: byte {}: {reason}\n", err.offset.unwrap()).as_bytes()
+            format!("xeno: byte {}: {reason}\n", err.offset.unwrap()).as_bytes()
         );
     }
 }
@@ -457,7 +457,7 @@ fn loops_recompute_the_condition_and_early_return_from_the_correct_scope() {
 
 #[test]
 fn preconditions_postconditions_invariants_and_assertions_follow_executed_paths() {
-    let result = run_native(include_str!("../examples/count.vela"));
+    let result = run_native(include_str!("../examples/count.xeno"));
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"42\n");
     for (source, message) in [
@@ -488,7 +488,7 @@ fn preconditions_postconditions_invariants_and_assertions_follow_executed_paths(
         assert_eq!(result.status.code(), Some(1), "{source}: {result:?}");
         assert_eq!(
             result.stderr,
-            format!("vela: byte {}: {message} failed\n", err.offset.unwrap()).as_bytes()
+            format!("xeno: byte {}: {message} failed\n", err.offset.unwrap()).as_bytes()
         );
         assert!(result.stdout.is_empty());
     }
@@ -661,8 +661,8 @@ fn each_native_target_requires_a_reachable_entry_or_an_export() {
 #[test]
 fn ffi_examples_link_in_both_directions_with_separate_objects() {
     let dir = ArtifactDir::new();
-    let api = compile(include_str!("../examples/ffi/math.vela")).unwrap();
-    fs::write(dir.0.join("vela_math.h"), api.c_header()).unwrap();
+    let api = compile(include_str!("../examples/ffi/math.xeno")).unwrap();
+    fs::write(dir.0.join("xeno_math.h"), api.c_header()).unwrap();
     api.build_native(NativeTarget::Object, &dir.0.join("math.o"), &[])
         .unwrap();
     fs::write(
@@ -680,7 +680,7 @@ fn ffi_examples_link_in_both_directions_with_separate_objects() {
         b"42\n"
     );
 
-    let caller = compile(include_str!("../examples/ffi/use_host.vela")).unwrap();
+    let caller = compile(include_str!("../examples/ffi/use_host.xeno")).unwrap();
     fs::write(dir.0.join("host.c"), include_str!("../examples/ffi/host.c")).unwrap();
     fs::write(dir.0.join("host.h"), caller.c_header()).unwrap();
     success(Command::new("cc").current_dir(&dir.0).args([
@@ -739,7 +739,7 @@ fn binary_io_distinguishes_nul_high_bytes_and_eof() {
         let source = format!("fn main() {{ io::write({bad}); return; }}");
         let trap = run_native(&source);
         assert_eq!(trap.status.code(), Some(1));
-        assert_eq!(trap.stderr, b"vela: byte 12: byte out of range\n");
+        assert_eq!(trap.stderr, b"xeno: byte 12: byte out of range\n");
         assert!(trap.stdout.is_empty());
     }
 }
@@ -815,11 +815,11 @@ fn freestanding_libraries_reject_heap_and_host_io_even_in_unused_helpers() {
 #[test]
 fn reverse_program_grows_a_vector_and_reads_it_through_a_shared_borrow() {
     let input: Vec<u8> = (0..=255).cycle().take(65539).collect();
-    let result = run_with_input(include_str!("../examples/bytes.vela"), &input);
+    let result = run_with_input(include_str!("../examples/bytes.xeno"), &input);
     assert!(result.status.success(), "{:?}", result.stderr);
     assert_eq!(result.stdout.len(), input.len());
     assert!(result.stdout.iter().eq(input.iter().rev()));
-    let empty = run_with_input(include_str!("../examples/bytes.vela"), &[]);
+    let empty = run_with_input(include_str!("../examples/bytes.xeno"), &[]);
     assert!(empty.status.success(), "{empty:?}");
     assert!(empty.stdout.is_empty());
 }
@@ -889,7 +889,7 @@ fn vector_traps_match_the_interpreter_and_evaluate_set_values_before_bounds() {
         assert_eq!(trap.status.code(), Some(1), "{trap:?}");
         assert_eq!(
             trap.stderr,
-            format!("vela: byte {}: {reason}\n", expected.offset.unwrap()).as_bytes()
+            format!("xeno: byte {}: {reason}\n", expected.offset.unwrap()).as_bytes()
         );
     }
 }
@@ -1015,7 +1015,7 @@ fn converting_to_an_integer_checks_the_original_value_before_narrowing() {
     assert_eq!(
         result.stderr,
         format!(
-            "vela: byte {}: integer overflow\n",
+            "xeno: byte {}: integer overflow\n",
             source.find("u8").unwrap()
         )
         .as_bytes()
@@ -1107,7 +1107,7 @@ fn unsigned_literals_and_results_keep_their_full_range_across_c_calls() {
 
 #[test]
 fn a_returned_owner_is_still_live_when_its_contract_reads_the_vector() {
-    let src = include_str!("../examples/verified/returned.vela");
+    let src = include_str!("../examples/verified/returned.xeno");
     let out = run_native(src);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"42\n");
@@ -1122,7 +1122,7 @@ fn a_returned_owner_is_still_live_when_its_contract_reads_the_vector() {
 #[test]
 fn small_and_large_records_cross_the_c_boundary_in_both_directions() {
     let dir = ArtifactDir::new();
-    let program = compile(include_str!("../examples/ffi/records.vela")).unwrap();
+    let program = compile(include_str!("../examples/ffi/records.xeno")).unwrap();
     let object = dir.0.join("records.o");
     program
         .build_native(NativeTarget::Object, &object, &[])
@@ -1215,8 +1215,8 @@ fn a_freestanding_record_return_uses_no_runtime_symbols() {
 #[test]
 fn record_copies_keep_local_names_private_and_evaluate_each_field_once() {
     for result in [
-        run_native(include_str!("../examples/verified/counter.vela")),
-        run_with_input(include_str!("../examples/record_io.vela"), &[2, 39]),
+        run_native(include_str!("../examples/verified/counter.xeno")),
+        run_with_input(include_str!("../examples/record_io.xeno"), &[2, 39]),
         run_native(
             "struct switch { errno:i64 } fn main()->i64 { return switch { errno:42 }.errno; }",
         ),
@@ -1227,8 +1227,8 @@ fn record_copies_keep_local_names_private_and_evaluate_each_field_once() {
 }
 
 #[test]
-fn c_and_vela_agree_on_nested_fields_and_padded_return_values() {
-    let src = include_str!("../examples/verified/packet.vela");
+fn c_and_xeno_agree_on_nested_fields_and_padded_return_values() {
+    let src = include_str!("../examples/verified/packet.xeno");
     let result = run_native(src);
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"42\n");
@@ -1349,7 +1349,7 @@ fn independent_headers_must_agree_even_on_fields_that_fit_in_tail_padding() {
 
 #[test]
 fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
-    let output = run_with_input(include_str!("../examples/verified/take.vela"), b"");
+    let output = run_with_input(include_str!("../examples/verified/take.xeno"), b"");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"42\n");
 }
@@ -1409,7 +1409,7 @@ fn filling_a_freestanding_page_has_no_host_memory_calls() {
 #[test]
 fn inline_arrays_survive_c_callbacks_and_struct_returns() {
     let dir = ArtifactDir::new();
-    let src = fs::read_to_string("examples/ffi/arrays.vela").unwrap();
+    let src = fs::read_to_string("examples/ffi/arrays.xeno").unwrap();
     let program = compile(&src).unwrap();
     let object = dir.0.join("arrays.o");
     program
@@ -1433,7 +1433,7 @@ fn inline_arrays_survive_c_callbacks_and_struct_returns() {
 
 #[test]
 fn freestanding_byte_operations_keep_borrows_inside_the_c_entry_points() {
-    let src = fs::read_to_string("examples/ffi/header.vela").unwrap();
+    let src = fs::read_to_string("examples/ffi/header.xeno").unwrap();
     for op in ["load", "store"] {
         let wrong_order =
             compile(&src.replace(&format!("{op}_u16_be"), &format!("{op}_u16_le"))).unwrap();
@@ -1457,7 +1457,7 @@ fn freestanding_byte_operations_keep_borrows_inside_the_c_entry_points() {
             .is_empty()
     );
     let header = program.c_header();
-    assert!(!header.contains("vela_rt_slice"));
+    assert!(!header.contains("xeno_rt_slice"));
     fs::write(dir.0.join("header.h"), header).unwrap();
     fs::copy("examples/ffi/header.c", dir.0.join("client.c")).unwrap();
     success(Command::new("cc").current_dir(&dir.0).args([

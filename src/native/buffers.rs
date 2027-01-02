@@ -15,28 +15,28 @@ impl Emitter<'_> {
         let n = slices.clone().count();
         let disjoint = n > 1 && slices.clone().any(|(_, s)| s.exclusive);
         if disjoint {
-            self.line(format_args!("struct vela_rt_range vela_rt_ranges[{n}];"));
+            self.line(format_args!("struct xeno_rt_range xeno_rt_ranges[{n}];"));
         }
         for (slot, (id, slice)) in slices.enumerate() {
             let limit = Array::max_count(Ty::Int(slice.item));
             let item = c_type(self.program, Ty::Int(slice.item));
             let write = u8::from(slice.exclusive);
             let save = if disjoint {
-                format!("vela_rt_ranges[{slot}] = ")
+                format!("xeno_rt_ranges[{slot}] = ")
             } else {
                 String::new()
             };
             self.line(format_args!(
-                "{save}vela_rt_check_buffer(vela_rt_p{id}, vela_rt_n{id}, {limit}, sizeof({item}), _Alignof({item}), {write}, {pos});"
+                "{save}xeno_rt_check_buffer(xeno_rt_p{id}, xeno_rt_n{id}, {limit}, sizeof({item}), _Alignof({item}), {write}, {pos});"
             ));
             let ty = c_type(self.program, Ty::Slice(slice));
             self.line(format_args!(
-                "{ty} vela_rt_v{id} = {{ vela_rt_p{id}, (int64_t)vela_rt_n{id} }};"
+                "{ty} xeno_rt_v{id} = {{ xeno_rt_p{id}, (int64_t)xeno_rt_n{id} }};"
             ));
         }
         if disjoint {
             self.line(format_args!(
-                "vela_rt_disjoint(vela_rt_ranges, {n}, {pos});"
+                "xeno_rt_disjoint(xeno_rt_ranges, {n}, {pos});"
             ));
         }
     }

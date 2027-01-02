@@ -34,7 +34,7 @@ pub(super) const BUFFER_TYPE: ValType = ValType::Ref(wasm::RefType {
     heap_type: wasm::HeapType::Concrete(BUFFER),
 });
 
-const DATA: I<'static> = I::StructGet {
+pub(super) const DATA: I<'static> = I::StructGet {
     struct_type_index: VECTOR,
     field_index: 0,
 };
@@ -47,7 +47,7 @@ const SET_LENGTH: I<'static> = I::StructSet {
     field_index: 1,
 };
 
-const LENGTH: I<'static> = I::StructGet {
+pub(super) const LENGTH: I<'static> = I::StructGet {
     struct_type_index: VECTOR,
     field_index: 1,
 };

@@ -1,4 +1,5 @@
 mod arrays;
+mod builtins;
 mod link;
 mod records;
 
@@ -27,7 +28,7 @@ fn reserved_c_symbol(name: &str) -> bool {
         memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat
         strncat strchr strstr strerror strtok strspn strcspn strpbrk strrchr strcoll strxfrm";
     name.starts_with('_')
-        || name.starts_with("vela_rt_")
+        || name.starts_with("xeno_rt_")
         || (name.ends_with("_t") && (name.starts_with("int") || name.starts_with("uint")))
         || matches!(
             name.split(|c: char| c.is_ascii_digit() || c == '_').next(),
@@ -68,6 +69,26 @@ pub(super) fn identifier_spelling(name: &str) -> bool {
         name.as_bytes().first(),
         Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
     ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn check_arity(
+    pos: usize,
+    module: Option<&str>,
+    name: &str,
+    expected: usize,
+    found: usize,
+) -> Result<(), Diagnostic> {
+    if expected == found {
+        return Ok(());
+    }
+    let label = match module {
+        Some(m) => format!("{m}::{name}"),
+        None => name.to_owned(),
+    };
+    Err(Diagnostic::new(
+        pos,
+        format!("'{label}' expects {expected} arguments, found {found}"),
+    ))
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {
@@ -250,6 +271,18 @@ impl<'s> Parser<'s, '_> {
         Ok(token)
     }
 
+    fn vector_item(&mut self) -> Result<Integer, Diagnostic> {
+        let token = self.peek();
+        let Some(Ty::Int(item)) = Ty::integer(token.text) else {
+            return Err(Diagnostic::new(
+                token.pos,
+                "expected an integer vector element type",
+            ));
+        };
+        self.at += 1;
+        Ok(item)
+    }
+
     fn ty(&mut self) -> Result<Ty, Diagnostic> {
         if self.eat("[") {
             let element = Ty::integer(self.peek().text).ok_or_else(|| {
@@ -262,7 +295,7 @@ impl<'s> Parser<'s, '_> {
             return Ok(ty);
         }
         if matches!(self.peek().text, "Vec" | "&") {
-            let ty = if self.eat("&") {
+            let borrow = if self.eat("&") {
                 let exclusive = self.eat("mut");
                 if self.eat("[") {
                     let Some(Ty::Int(item)) = Ty::integer(self.peek().text) else {
@@ -273,15 +306,19 @@ impl<'s> Parser<'s, '_> {
                     };
                     self.at += 1;
                     self.expect("]")?;
-                    return Ok(Ty::Slice(Slice { item, exclusive }));
+                    return Ok(Ty::Slice(Borrow { item, exclusive }));
                 }
-                if exclusive { Ty::Exclusive } else { Ty::Shared }
+                Some(exclusive)
             } else {
-                Ty::Vector
+                None
             };
-            for token in ["Vec", "<", "i64"] {
-                self.expect(token)?;
-            }
+            self.expect("Vec")?;
+            self.expect("<")?;
+            let item = self.vector_item()?;
+            let ty = match borrow {
+                Some(exclusive) => Ty::VectorRef(Borrow { item, exclusive }),
+                None => Ty::Vector(item),
+            };
             if self.peek().text == ">=" {
                 self.tokens[self.at] = Token {
                     text: "=",
@@ -321,11 +358,11 @@ impl<'s> Parser<'s, '_> {
             self.expect("\"C\"")?;
             if public { Abi::ExportC } else { Abi::ImportC }
         } else {
-            Abi::Vela
+            Abi::Xeno
         };
         self.expect("fn")?;
         let name = self.ident()?;
-        if abi != Abi::Vela && reserved_c_symbol(name.text) {
+        if abi != Abi::Xeno && reserved_c_symbol(name.text) {
             return Err(Diagnostic::new(
                 name.pos,
                 format!("reserved C symbol '{}'", name.text),
@@ -358,13 +395,13 @@ impl<'s> Parser<'s, '_> {
             }
             self.expect(":")?;
             let ty = self.ty()?;
-            if ptr_len && (abi == Abi::Vela || !matches!(ty, Ty::Slice(_))) {
+            if ptr_len && (abi == Abi::Xeno || !matches!(ty, Ty::Slice(_))) {
                 return Err(Diagnostic::new(
                     param.pos,
                     "#[ptr_len] requires a C ABI slice parameter",
                 ));
             }
-            if !ptr_len && abi != Abi::Vela && matches!(ty, Ty::Slice(_)) {
+            if !ptr_len && abi != Abi::Xeno && matches!(ty, Ty::Slice(_)) {
                 return Err(Diagnostic::new(
                     param.pos,
                     "C ABI slice parameters require #[ptr_len]",
@@ -393,7 +430,7 @@ impl<'s> Parser<'s, '_> {
                 "public signature uses a private struct",
             ));
         }
-        if abi != Abi::Vela {
+        if abi != Abi::Xeno {
             for (index, ty) in locals.iter().map(|p| p.ty).chain([ret]).enumerate() {
                 match ty {
                     Ty::Slice(_) if index < locals.len() => {}
@@ -504,7 +541,7 @@ impl<'s> Parser<'s, '_> {
         self.mode = Mode::Post;
         self.expect(")")?;
         let ty = expr.ty;
-        if ty == Ty::Vector || ty.is_borrow() || ty == Ty::Unit {
+        if ty.is_owner() || ty.is_borrow() || ty == Ty::Unit {
             return Err(Diagnostic::new(pos, "old needs a copyable value"));
         }
         let f = &mut self.functions[self.current];
@@ -558,6 +595,21 @@ impl<'s> Parser<'s, '_> {
             if self.mode != Mode::Code && !observation {
                 return Err(Diagnostic::new(pos, "calls are not allowed in contracts"));
             }
+            if module && text == "vec" && name == "new" {
+                let item = if self.eat(")") {
+                    Integer::I64
+                } else {
+                    let item = self.vector_item()?;
+                    self.eat(",");
+                    self.expect(")")?;
+                    item
+                };
+                return Ok(Expr {
+                    kind: Kind::Builtin(Builtin::VecNew, Vec::new()),
+                    ty: Ty::Vector(item),
+                    pos,
+                });
+            }
             let mut args = Vec::new();
             while !self.eat(")") {
                 args.push(self.expr(0)?);
@@ -566,37 +618,8 @@ impl<'s> Parser<'s, '_> {
                     break;
                 }
             }
-            let check_arity = |expected: usize| {
-                if args.len() == expected {
-                    return Ok(());
-                }
-                let label = if module {
-                    format!("{text}::{name}")
-                } else {
-                    name.to_owned()
-                };
-                Err(Diagnostic::new(
-                    pos,
-                    format!(
-                        "'{label}' expects {expected} arguments, found {}",
-                        args.len()
-                    ),
-                ))
-            };
             if module && builtin_module(text) && !self.imports.contains_key(text) {
-                let (builtin, params, ty) =
-                    Builtin::lookup(text, name, &args).ok_or_else(|| {
-                        Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
-                    })?;
-                check_arity(params.len())?;
-                for (arg, &ty) in args.iter().zip(params) {
-                    arg.require(ty)?;
-                }
-                return Ok(Expr {
-                    kind: Kind::Builtin(builtin, args),
-                    ty,
-                    pos,
-                });
+                return builtins::call(text, name, pos, args);
             }
             let id = if module {
                 let namespace = self.imports.get(text).ok_or_else(|| {
@@ -620,7 +643,13 @@ impl<'s> Parser<'s, '_> {
                     .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?
             };
             let function = &self.functions[id];
-            check_arity(function.params)?;
+            check_arity(
+                pos,
+                module.then_some(text),
+                name,
+                function.params,
+                args.len(),
+            )?;
             for (arg, param) in args.iter().zip(&function.locals) {
                 self.require(arg, param.ty)?;
             }
@@ -675,13 +704,16 @@ impl<'s> Parser<'s, '_> {
             && first.text == "&"
             && self.tokens[self.at + 1].text == "result"
         {
-            if self.functions[self.current].ret != Ty::Vector {
+            let Ty::Vector(item) = self.functions[self.current].ret else {
                 return Err(Diagnostic::new(pos, "expected a returned vector to borrow"));
-            }
+            };
             self.at += 2;
             Expr {
                 kind: Kind::Result,
-                ty: Ty::Shared,
+                ty: Ty::VectorRef(Borrow {
+                    item,
+                    exclusive: false,
+                }),
                 pos,
             }
         } else if self.eat("&") {
@@ -692,25 +724,30 @@ impl<'s> Parser<'s, '_> {
             if local.ty.is_aggregate() || matches!(local.ty, Ty::Slice(_)) {
                 self.view(id, name.pos, pos, exclusive)?
             } else {
-                if local.ty != Ty::Vector && !local.ty.is_vector_borrow() {
+                let Some(item) = local.ty.vector_item() else {
                     return Err(Diagnostic::new(pos, "expected vector to borrow"));
-                }
-                if self.mode == Mode::Post && local.ty == Ty::Vector {
+                };
+                if self.mode == Mode::Post && local.ty.is_owner() {
                     return Err(Diagnostic::new(
                         pos,
                         "postconditions cannot borrow owned vector parameters",
                     ));
                 }
-                if exclusive && !(local.mutable || local.ty == Ty::Exclusive) {
+                if exclusive && !(local.mutable || local.ty.is_exclusive()) {
                     return Err(Diagnostic::new(
                         pos,
                         "exclusive borrow needs a mutable vector",
                     ));
                 }
-                Expr {
+                let base = Expr {
                     kind: Kind::Borrow(id),
-                    ty: if exclusive { Ty::Exclusive } else { Ty::Shared },
+                    ty: Ty::VectorRef(Borrow { item, exclusive }),
                     pos,
+                };
+                if self.peek().text == "[" {
+                    self.slice(base, item, exclusive, pos)?
+                } else {
+                    base
                 }
             }
         } else if first.is_number() || (first.text == "-" && self.tokens[self.at + 1].is_number()) {
@@ -736,7 +773,7 @@ impl<'s> Parser<'s, '_> {
                     if !inner.ty.is_integer() {
                         return Err(Diagnostic::new(
                             inner.pos,
-                            format!("expected integer, found {}", inner.ty.name()),
+                            format!("expected integer, found {}", inner.ty),
                         ));
                     }
                     Kind::Cast(Box::new(inner))

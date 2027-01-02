@@ -34,18 +34,18 @@
 
 ```sh
 cargo build --locked
-vela=target/debug/vela
-src=proof/examples/quota_grant.vela
+xeno=target/debug/xeno
+src=proof/examples/quota_grant.xeno
 proof=proof/examples/quota_grant.lean
 out=$(mktemp -d)
-"$vela" build "$src" --emit certified-obj -o "$out/quota_grant.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/quota_grant.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/quota_grant.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/quota_grant.o" --proof "$proof"
 cat "$out/Replay.lean" proof/examples/quota_steps.lean > "$out/QuotaBound.lean"
 lean -DwarningAsError=true "$out/QuotaBound.lean"
 ```
 
-发证时依序核对 `Vela.object_correct` 及 `Vela.Loop` 下的 `countCorrect`、`countBound`、`returnWithCount`、`countStable` 五份公理清单。漏报、重复报告、额外公理及意外输出都会使检查失败。独立复核测试还检查特定例子的 `quotaBound`。实测这些定理只依赖 `propext`、`Classical.choice`、`Quot.sound`。另外可运行 `cargo test --locked --test certificate_steps` 复核自动与手写两种证书。自动模式的安全和终止性依赖 Z3，其 Lean 重放提供任意观察次数上的计数正确性和上界。完整调用的 Lean 计数定理使用 `Loop.Certified`，需要手证。
+发证时依序核对 `Xeno.object_correct` 及 `Xeno.Loop` 下的 `countCorrect`、`countBound`、`returnWithCount`、`countStable` 五份公理清单。漏报、重复报告、额外公理及意外输出都会使检查失败。独立复核测试还检查特定例子的 `quotaBound`。实测这些定理只依赖 `propext`、`Classical.choice`、`Quot.sound`。另外可运行 `cargo test --locked --test certificate_steps` 复核自动与手写两种证书。自动模式的安全和终止性依赖 Z3，其 Lean 重放提供任意观察次数上的计数正确性和上界。完整调用的 Lean 计数定理使用 `Loop.Certified`，需要手证。
 
 ## 与链接后的程序对照
 

@@ -15,7 +15,7 @@ pub(super) fn compiler_id() -> Result<&'static str, String> {
     .map_err(Clone::clone)
 }
 
-const RECEIPT: &str = ".vela-checksum";
+const RECEIPT: &str = ".xeno-checksum";
 
 fn file_digest(path: &Path) -> Result<String, String> {
     reject_link(path)?;
@@ -67,14 +67,14 @@ fn private_directory(dir: &Path) -> Result<(), String> {
 
 impl Project {
     pub(super) fn cache(&self) -> Result<PathBuf, String> {
-        let cache = if let Some(dir) = std::env::var_os("VELA_CACHE_DIR") {
+        let cache = if let Some(dir) = std::env::var_os("XENO_CACHE_DIR") {
             PathBuf::from(dir)
         } else {
             std::env::var_os("XDG_CACHE_HOME")
                 .map(PathBuf::from)
                 .or_else(|| std::env::home_dir().map(|home| home.join(".cache")))
-                .ok_or("set VELA_CACHE_DIR to an absolute user-owned directory")?
-                .join("vela")
+                .ok_or("set XENO_CACHE_DIR to an absolute user-owned directory")?
+                .join("xeno")
         };
         Ok(cache)
     }

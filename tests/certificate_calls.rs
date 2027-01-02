@@ -1,12 +1,12 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::certify;
+use xeno::certify;
 
 #[path = "support/axioms.rs"]
 mod axioms;
 
-const SOURCE: &str = include_str!("../proof/examples/tail_room.vela");
+const SOURCE: &str = include_str!("../proof/examples/tail_room.xeno");
 const PROOF: &str = include_str!("../proof/examples/tail_room.lean");
 
 #[test]
@@ -54,11 +54,11 @@ fn manual_call_links_the_leaf_contract_to_the_original_inputs() {
         cert.lean,
         include_str!("../proof/examples/tail_room_scope.lean"),
         r#"
-        namespace Vela
+        namespace Xeno
         set_option maxRecDepth 16384 in
         example : subject.layout.resume = 151 ∧ subject.layout.target = 246 ∧
             subject.stackWords = 13 ∧ text.length = 416 ∧ subject.codeBound = 1182 := by decide
-        end Vela
+        end Xeno
         "#,
     );
     let dir = tempfile::tempdir().unwrap();
@@ -71,11 +71,11 @@ fn manual_call_links_the_leaf_contract_to_the_original_inputs() {
     axioms::check(
         checked,
         &[
-            "Vela.object_correct",
-            "Vela.cannotIgnoreUncalledInputs",
-            "Vela.cannotIgnoreUnreturnedResults",
-            "Vela.cannotIgnoreInvalidInput",
-            "Vela.cannotWeakenLeafContract",
+            "Xeno.object_correct",
+            "Xeno.cannotIgnoreUncalledInputs",
+            "Xeno.cannotIgnoreUnreturnedResults",
+            "Xeno.cannotIgnoreInvalidInput",
+            "Xeno.cannotWeakenLeafContract",
         ],
     );
 }
@@ -216,8 +216,13 @@ fn the_helper_obeys_the_same_signature_and_statement_limits() {
         (code.as_str(), "many()", "statement depth exceeds 256"),
         (
             "fn narrow(x:u8) -> i64 { return 1; }",
-            "narrow(u8(1))",
-            "parameters must be i64",
+            "narrow(i8(1))",
+            "expected u8, found i8",
+        ),
+        (
+            "fn flag(x:bool) -> i64 { return 1; }",
+            "flag(true)",
+            "certified parameters must be integers",
         ),
         (
             "fn seven(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64) -> i64 { return g; }",
@@ -227,8 +232,10 @@ fn the_helper_obeys_the_same_signature_and_statement_limits() {
     ] {
         let source =
             format!(r#"{declaration} pub extern "C" fn entry() -> i64 {{ return {call}; }}"#);
-        let err = certify(&source, Some(PROOF)).unwrap_err();
-        assert!(err.message.contains(expected), "{err:?}");
+        for proof in [None, Some(PROOF)] {
+            let err = certify(&source, proof).unwrap_err();
+            assert!(err.message.contains(expected), "{err:?}");
+        }
     }
 }
 

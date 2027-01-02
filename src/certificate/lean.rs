@@ -3,10 +3,10 @@ use std::{io, path::Path, process::Output};
 
 // Counting refines execution independently of the base translation theorem.
 const LOOP_RESULTS: &[&str] = &[
-    "Vela.Loop.countCorrect",
-    "Vela.Loop.countBound",
-    "Vela.Loop.returnWithCount",
-    "Vela.Loop.countStable",
+    "Xeno.Loop.countCorrect",
+    "Xeno.Loop.countBound",
+    "Xeno.Loop.returnWithCount",
+    "Xeno.Loop.countStable",
 ];
 
 fn approved(line: &str, name: &str) -> bool {
@@ -26,14 +26,14 @@ fn approved(line: &str, name: &str) -> bool {
 
 pub(super) fn check(source: &mut String, counted: bool) -> Result<(), Diagnostic> {
     use std::fmt::Write;
-    let mut names = std::iter::once("Vela.object_correct")
+    let mut names = std::iter::once("Xeno.object_correct")
         .chain(if counted { LOOP_RESULTS } else { &[] }.iter().copied());
     for name in names.clone() {
         writeln!(source, "#print axioms {name}").unwrap();
     }
     let fail = |e: std::io::Error| Diagnostic::tool(format!("cannot check Lean certificate: {e}"));
     let dir = tempfile::tempdir().map_err(fail)?;
-    std::fs::write(dir.path().join("Vela.lean"), source).map_err(fail)?;
+    std::fs::write(dir.path().join("Xeno.lean"), source).map_err(fail)?;
     let output = run(dir.path()).map_err(fail)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut lines = stdout.lines();
@@ -63,7 +63,7 @@ fn run(dir: &Path) -> io::Result<Output> {
 
     let mut child = Command::new("lean")
         .current_dir(dir)
-        .args(["-DwarningAsError=true", "Vela.lean"])
+        .args(["-DwarningAsError=true", "Xeno.lean"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

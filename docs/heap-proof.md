@@ -4,19 +4,19 @@
 
 ## 复现
 
-[drain.vela](../examples/verified/drain.vela) 在循环里放入六个 7，证明首元素保持不变，再通过独占借用递归清空向量。删掉 `vec::pop(xs)` 所在的一行，递归调用就无法证明长度严格下降。[text_bytes.vela](../examples/verified/text_bytes.vela) 逐字节复制非空字符串，每次写入都检查写入值，并用不变式证明首字节保持不变。
+[drain.xeno](../examples/verified/drain.xeno) 在循环里放入六个 7，证明首元素保持不变，再通过独占借用递归清空向量。删掉 `vec::pop(xs)` 所在的一行，递归调用就无法证明长度严格下降。[text_bytes.xeno](../examples/verified/text_bytes.xeno) 逐字节复制非空字符串，每次写入都检查写入值，并用不变式证明首字节保持不变。
 
 ```sh
 set -eu
 cargo test --locked --test heap_proof
 out=$(mktemp -d)
 for example in drain text_bytes returned; do
-    src="examples/verified/$example.vela"
-    vela verify "$src" --total --emit-smt "$out/$example.smt2"
+    src="examples/verified/$example.xeno"
+    xeno verify "$src" --total --emit-smt "$out/$example.smt2"
     sed -n 's/^; .*expect //p' "$out/$example.smt2" > "$out/expected"
     z3 "$out/$example.smt2" > "$out/actual"
     diff -u "$out/expected" "$out/actual"
-    vela build "$src" --total --release -o "$out/$example"
+    xeno build "$src" --total --release -o "$out/$example"
     "$out/$example"
 done
 ```
@@ -48,14 +48,14 @@ fn put(xs: &mut Vec<i64>, x: i64)
 
 调用前检查实参满足前置条件。若是递归调用，还要用此时的实参证明度量比当前函数入口值小。此后才能使用后置条件。
 
-- 形参为 `&Vec<i64>` 时，调用者可以保留输入的长度和内容。将独占借用传给只读形参也遵循这条规则。
-- 形参为 `&mut Vec<i64>` 时，后置条件读取返回时的向量。验证器在每个实际返回处证明这些条款。未声明[写入范围](write-ranges.md)时，调用者得到任意合法的新向量，只能依靠已证明的后置条件了解它。有范围时，调用者还知道长度和所有范围外的元素保持不变。上例删掉第二条后置后，调用者就无法从契约推断首元素等于 `x`。
+- 形参为 `&Vec<T>` 时，调用者可以保留输入的长度和内容。将独占借用传给只读形参也遵循这条规则。
+- 形参为 `&mut Vec<T>` 时，后置条件读取返回时的向量。验证器在每个实际返回处证明这些条款。未声明[写入范围](write-ranges.md)时，调用者得到任意合法的新向量，只能依靠已证明的后置条件了解它。有范围时，调用者还知道长度和所有范围外的元素保持不变。上例删掉第二条后置后，调用者就无法从契约推断首元素等于 `x`。
 - 验证器还独立检查后置条款能否按书写顺序安全求值，即使函数体不返回也会检查。此时返回值和独占借用的输出都取任意合法值。上例第一条后置给出了第二条所需的下标范围，调换顺序会导致越界义务失败。
-- 按值传递 `Vec<i64>` 会转移所有权。前置条件和函数度量可借用输入 `&xs`。后置条件不能直接借用可能已移走的输入，但可以用 [`old(vec::len(&xs))`](entry-values.md) 在入口捕获其原长度。[按值返回](../examples/verified/returned.vela)的向量可在后置条件里通过共享借用 `&result` 读取。先写 `ensures vec::len(&result) == 1;`，再写 `ensures vec::get(&result, 0) == value;`，调用者就能安全地读取首元素并使用这个等式。省略契约时，调用者只知道长度是非负 `i64`。不能独占借用结果、改变其内容或提前转移所有权。`str` 可以直接使用 `text::len(result)` 和有范围保证的 `text::byte(result, i)`。
+- 按值传递 `Vec<T>` 会转移所有权。前置条件和函数度量可借用输入 `&xs`。后置条件不能直接借用可能已移走的输入，但可以用 [`old(vec::len(&xs))`](entry-values.md) 在入口捕获其原长度。[按值返回](../examples/verified/returned.xeno)的向量可在后置条件里通过共享借用 `&result` 读取。先写 `ensures vec::len(&result) == 1;`，再写 `ensures vec::get(&result, 0) == value;`，调用者就能安全地读取首元素并使用这个等式。省略契约时，调用者只知道长度是非负 `i64`。不能独占借用结果、改变其内容或提前转移所有权。`str` 可以直接使用 `text::len(result)` 和有范围保证的 `text::byte(result, i)`。
 
 ## 向量和控制流
 
-[序列编码](../src/verify/sequence.rs)用长度和从 64 位下标到 64 位元素的一元读函数表示向量快照。长度单独存储，求解边界条件时可以跳过连续的元素更新。不可变文本仍用 SMT 数组表示，在索引 `-1` 保存长度。两类长度取值为 `0..=i64::MAX`。用完整的 64 位无符号比较 `bvult(index, length)` 检查读写，同时排除所有负索引和超过上界的索引，因此文本不能访问存放长度的保留位置。
+[序列编码](../src/verify/sequence.rs)用长度和从 64 位下标到相应元素位宽的一元读函数表示[整数向量](typed-vectors.md)快照。例如 `Vec<u8>` 的读函数返回 8 位位向量，`Vec<i64>` 的返回 64 位位向量。符号由使用元素的运算决定。长度单独存储，求解边界条件时可以跳过连续的元素更新。不可变文本仍用 SMT 数组表示，在索引 `-1` 保存长度。两类长度取值为 `0..=i64::MAX`。用完整的 64 位无符号比较 `bvult(index, length)` 检查读写，同时排除所有负索引和超过上界的索引，因此文本不能访问存放长度的保留位置。
 
 | 操作 | 条件与效果 |
 | --- | --- |
@@ -69,6 +69,8 @@ fn put(xs: &mut Vec<i64>, x: i64)
 [写入分析](../src/verify/calls.rs)逐项分类内建操作，并按函数形参识别独占借用。它检查整个循环条件和循环体，包含嵌套表达式、实参和内层循环。在任意循环头，每个可能改写的绑定只生成一个新版本。没有写入范围时可取任意合法值。受限向量只允许范围内的元素取任意值，保留长度和范围外的数据。未改写的绑定保留原有事实。循环条件本身的写入也随退出路径保留。
 
 首次进入和每条回边都要证明不变式。总正确性还检查度量安全且非负，先在条件求值前记下本轮度量，再证明每条回边的度量严格下降。提前返回只需履行返回处的义务。首元素可能不存在时，可以用 `vec::len(&xs) == 0 || vec::get(&xs, 0) == 7` 让空向量跳过读取。
+
+从[向量借用切片](vector-windows.md)时，验证器分别检查逻辑端点和 64 KiB 上限。进入循环时，只有所有可能写入都保长才可直接沿用原向量长度。元素值仍需重新建立不变量。
 
 ## 字节与有效 UTF-8
 

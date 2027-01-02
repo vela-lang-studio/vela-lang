@@ -119,7 +119,7 @@ fn sort(records: &[Record], ty: Ty) -> std::borrow::Cow<'static, str> {
         Ty::I32 | Ty::U32 => "(_ BitVec 32)".into(),
         Ty::I64 | Ty::U64 => "(_ BitVec 64)".into(),
         Ty::Str => "(Array (_ BitVec 64) (_ BitVec 64))".into(),
-        Ty::Slice(_) | Ty::Vector | Ty::Shared | Ty::Exclusive => {
+        Ty::Slice(_) | Ty::Vector(_) | Ty::VectorRef(_) => {
             unreachable!("vectors use indexed functions")
         }
         Ty::Unit => unreachable!("unit has no proof term"),
@@ -142,11 +142,11 @@ impl<'a> Proof<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Ty) {
-        if ty == Ty::Vector || ty.is_borrow() {
+        if ty.is_owner() || ty.is_borrow() {
             let element = ty.sequence_element();
             self.declare_sequence(name, element);
             if matches!(ty, Ty::Slice(_)) {
-                // Inline arrays and checked C buffers share this byte limit.
+                // Every slice origin enforces this byte limit, including vector windows.
                 let limit = scalar::literal(Ty::I64, Array::max_count(element));
                 writeln!(self.script, "(assert (bvule {name}_len {limit}))").unwrap();
             }
@@ -245,7 +245,7 @@ impl<'a> Proof<'a> {
         state.result = self.fresh(f.ret);
         for (id, param) in f.locals[..f.params].iter().enumerate() {
             if param.ty.is_exclusive() {
-                self.freshen(state, id, param.ty);
+                self.freshen(state, id, param.ty, calls::Change::Value);
             }
         }
     }
@@ -364,7 +364,7 @@ impl<'a> Proof<'a> {
             let x = &taken.locals[id];
             if !x.is_empty() && !b.is_empty() && x != b {
                 let ty = f.locals[id].ty;
-                *b = if ty == Ty::Vector || ty.is_borrow() {
+                *b = if ty.is_owner() || ty.is_borrow() {
                     self.sequence(
                         &format!("(ite {cond} {x}_len {b}_len)"),
                         ty.sequence_element(),
@@ -385,18 +385,22 @@ impl<'a> Proof<'a> {
     ) -> Result<(), Diagnostic> {
         let functions = &self.program.functions;
         let f = &functions[self.current];
-        let mut changed = vec![false; state.locals.len()];
-        let mut freshen = |effect| {
-            if let calls::Effect::Write(id) = effect
-                && !state.locals[id].is_empty()
-                && !changed[id]
-            {
-                changed[id] = true;
-                self.freshen(state, id, f.locals[id].ty);
+        let mut changes = vec![None; state.locals.len()];
+        let mut record = |effect| {
+            if let calls::Effect::Write(id, change) = effect {
+                changes[id] = changes[id].max(Some(change));
             }
         };
-        calls::expression(functions, test, &mut freshen)?;
-        calls::block(functions, body, &mut freshen)
+        calls::expression(functions, test, &mut record)?;
+        calls::block(functions, body, &mut record)?;
+        for (id, change) in changes.into_iter().enumerate() {
+            if let Some(change) = change
+                && !state.locals[id].is_empty()
+            {
+                self.freshen(state, id, f.locals[id].ty, change);
+            }
+        }
+        Ok(())
     }
 
     fn measure(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
@@ -430,7 +434,7 @@ impl<'a> Proof<'a> {
 
     fn expr(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
         match &expr.kind {
-            Kind::Builtin(op, args) => self.builtin(state, *op, args, expr.pos),
+            Kind::Builtin(op, args) => self.builtin(state, *op, args, expr),
             Kind::Str(text) => Ok(self.literal(text)),
             Kind::Unit => Ok(String::new()),
             Kind::Bool(b) => Ok(b.to_string()),

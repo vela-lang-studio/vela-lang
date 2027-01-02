@@ -3,26 +3,26 @@ set -eu
 
 # Build only the first compiler with the Rust seed.
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/vela-bootstrap.XXXXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/xeno-bootstrap.XXXXXXXX")
 work=$(CDPATH= cd -- "$work" && pwd)
 trap 'rm -r -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 CC=$(realpath -- "$(command -v "${CC:-cc}")")
 export CC
-if [ -n "${VELA:-}" ]; then
-    cp -- "$(command -v "$VELA")" "$work/vela"
+if [ -n "${XENO:-}" ]; then
+    cp -- "$(command -v "$XENO")" "$work/xeno"
 else
-    (cd "$root" && cargo build --locked --bin vela --target-dir "$work/seed")
-    mv "$work/seed/debug/vela" "$work/vela"
+    (cd "$root" && cargo build --locked --bin xeno --target-dir "$work/seed")
+    mv "$work/seed/debug/xeno" "$work/xeno"
     rm -r -- "$work/seed"
 fi
 
-cd "$root"
-"$work/vela" build bootstrap/velac.vela --release -o "$work/stage1"
-cp bootstrap/velac.vela src/native/runtime.h "$work/"
 cd "$work"
-rm -- ./vela
-unset VELA CARGO_TARGET_DIR
+"$root/scripts/bootstrap-native-source.py" --c > xenoc.xeno
+cp "$root/src/native/runtime.h" .
+./xeno build xenoc.xeno --release -o stage1
+rm -- ./xeno
+unset XENO CARGO_TARGET_DIR
 export PATH=/usr/bin:/bin LC_ALL=C
 
 # Identical stdin names avoid embedding stage-specific filenames into ELF.
@@ -30,9 +30,9 @@ compile_c() {
     "$CC" -std=c11 -O3 -I. -x c - -o "$1" < "$1.c"
 }
 
-./stage1 < velac.vela > stage2.c
+./stage1 < xenoc.xeno > stage2.c
 compile_c stage2
-./stage2 < velac.vela > stage3.c
+./stage2 < xenoc.xeno > stage3.c
 cmp stage2.c stage3.c
 compile_c stage3
 cmp stage2 stage3
@@ -48,7 +48,7 @@ reject() {
     fi
 }
 
-cat > sample.vela <<'SAMPLE'
+cat > sample.xeno <<'SAMPLE'
 fn main() {
     let mut bytes = vec::new();
     append(&mut bytes, io::read(), io::read());
@@ -65,11 +65,18 @@ fn append(xs: &mut Vec<i64>, a: i64, b: i64) {
 }
 SAMPLE
 printf 'sum=42\n' > expected
+printf '42\n' > number
 for compiler in stage2 stage3; do
-    "./$compiler" < sample.vela > sample.c
+    "./$compiler" < sample.xeno > sample.c
     compile_c sample
     printf '\004\002' | ./sample > actual
     cmp expected actual
+    for example in alignment packed_frame owned_bytes; do
+        PATH=/nonexistent "./$compiler" < "$root/examples/verified/$example.xeno" > library.c
+        compile_c library
+        PATH=/nonexistent ./library > actual
+        cmp number actual
+    done
     reject "$compiler" 'fn main(){return}' 'expected ;'
     reject "$compiler" 'fn main()->i64{return false;}' 'return type mismatch'
     reject "$compiler" 'fn main(){let x=vec::new();let y=x;let z=x;return;}' 'moved vector'
@@ -77,8 +84,8 @@ for compiler in stage2 stage3; do
 done
 
 # Change a diagnostic and observe the changed behavior in the recompiled tool.
-sed 's/"missing main"/"missing bootstrap entry"/' velac.vela > changed.vela
-./stage3 < changed.vela > changed.c
+sed 's/"missing main"/"missing bootstrap entry"/' xenoc.xeno > changed.xeno
+./stage3 < changed.xeno > changed.c
 compile_c changed
 reject stage3 'fn helper(){return;}' 'missing main'
 reject changed 'fn helper(){return;}' 'missing bootstrap entry'

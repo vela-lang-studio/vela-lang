@@ -253,13 +253,13 @@ fn vector_append_and_pop_preserve_effects_and_bounds_across_growth() {
 
 #[test]
 fn cached_arithmetic_relocates_branches_and_traps_after_a_dependency_edit() {
-    use vela::project::{LockMode, resolve};
+    use xeno::project::{LockMode, resolve};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for (name, deps) in [("app", "lib={path='../lib'}"), ("lib", "")] {
         fs::create_dir_all(root.join(name).join("src")).unwrap();
         fs::write(
-            root.join(name).join("Vela.toml"),
+            root.join(name).join("Xeno.toml"),
             format!("[package]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}"),
         )
         .unwrap();
@@ -275,18 +275,18 @@ fn cached_arithmetic_relocates_branches_and_traps_after_a_dependency_edit() {
         if d<0 { return vec::pop(&mut xs); }
         return x+42/d;
     }";
-    fs::write(root.join("app/src/main.vela"), source).unwrap();
-    let exe = root.join("app/.vela/app");
+    fs::write(root.join("app/src/main.xeno"), source).unwrap();
+    let exe = root.join("app/.xeno/app");
     let _lock = START.lock().unwrap();
     for (index, body) in ["2", "0+0", "-1", "4294967296", "9223372036854775807"]
         .iter()
         .enumerate()
     {
         let dep = format!("pub fn divisor()->i64 {{return {body};}}");
-        fs::write(root.join("lib/src/lib.vela"), &dep).unwrap();
-        let build = Command::new(env!("CARGO_BIN_EXE_vela"))
+        fs::write(root.join("lib/src/lib.xeno"), &dep).unwrap();
+        let build = Command::new(env!("CARGO_BIN_EXE_xeno"))
             .current_dir(root)
-            .env("VELA_CACHE_DIR", root.join("cache"))
+            .env("XENO_CACHE_DIR", root.join("cache"))
             .args(["build", "app"])
             .output()
             .unwrap();
@@ -300,7 +300,7 @@ fn cached_arithmetic_relocates_branches_and_traps_after_a_dependency_edit() {
             String::from_utf8_lossy(&build.stderr).contains(counts),
             "{build:?}"
         );
-        let project = resolve(&root.join("app/Vela.toml"), LockMode::Locked).unwrap();
+        let project = resolve(&root.join("app/Xeno.toml"), LockMode::Locked).unwrap();
         let clean = project.compile().unwrap().emit_elf().unwrap();
         assert_eq!(fs::read(&exe).unwrap(), clean);
         let out = Command::new(&exe).output().unwrap();

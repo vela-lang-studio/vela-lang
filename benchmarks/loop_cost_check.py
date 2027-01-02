@@ -11,7 +11,7 @@ import tempfile
 MIN, MAX = -(1 << 63), (1 << 63) - 1
 
 
-def check(vela, root, case, direction, factor, anchor, byte):
+def check(xeno, root, case, direction, factor, anchor, byte):
     step = 1 + case % 3
     total = [MAX - 2, MIN + 2, 0][(case // 3) % 3]
     sign, test = ("+", "<") if direction > 0 else ("-", ">")
@@ -42,13 +42,13 @@ def check(vela, root, case, direction, factor, anchor, byte):
     else:
         token = None
 
-    src, exe = root / "loop.vela", root / "app"
+    src, exe = root / "loop.xeno", root / "app"
     src.write_text(source)
     data = b"" if byte < 0 else bytes([byte])
-    build = subprocess.run([vela, "build", src, "-o", exe], capture_output=True)
+    build = subprocess.run([xeno, "build", src, "-o", exe], capture_output=True)
     if build.returncode:
         raise AssertionError((source, build))
-    interpreted = subprocess.run([vela, "run", src], capture_output=True, input=data)
+    interpreted = subprocess.run([xeno, "run", src], capture_output=True, input=data)
     native = subprocess.run([exe], capture_output=True, input=data)
     expected = b"" if token else f"{total}\n".encode()
     error = f"error at byte {source.rindex(token)}: integer overflow\n".encode() if token else b""
@@ -60,7 +60,7 @@ def check(vela, root, case, direction, factor, anchor, byte):
 
 def main():
     if len(sys.argv) != 2:
-        raise SystemExit("usage: loop_cost_check.py /path/to/vela")
+        raise SystemExit("usage: loop_cost_check.py /path/to/xeno")
     cases = product([1, -1], [*range(11), 127, 128, 2147483647, MAX],
                     [MIN, -18, 0, 17, MAX - 5], [-1, 0, 255])
     with tempfile.TemporaryDirectory() as tmp:

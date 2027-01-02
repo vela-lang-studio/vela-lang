@@ -15,7 +15,7 @@ pub enum NativeTarget {
 fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
     match ty {
         Ty::Record(id) => return program.records[id].c_type(id).into(),
-        Ty::Array(a) => return format!("struct vela_rt_{}_{}", a.element().name(), a.count).into(),
+        Ty::Array(a) => return format!("struct xeno_rt_{}_{}", a.element().name(), a.count).into(),
         Ty::Unit => "void",
         Ty::I8 => "int8_t",
         Ty::U8 => "uint8_t",
@@ -26,26 +26,26 @@ fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
         Ty::I64 => "int64_t",
         Ty::U64 => "uint64_t",
         Ty::Bool => "_Bool",
-        Ty::Vector => "vela_rt_vec",
-        Ty::Str => "vela_rt_str",
-        Ty::Slice(s) if s.exclusive => "struct vela_rt_mut_slice",
-        Ty::Slice(_) => "struct vela_rt_slice",
-        Ty::Shared => "const vela_rt_vec *",
-        Ty::Exclusive => "vela_rt_vec *",
+        Ty::Vector(_) => "xeno_rt_vec",
+        Ty::Str => "xeno_rt_str",
+        Ty::Slice(s) if s.exclusive => "struct xeno_rt_mut_slice",
+        Ty::Slice(_) => "struct xeno_rt_slice",
+        Ty::VectorRef(b) if b.exclusive => "xeno_rt_vec *",
+        Ty::VectorRef(_) => "const xeno_rt_vec *",
     }
     .into()
 }
 
 fn symbol(id: usize, function: &Function) -> String {
-    if function.abi == Abi::Vela {
-        format!("vela_rt_f{id}")
+    if function.abi == Abi::Xeno {
+        format!("xeno_rt_f{id}")
     } else {
         function.name.clone()
     }
 }
 
 fn signature(program: &Program, id: usize, function: &Function) -> String {
-    let linkage = if function.abi == Abi::Vela {
+    let linkage = if function.abi == Abi::Xeno {
         "static "
     } else {
         ""
@@ -62,18 +62,18 @@ fn signature(program: &Program, id: usize, function: &Function) -> String {
         if index > 0 {
             sig.push_str(", ");
         }
-        if function.abi != Abi::Vela
+        if function.abi != Abi::Xeno
             && let Ty::Slice(slice) = param.ty
         {
             let item = c_type(program, Ty::Int(slice.item));
             let qual = if slice.exclusive { "" } else { "const " };
             write!(
                 sig,
-                "{qual}{item} *vela_rt_p{index}, size_t vela_rt_n{index}"
+                "{qual}{item} *xeno_rt_p{index}, size_t xeno_rt_n{index}"
             )
             .unwrap();
         } else {
-            write!(sig, "{} vela_rt_v{index}", c_type(program, param.ty)).unwrap();
+            write!(sig, "{} xeno_rt_v{index}", c_type(program, param.ty)).unwrap();
         }
     }
     sig.push(')');
@@ -83,7 +83,7 @@ fn signature(program: &Program, id: usize, function: &Function) -> String {
 impl Program {
     fn c_buffers(&self) -> bool {
         self.functions.iter().any(|f| {
-            f.abi != Abi::Vela
+            f.abi != Abi::Xeno
                 && f.locals[..f.params]
                     .iter()
                     .any(|p| matches!(p.ty, Ty::Slice(_)))
@@ -100,7 +100,7 @@ impl Program {
             self.declare_records(&mut header, true);
         }
         for (id, function) in self.functions.iter().enumerate() {
-            if function.abi != Abi::Vela {
+            if function.abi != Abi::Xeno {
                 writeln!(header, "{};", signature(self, id, function)).unwrap();
             }
         }
@@ -114,7 +114,7 @@ impl Program {
                     .iter()
                     .map(|v| v.ty)
                     .chain([f.ret])
-                    .any(|ty| ty == Ty::Vector || ty.is_vector_borrow())
+                    .any(|ty| ty.is_owner() || ty.is_vector_borrow())
             {
                 return Err(Diagnostic::new(
                     f.pos,
@@ -138,7 +138,7 @@ impl Program {
                     "freestanding objects cannot use C imports",
                 ));
             }
-            out.push_str("#define vela_rt_freestanding 1\n");
+            out.push_str("#define xeno_rt_freestanding 1\n");
         }
         out.push_str(include_str!("native/runtime.h"));
         if self.c_buffers() {
@@ -148,15 +148,6 @@ impl Program {
             && (!self.records.is_empty() || !self.arrays.is_empty())
         {
             out.push_str(include_str!("native/record_copy.h"));
-        }
-        if self
-            .functions
-            .iter()
-            .any(|f| f.locals.iter().any(|l| matches!(l.ty, Ty::Slice(_))))
-            || !self.arrays.is_empty()
-        {
-            out.push_str("struct vela_rt_slice { const void *data; int64_t len; };\n");
-            out.push_str("struct vela_rt_mut_slice { void *data; int64_t len; };\n");
         }
         self.declare_records(&mut out, false);
         for (id, function) in self.functions.iter().enumerate() {
@@ -182,11 +173,11 @@ impl Program {
             let id = self.entry()?;
             out.push_str("\nint main(void) {\n");
             if self.functions[id].ret == Ty::I64 {
-                writeln!(out, "    vela_rt_print_i64(vela_rt_f{id}(), 1, 0);").unwrap();
+                writeln!(out, "    xeno_rt_print_i64(xeno_rt_f{id}(), 1, 0);").unwrap();
             } else {
-                writeln!(out, "    vela_rt_f{id}();").unwrap();
+                writeln!(out, "    xeno_rt_f{id}();").unwrap();
             }
-            out.push_str("    if (fflush(stdout) == EOF) vela_rt_fail(0, \"output error\");\n    return 0;\n}\n");
+            out.push_str("    if (fflush(stdout) == EOF) xeno_rt_fail(0, \"output error\");\n    return 0;\n}\n");
         }
         Ok(out)
     }
@@ -208,7 +199,7 @@ impl Emitter<'_> {
 
     fn temp(&mut self) -> String {
         self.next += 1;
-        format!("vela_rt_t{}", self.next)
+        format!("xeno_rt_t{}", self.next)
     }
 
     fn function(&mut self) -> Result<(), Diagnostic> {
@@ -218,13 +209,13 @@ impl Emitter<'_> {
         }
         // A return can jump past a nested declaration. Start every owner slot empty.
         for (id, local) in function.locals.iter().enumerate().skip(function.params) {
-            if local.ty == Ty::Vector {
-                self.line(format_args!("vela_rt_vec vela_rt_v{id} = {{0}};"));
+            if local.ty.is_owner() {
+                self.line(format_args!("xeno_rt_vec xeno_rt_v{id} = {{0}};"));
             }
         }
         if function.ret != Ty::Unit {
             self.line(format_args!(
-                "{} vela_rt_result;",
+                "{} xeno_rt_result;",
                 c_type(self.program, function.ret)
             ));
         }
@@ -236,10 +227,10 @@ impl Emitter<'_> {
         }
         self.block(&function.body)?;
         // One epilogue checks the postconditions for every return, including early exits.
-        self.line("vela_rt_return: ;");
+        self.line("xeno_rt_return: ;");
         for (id, local) in function.locals.iter().enumerate().rev() {
-            if local.ty == Ty::Vector {
-                self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+            if local.ty.is_owner() {
+                self.line(format_args!("xeno_rt_drop(&xeno_rt_v{id});"));
             }
         }
         for cond in &function.ensures {
@@ -248,7 +239,7 @@ impl Emitter<'_> {
         self.line(if function.ret == Ty::Unit {
             "return;"
         } else {
-            "return vela_rt_result;"
+            "return xeno_rt_result;"
         });
         Ok(())
     }
@@ -256,7 +247,7 @@ impl Emitter<'_> {
     fn check(&mut self, cond: &Expr, label: &str) -> Result<(), Diagnostic> {
         let test = self.expr(cond)?;
         self.line(format_args!(
-            "if (!{test}) vela_rt_fail({}, \"{label} failed\");",
+            "if (!{test}) xeno_rt_fail({}, \"{label} failed\");",
             cond.pos
         ));
         Ok(())
@@ -265,7 +256,7 @@ impl Emitter<'_> {
     fn declare_value(&mut self, id: usize, expr: &Expr) -> Result<(), Diagnostic> {
         let value = self.expr(expr)?;
         self.line(format_args!(
-            "{} vela_rt_v{id} = {value};",
+            "{} xeno_rt_v{id} = {value};",
             c_type(self.program, expr.ty)
         ));
         Ok(())
@@ -274,14 +265,14 @@ impl Emitter<'_> {
     fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let(id, expr) if expr.ty == Ty::Vector => {
+                Stmt::Let(id, expr) if expr.ty.is_owner() => {
                     let value = self.expr(expr)?;
-                    self.line(format_args!("vela_rt_v{id} = {value};"));
+                    self.line(format_args!("xeno_rt_v{id} = {value};"));
                 }
                 Stmt::Let(id, expr) => self.declare_value(*id, expr)?,
                 Stmt::Update(id, root, path, value) => {
                     let mut ty = *root;
-                    let mut target = format!("vela_rt_v{id}");
+                    let mut target = format!("xeno_rt_v{id}");
                     for &index in &path.indices {
                         let record = self.program.record(ty);
                         write!(target, ".{}", record.c_field(index)).unwrap();
@@ -303,10 +294,10 @@ impl Emitter<'_> {
                 }
                 Stmt::Assign(id, expr) => {
                     let value = self.expr(expr)?;
-                    if expr.ty == Ty::Vector {
-                        self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+                    if expr.ty.is_owner() {
+                        self.line(format_args!("xeno_rt_drop(&xeno_rt_v{id});"));
                     }
-                    self.line(format_args!("vela_rt_v{id} = {value};"));
+                    self.line(format_args!("xeno_rt_v{id} = {value};"));
                 }
                 Stmt::Assert(cond) => self.check(cond, "assertion")?,
                 Stmt::While(cond, invariants, body) => {
@@ -338,9 +329,9 @@ impl Emitter<'_> {
                 Stmt::Return(expr) => {
                     if expr.ty != Ty::Unit {
                         let value = self.expr(expr)?;
-                        self.line(format_args!("vela_rt_result = {value};"));
+                        self.line(format_args!("xeno_rt_result = {value};"));
                     }
-                    self.line("goto vela_rt_return;");
+                    self.line("goto xeno_rt_return;");
                 }
                 Stmt::Eval(expr) => {
                     self.expr(expr)?;
@@ -349,7 +340,7 @@ impl Emitter<'_> {
         }
         if !block.returns {
             for id in block.owned_vectors() {
-                self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
+                self.line(format_args!("xeno_rt_drop(&xeno_rt_v{id});"));
             }
         }
         Ok(())
@@ -401,26 +392,33 @@ impl Emitter<'_> {
         }
         let mut values = self.arguments(args)?;
         let name = match op {
-            Builtin::VecNew => return Ok("(vela_rt_vec){0}".into()),
-            Builtin::VecLen => return Ok(self.call("vela_rt_vec_len", &values, expr.ty)),
-            Builtin::VecGet => "vela_rt_vec_get",
-            Builtin::VecSet => "vela_rt_vec_set",
-            Builtin::VecPop => "vela_rt_vec_pop",
-            Builtin::VecPush => "vela_rt_vec_push",
+            Builtin::VecNew => return Ok("(xeno_rt_vec){0}".into()),
+            Builtin::VecLen => return Ok(self.call("xeno_rt_vec_len", &values, expr.ty)),
+            Builtin::VecGet => "xeno_rt_vec_get",
+            Builtin::VecSet => "xeno_rt_vec_set",
+            Builtin::VecPop => "xeno_rt_vec_pop",
+            Builtin::VecPush => "xeno_rt_vec_push",
             Builtin::TextLen => return Ok(format!("({}).len", values[0])),
-            Builtin::TextByte => "vela_rt_text_byte",
-            Builtin::Read => "vela_rt_read",
-            Builtin::Write => "vela_rt_write",
+            Builtin::TextByte => "xeno_rt_text_byte",
+            Builtin::Read => "xeno_rt_read",
+            Builtin::Write => "xeno_rt_write",
             Builtin::Print | Builtin::Println => {
                 values.push(u8::from(op == Builtin::Println).to_string());
                 if args[0].ty == Ty::Str {
-                    "vela_rt_print_str"
+                    "xeno_rt_print_str"
                 } else {
-                    "vela_rt_print_i64"
+                    "xeno_rt_print_i64"
                 }
             }
         };
         values.push(expr.pos.to_string());
+        if let Some(arg) = args.first()
+            && arg.ty.is_vector_borrow()
+            && arg.ty.sequence_element() != Ty::I64
+        {
+            let item = arg.ty.sequence_element();
+            return Ok(self.call(&format!("{name}_{item}"), &values, expr.ty));
+        }
         Ok(self.call(name, &values, expr.ty))
     }
 
@@ -471,22 +469,22 @@ impl Emitter<'_> {
                 let member = format!("{value}.{}", self.program.record(base.ty).c_field(*index));
                 self.read_field(member, expr.ty)
             }
-            Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),
-            Kind::Result => "vela_rt_result".into(),
+            Kind::Result if expr.ty.is_vector_borrow() => "&xeno_rt_result".into(),
+            Kind::Result => "xeno_rt_result".into(),
             Kind::Builtin(op, args) => self.builtin(*op, args, expr)?,
             Kind::Str(text) => {
                 // Three-digit octal escapes preserve the exact bytes regardless of the C source encoding.
-                let mut value = String::from("(vela_rt_str){(const unsigned char *)\"");
+                let mut value = String::from("(xeno_rt_str){(const unsigned char *)\"");
                 for byte in text.bytes() {
                     write!(value, "\\{byte:03o}").unwrap();
                 }
                 write!(value, "\", {}}}", text.len()).unwrap();
                 value
             }
-            Kind::Borrow(id) if self.function.locals[*id].ty == Ty::Vector => {
-                format!("&vela_rt_v{id}")
+            Kind::Borrow(id) if self.function.locals[*id].ty.is_owner() => {
+                format!("&xeno_rt_v{id}")
             }
-            Kind::Borrow(id) => format!("vela_rt_v{id}"),
+            Kind::Borrow(id) => format!("xeno_rt_v{id}"),
             Kind::Cast(inner) => {
                 let input = self.expr(inner)?;
                 // Addition with zero checks representability in the destination type.
@@ -496,15 +494,15 @@ impl Emitter<'_> {
             Kind::Int(i64::MIN) => "INT64_MIN".into(),
             Kind::Int(n) => format!("INT64_C({n})"),
             Kind::Bool(b) => u8::from(*b).to_string(),
-            Kind::Local(id) if expr.ty == Ty::Vector => {
-                self.call("vela_rt_take", &[format!("&vela_rt_v{id}")], expr.ty)
+            Kind::Local(id) if expr.ty.is_owner() => {
+                self.call("xeno_rt_take", &[format!("&xeno_rt_v{id}")], expr.ty)
             }
-            Kind::Local(id) => format!("vela_rt_v{id}"),
+            Kind::Local(id) => format!("xeno_rt_v{id}"),
             Kind::Call(id, args) => {
                 let callee = &self.program.functions[*id];
                 let name = symbol(*id, callee);
                 let mut values = self.arguments(args)?;
-                if callee.abi != Abi::Vela {
+                if callee.abi != Abi::Xeno {
                     for (arg, value) in args.iter().zip(&mut values) {
                         if matches!(arg.ty, Ty::Slice(_)) {
                             *value = format!("({value}).data, (size_t)({value}).len");
@@ -577,7 +575,7 @@ impl Emitter<'_> {
             let bits = left.ty.bits();
             self.line(format_args!("uint64_t {count} = (uint64_t){b};"));
             self.line(format_args!(
-                "if ({count} >= {bits}) vela_rt_fail({pos}, \"shift count out of range\");"
+                "if ({count} >= {bits}) xeno_rt_fail({pos}, \"shift count out of range\");"
             ));
             if !left.ty.signed() {
                 self.line(format_args!(
@@ -585,23 +583,23 @@ impl Emitter<'_> {
                 ));
             } else if op == Op::Shl {
                 self.line(format_args!(
-                    "{ty} {value} = vela_rt_signed_shl({a}, {count}, {bits});"
+                    "{ty} {value} = xeno_rt_signed_shl({a}, {count}, {bits});"
                 ));
             } else {
                 self.line(format_args!(
-                    "{ty} {value} = vela_rt_signed_shr({a}, {count});"
+                    "{ty} {value} = xeno_rt_signed_shr({a}, {count});"
                 ));
             }
         } else if matches!(op, Op::Div | Op::Rem) {
             let divisor = self.temp();
             self.line(format_args!("{ty} {divisor} = {b};"));
             self.line(format_args!(
-                "if ({divisor} == 0) vela_rt_fail({pos}, \"division by zero\");"
+                "if ({divisor} == 0) xeno_rt_fail({pos}, \"division by zero\");"
             ));
             if left.ty.signed() {
                 let bits = left.ty.bits();
                 self.line(format_args!(
-                    "if ({a} == INT{bits}_MIN && {divisor} == -1) vela_rt_fail({pos}, \"integer overflow\");"
+                    "if ({a} == INT{bits}_MIN && {divisor} == -1) xeno_rt_fail({pos}, \"integer overflow\");"
                 ));
             }
             // For nonnegative operands fitting u32, both signed i64 operations have
@@ -624,7 +622,7 @@ impl Emitter<'_> {
     fn checked(&mut self, op: &str, a: &str, b: &str, ty: Ty, pos: usize) -> String {
         let value = self.temp();
         self.line(format_args!("{} {value};", c_type(self.program, ty)));
-        self.line(format_args!("if (__builtin_{op}_overflow({a}, {b}, &{value})) vela_rt_fail({pos}, \"integer overflow\");"));
+        self.line(format_args!("if (__builtin_{op}_overflow({a}, {b}, &{value})) xeno_rt_fail({pos}, \"integer overflow\");"));
         value
     }
 }

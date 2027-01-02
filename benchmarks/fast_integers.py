@@ -13,13 +13,13 @@ import bench
 
 
 def build(tool, compilers, root, sources, expected):
-    lang = "vela" if tool in compilers else "rust"
-    src = root / ("main.vela" if lang == "vela" else "main.rs")
+    lang = "xeno" if tool in compilers else "rust"
+    src = root / ("main.xeno" if lang == "xeno" else "main.rs")
     src.write_text(sources[lang])
     exe = root / tool
     stage = "release" if tool == "rust_opt" else "build"
     command = bench.build_cmd(lang, src, exe, stage)
-    if lang == "vela":
+    if lang == "xeno":
         command[0] = compilers[tool]
     elapsed, _, _ = bench.run(command)
     for seed, answer in zip(bench.SEEDS, expected):
@@ -59,11 +59,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path, help="previous release build of the seed")
     options = parser.parse_args()
-    compilers = {"before": options.before.resolve(), "current": bench.VELA}
+    compilers = {"before": options.before.resolve(), "current": bench.XENO}
     digests = {name: hashlib.sha256(path.read_bytes()).hexdigest()
                for name, path in compilers.items()}
     if len(set(digests.values())) != 2:
-        parser.error("supply two distinct Vela builds")
+        parser.error("supply two distinct Xeno builds")
     cold_orders = list(permutations([*compilers, "rust_dev"]))
     run_orders = list(permutations([*compilers, "rust_dev", "rust_opt"]))
     data = {

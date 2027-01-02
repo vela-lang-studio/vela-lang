@@ -69,19 +69,31 @@ impl Emitter<'_> {
     }
 
     pub(super) fn load_at(&mut self, ty: Ty, offset: u32) {
-        let load: &[u8] = match ty {
-            Ty::I8 => &[0x48, 0x0f, 0xbe, 0x80],
-            Ty::U8 => &[0x0f, 0xb6, 0x80],
-            Ty::I16 => &[0x48, 0x0f, 0xbf, 0x80],
-            Ty::U16 => &[0x0f, 0xb7, 0x80],
-            Ty::I32 => &[0x48, 0x63, 0x80],
-            Ty::U32 => &[0x8b, 0x80],
-            Ty::I64 | Ty::U64 => &[0x48, 0x8b, 0x80],
-            Ty::Record(_) | Ty::Array(_) => &[0x48, 0x8d, 0x80],
-            _ => unreachable!("expected integer or struct field"),
-        };
-        self.bytes.extend(load);
+        if ty.is_aggregate() {
+            self.bytes.extend([0x48, 0x8d]); // lea rax
+        } else {
+            self.load_integer(ty, false);
+        }
+        self.bytes.push(0x80); // rax, [rax + disp32]
         self.bytes.extend(offset.to_le_bytes());
+    }
+
+    // Load into rax. A 32-bit destination already zero-extends to 64 bits.
+    pub(super) fn load_integer(&mut self, ty: Ty, high_address_regs: bool) {
+        let wide = ty.signed() || ty.bits() == 64;
+        if wide || high_address_regs {
+            let rex = 0x40 | (u8::from(wide) << 3) | if high_address_regs { 3 } else { 0 };
+            self.bytes.push(rex);
+        }
+        self.bytes.extend_from_slice(match ty {
+            Ty::I8 => &[0x0f, 0xbe],
+            Ty::U8 => &[0x0f, 0xb6],
+            Ty::I16 => &[0x0f, 0xbf],
+            Ty::U16 => &[0x0f, 0xb7],
+            Ty::I32 => &[0x63],
+            Ty::U32 | Ty::I64 | Ty::U64 => &[0x8b],
+            _ => unreachable!("expected an integer"),
+        });
     }
 
     fn set_field(&mut self, target: i32, ty: Ty) {
@@ -149,7 +161,12 @@ impl Emitter<'_> {
     pub(super) fn view(&mut self, view: &super::View, pos: usize) -> Result<(), Diagnostic> {
         let descriptor = self.storage(16)?;
         self.expr(&view.base)?;
-        self.bytes.push(0x50);
+        match view.base.ty {
+            Ty::Array(_) => self.bytes.push(0x50),
+            Ty::Slice(_) => self.bytes.extend([0xff, 0x70, 8, 0xff, 0x30]), // push length / data
+            Ty::VectorRef(_) => self.save_vector_elements(),
+            _ => unreachable!("type-checked slice"),
+        }
         if let Some(lo) = &view.start {
             self.expr(lo)?;
             self.bytes.push(0x50);
@@ -161,10 +178,12 @@ impl Emitter<'_> {
         } else if let Ty::Array(a) = view.base.ty {
             self.immediate(0, i64::from(a.count));
         } else {
-            self.bytes
-                .extend([0x48, 0x8b, 0x44, 0x24, 8, 0x48, 0x8b, 0x40, 8]); // length of the saved slice
+            self.bytes.extend([0x48, 0x8b, 0x44, 0x24, 16]); // saved length
         }
         self.bytes.extend([0x59, 0x5a]); // begin in rcx, base in rdx, end in rax
+        if !matches!(view.base.ty, Ty::Array(_)) {
+            self.bytes.push(0x5e); // pop rsi (length)
+        }
         if view.start.is_some() || view.end.is_some() {
             self.bytes.extend([0x48, 0x39, 0xc1]); // cmp rcx, rax
             self.trap(0x87, pos, rt::SLICE_BOUNDS);
@@ -172,15 +191,17 @@ impl Emitter<'_> {
                 self.bytes.extend([0x48, 0x3d]);
                 self.bytes.extend(a.count.to_le_bytes());
             } else {
-                self.bytes.extend([0x48, 0x3b, 0x42, 8]);
+                self.bytes.extend([0x48, 0x39, 0xf0]); // cmp rax, rsi
             }
             self.trap(0x87, pos, rt::SLICE_BOUNDS);
         }
-        if matches!(view.base.ty, Ty::Slice(_)) {
-            self.bytes.extend([0x48, 0x8b, 0x12]); // data = base->data
-        }
         let scale = (view.item().bits() / 8).trailing_zeros() as u8;
         self.bytes.extend([0x48, 0x29, 0xc8]); // sub rax,rcx
+        if let Some(limit) = view.limit() {
+            self.bytes.extend([0x48, 0x3d]); // cmp rax, maximum number of elements
+            self.bytes.extend((limit as u32).to_le_bytes());
+            self.trap(0x87, pos, rt::SLICE_BOUNDS);
+        }
         self.bytes.extend([0x48, 0x8d, 0x14, (scale << 6) | 0x0a]); // lea rdx,[rdx+rcx*scale]
         self.bytes.extend([0x48, 0x89, 0x95]);
         self.bytes.extend(descriptor.to_le_bytes());

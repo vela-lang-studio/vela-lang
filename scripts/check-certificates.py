@@ -33,17 +33,17 @@ def verify_jump(boundaries, before, after, displacement):
             raise SystemExit("branch must target an instruction in the same function")
 
 
-def certify(vela, examples, tmp, name):
-    source = examples / f"{name}.vela"
+def certify(xeno, examples, tmp, name):
+    source = examples / f"{name}.xeno"
     proof = examples / f"{name}.lean"
     obj, replay = tmp / f"{name}.o", tmp / f"{name}.lean"
 
     subprocess.run(
-        [vela, "build", source, "--emit", "certified-obj", "-o", obj,
+        [xeno, "build", source, "--emit", "certified-obj", "-o", obj,
          "--proof", proof, "--emit-lean", replay], check=True
     )
     subprocess.run(
-        [vela, "verify", source, "--object", obj, "--proof", proof], check=True
+        [xeno, "verify", source, "--object", obj, "--proof", proof], check=True
     )
     subprocess.run(["lean", "-DwarningAsError=true", replay], check=True)
     prefix = "def text : List Nat := "
@@ -53,12 +53,13 @@ def certify(vela, examples, tmp, name):
     return obj, text
 
 
-def main(vela, tmp):
+def main(xeno, tmp):
     examples = Path(__file__).resolve().parents[1] / "proof/examples"
     cases = {
-        name: certify(vela, examples, tmp, name)
+        name: certify(xeno, examples, tmp, name)
         for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
-                     "advance_by", "quota_grant", "tail_room", "remaining", "framed_size")
+                     "advance_by", "quota_grant", "tail_room", "remaining", "framed_size",
+                     "cap_size", "window_end", "be16", "checked_octet", "field_sum", "wide_echo")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -72,12 +73,12 @@ def main(vela, tmp):
         print(f"{name}: all {len(text)} bytes match in Lean, object and executable")
     subprocess.run([exe], check=True)
 
-    source, proof = examples / "successor.vela", examples / "successor.lean"
+    source, proof = examples / "successor.xeno", examples / "successor.lean"
     obj, text = cases["successor"]
 
     def reject(expected, src=source, artifact=obj, term=proof):
         result = subprocess.run(
-            [vela, "verify", src, "--object", artifact, "--proof", term],
+            [xeno, "verify", src, "--object", artifact, "--proof", term],
             text=True, capture_output=True
         )
         if result.returncode <= 0 or expected not in result.stderr:
@@ -88,7 +89,7 @@ def main(vela, tmp):
     data[data.index(text)] ^= 1
     changed.write_bytes(data)
     reject("certified object mismatch", artifact=changed)
-    stale = tmp / "stale.vela"
+    stale = tmp / "stale.xeno"
     stale.write_text(source.read_text().replace("return x + 1;", "return x;"))
     reject("certified object mismatch", src=stale)
     hole = tmp / "hole.lean"
@@ -118,6 +119,19 @@ def main(vela, tmp):
         ("framed_size", "49 0f 4e c3 48 85 c0 75 02 0f 0b 50 48 89 f8", 2, 2),  # < instead of <=
         ("framed_size", "48 8b 84 24 40 00 00 00", 4, 8),  # read padding for the second actual
         ("framed_size", "48 8b 84 24 10 00 00 00", 4, 0x18),  # read size instead of header
+        ("wide_echo", "49 89 c2 0f b6 c0 50", 4, 1),  # read AX instead of AL on receipt
+        ("field_sum", "48 0f be c0", 2, 1),  # sign-extend AX instead of AL
+        ("field_sum", "48 63 c0", 1, 0xea),  # leave stale high bits in RAX
+        ("checked_octet", "48 89 f8 0f b7 c0", 4, 1),  # check only the low byte
+        ("checked_octet", "4c 39 d8 74 02", 3, 1),  # reject representable values
+        ("be16", "48 89 f0 0f b6 c0", 4, 1),  # read 16 incoming bits instead of 8
+        ("be16", "49 83 fb 10 72 02", 3, 0x18),  # bound the shift count by 8
+        ("cap_size", "49 0f 47 c3", 2, 8),  # signed greater instead of unsigned above
+        ("cap_size", "49 0f 46 c3", 2, 8),  # signed less-or-equal in the postcondition
+        ("window_end", "48 b8 ff ff ff ff ff ff ff 7f", 9, 128),  # allow oversized products
+        ("window_end", "49 f7 e3 5a 73 02", 3, 3),  # restore RCX instead of RDX
+        ("window_end", "4c 01 d8 73 02 0f 0b 50", 3, 2),  # use OF instead of CF after ADD
+        ("window_end", "4c 29 d8 73 02 0f 0b 49 89 c2", 3, 2),  # signed SUB check
     ]:
         obj, text = cases[name]
         replay = (tmp / f"{name}.lean").read_text()
@@ -132,7 +146,7 @@ def main(vela, tmp):
                 raise SystemExit("expected a branch at this offset")
             verify_jump(boundaries, text, edited, site + offset)
         changed.write_bytes(obj.read_bytes().replace(text, edited, 1))
-        reject("certified object mismatch", examples / f"{name}.vela", changed,
+        reject("certified object mismatch", examples / f"{name}.xeno", changed,
                examples / f"{name}.lean")
         proof_file = tmp / "Altered.lean"
         proof_file.write_text(replay.replace(str(list(text)), str(list(edited)), 1))
@@ -147,4 +161,4 @@ def main(vela, tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        main(sys.argv[1] if len(sys.argv) > 1 else "vela", Path(directory))
+        main(sys.argv[1] if len(sys.argv) > 1 else "xeno", Path(directory))

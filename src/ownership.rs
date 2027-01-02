@@ -6,7 +6,7 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
         || function
             .locals
             .iter()
-            .any(|local| local.ty == Ty::Vector || local.ty.is_borrow())
+            .any(|local| local.ty.is_owner() || local.ty.is_borrow())
     {
         let mut state = State {
             function,
@@ -55,7 +55,7 @@ impl State<'_> {
                 Stmt::Let(id, expr) | Stmt::Assign(id, expr) => {
                     self.expr(expr)?;
                     self.path.moved.remove(id);
-                    if expr.ty == Ty::Vector && self.loop_inputs.is_some() {
+                    if expr.ty.is_owner() && self.loop_inputs.is_some() {
                         self.path.written.insert(*id);
                     }
                 }
@@ -141,7 +141,16 @@ impl State<'_> {
         Ok(())
     }
 
-    fn access(&self, id: usize, pos: usize, exclusive: bool) -> Result<(), Diagnostic> {
+    fn access(&mut self, id: usize, pos: usize, exclusive: bool) -> Result<(), Diagnostic> {
+        if self.function.locals[id].ty.is_owner() {
+            if self.path.moved.contains(&id) {
+                return Err(Diagnostic::new(
+                    pos,
+                    format!("use of moved vector '{}'", self.function.locals[id].name),
+                ));
+            }
+            self.record_use(id, pos);
+        }
         if self
             .loans
             .iter()
@@ -182,20 +191,11 @@ impl State<'_> {
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Local(id) | Kind::Borrow(id) => {
-                if self.path.moved.contains(id) {
-                    return Err(Diagnostic::new(
-                        expr.pos,
-                        format!("use of moved vector '{}'", self.function.locals[*id].name),
-                    ));
-                }
-                if self.function.locals[*id].ty == Ty::Vector {
-                    self.record_use(*id, expr.pos);
-                }
                 if expr.ty.is_borrow() {
                     self.borrow(*id, expr.pos, expr.ty.is_exclusive())?;
                 } else {
-                    self.access(*id, expr.pos, expr.ty == Ty::Vector)?;
-                    if expr.ty == Ty::Vector {
+                    self.access(*id, expr.pos, expr.ty.is_owner())?;
+                    if expr.ty.is_owner() {
                         self.path.moved.insert(*id);
                     }
                 }

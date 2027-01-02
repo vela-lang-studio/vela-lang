@@ -1,8 +1,8 @@
 # 辅助函数返回后继续执行的机器码证书
 
-[remaining](../proof/examples/remaining.vela) 计算一次分配后剩余的额度。调用方把两个实参调换后传给 `grant`，用局部变量保存返回的获批量，再从**原来的可用量**中扣除。
+[remaining](../proof/examples/remaining.xeno) 计算一次分配后剩余的额度。调用方把两个实参调换后传给 `grant`，用局部变量保存返回的获批量，再从**原来的可用量**中扣除。
 
-```vela
+```xeno
 let taken = grant(request, available);
 return available - taken;
 ```
@@ -15,36 +15,36 @@ return available - taken;
 
 ```sh
 cargo build --locked
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
-src=proof/examples/remaining.vela
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
+src=proof/examples/remaining.xeno
 proof=proof/examples/remaining.lean
 out=$(mktemp -d)
-"$vela" build "$src" --emit certified-obj -o "$out/remaining.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/remaining.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/remaining.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/remaining.o" --proof "$proof"
 cat "$out/Replay.lean" proof/examples/remaining_scope.lean > "$out/Scope.lean"
 lean -DwarningAsError=true "$out/Scope.lean"
 objdump -d -Mintel "$out/remaining.o"
-"$vela" build "$src" --emit certified-obj -o "$out/auto.o"
+"$xeno" build "$src" --emit certified-obj -o "$out/auto.o"
 cmp "$out/remaining.o" "$out/auto.o"
 cargo test --locked --test certificate_resume
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 单独重放检查文件内固定的命题。`verify --object` 重新绑定当前源码、契约和目标文件。[附加证明](../proof/examples/remaining_scope.lean)计算具体代码和栈上界，并独立证明三条错误的契约无法成立。
 
 ## 绑定与恢复
 
-[调用模型](../proof/Calls.lean)保留[直接返回辅助函数结果](certificate-calls.md)时的四字段 `Calls.Function`。有绑定时，导出的证书另含 `continuation`，记录局部编号和余下的语句块。检查本例的契约和栈上界应写 `Calls.Meets subject continuation` 和 `subject.stackWords continuation`。省略最后一个参数表示直接返回，不能据此估算调用后继续执行时的栈深。重放文件中的 `objectStackWords` 已带上该目标需要的参数，直接求值即可取得完整上界，单位是 8 字节的机器字。
+[调用模型](../proof/Calls.lean)保留[直接返回辅助函数结果](certificate-calls.md)时的四字段 `Calls.Function`。有绑定时，导出的证书另含 `continuation`，记录局部编号、余下的语句块和辅助函数的返回位宽与符号。检查本例的契约和栈上界应写 `Calls.Meets subject continuation` 和 `subject.stackWords continuation`。省略最后一个参数表示直接返回，不能据此估算调用后继续执行时的栈深。重放文件中的 `objectStackWords` 已带上该目标需要的参数，直接求值即可取得完整上界，单位是 8 字节的机器字。
 
-- `Calls.nextValue` 用标量模型的 `Block.bind` 把辅助函数的返回值绑定到该局部，再执行余下的块。`Calls.finalValue` 检查入口后置条件，此时 `result` 是整个入口函数的返回值。辅助函数或剩余语句发生陷阱时，机器模型也必须观察到陷阱。
-- `Calls.nextCorrect` 复用[标量块精化](../proof/Compiler.lean)和局部栈槽证明。假定辅助函数返回时所有暂存寄存器和标志均可任意变化，只保留实际返回的值、地址和剩余栈。恢复入口参数后，`MOV R10,RAX` 设置绑定右侧的值，`PUSH RAX` 直接建立局部槽。此时两个寄存器值相同，省去一般读取路径中把 `R10` 再复制到 `RAX` 的指令。块结束时弹出局部槽，保留新的 `RAX`。
+- `Calls.nextValue` 用标量模型的 `Block.bind` 把 `Binding.input` 读出的值绑定到该局部，再执行余下的块。`Calls.finalValue` 检查入口后置条件，此时 `result` 是整个入口函数的返回值。辅助函数或剩余语句发生陷阱时，机器模型也必须观察到陷阱。
+- `Calls.nextCorrect` 复用[标量块精化](../proof/Compiler.lean)和局部栈槽证明。假定辅助函数返回时所有暂存寄存器和标志均可任意变化，只保留实际返回的值、地址和剩余栈。恢复入口参数后，`MOV R10,RAX` 保存原始返回字。`Binding.receive` 按需要扩展 `RAX`，随后 `PUSH RAX` 建立局部槽。由于原始值已经在 `RAX`，省去把 `R10` 再复制到 `RAX` 的指令。块结束时弹出局部槽，保留新的 `RAX`。
 - `Calls.finishNext` 将该证明与入口后置检查、外层 `RET` 组合。`Calls.translationWith` 核对整段机器码的实际解码和偏移，证明 `Calls.Preserves subject text continuation`。直接调用继续使用 `Calls.translation`，`tail_room` 的 416 个字节保持不变。
-- 自动模式依赖 [IR 总正确性检查](verification.md)与 Z3。手证模式要求先证明辅助函数的完整契约，再对**任意满足该后置条件的值**证明剩余语句正常返回并满足入口契约。`Calls.link` 将两部分合为 `Calls.Certified subject text continuation`。两条路径都检查机器码，并依照[共用规则](certificates.md)复核 `Vela.object_correct` 的公理依赖。
+- 自动模式依赖 [IR 总正确性检查](verification.md)与 Z3。手证模式要求先证明辅助函数的完整契约，再对**任意满足该后置条件的值**证明剩余语句正常返回并满足入口契约。`Calls.link` 将两部分合为 `Calls.Certified subject text continuation`。两条路径都检查机器码，并依照[共用规则](certificates.md)复核 `Xeno.object_correct` 的公理依赖。
 
 ## 字节与栈
 
-[发射器](../src/certificate/amd64.rs)把两函数放在同一个导出符号内，`remaining.o` 无重定位项。[脚本](../scripts/check-certificates.py)核对了 Lean、ELF 对象和 C 可执行文件中相同的 757 个指令字节。绑定与剩余块合占 29 字节。相对于[直接调用上界](certificate-calls.md)，有绑定时的代码长度上界再加 `6 + 28 × N`，`N` 是剩余语句块的节点数，常数项对应设置返回值、压栈和弹栈。Lean 核对整段机器码至多 2028 字节。
+[发射器](../src/certificate/amd64.rs)把两函数放在同一个导出符号内，`remaining.o` 无重定位项。[脚本](../scripts/check-certificates.py)核对了 Lean、ELF 对象和 C 可执行文件中相同的 757 个指令字节。绑定与剩余块合占 29 字节。相对于[直接调用上界](certificate-calls.md)，有绑定时的代码长度上界再加 `6 + W + 28 × N`。`N` 是剩余语句块的节点数，`6` 对应保存返回值、压栈和弹栈，`W` 是接收窄整数时的扩展指令字节数。64 位返回值的 `W = 0`，`remaining` 的整段机器码上界仍为 2028 字节。
 
 栈深度上界仍取入口、辅助函数和返回段三者的最大值。返回段计入丢弃填充、绑定、剩余语句和入口后置检查。对每个可执行前缀，单段保守地计入所有压栈，包括未选分支。
 
@@ -67,6 +67,12 @@ python3 scripts/check-certificates.py "$vela"
 | `0x9a` | 栈顶是暂存的可用量，`[rsp+8]` 是获批量 | 16 |
 | `0xad` | `RAX` 是差值，即将弹出局部槽 | 8 |
 | `0xaf`、`0x191` | 入口后置检查开始处和外层 `RET` 前，栈顶是 C 返回地址 | 0 |
+
+## 接收窄整数
+
+[wide_echo](../proof/examples/wide_echo.xeno) 把辅助函数返回的 `u8` 转成 `i64`。输入为 0 时，返回字 `256` 的低八位也是 0，满足辅助函数的 `ensures result == x;`。[手证](../proof/examples/wide_echo.lean)对任意满足辅助函数后置条件的返回字证明调用方正确。调用者恢复原始参数后，在偏移 `0x33` 处执行 `MOVZX EAX,AL`，将低八位零扩展后再压栈。[独立反证](../proof/examples/wide_echo_scope.lean)证明省略扩展或误读十六位都会破坏这条组合性质。反例利用契约允许的高位，无需假定这一份辅助函数实现真的会返回 256。
+
+手写新的 `Calls.Binding` 时使用 `⟨id, body, width⟩`。旧的二字段构造式需给 `i64` 和 `u64` 补第三项 `none`。窄整数写成 `some .u8`、`some .i16` 等。实际扩展占 2 到 4 字节，编码和[重放步骤](certificate-widths.md)可单独核对。既有证明若只引用生成的 `continuation`，无需改动。已经导出的重放文件自带模型，也能继续单独检查。
 
 ## 反例和边界
 

@@ -1,14 +1,14 @@
 # 直接 ELF 开发构建的整数与向量
 
-本轮检验 [V03 和 V04](requirements.md)。[旧版 046fc41](https://github.com/vela-lang-studio/vela-lang/commit/046fc41af5ca6b0d164f0888a0342d2acb6346c6)和[新版 933b8c9](https://github.com/vela-lang-studio/vela-lang/commit/933b8c9ad44659dfb96070532ab55b8b06616b56)都用 `vela build` 直接生成 Linux x86-64 ELF，保留溢出检查、契约和源位置。改动限于种子编译器的开发后端，不引入宿主编译或链接步骤。`vela build --release` 的 C 后端、自举编译器和机器码证书路径均未改动。
+本轮检验 [V03 和 V04](requirements.md)。[旧版 046fc41](https://github.com/vela-lang-studio/vela-lang/commit/046fc41af5ca6b0d164f0888a0342d2acb6346c6)和[新版 933b8c9](https://github.com/vela-lang-studio/vela-lang/commit/933b8c9ad44659dfb96070532ab55b8b06616b56)都用 `xeno build` 直接生成 Linux x86-64 ELF，保留溢出检查、契约和源位置。改动限于种子编译器的开发后端，不引入宿主编译或链接步骤。`xeno build --release` 的 C 后端、自举编译器和机器码证书路径均未改动。
 
 ## 运行和构建实测
 
-测量机器为 Linux x86-64、Intel Core i5-14490F、rustc 1.99.1。子进程都固定到逻辑 CPU 4，调频策略为 powersave，未锁频或清空系统页缓存。以下时间为毫秒中位数。Vela 只链接专用小型运行时，Rust 链接预编译标准库，处理的语言功能范围也不同。冷构建反映从发出命令到得到程序的等待时间，不能据此推算前端各阶段的成本。
+测量机器为 Linux x86-64、Intel Core i5-14490F、rustc 1.99.1。子进程都固定到逻辑 CPU 4，调频策略为 powersave，未锁频或清空系统页缓存。以下时间为毫秒中位数。Xeno 只链接专用小型运行时，Rust 链接预编译标准库，处理的语言功能范围也不同。冷构建反映从发出命令到得到程序的等待时间，不能据此推算前端各阶段的成本。
 
 ### 三种程序的运行时间
 
-[每格 48 次](../benchmarks/results/fast-integers.json)。耗时降低一列相对旧版 Vela，最后一列为新版 Vela 除以优化 Rust。
+[每格 48 次](../benchmarks/results/fast-integers.json)。耗时降低一列相对旧版 Xeno，最后一列为新版 Xeno 除以优化 Rust。
 
 | 负载 | 旧版开发 | 新版开发 | 耗时降低 | Rust 开发 | Rust 优化 | 新版 ÷ Rust 优化 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -56,6 +56,8 @@
 
 在新版提交的仓库根目录运行，事先准备好两个种子构建的依赖。用各自独立的目录构建两个优化过的种子。计时从启动用户命令开始，包含进程启动、文件读写和退出。生成语料、编译种子、写入项目改动、核对结果均在相应计时之外。
 
+以下是历史样本的复现命令，请在 `933b8c9` 工作树中执行，保留当时的命令名和环境变量。
+
 ```sh
 set -eu
 d=$(mktemp -d)
@@ -72,7 +74,7 @@ git worktree remove "$d/before"
 
 [测量脚本](../benchmarks/fast_integers.py)复用[现有基准](performance.md)的[语料、构建参数和独立答案](../benchmarks/bench.py)。输入 17 和 59 均在运行时从标准输入读取。每次冷构建用空目录，各工具预热两次，三种工具的六种执行次序各测两遍。每个运行负载为每种工具只构建一次，先用两个输入分别预热一次。四种工具按全部 24 种次序轮换，每个次序分别测两个输入。每次程序执行均核对退出状态、标准输出和错误流。Rust 两种模式均用 `panic=abort`、`debuginfo=0`、`overflow-checks=yes`，优化级别分别为 0 和 3。编译时间与程序运行时间独立。
 
-[四包脚本](../benchmarks/incremental.py)同样用两轮预热和 12 次采样，每轮在新目录准备锁文件。应用依赖两个库，两个库调用同一个共享包。输入 21 时，首次构建、原样再建、修改共享包私有函数、撤回改动应依次输出 42、42、44、42。两版 Vela 都开启[按包复用](incremental.md)，分别对应原始数据中的 `before` 和 `incremental`。脚本另行删除私有函数，确认新版只编译一个包的一个函数、复用三个包。重新链接与清空缓存重建的完整 ELF 必须字节相同，两者均须输出 46。
+[四包脚本](../benchmarks/incremental.py)同样用两轮预热和 12 次采样，每轮在新目录准备锁文件。应用依赖两个库，两个库调用同一个共享包。输入 21 时，首次构建、原样再建、修改共享包私有函数、撤回改动应依次输出 42、42、44、42。两版 Xeno 都开启[按包复用](incremental.md)，分别对应原始数据中的 `before` 和 `incremental`。脚本另行删除私有函数，确认新版只编译一个包的一个函数、复用三个包。重新链接与清空缓存重建的完整 ELF 必须字节相同，两者均须输出 46。
 
 ## 指令选择和正确性边界
 

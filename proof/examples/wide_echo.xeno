@@ -1,0 +1,12 @@
+fn echo(x:u8) -> u8
+    ensures result == x;
+{
+    return x;
+}
+
+pub extern "C" fn wide_echo(x:u8) -> i64
+    ensures result == i64(x);
+{
+    let y = echo(x);
+    return i64(y);
+}

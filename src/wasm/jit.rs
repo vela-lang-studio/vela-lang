@@ -9,7 +9,7 @@ fn host_error(error: io::Error) -> Diagnostic {
 impl Program {
     /// Compile and run main with V8 Liftoff. Failure to start the JIT is an error.
     pub fn run_jit(&self, input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
-        self.entry()?;
+        let entry = &self.functions[self.entry()?];
         let wasm = self.emit_wasm()?;
         let mut child = Command::new("node")
             .env_remove("NODE_OPTIONS")
@@ -21,8 +21,9 @@ impl Program {
                 "-e",
                 include_str!("../../scripts/wasm.cjs"),
                 "--",
-                "vela-pipe",
+                "xeno-pipe",
             ])
+            .arg(entry.pos.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

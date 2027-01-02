@@ -1,36 +1,44 @@
 use super::USAGE;
-use std::{fs, path::Path};
-use vela::project::{self, Entry, LockMode, Project};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use xeno::project::{self, Entry, LockMode, Project};
 
 pub enum Input<'a> {
     File { path: &'a str, source: String },
     Project(Project),
 }
 
+pub fn manifest(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        Some(path.join("Xeno.toml"))
+    } else if path.file_name() == Some("Xeno.toml".as_ref()) {
+        Some(path.to_owned())
+    } else {
+        None
+    }
+}
+
 impl<'a> Input<'a> {
     pub fn open(path: &'a str, mode: LockMode, entry: Entry) -> Result<Self, String> {
         let file = Path::new(path);
-        if file.is_dir() {
-            return entry
-                .resolve(&file.join("Vela.toml"), mode)
-                .map(Self::Project);
-        }
-        if file.file_name() == Some("Vela.toml".as_ref()) {
-            return entry.resolve(file, mode).map(Self::Project);
+        if let Some(manifest) = manifest(file) {
+            return entry.resolve(&manifest, mode).map(Self::Project);
         }
         if entry == Entry::Library {
-            return Err("--lib requires a project directory or Vela.toml".into());
+            return Err("--lib requires a project directory or Xeno.toml".into());
         }
         if mode != LockMode::Default {
-            return Err("lock options require a project directory or Vela.toml".into());
+            return Err("lock options require a project directory or Xeno.toml".into());
         }
         let source = fs::read_to_string(file).map_err(|err| format!("{path}: {err}"))?;
         Ok(Self::File { path, source })
     }
 
-    pub fn compile(&self) -> Result<vela::Program, String> {
+    pub fn compile(&self) -> Result<xeno::Program, String> {
         match self {
-            Self::File { source, .. } => vela::compile(source),
+            Self::File { source, .. } => xeno::compile(source),
             Self::Project(p) => p.compile(),
         }
         .map_err(|err| self.render(err))
@@ -53,7 +61,7 @@ impl<'a> Input<'a> {
         Ok(())
     }
 
-    pub fn render(&self, err: vela::Diagnostic) -> String {
+    pub fn render(&self, err: xeno::Diagnostic) -> String {
         match self {
             Self::File { path, source } => err.render(path, source),
             Self::Project(p) => p.render(&err),
@@ -86,7 +94,7 @@ pub fn init(args: &[String]) -> Result<(), String> {
     } else {
         project::init(root, name)?;
     }
-    project::resolve(&root.join("Vela.toml"), LockMode::Default)?;
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default)?;
     Ok(())
 }
 
@@ -121,7 +129,7 @@ pub fn dependency(command: &str, args: &[String]) -> Result<(), String> {
     };
     let root = project.unwrap_or(Path::new("."));
     let manifest = if root.is_dir() {
-        root.join("Vela.toml")
+        root.join("Xeno.toml")
     } else {
         root.to_owned()
     };

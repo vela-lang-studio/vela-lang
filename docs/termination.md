@@ -13,11 +13,11 @@
 
 ```sh
 out=$(mktemp -d)
-src=examples/verified/termination.vela
-vela verify "$src" --total --emit-smt "$out/total.smt2"
+src=examples/verified/termination.xeno
+xeno verify "$src" --total --emit-smt "$out/total.smt2"
 sed -n 's/^; .*expect //p' "$out/total.smt2" > "$out/expected"
 z3 "$out/total.smt2" > "$out/actual" && diff -u "$out/expected" "$out/actual"
-vela build "$src" --total --release -o "$out/count"
+xeno build "$src" --total --release -o "$out/count"
 "$out/count"
 ```
 
@@ -39,11 +39,11 @@ fn reaches_zero(n: i64) -> bool
 
 `n == 0` 时，短路求值跳过递归调用。在实际调用的路径上，`n > 0`，所以 `n - 1` 满足前置条件，非负且严格小于入口的 `n`。把实参改成 `n` 就会在调用点收到 `recursive call decrease` 反例，即使该函数声明自己总会返回 `true`。
 
-度量必须是无副作用的 `i64` 表达式，允许与规格相同的[向量和文本读取](heap-proof.md)。例如[按长度递归清空向量](../examples/verified/drain.vela)使用 `decreases vec::len(xs);`。函数度量只可使用参数，循环度量可使用循环头可见的绑定。两者都不能引用 `result`。类型和作用域始终由前端检查。度量只供总验证使用，普通执行不会求值，也不会插入额外的运行时检查。例如 `decreases 1 / 0;` 可以通过类型检查，但在可达入口上无法通过总验证。非递归函数可省略度量，写出后也要证明。
+度量必须是无副作用的 `i64` 表达式，允许与规格相同的[向量和文本读取](heap-proof.md)。例如[按长度递归清空向量](../examples/verified/drain.xeno)使用 `decreases vec::len(xs);`。函数度量只可使用参数，循环度量可使用循环头可见的绑定。两者都不能引用 `result`。类型和作用域始终由前端检查。度量只供总验证使用，普通执行不会求值，也不会插入额外的运行时检查。例如 `decreases 1 / 0;` 可以通过类型检查，但在可达入口上无法通过总验证。非递归函数可省略度量，写出后也要证明。
 
 ## 循环的证明义务
 
-[分批计数示例](../examples/verified/termination.vela)的循环使用 `decreases 42 - covered;`。每轮处理八个元素，剩下的元素不超过八个时直接返回。
+[分批计数示例](../examples/verified/termination.xeno)的循环使用 `decreases 42 - covered;`。每轮处理八个元素，剩下的元素不超过八个时直接返回。
 
 1. 第一次检查条件前，证明不变式成立，度量可安全求值且非负。即使循环体一次也不执行，也要满足这些要求。
 2. 把循环条件和循环体可能改写的变量换成任意符号值。在这个任意循环头，可以假定已建立的不变式以及度量的安全性和非负性。记下这时的度量值，再检查循环条件。

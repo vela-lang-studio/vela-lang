@@ -1,8 +1,8 @@
 # 循环内的分支与机器码证书
 
-[quota_grant.vela](../proof/examples/quota_grant.vela) 按请求逐个分配名额，额度用完时提前结束分配。对任意非负 `i64` 参数，[手写 Lean 证明](../proof/examples/quota_grant.lean)和[独立重放测试](../tests/certificate_state.rs)证明目标函数在最多 `requested + 1` 次循环头访问内返回 `min(requested, capacity)`。最后一次访问计入退出检查，机器码没有迭代次数限制。
+[quota_grant.xeno](../proof/examples/quota_grant.xeno) 按请求逐个分配名额，额度用完时提前结束分配。对任意非负 `i64` 参数，[手写 Lean 证明](../proof/examples/quota_grant.lean)和[独立重放测试](../tests/certificate_state.rs)证明目标函数在最多 `requested + 1` 次循环头访问内返回 `min(requested, capacity)`。最后一次访问计入退出检查，机器码没有迭代次数限制。
 
-```vela
+```xeno
 pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
     requires requested >= 0;
     requires capacity >= 0;
@@ -41,7 +41,7 @@ pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
 
 ## 哪些循环可以发证
 
-沿用[多局部循环证书](certificate-state.md)的前置声明、单个顶层 `while`、显式 `invariant` 与 `decreases`、循环后直接 `return`。本轮扩大循环体，允许对已声明的可变 `i64` 局部顺序赋值，允许包含这些赋值和进一步分支的 `if/else`，可以省略 `else`。函数导出到 Linux AMD64 System V，至多六个 `i64` 参数，返回 `i64`。
+沿用[多局部循环证书](certificate-state.md)的前置声明、单个顶层 `while`、显式 `invariant` 与 `decreases`、循环后直接 `return`。本轮扩大循环体，允许对已声明的可变整数局部顺序赋值，允许包含这些赋值和进一步分支的 `if/else`，可以省略 `else`。函数导出到 Linux AMD64 System V，至多六个整数参数，返回整数，遵循[证书的类型限制](certificates.md)。
 
 [检查器](../src/certificate.rs)把外层声明、`while`、`return`、全部分支节点及两臂中的所有语句计入同一个 256 条语句上限。源码规模限制与运行轮次无关。一个恰好 256 条语句的回归样例把 251 次原位赋值分到两臂，另有一次递减、声明、循环、分支和返回。该例曾在 `object_correct` 的字节核对处触及 Lean 的递归深度。将这一步的局部深度预算从 8,192 调至 16,384 后验证成功，257 条的负例仍在前端被拒绝。规模在限额内也可能受 30 秒时限、递归或其他资源约束。循环内局部声明、提前返回、嵌套循环、`assert`、调用、堆操作和函数级度量仍会被拒绝。
 
@@ -76,21 +76,21 @@ pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
 
 ```sh
 cargo build --locked
-vela=target/debug/vela
-src=proof/examples/quota_grant.vela
+xeno=target/debug/xeno
+src=proof/examples/quota_grant.xeno
 proof=proof/examples/quota_grant.lean
 out=$(mktemp -d)
-"$vela" verify "$src" --total --emit-smt "$out/total.smt2"
+"$xeno" verify "$src" --total --emit-smt "$out/total.smt2"
 z3 "$out/total.smt2"
-"$vela" build "$src" --emit certified-obj -o "$out/manual.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/manual.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/manual.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/manual.o" --proof "$proof"
 lean -DwarningAsError=true "$out/Replay.lean"
-"$vela" build "$src" --emit certified-obj -o "$out/auto.o"
+"$xeno" build "$src" --emit certified-obj -o "$out/auto.o"
 cmp "$out/manual.o" "$out/auto.o"
 objdump --disassemble=quota_grant --insn-width=16 "$out/manual.o"
 cargo test --locked --test certificate_loops --test certificate_state -- --test-threads=2
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 自动模式要求总正确性验证通过。实测 19 条查询中前置可满足性为一次 `sat`，其余为 18 次 `unsat`。独立 Lean 重放自动证书只得到 `Loop.Preserves`，包含翻译正确性、栈和字节上界。手写模式在固定目标 `Loop.Meets subject` 上验收证明项，得到 `Loop.Certified`，包含合法输入上的终止性和功能契约。手证失败直接拒绝发证。实测自动和手证的两个 ELF 文件逐字节一致。

@@ -1,12 +1,12 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::certify;
+use xeno::certify;
 
 #[path = "support/axioms.rs"]
 mod axioms;
 
-const SOURCE: &str = include_str!("../proof/examples/quota_grant.vela");
+const SOURCE: &str = include_str!("../proof/examples/quota_grant.xeno");
 
 fn replay(proof: Option<&str>, check: &str) {
     let cert = certify(SOURCE, proof).unwrap();
@@ -18,11 +18,11 @@ fn replay(proof: Option<&str>, check: &str) {
         .output()
         .unwrap();
     let mut names = vec![
-        "Vela.object_correct",
-        "Vela.Loop.countCorrect",
-        "Vela.Loop.countBound",
-        "Vela.Loop.returnWithCount",
-        "Vela.Loop.countStable",
+        "Xeno.object_correct",
+        "Xeno.Loop.countCorrect",
+        "Xeno.Loop.countBound",
+        "Xeno.Loop.returnWithCount",
+        "Xeno.Loop.countStable",
     ];
     if proof.is_some() {
         names.push("quotaBound");
@@ -35,7 +35,7 @@ fn counting_decoded_instructions_preserves_each_observation() {
     replay(
         None,
         r#"
-open Vela
+open Xeno
 example (s : CPU) (n : Nat) :
     (Loop.countObject subject text s n).1 = Loop.runObject subject text s n :=
   Loop.countCorrect subject text s n
@@ -91,7 +91,7 @@ fn counted_loops_reject_incomplete_duplicate_and_untrusted_axiom_reports() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path();
-    fs::write(path.join("src.vela"), SOURCE).unwrap();
+    fs::write(path.join("src.xeno"), SOURCE).unwrap();
     fs::write(
         path.join("proof.lean"),
         include_str!("../proof/examples/quota_grant.lean"),
@@ -99,11 +99,11 @@ fn counted_loops_reject_incomplete_duplicate_and_untrusted_axiom_reports() {
     .unwrap();
     let lean = path.join("lean");
     let reports = [
-        "Vela.object_correct",
-        "Vela.Loop.countCorrect",
-        "Vela.Loop.countBound",
-        "Vela.Loop.returnWithCount",
-        "Vela.Loop.countStable",
+        "Xeno.object_correct",
+        "Xeno.Loop.countCorrect",
+        "Xeno.Loop.countBound",
+        "Xeno.Loop.returnWithCount",
+        "Xeno.Loop.countStable",
     ]
     .map(|name| format!("echo \"'{name}' depends on axioms: [propext]\""));
     let all = reports.join("\n");
@@ -118,12 +118,12 @@ fn counted_loops_reject_incomplete_duplicate_and_untrusted_axiom_reports() {
     ] {
         fs::write(&lean, format!("#!/bin/sh\n{invalid}\n")).unwrap();
         fs::set_permissions(&lean, fs::Permissions::from_mode(0o755)).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+        let out = Command::new(env!("CARGO_BIN_EXE_xeno"))
             .current_dir(path)
             .env("PATH", path)
             .args([
                 "build",
-                "src.vela",
+                "src.xeno",
                 "--emit",
                 "certified-obj",
                 "--proof",

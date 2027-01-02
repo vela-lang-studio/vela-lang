@@ -2,7 +2,7 @@
 #[path = "support/native_run.rs"]
 mod native_run;
 
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn fixed_integer_arrays_have_an_inline_layout() {
@@ -149,7 +149,7 @@ fn main()->i64 {
 
 #[test]
 fn jit_and_interpreter_agree_on_array_effect_order_and_full_width_bounds() {
-    for run in [vela::Program::run, vela::Program::run_jit] {
+    for run in [xeno::Program::run, xeno::Program::run_jit] {
         for src in [SAMPLE, INPUT] {
             let mut out = vec![];
             run(&compile(src).unwrap(), &mut &[10u8, 5, 12, 8][..], &mut out).unwrap();
@@ -214,7 +214,7 @@ mod native {
     fn all_paths(src: &str) {
         let program = compile(src).unwrap();
         program.verify_total().unwrap();
-        for run in [vela::Program::run, vela::Program::run_jit] {
+        for run in [xeno::Program::run, xeno::Program::run_jit] {
             let mut out = Vec::new();
             run(&program, &mut &b""[..], &mut out).unwrap();
             assert_eq!(out, b"42\n");
@@ -290,7 +290,7 @@ mod native {
         let exe = dir.path().join("run");
         compile(&src)
             .unwrap()
-            .build_native(vela::NativeTarget::Executable, &exe, &[])
+            .build_native(xeno::NativeTarget::Executable, &exe, &[])
             .unwrap();
         let out = Command::new("sh")
             .args([
@@ -306,7 +306,7 @@ mod native {
 
     #[test]
     fn a_network_field_round_trips_while_unrelated_octets_stay_unchanged() {
-        let src = fs::read_to_string("examples/verified/inline_frame.vela").unwrap();
+        let src = fs::read_to_string("examples/verified/inline_frame.xeno").unwrap();
         all_paths(&src);
         let bad = src.replace("    return next;", "    next.data[0] = u8(0); return next;");
         let err = compile(&bad).unwrap().verify_total().unwrap_err();
@@ -326,7 +326,7 @@ mod native {
             let p = compile(&src).unwrap();
             let offset = src.find("[tap").unwrap();
             let expected: &[u8] = if i == 1 { b"AB42\n" } else { b"A" };
-            for run in [vela::Program::run, vela::Program::run_jit] {
+            for run in [xeno::Program::run, xeno::Program::run_jit] {
                 let mut out = vec![];
                 let result = run(&p, &mut &b""[..], &mut out);
                 assert_eq!(result.is_ok(), i == 1, "{result:?}");
@@ -450,7 +450,7 @@ fn stores_are_obligations_at_the_index_even_if_the_right_hand_side_would_fail() 
         "{err:?}"
     );
     let src = r#"pub extern "C" fn peek(i:i64)->i64 { let a=[1,2];return a[i]; }"#;
-    let err = vela::certify(src, None).unwrap_err();
+    let err = xeno::certify(src, None).unwrap_err();
     assert!(err.message.contains("unsupported"), "{err:?}");
 }
 

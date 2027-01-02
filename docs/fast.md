@@ -1,14 +1,14 @@
 # 直接生成 Linux x86-64 程序
 
-开发构建把检查过的 IR 直接编码成无需动态加载器的 ELF64 文件。Vela 编译一次用户程序不启动 C 编译器、汇编器或链接器。种子工具自身在构建时用 GNU `as`、`ld`、`objcopy` 和 `nm` 预先处理[运行时汇编](../src/fast/runtime.S)。启动成本、生成速度和优化程序的运行时间需要分别测量。
+开发构建把检查过的 IR 直接编码成无需动态加载器的 ELF64 文件。Xeno 编译一次用户程序不启动 C 编译器、汇编器或链接器。种子工具自身在构建时用 GNU `as`、`ld`、`objcopy` 和 `nm` 预先处理[运行时汇编](../src/fast/runtime.S)。启动成本、生成速度和优化程序的运行时间需要分别测量。
 
 ```sh
 cargo build --release --locked
 d=$(mktemp -d)
-target/release/vela build examples/count.vela -o "$d/count"
+target/release/xeno build examples/count.xeno -o "$d/count"
 readelf -W -l "$d/count"
 "$d/count"
-target/release/vela build examples/bytes.vela -o "$d/reverse"
+target/release/xeno build examples/bytes.xeno -o "$d/reverse"
 printf 'a\000\377' | "$d/reverse" | od -An -tx1
 ```
 

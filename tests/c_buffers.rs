@@ -4,7 +4,7 @@ use std::{
     fs,
     process::{Command, Output},
 };
-use vela::{NativeTarget, compile};
+use xeno::{NativeTarget, compile};
 
 fn link(src: &str, target: NativeTarget, client: &str) -> tempfile::TempDir {
     let program = compile(src).unwrap();
@@ -18,7 +18,7 @@ fn link(src: &str, target: NativeTarget, client: &str) -> tempfile::TempDir {
     }
     let header = program.c_header();
     assert!(
-        !header.contains("struct vela_rt_slice") && !header.contains("struct vela_rt_mut_slice"),
+        !header.contains("struct xeno_rt_slice") && !header.contains("struct xeno_rt_mut_slice"),
         "{header}"
     );
     fs::write(path.join("unit.h"), header).unwrap();
@@ -79,8 +79,21 @@ fn a_shared_parameter_expands_to_a_typed_pointer_and_element_count() {
 }
 
 #[test]
+fn c_can_mutate_a_growing_vectors_borrowed_window_and_return_control_to_the_owner() {
+    let source = fs::read_to_string("examples/ffi/vector_window.xeno").unwrap();
+    let client = fs::read_to_string("examples/ffi/vector_window.c").unwrap();
+    let dir = link(
+        &source,
+        NativeTarget::Object,
+        client.strip_prefix("#include \"vector_window.h\"").unwrap(),
+    );
+    let out = run(&dir, &[]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn a_foreign_copy_can_call_back_on_a_disjoint_subslice_and_accept_empty_input() {
-    let src = include_str!("../examples/ffi/buffers.vela");
+    let src = include_str!("../examples/ffi/buffers.xeno");
     let client = include_str!("../examples/ffi/buffers.c");
     let dir = link(
         src,
@@ -186,7 +199,7 @@ fn only_marked_integer_slices_in_foreign_parameters_can_cross_the_boundary() {
         let err = compile(source).unwrap_err();
         assert!(err.message.contains(why), "{source}: {err:?}");
     }
-    let api = compile(include_str!("../examples/ffi/buffers.vela")).unwrap();
+    let api = compile(include_str!("../examples/ffi/buffers.xeno")).unwrap();
     assert!(api.has_c_imports());
     for err in [
         api.verify_total().unwrap_err(),
@@ -253,7 +266,7 @@ fn empty_foreign_views_allow_null_through_explicit_zero_offsets_and_return_to_c(
 
 #[test]
 fn a_freestanding_exchange_proves_the_return_and_write_range_and_preserves_neighbors() {
-    let src = include_str!("../examples/ffi/wire.vela");
+    let src = include_str!("../examples/ffi/wire.xeno");
     let client = include_str!("../examples/ffi/wire.c");
     compile(src).unwrap().verify_total().unwrap();
     for broken in [

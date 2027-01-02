@@ -1,6 +1,6 @@
 # 自举编译器的按值结构体
 
-[共享前端](../bootstrap/velac.vela)在单个 Vela 源文件里检查[结构体](records.md)并计算字段布局。C 和[直接 ELF](../bootstrap/x86_64.vela)都能编译未经修改的[报文](../examples/verified/packet.vela)与[计数器](../examples/verified/counter.vela)，两个程序均输出 `42`。
+[共享前端](../bootstrap/xenoc.xeno)在单个 Xeno 源文件里检查[结构体](records.md)并计算字段布局。C 和[直接 ELF](../bootstrap/x86_64.xeno)都能编译未经修改的[报文](../examples/verified/packet.xeno)与[计数器](../examples/verified/counter.xeno)，两个程序均输出 `42`。
 
 ## 语言边界
 
@@ -21,9 +21,9 @@ C 发射器用内部编号命名类型和成员，生成 `_Static_assert` 检查
 
 ## 重建和从旧二代升级
 
-编译器本身仍采用上一代支持的语法，新增结构体语法只用于被编译的程序。直接路径沿用[原生自举](bootstrap-native.md)的运行时打包步骤。已有旧二代 ELF 和新版完整源码时，`./old < new.vela > upgraded && chmod +x upgraded` 即可升级。C 路径用旧二代编译新版 `bootstrap/velac.vela`，再用宿主 C 编译器生成可执行文件。
+编译器本身仍采用上一代支持的语法，新增结构体语法只用于被编译的程序。直接路径沿用[原生自举](bootstrap-native.md)的运行时打包步骤。已有旧二代 ELF 和新版完整源码时，`./old < new.xeno > upgraded && chmod +x upgraded` 即可升级。C 路径用旧二代编译一份完整源码，再用宿主 C 编译器生成可执行文件。下文的历史提交可直接使用 `bootstrap/velac.vela`。当前版本须先[打包标准库](bootstrap-stdlib.md)。
 
-复现时沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设置 `old=eb0689e`、`new=4d0b655`，把最后的示例循环改为 `for name in packet counter take; do`。用 `CC=gcc` 和 `CC=clang` 各运行一次。种子仅建立旧版第一代和新版的独立对照，升级前移除临时种子，Vela 编译器在 `PATH=/nonexistent` 下执行。
+复现时沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设置 `old=eb0689e`、`new=4d0b655`，把最后的示例循环改为 `for name in packet counter take; do`。用 `CC=gcc` 和 `CC=clang` 各运行一次。种子仅建立旧版第一代和新版的独立对照，升级前移除临时种子，Xeno 编译器在 `PATH=/nonexistent` 下执行。
 
 两个旧二代直接编译 `packet.vela` 都在字节 0 报 `expected fn`。升级后两条路径的三个示例都输出 `42`。直接路径的过渡 ELF 沿用旧版 1,164 字节的固定运行时。新版运行时是 1,203 字节，增加 39 字节。用过渡 ELF 编译同一份源码得到新版，再编译一次，后两代与从种子独立产生的新版二代逐字节相同。C 路径生成的源码与独立重建结果逐字节相同，同一 C 工具链下的可执行文件也一致。以下是 Linux x86-64、Rust 1.99.1、GNU binutils 2.46 上的实测。工具链变化时应重做比较。
 
@@ -39,8 +39,8 @@ C 发射器用内部编号命名类型和成员，生成 `_Static_assert` 检查
 
 ```sh
 set -eu
-cargo build --locked --bin vela
-export VELA="${CARGO_TARGET_DIR:-target}/debug/vela"
+cargo build --locked --bin xeno
+export XENO="${CARGO_TARGET_DIR:-target}/debug/xeno"
 for cc in gcc clang; do
     CC="$cc" cargo test --locked --test bootstrap --test records
     CC="$cc" scripts/bootstrap.sh

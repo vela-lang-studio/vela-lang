@@ -4,9 +4,9 @@
 
 ## 按批扣减的例子
 
-[batch_remainder.vela](../proof/examples/batch_remainder.vela)从非负整数 `n` 开始反复扣去正整数 `size`，返回剩下的数量。
+[batch_remainder.xeno](../proof/examples/batch_remainder.xeno)从非负整数 `n` 开始反复扣去正整数 `size`，返回剩下的数量。
 
-```vela
+```xeno
 pub extern "C" fn batch_remainder(n: i64, size: i64) -> i64
     requires n >= 0;
     requires size > 0;
@@ -33,18 +33,18 @@ pub extern "C" fn batch_remainder(n: i64, size: i64) -> i64
 ```sh
 cargo build
 out=$(mktemp -d)
-src=proof/examples/batch_remainder.vela
+src=proof/examples/batch_remainder.xeno
 term=proof/examples/batch_remainder.lean
-target/debug/vela build "$src" --emit certified-obj --proof "$term" \
+target/debug/xeno build "$src" --emit certified-obj --proof "$term" \
   --emit-lean "$out/Replay.lean" -o "$out/batch.o"
-target/debug/vela verify "$src" --object "$out/batch.o" --proof "$term"
+target/debug/xeno verify "$src" --object "$out/batch.o" --proof "$term"
 lean -DwarningAsError=true "$out/Replay.lean"
 objdump --disassemble=batch_remainder "$out/batch.o"
 ```
 
 ## 哪些循环可以发证
 
-- 源文件只导出一个 Linux AMD64 System V 函数，至多六个 `i64` 参数并返回 `i64`。函数体依次是一个或多个 `i64` 局部声明、一个 `while` 和一个显式 `return`。后面的声明可以读取较早的局部。
+- 源文件只导出一个 Linux AMD64 System V 函数，至多六个整数参数并返回整数，形参及结果遵循[证书的类型限制](certificates.md)。循环度量仍为 `i64`。函数体依次是一个或多个整数局部声明、一个 `while` 和一个显式 `return`。后面的声明可以读取较早的局部。
 - 循环有一条或多条 `invariant`，并有一条 `decreases`。循环体可以依次给可变局部赋值，允许多次写回同一位置。还可按条件选择更新。详见[多个局部的顺序更新](certificate-state.md)和[循环内分支](certificate-branches.md)。初始化、条件、更新、返回和规格都可使用[现有证书模型](certificates.md#支持范围与可信基)中的整数与布尔表达式。例如递增循环可写 `decreases high - cursor;`。
 - 每次都先按顺序检查不变式，再检查条件。最后一次条件为假时仍检查不变式。度量只参与静态证明。改写这个条款也会使原目标文件的源码摘要过期。
 - 多个循环、嵌套循环、循环内提前返回、函数级 `decreases`、外部调用和堆操作等都不在该循环证书的范围内。遇到不支持的形式会拒绝发证。
@@ -87,7 +87,7 @@ objdump --disassemble=batch_remainder "$out/batch.o"
 
 ```sh
 cargo test --locked --test certificate_loops
-python3 scripts/check-certificates.py target/debug/vela
+python3 scripts/check-certificates.py target/debug/xeno
 ```
 
 通用定理可以脱离具体例子一起复核。三个定理实测都只依赖 `propext`、`Classical.choice` 和 `Quot.sound`。
@@ -95,10 +95,10 @@ python3 scripts/check-certificates.py target/debug/vela
 ```sh
 {
   cat proof/Compiler.lean proof/Loop.lean
-  printf '\nend Vela\n'
-  echo '#print axioms Vela.Loop.translation'
-  echo '#print axioms Vela.Loop.finishWithin'
-  echo '#print axioms Vela.Loop.link'
+  printf '\nend Xeno\n'
+  echo '#print axioms Xeno.Loop.translation'
+  echo '#print axioms Xeno.Loop.finishWithin'
+  echo '#print axioms Xeno.Loop.link'
 } | lean -DwarningAsError=true --stdin
 ```
 

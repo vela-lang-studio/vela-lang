@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 fn output(expression: &str) -> String {
     let source = format!("fn main()->i64 {{ return {expression}; }}");
@@ -155,7 +155,7 @@ fn verification_demands_a_valid_shift_count_on_each_reachable_path() {
 
 #[test]
 fn replacing_a_byte_proves_the_other_bits_unchanged_and_runs() {
-    let program = compile(include_str!("../examples/verified/bitfield.vela")).unwrap();
+    let program = compile(include_str!("../examples/verified/bitfield.xeno")).unwrap();
     program.verify().unwrap();
     let mut bytes = Vec::new();
     program.run(&mut &b""[..], &mut bytes).unwrap();

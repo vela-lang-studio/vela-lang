@@ -4,9 +4,9 @@
 
 ## 可重放的例子
 
-[取绝对值](../proof/examples/magnitude.vela)先排除最小整数，再根据输入的符号决定写入哪个值。
+[取绝对值](../proof/examples/magnitude.xeno)先排除最小整数，再根据输入的符号决定写入哪个值。
 
-```vela
+```xeno
 pub extern "C" fn magnitude(x: i64) -> i64
     requires x != -9223372036854775808;
     ensures result >= 0;
@@ -29,7 +29,7 @@ pub extern "C" fn magnitude(x: i64) -> i64
 ```sh
 cargo test --test certificate_joins
 cargo build
-python3 scripts/check-certificates.py target/debug/vela
+python3 scripts/check-certificates.py target/debug/xeno
 ```
 
 [测试](../tests/certificate_joins.rs)覆盖两个变量的共同更新、提前返回后跳过断言，并让真实 C 调用者检查取绝对值的 8,194 组输入。脚本核对 `magnitude` 在目标文件、链接后可执行文件和 Lean 证书中的 365 字节。它还把唯一局部槽的写入偏移从 0 改成 8，并把控制汇合的 `JNZ` 改成 `JZ`。这些变体只用于验证拒绝行为，不会执行。
@@ -53,15 +53,15 @@ python3 scripts/check-certificates.py target/debug/vela
 
 令 `N` 为证书中的语法节点数。每个表达式和语句块构造器各计一，前置、后置中每条条件再加一。顺序组合将第一段和后续段各计一次。字面量和变量编号按节点计数。`byteBound` 证明函数机器码字节数最多为 **7 + 28 × N**。
 
-一次二元比较在两个子表达式之外最多占 28 字节，已计入保存操作数、比较和条件移动。两路分支的选择指令占 14 字节。顺序组合的测试和条件跳转共 9 字节。另加的 7 字节容纳保存与恢复结果及返回指令。解码器为每条指令证明消耗的字节数，因而长度结论适用于证书里的实际 `text`。自动模式下可在重放文件末尾添加下面的 Lean 命题来读取上界，手写模式使用 `Vela.object_correct.1.1`。
+一次二元比较在两个子表达式之外最多占 28 字节，已计入保存操作数、比较和条件移动。两路分支的选择指令占 14 字节。顺序组合的测试和条件跳转共 9 字节。另加的 7 字节容纳保存与恢复结果及返回指令。解码器为每条指令证明消耗的字节数，因而长度结论适用于证书里的实际 `text`。自动模式下可在重放文件末尾添加下面的 Lean 命题来读取上界，手写模式使用 `Xeno.object_correct.1.1`。
 
 ```lean
-example : Vela.text.length ≤ Vela.subject.codeBound := Vela.object_correct.1
+example : Xeno.text.length ≤ Xeno.subject.codeBound := Xeno.object_correct.1
 ```
 
 以下程序在 `let` 与 `return` 之间重复相同的条件语句。实测 1、5、10 次分别占 159、735、1,455 字节。该例中每多一次增加 144 字节。
 
-```vela
+```xeno
 pub extern "C" fn chain(x: i64) -> i64 {
     let mut v = x;
     if x < 0 { v = v ^ 1; } else { v = v ^ 2; }
@@ -77,12 +77,12 @@ pub extern "C" fn chain(x: i64) -> i64 {
 
 `performPushes` 逐条检查指令。只有 `PUSH RAX`、`PUSH RCX`、`PUSH RDX` 可以让栈增加一个字。所有跳转都向前，`runPushes` 按指令序列归纳，证明每条压栈指令至多贡献一次。`stackBound` 再把这个计数与实际解码结果相连，且证明 `subject.stackWords ≤ text.length`。这个保守上界计入了互斥分支和稍后弹出的栈槽，可能高于实际峰值。
 
-[连续十次分支的测试](../tests/certificate_joins.rs)给上例加了后置条件 `ensures result == x;`。按上述计数，声明局部变量占一个字，十次分支共计三十个字，检查后置条件再占一个字。自动证书重放时可以追加以下检查。若使用手写证明，第一条命题的证明项改用 `Vela.object_correct.1.2.1`。
+[连续十次分支的测试](../tests/certificate_joins.rs)给上例加了后置条件 `ensures result == x;`。按上述计数，声明局部变量占一个字，十次分支共计三十个字，检查后置条件再占一个字。自动证书重放时可以追加以下检查。若使用手写证明，第一条命题的证明项改用 `Xeno.object_correct.1.2.1`。
 
 ```lean
-example : Vela.StackBound Vela.subject Vela.text := Vela.object_correct.2.1
+example : Xeno.StackBound Xeno.subject Xeno.text := Xeno.object_correct.2.1
 set_option maxRecDepth 8192 in
-example : Vela.subject.stackWords = 32 := by decide
+example : Xeno.subject.stackWords = 32 := by decide
 ```
 
 ## 检查器资源限制

@@ -1,4 +1,5 @@
-// The shared front end checks one source file and calls the selected emitter.
+// The shared front end checks a single source file or dependency-ordered packages.
+// The packer supplies library_count, library_name and library_source.
 fn error_prefix(pos: i64) {
     io::print("\n#error byte ");
     io::print(pos);
@@ -28,14 +29,14 @@ fn read_source() -> Vec<i64> {
         vec::push(&mut source, b);
         b = io::read();
     }
-    validate_utf8(&source);
     return source;
 }
 
-fn validate_utf8(s: &Vec<i64>) {
-    let mut i = 0;
+fn validate_utf8(s: &Vec<i64>, start: i64) {
+    let mut i = start;
     while i < vec::len(s) {
         let b = byte(s, i);
+        check(b >= 0 && b <= 255, i, "invalid source byte");
         if b >= 128 {
             check(b >= 194 && b <= 244, i, "invalid UTF-8");
             let next = byte(s, i + 1);
@@ -201,7 +202,7 @@ fn number(s: &Vec<i64>, state: &mut Vec<i64>, negative: bool, unsigned: bool) ->
     return bits;
 }
 
-// Unit, bool, str, owned, shared and exclusive vectors use tags 0, 2 to 6.
+// Unit, bool and str use tags 0, 2 and 3.
 // Integer tags 8..15 pair signed and unsigned values by increasing width.
 fn integer_type(s: &Vec<i64>, pos: i64) -> i64 {
     if matches(s, pos, "i8") { return 8; }
@@ -227,10 +228,6 @@ fn is_signed(ty: i64) -> bool {
     return (ty & 1) == 0;
 }
 
-fn is_vector_borrow(ty: i64) -> bool {
-    return ty == 5 || ty == 6;
-}
-
 fn reserved(s: &Vec<i64>, p: i64) -> bool {
     if matches(s, p, "fn") || matches(s, p, "return") || matches(s, p, "if") ||
         matches(s, p, "else") || matches(s, p, "let") || matches(s, p, "mut") ||
@@ -251,21 +248,26 @@ fn ident(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     return pos;
 }
 
-fn same_name(s: &Vec<i64>, a: i64, b: i64) -> bool {
+fn same_spelling(s: &Vec<i64>, a: i64, other: &Vec<i64>, b: i64) -> bool {
     let mut i = 0;
     while letter(byte(s, a + i)) || digit(byte(s, a + i)) {
-        if byte(s, a + i) != byte(s, b + i) {
+        if byte(s, a + i) != byte(other, b + i) {
             return false;
         }
         i = i + 1;
     }
-    return !letter(byte(s, b + i)) && !digit(byte(s, b + i));
+    return !letter(byte(other, b + i)) && !digit(byte(other, b + i));
+}
+
+fn same_name(s: &Vec<i64>, a: i64, b: i64) -> bool {
+    return same_spelling(s, a, s, b);
 }
 
 // Type numbers index the layout table before the function signatures.
-// Slots 8..15 give integer sizes. Each struct stores size, alignment, depth,
-// visibility, name, field count and field start. After the name index each
-// field stores its name, type, offset and the preceding field in its bucket.
+// Slots 1..3 keep the end of user text, first record and package count.
+// Slots 8..15 give integer sizes. Package metadata precedes the records.
+// Each struct stores size, alignment, depth, visibility, name, field count
+// and field start. Each field stores its name, type, offset and bucket link.
 fn first_field(types: &Vec<i64>, ty: i64) -> i64 {
     return vec::get(types, ty + 6);
 }
@@ -275,7 +277,9 @@ fn next_record(types: &Vec<i64>, ty: i64) -> i64 {
 }
 
 fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
-    let mut ty = 16;
+    // Embedded functions cannot use record types from the application.
+    if name >= vec::get(types, 1) { return 0; }
+    let mut ty = vec::get(types, 2);
     while ty < vec::get(types, 0) {
         if same_name(s, vec::get(types, ty + 4), name) { return ty; }
         ty = next_record(types, ty);
@@ -295,7 +299,39 @@ fn is_array(ty: i64) -> bool {
 
 // Slice tags reuse the low four element bits. Bit 4 grants write access.
 fn is_slice(ty: i64) -> bool {
-    return ty >= 0x9000_0000;
+    return ty >= 0x9000_0000 && ty < 0xa000_0000;
+}
+
+// In the direct emitter, a vector occupies one machine word. The type
+// stores the integer item and the owner's (0), shared (1) or exclusive (2)
+// permission. C uses a descriptor for the owner and pointers for loans.
+fn vector_type(item: i64, borrow: i64) -> i64 {
+    return 0xa000_0000 + 16 * borrow + item;
+}
+
+fn is_vector(ty: i64) -> bool {
+    return ty >= 0xa000_0000;
+}
+
+fn vector_permission(ty: i64) -> i64 {
+    return (ty >> 4) & 3;
+}
+
+fn is_owner(ty: i64) -> bool {
+    return is_vector(ty) && vector_permission(ty) == 0;
+}
+
+fn is_vector_borrow(ty: i64) -> bool {
+    return is_vector(ty) && vector_permission(ty) != 0;
+}
+
+// Records, arrays and slice descriptors are passed in place on the stack.
+fn is_aggregate(ty: i64) -> bool {
+    return ty >= 16 && !is_vector(ty);
+}
+
+fn has_layout(ty: i64) -> bool {
+    return is_integer(ty) || is_record(ty) || is_array(ty);
 }
 
 fn is_indexed(ty: i64) -> bool {
@@ -303,7 +339,8 @@ fn is_indexed(ty: i64) -> bool {
 }
 
 fn is_exclusive(ty: i64) -> bool {
-    return ty == 6 || is_slice(ty) && (ty & 16) != 0;
+    if is_vector(ty) { return vector_permission(ty) == 2; }
+    return is_slice(ty) && (ty & 16) != 0;
 }
 
 fn slice_type(element: i64, exclusive: bool) -> i64 {
@@ -350,7 +387,7 @@ fn init_fields(s: &Vec<i64>, types: &mut Vec<i64>, start: i64) {
     // Count labels first so a large layout needs one pass for duplicate checks.
     let mut pos = start;
     let mut count = 0;
-    while pos < vec::len(s) && !matches(s, pos, "}") {
+    while byte(s, pos) >= 0 && !matches(s, pos, "}") {
         if matches(s, pos, ":") { count = count + 1; }
         pos = skip(s, end(s, pos));
     }
@@ -410,6 +447,13 @@ fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64, rea
     return fields;
 }
 
+fn vector_item(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let item = integer_type(s, cursor(state));
+    check(item != 0, cursor(state), "expected an integer vector element type");
+    step(s, state);
+    return item;
+}
+
 fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if eat(s, state, "[") {
         let element = integer_type(s, cursor(state));
@@ -421,7 +465,7 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
         return ty;
     }
     if matches(s, cursor(state), "Vec") || matches(s, cursor(state), "&") {
-        let mut ty = 4;
+        let mut borrow = 0;
         if eat(s, state, "&") {
             let exclusive = eat(s, state, "mut");
             if eat(s, state, "[") {
@@ -431,14 +475,12 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
                 expect(s, state, "]");
                 return slice_type(item, exclusive);
             }
-            ty = 5;
-            if exclusive {
-                ty = 6;
-            }
+            borrow = 1;
+            if exclusive { borrow = 2; }
         }
         expect(s, state, "Vec");
         expect(s, state, "<");
-        expect(s, state, "i64");
+        let ty = vector_type(vector_item(s, state), borrow);
         let pos = cursor(state);
         if matches(s, pos, ">=") {
             vec::set(state, 0, pos + 1);
@@ -470,6 +512,12 @@ fn write_name(s: &Vec<i64>, name: i64) {
     return;
 }
 
+fn write_integer_name(ty: i64) {
+    if is_signed(ty) { io::print("i"); } else { io::print("u"); }
+    io::print(width(ty));
+    return;
+}
+
 fn write_kind(ty: i64) {
     if is_indexed(ty) {
         if is_slice(ty) { io::print("&"); }
@@ -482,37 +530,53 @@ fn write_kind(ty: i64) {
         }
         io::print("]");
     } else {
-        if is_integer(ty) {
-            if is_signed(ty) { io::print("i"); } else { io::print("u"); }
-            io::print(width(ty));
-        }
+        if is_integer(ty) { write_integer_name(ty); }
         if is_record(ty) { io::print("struct"); }
         if ty == 0 { io::print("()"); }
         if ty == 2 { io::print("bool"); }
         if ty == 3 { io::print("str"); }
-        if ty == 4 { io::print("Vec<i64>"); }
-        if ty == 5 { io::print("&Vec<i64>"); }
-        if ty == 6 { io::print("&mut Vec<i64>"); }
+        if is_vector(ty) {
+            if is_vector_borrow(ty) { io::print("&"); }
+            if is_exclusive(ty) { io::print("mut "); }
+            io::print("Vec<");
+            write_kind(element_type(ty));
+            io::print(">");
+        }
     }
+    return;
+}
+
+fn wrong_kind(actual: i64, wanted: i64, pos: i64, reason: str) {
+    error_prefix(pos);
+    if text::len(reason) > 0 {
+        io::print(reason);
+        io::print(" (");
+    }
+    io::print("expected ");
+    write_kind(wanted);
+    io::print(", found ");
+    write_kind(actual);
+    if text::len(reason) > 0 { io::print(")"); }
+    io::println("");
+    assert false;
     return;
 }
 
 fn require_kind(actual: i64, wanted: i64, pos: i64) {
-    if actual != wanted {
-        error_prefix(pos);
-        io::print("expected ");
-        write_kind(wanted);
-        io::print(", found ");
-        write_kind(actual);
-        io::println("");
-        assert false;
-    }
+    if actual != wanted { wrong_kind(actual, wanted, pos, ""); }
     return;
 }
 
+fn accepts(actual: i64, wanted: i64) -> bool {
+    return actual == wanted || is_vector_borrow(actual) && is_exclusive(actual) &&
+        wanted == vector_type(element_type(actual), 1);
+}
+
 fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
-    if actual == wanted || actual == 6 && wanted == 5 { return; }
-    if is_indexed(actual) || is_indexed(wanted) { require_kind(actual, wanted, pos); }
+    if accepts(actual, wanted) { return; }
+    if is_indexed(actual) || is_indexed(wanted) || is_vector(actual) || is_vector(wanted) {
+        require_kind(actual, wanted, pos);
+    }
     if is_record(actual) && is_record(wanted) {
         error_prefix(pos);
         io::print("expected ");
@@ -522,7 +586,7 @@ fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i
         io::println("");
         assert false;
     }
-    error(pos, reason, "");
+    wrong_kind(actual, wanted, pos, reason);
     return;
 }
 
@@ -550,7 +614,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
         expect(s, state, ":");
         let pos = cursor(state);
         let item = parse_type(s, types, state);
-        check(item >= 8 && !is_slice(item), pos, "expected an integer or struct field");
+        check(has_layout(item), pos, "expected an integer or struct field");
         if is_record(item) {
             check(!public || vec::get(types, item + 3) == 1, pos, "public field uses a private struct");
             let nested = vec::get(types, item + 2) + 1;
@@ -584,16 +648,159 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
     return;
 }
 
-// Functions store name offset, return type, body offset and parameter count,
-// followed by pairs of parameter name offsets and types.
-fn next_function(functions: &Vec<i64>, f: i64) -> i64 {
-    return f + 4 + 2 * vec::get(functions, f + 3);
+// A project header is strict ASCII. Source byte lengths exclude the LF
+// delimiters. Every numeric value is bounded by the size of the input.
+struct Decimal {
+    value: i64,
+    next: i64
 }
 
-fn lookup(s: &Vec<i64>, functions: &Vec<i64>, name: i64) -> i64 {
+fn decimal(input: &Vec<i64>, pos: i64) -> Decimal {
+    check(digit(byte(input, pos)), pos, "expected decimal project field");
+    let mut i = pos;
+    let mut value = 0;
+    while digit(byte(input, i)) {
+        let d = byte(input, i) - 48;
+        check(value <= (vec::len(input) - d) / 10, pos, "project field too large");
+        value = value * 10 + d;
+        i = i + 1;
+    }
+    return Decimal { value: value, next: i };
+}
+
+fn separator(input: &Vec<i64>, pos: i64, b: i64) -> i64 {
+    check(byte(input, pos) == b, pos, "expected project delimiter");
+    return pos + 1;
+}
+
+fn builtin_module(s: &Vec<i64>, name: i64) -> bool {
+    return matches(s, name, "io") || matches(s, name, "vec") ||
+        matches(s, name, "text") || matches(s, name, "std") ||
+        matches(s, name, "fs") || matches(s, name, "env");
+}
+
+// Namespace zero is a standalone input. Standard modules use the packer's
+// IDs. Package IDs index the type table, after the 16 reserved slots.
+// types[16+i] points to file start, dependency list offset, name and -1.
+// The dependency list contains a count followed by direct package IDs.
+fn standard_module(module: i64) -> bool {
+    return module > 0 && module <= library_count();
+}
+
+fn application(types: &Vec<i64>) -> i64 {
+    let count = vec::get(types, 3);
+    if count == 0 { return 0; }
+    return vec::get(types, 16 + count - 1);
+}
+
+fn project_sources(input: Vec<i64>, types: &mut Vec<i64>) -> Vec<i64> {
+    if byte(&input, 0) != 35 || byte(&input, 1) != 33 {
+        validate_utf8(&input, 0);
+        return input;
+    }
+    let magic = "#!xeno-project-v1\n";
+    let mut p = 0;
+    while p < text::len(magic) {
+        check(byte(&input, p) == text::byte(magic, p), p, "invalid project header");
+        p = p + 1;
+    }
+    let count = decimal(&input, p);
+    check(count.value > 0, p, "empty project");
+    p = separator(&input, count.next, 10);
+    vec::set(types, 3, count.value);
+    while vec::len(&types) < 16 + count.value { vec::push(types, 0); }
+    let mut s = vec::new();
+    let mut i = 0;
+    while i < count.value {
+        let name = p;
+        check(letter(byte(&input, p)) && !reserved(&input, p) &&
+            !builtin_module(&input, p) && library(&input, p) == 0, p, "invalid package name");
+        let mut j = 0;
+        while j < i {
+            check(!same_spelling(&input, name, &types, vec::get(&types, 16 + j) + 2), name, "duplicate package");
+            j = j + 1;
+        }
+        if i > 0 { vec::push(&mut s, -1); }
+        let start = vec::len(&s);
+        let module = vec::len(types);
+        vec::set(types, 16 + i, module);
+        vec::push(types, start);
+        vec::push(types, 0);
+        while letter(byte(&input, p)) || digit(byte(&input, p)) {
+            vec::push(types, byte(&input, p));
+            p = p + 1;
+        }
+        vec::push(types, -1);
+        let list = vec::len(types);
+        vec::set(types, module + 1, list);
+        let size = decimal(&input, separator(&input, p, 32));
+        let edges = decimal(&input, separator(&input, size.next, 32));
+        vec::push(types, edges.value);
+        p = edges.next;
+        j = 0;
+        while j < edges.value {
+            let at = separator(&input, p, 32);
+            let index = decimal(&input, at);
+            check(index.value < i, at, "expected earlier dependency");
+            let target = vec::get(types, 16 + index.value);
+            let mut k = 0;
+            while k < j {
+                check(vec::get(types, list + 1 + k) != target, at, "duplicate dependency");
+                k = k + 1;
+            }
+            vec::push(types, target);
+            j = j + 1;
+            p = index.next;
+        }
+        p = separator(&input, p, 10);
+        check(size.value <= vec::len(&input) - p, p, "truncated package source");
+        let stop = p + size.value;
+        while p < stop {
+            vec::push(&mut s, byte(&input, p));
+            p = p + 1;
+        }
+        p = separator(&input, p, 10);
+        validate_utf8(&s, start);
+        i = i + 1;
+    }
+    check(p == vec::len(&input), p, "trailing project bytes");
+    return s;
+}
+
+fn imported_module(s: &Vec<i64>, types: &Vec<i64>, owner: i64, name: i64) -> i64 {
+    if standard_module(owner) { return 0; }
+    let id = library(s, name);
+    if id != 0 || owner == 0 || builtin_module(s, name) { return id; }
+    let list = vec::get(types, owner + 1);
+    let mut i = 0;
+    while i < vec::get(types, list) {
+        let target = vec::get(types, list + 1 + i);
+        if same_spelling(s, name, types, target + 2) { return target; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// A negative namespace marks a private function. Remaining signature
+// entries are parameter name/type pairs.
+fn namespace(functions: &Vec<i64>, f: i64) -> i64 {
+    let owner = vec::get(functions, f + 4);
+    if owner < 0 { return -owner; }
+    return owner;
+}
+
+fn first_parameter(f: i64) -> i64 {
+    return f + 5;
+}
+
+fn next_function(functions: &Vec<i64>, f: i64) -> i64 {
+    return first_parameter(f) + 2 * vec::get(functions, f + 3);
+}
+
+fn lookup(s: &Vec<i64>, functions: &Vec<i64>, module: i64, name: i64) -> i64 {
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
-        if same_name(s, vec::get(functions, f), name) {
+        if namespace(functions, f) == module && same_name(s, vec::get(functions, f), name) {
             return f;
         }
         f = next_function(functions, f);
@@ -601,7 +808,7 @@ fn lookup(s: &Vec<i64>, functions: &Vec<i64>, name: i64) -> i64 {
     return -1;
 }
 
-fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
+fn skip_contracts(s: &Vec<i64>, state: &mut Vec<i64>) {
     // Check clause order only when typing the declarations in source order.
     while eat(s, state, "requires") || eat(s, state, "modifies") ||
         eat(s, state, "ensures") || eat(s, state, "decreases") {
@@ -609,7 +816,7 @@ fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
         let mut brackets = 0;
         while braces != 0 || brackets != 0 || !eat(s, state, ";") {
             let pos = cursor(state);
-            check(pos < vec::len(s) && (brackets > 0 || !matches(s, pos, ";")), pos, "expected ; after contract");
+            check(byte(s, pos) >= 0 && (brackets > 0 || !matches(s, pos, ";")), pos, "expected ; after contract");
             if matches(s, pos, "[") { brackets = brackets + 1; }
             if brackets > 0 && matches(s, pos, "]") { brackets = brackets - 1; }
             if matches(s, pos, "{") { braces = braces + 1; }
@@ -620,7 +827,6 @@ fn skip_body(s: &Vec<i64>, state: &mut Vec<i64>) {
             step(s, state);
         }
     }
-    skip_braces(s, state);
     return;
 }
 
@@ -629,7 +835,7 @@ fn skip_braces(s: &Vec<i64>, state: &mut Vec<i64>) {
     let mut depth = 1;
     while depth > 0 {
         let pos = cursor(state);
-        check(pos < vec::len(s), pos, "expected }");
+        check(byte(s, pos) >= 0, pos, "expected }");
         if matches(s, pos, "{") {
             depth = depth + 1;
             check(depth <= 64, pos, "block nesting limit exceeded");
@@ -642,9 +848,157 @@ fn skip_braces(s: &Vec<i64>, state: &mut Vec<i64>) {
     return;
 }
 
-fn signatures(s: &Vec<i64>) -> Vec<i64> {
+fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, start: i64, module: i64) {
     let mut state = vec::new();
-    vec::push(&mut state, skip(s, 0));
+    vec::push(&mut state, skip(s, start));
+    while byte(s, cursor(&state)) >= 0 {
+        let public = eat(s, &mut state, "pub");
+        if eat(s, &mut state, "struct") {
+            check(module == 0, cursor(&state), "unexpected standard library struct");
+            record(s, types, &mut state, public);
+        } else {
+            expect(s, &mut state, "fn");
+            let name = ident(s, &mut state);
+            check(lookup(s, functions, module, name) < 0, name, "duplicate function");
+            let f = vec::len(functions);
+            vec::push(functions, name);
+            vec::push(functions, 0);
+            vec::push(functions, 0);
+            vec::push(functions, 0);
+            if public { vec::push(functions, module); } else { vec::push(functions, -module); }
+            expect(s, &mut state, "(");
+            if !eat(s, &mut state, ")") {
+                let mut more = true;
+                while more {
+                    let param = ident(s, &mut state);
+                    expect(s, &mut state, ":");
+                    vec::push(functions, param);
+                    vec::push(functions, parse_type(s, types, &mut state));
+                    more = eat(s, &mut state, ",") && !matches(s, cursor(&state), ")");
+                }
+                expect(s, &mut state, ")");
+            }
+            let n = (vec::len(functions) - first_parameter(f)) / 2;
+            vec::set(functions, f + 3, n);
+            if eat(s, &mut state, "->") {
+                let ret = parse_type(s, types, &mut state);
+                check(!is_vector_borrow(ret) && !is_slice(ret), name, "cannot return a borrow");
+                vec::set(functions, f + 1, ret);
+            }
+            if public {
+                let mut i = f + 1;
+                while i < vec::len(functions) {
+                    let ty = vec::get(functions, i);
+                    check(!is_record(ty) || vec::get(types, ty + 3) == 1, name, "public signature uses a private struct");
+                    if i == f + 1 { i = first_parameter(f) + 1; } else { i = i + 2; }
+                }
+            }
+            vec::set(functions, f + 2, cursor(&state));
+            skip_contracts(s, &mut state);
+            skip_braces(s, &mut state);
+        }
+    }
+    return;
+}
+
+fn library(s: &Vec<i64>, name: i64) -> i64 {
+    let mut id = 1;
+    while id <= library_count() {
+        if matches(s, name, library_name(id)) { return id; }
+        id = id + 1;
+    }
+    return 0;
+}
+
+fn layout_query(s: &Vec<i64>, name: i64, member: i64) -> bool {
+    return member >= 0 && matches(s, name, "mem") &&
+        (matches(s, member, "size_of") || matches(s, member, "align_of") || matches(s, member, "offset_of"));
+}
+
+// Application calls name a module. A library may call its own helpers by
+// name. Scan tokens without entering strings, comments or field selections.
+fn references(s: &Vec<i64>, module: i64, start: i64, stop: i64, needed: &mut Vec<i64>) {
+    let mut p = start;
+    if module != 0 {
+        // An entry capture named old is not a call to a library helper.
+        let mut state = vec::new();
+        vec::push(&mut state, start);
+        skip_contracts(s, &mut state);
+        p = cursor(&state);
+    }
+    let mut previous = p;
+    while p < stop && byte(s, p) >= 0 {
+        let next = skip(s, end(s, p));
+        if module == 0 {
+            if matches(s, next, "::") {
+                let id = library(s, p);
+                let member = skip(s, end(s, next));
+                if id != 0 && !layout_query(s, p, member) {
+                    vec::push(needed, id);
+                    vec::push(needed, member);
+                }
+            }
+        } else {
+            if letter(byte(s, p)) && matches(s, next, "(") &&
+                !matches(s, previous, ".") && !matches(s, previous, "::") {
+                vec::push(needed, module);
+                vec::push(needed, p);
+            }
+        }
+        previous = p;
+        p = next;
+    }
+    return;
+}
+
+fn imported(needed: &Vec<i64>, module: i64) -> bool {
+    let mut i = 0;
+    while i < vec::len(needed) {
+        if vec::get(needed, i) == module { return true; }
+        i = i + 2;
+    }
+    return false;
+}
+
+fn function_stop(s: &Vec<i64>, functions: &Vec<i64>, f: i64) -> i64 {
+    let next = next_function(functions, f);
+    if next < vec::len(functions) { return vec::get(functions, next); }
+    return vec::len(s);
+}
+
+// Keep all application functions. Follow library calls once per body,
+// deferring visibility and unknown-name errors to normal call checking.
+fn link_libraries(s: &Vec<i64>, functions: &Vec<i64>, roots: Vec<i64>, types: &mut Vec<i64>) {
+    let mut pending = roots;
+    let mut keep = vec::new();
+    if vec::len(&pending) != 0 {
+        while vec::len(&keep) < vec::len(functions) { vec::push(&mut keep, 0); }
+    }
+    while vec::len(&pending) > 0 {
+        let name = vec::pop(&mut pending);
+        let module = vec::pop(&mut pending);
+        let f = lookup(s, functions, module, name);
+        if f >= 0 && vec::get(&keep, f) == 0 {
+            vec::set(&mut keep, f, 1);
+            references(s, module, vec::get(functions, f + 2), function_stop(s, functions, f), &mut pending);
+        }
+    }
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        let next = next_function(functions, f);
+        if !standard_module(namespace(functions, f)) || vec::get(&keep, f) == 1 {
+            let mut i = f;
+            while i < next {
+                vec::push(types, vec::get(functions, i));
+                i = i + 1;
+            }
+        }
+        f = next;
+    }
+    return;
+}
+
+fn type_table() -> Vec<i64> {
     let mut types = vec::new();
     vec::push(&mut types, 16);
     while vec::len(&types) < 8 { vec::push(&mut types, 0); }
@@ -652,60 +1006,51 @@ fn signatures(s: &Vec<i64>) -> Vec<i64> {
         let size = width(vec::len(&types)) / 8;
         vec::push(&mut types, size);
     }
+    return types;
+}
+
+fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
+    let first = vec::len(types);
+    vec::set(types, 0, first);
+    vec::set(types, 1, vec::len(s));
+    vec::set(types, 2, first);
     let mut functions = vec::new();
     vec::push(&mut functions, 1);
-    while cursor(&state) < vec::len(s) {
-        let public = eat(s, &mut state, "pub");
-        if eat(s, &mut state, "struct") {
-            record(s, &mut types, &mut state, public);
-        } else {
-            expect(s, &mut state, "fn");
-            let name = ident(s, &mut state);
-            check(lookup(s, &functions, name) < 0, name, "duplicate function");
-            let f = vec::len(&functions);
-            vec::push(&mut functions, name);
-            vec::push(&mut functions, 0);
-            vec::push(&mut functions, 0);
-            vec::push(&mut functions, 0);
-            expect(s, &mut state, "(");
-            if !eat(s, &mut state, ")") {
-                let mut more = true;
-                while more {
-                    let param = ident(s, &mut state);
-                    expect(s, &mut state, ":");
-                    vec::push(&mut functions, param);
-                    vec::push(&mut functions, parse_type(s, &types, &mut state));
-                    more = eat(s, &mut state, ",") && !matches(s, cursor(&state), ")");
-                }
-                expect(s, &mut state, ")");
+    let mut needed = vec::new();
+    let count = vec::get(types, 3);
+    if count == 0 {
+        declarations(s, types, &mut functions, 0, 0);
+        references(&s, 0, skip(&s, 0), vec::len(&s), &mut needed);
+    }
+    let mut package = 0;
+    while package < count {
+        let module = vec::get(types, 16 + package);
+        let start = vec::get(types, module);
+        let before = vec::len(&functions);
+        declarations(s, types, &mut functions, start, module);
+        check(vec::len(&functions) > before || module == application(types), start, "expected a function");
+        references(&s, 0, skip(&s, start), vec::len(&s), &mut needed);
+        package = package + 1;
+    }
+    let mut base = vec::len(s) + 1;
+    let mut module = 1;
+    while module <= library_count() {
+        let source = library_source(module);
+        if imported(&needed, module) {
+            // Preserve a distinct EOF and the byte positions of skipped modules.
+            while vec::len(s) < base { vec::push(s, -1); }
+            let mut i = 0;
+            while i < text::len(source) {
+                vec::push(s, text::byte(source, i));
+                i = i + 1;
             }
-            let n = (vec::len(&functions) - f - 4) / 2;
-            vec::set(&mut functions, f + 3, n);
-            if eat(s, &mut state, "->") {
-                let ret = parse_type(s, &types, &mut state);
-                check(!is_vector_borrow(ret) && !is_slice(ret), name, "cannot return a borrow");
-                vec::set(&mut functions, f + 1, ret);
-            }
-            if public {
-                let mut i = f + 1;
-                while i < vec::len(&functions) {
-                    if i != f + 3 {
-                        let ty = vec::get(&functions, i);
-                        check(!is_record(ty) || vec::get(&types, ty + 3) == 1, name, "public signature uses a private struct");
-                    }
-                    i = i + 2;
-                }
-            }
-            vec::set(&mut functions, f + 2, cursor(&state));
-            skip_body(s, &mut state);
+            declarations(s, types, &mut functions, base, module);
         }
+        base = base + text::len(source) + 1;
+        module = module + 1;
     }
-    let mut i = 1;
-    while i < vec::len(&functions) {
-        vec::push(&mut types, vec::get(&functions, i));
-        i = i + 1;
-    }
-    return types;
+    link_libraries(s, &functions, needed, types);
+    return;
 }
 
 // The low 32 bits of a temporary encode the type. Loan lifetimes compare
@@ -730,50 +1075,48 @@ fn fresh(state: &mut Vec<i64>, ty: i64) -> i64 {
 }
 
 // The only calls allowed in contracts read a sequence and optionally an i64 index.
-// Return the expected sequence type, or zero for every other call.
-fn observation_input(s: &Vec<i64>, name: i64, member: i64) -> i64 {
-    if member < 0 { return 0; }
-    if matches(s, name, "vec") && (matches(s, member, "len") || matches(s, member, "get")) { return 5; }
-    if matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte")) { return 3; }
-    return 0;
+fn observation(s: &Vec<i64>, name: i64, member: i64) -> bool {
+    if member < 0 { return false; }
+    return matches(s, name, "vec") && (matches(s, member, "len") || matches(s, member, "get")) ||
+        matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte"));
 }
 
 fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
-    sequence: i64, first_pos: i64, last_pos: i64) -> i64 {
+    first_pos: i64, second_pos: i64, last_pos: i64) -> i64 {
     let n = vec::len(args);
-    if sequence != 0 {
+    if observation(s, name, member) {
         let mut count = 2;
         if matches(s, member, "len") { count = 1; }
         check(n == count, name, "invalid arguments");
         let actual = type_of(vec::get(args, 0));
-        if sequence == 5 {
+        let vector = matches(s, name, "vec");
+        if vector {
             check(is_vector_borrow(actual), first_pos, "expected vector borrow");
         } else {
-            check(actual == sequence, first_pos, "expected text");
+            check(actual == 3, first_pos, "expected text");
         }
-        check(n == 1 || type_of(vec::get(args, 1)) == 14, last_pos, "invalid arguments");
+        if n == 2 {
+            let index = type_of(vec::get(args, 1));
+            if index != 14 { wrong_kind(index, 14, second_pos, "invalid arguments"); }
+            if vector { return element_type(actual); }
+        }
         return 14;
     }
     if matches(s, name, "vec") {
-        if matches(s, member, "new") {
-            check(n == 0, name, "invalid arguments");
-            return 4;
-        }
-        check(n >= 1 && is_vector_borrow(type_of(vec::get(args, 0))), name, "expected vector borrow");
-        check(type_of(vec::get(args, 0)) == 6, name, "expected exclusive borrow");
-        if matches(s, member, "pop") {
-            check(n == 1, name, "invalid arguments");
-            return 14;
-        }
-        if matches(s, member, "set") {
-            check(n == 3 && type_of(vec::get(args, 1)) == 14 && type_of(vec::get(args, 2)) == 14,
-                name, "invalid arguments");
-            return 0;
-        }
-        if matches(s, member, "push") {
-            check(n == 2 && type_of(vec::get(args, 1)) == 14, name, "invalid arguments");
-            return 0;
-        }
+        let mut count = 0;
+        if matches(s, member, "pop") { count = 1; }
+        if matches(s, member, "push") { count = 2; }
+        if matches(s, member, "set") { count = 3; }
+        check(count != 0, name, "unknown builtin");
+        check(n == count, name, "invalid arguments");
+        let actual = type_of(vec::get(args, 0));
+        check(is_vector(actual), first_pos, "expected vector borrow");
+        let item = element_type(actual);
+        require_kind(actual, vector_type(item, 2), first_pos);
+        if n == 1 { return item; }
+        if n == 3 { require_kind(type_of(vec::get(args, 1)), 14, second_pos); }
+        require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
+        return 0;
     }
     if matches(s, name, "io") {
         if matches(s, member, "read") {
@@ -781,14 +1124,15 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
             return 14;
         }
         if matches(s, member, "write") {
-            check(n == 1 && type_of(vec::get(args, 0)) == 14, name, "invalid arguments");
+            check(n == 1, name, "invalid arguments");
+            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
             return 0;
         }
         let newline = matches(s, member, "println");
         if newline || matches(s, member, "print") {
             check(n == 1, name, "invalid arguments");
             let ty = type_of(vec::get(args, 0));
-            check(ty == 14 || ty == 3, name, "invalid arguments");
+            if ty != 14 && ty != 3 { wrong_kind(ty, 14, first_pos, "invalid arguments"); }
             return 0;
         }
     }
@@ -820,7 +1164,7 @@ fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &m
         vec::set(state, 3, mode);
         expect(s, state, ")");
         let ty = type_of(id);
-        check(ty >= 8 && !is_slice(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
+        check(has_layout(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
         // A hidden local has no name lookup. Its bucket link holds the resume offset.
         let i = vec::len(state);
         let resume = cursor(state);
@@ -844,12 +1188,11 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     if member < 0 && mode != 0 && matches(s, name, "old") {
         return entry_value(out, s, functions, state, name);
     }
-    if member >= 0 && matches(s, name, "mem") &&
-        (matches(s, member, "size_of") || matches(s, member, "align_of") || matches(s, member, "offset_of")) {
+    if layout_query(s, name, member) {
         let pos = cursor(state);
         let ty = parse_type(s, functions, state);
         let offset = matches(s, member, "offset_of");
-        check(ty >= 16 && !is_slice(ty) || is_integer(ty) && !offset, pos, "expected a type with the requested layout");
+        check(has_layout(ty) && (!offset || !is_integer(ty)), pos, "expected a type with the requested layout");
         check(!offset || !is_array(ty), pos, "expected a struct for offset_of");
         let mut n = layout_size(functions, ty);
         if matches(s, member, "align_of") { n = alignment(functions, ty); }
@@ -863,20 +1206,35 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if emitting(mode) { emit_constant(out, id, n); }
         return id;
     }
-    let sequence = observation_input(s, name, member);
-    check(mode == 0 || sequence != 0, name, "calls are not allowed in contracts");
-    let mut f = -1;
-    if member < 0 {
-        f = lookup(s, functions, name);
-        if f >= 0 && vec::get(functions, f + 1) >= 16 {
-            reserve_result(out, words(functions, vec::get(functions, f + 1)));
+    check(mode == 0 || observation(s, name, member), name, "calls are not allowed in contracts");
+    let mut args = vec::new();
+    if member >= 0 && matches(s, name, "vec") && matches(s, member, "new") {
+        let mut item = 14;
+        if !eat(s, state, ")") {
+            item = vector_item(s, state);
+            let comma = eat(s, state, ",");
+            expect(s, state, ")");
         }
+        let id = fresh(state, vector_type(item, 0));
+        emit_builtin(out, s, name, member, &args, id);
+        return id;
+    }
+    let mut f = -1;
+    let mut module = 0;
+    if member < 0 {
+        f = lookup(s, functions, vec::get(state, 10), name);
+    } else {
+        module = imported_module(s, functions, vec::get(state, 10), name);
+        if module > 0 { f = lookup(s, functions, module, member); }
+    }
+    if f >= 0 && is_aggregate(vec::get(functions, f + 1)) {
+        reserve_result(out, words(functions, vec::get(functions, f + 1)));
     }
     let mut first_pos = name;
     let mut bad_arg = -1;
     let mut bad_pos = name;
     let first = next_temp(state);
-    let mut args = vec::new();
+    let mut second_pos = name;
     if !eat(s, state, ")") {
         let mut more = true;
         while more {
@@ -884,35 +1242,40 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
             if vec::len(&args) == 0 {
                 first_pos = vec::get(state, 4);
                 // A text parameter cannot carry a vector loan into the index.
-                if sequence == 3 && is_vector_borrow(type_of(arg)) { release_loans(state, first); }
+                if is_vector_borrow(type_of(arg)) && member >= 0 && matches(s, name, "text") {
+                    release_loans(state, first);
+                }
             }
             let index = vec::len(&args);
+            if index == 1 { second_pos = vec::get(state, 4); }
             if f >= 0 && bad_arg < 0 && index < vec::get(functions, f + 3) {
-                let wanted = vec::get(functions, f + 5 + 2 * index);
+                let wanted = vec::get(functions, first_parameter(f) + 1 + 2 * index);
                 let actual = type_of(arg);
-                if actual != wanted && !(actual == 6 && wanted == 5) {
+                if !accepts(actual, wanted) {
                     bad_arg = index;
                     bad_pos = vec::get(state, 4);
                 }
             }
             vec::push(&mut args, arg);
-            if emitting(mode) && type_of(arg) < 16 { save_operand(out); }
+            if emitting(mode) && !is_aggregate(type_of(arg)) { save_operand(out); }
             more = eat(s, state, ",") && !matches(s, cursor(state), ")");
         }
         expect(s, state, ")");
     }
     release_loans(state, first);
-    if member >= 0 {
-        let ty = builtin_type(s, name, member, &args, sequence, first_pos, vec::get(state, 4));
+    if member >= 0 && module == 0 {
+        let ty = builtin_type(s, name, member, &args, first_pos, second_pos, vec::get(state, 4));
         let id = fresh(state, ty);
         if emitting(mode) { emit_builtin(out, s, name, member, &args, id); }
         return id;
     }
+    check(module >= 0, name, "not a direct dependency");
     check(f >= 0, name, "unknown function");
+    check(member < 0 || vec::get(functions, f + 4) > 0, name, "private function");
     check(vec::len(&args) == vec::get(functions, f + 3), name, "wrong argument count");
     if bad_arg >= 0 {
         let actual = type_of(vec::get(&args, bad_arg));
-        let wanted = vec::get(functions, f + 5 + 2 * bad_arg);
+        let wanted = vec::get(functions, first_parameter(f) + 1 + 2 * bad_arg);
         require_type(s, functions, actual, wanted, bad_pos, "argument type mismatch");
     }
     let id = fresh(state, vec::get(functions, f + 1));
@@ -922,19 +1285,15 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
 
 // State starts with cursor, temporary counter, expression budget, predicate mode,
 // root offset, end of the name index, newest borrowed local, next entry value,
-// first ownership error in the function and newest vector owner.
+// first ownership error, newest vector owner and current namespace.
 // Modes are -2 for a proof-only range, -1 for old, 0 in code, 1 in other
 // contracts and 2 + twice the return type for postconditions. Add 1 during collection.
 fn buckets_start() -> i64 {
-    return 10;
+    return 11;
 }
 
 fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
-    let next = next_function(functions, f);
-    let mut stop = vec::len(s);
-    if next < vec::len(functions) {
-        stop = vec::get(functions, next);
-    }
+    let stop = function_stop(s, functions, f);
     let mut buckets = 8;
     while buckets < (stop - vec::get(functions, f)) / 16 {
         buckets = buckets * 2;
@@ -974,7 +1333,7 @@ fn local_size() -> i64 {
 }
 
 fn words(types: &Vec<i64>, ty: i64) -> i64 {
-    if ty < 16 { return 1; }
+    if !is_aggregate(ty) { return 1; }
     if is_slice(ty) { return 2; }
     return (layout_size(types, ty) + 7) / 8;
 }
@@ -1022,7 +1381,7 @@ fn push_local(types: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutabl
     let owner = vec::get(state, 9);
     vec::push(state, owner);
     vec::push(state, count);
-    if ty == 4 {
+    if is_owner(ty) {
         let index = vec::len(state) - local_size();
         vec::set(state, 9, index);
     }
@@ -1128,40 +1487,40 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     let original = vec::get(state, i + 1);
     let mode = vec::get(state, 3);
     let mut ty = original;
-    if borrow != 0 && original >= 16 {
-        check(borrow == 5 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
-        return view(out, s, functions, state, i, pos, borrow == 6);
+    if borrow != 0 && is_aggregate(original) {
+        check(borrow == 1 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
+        return view(out, s, functions, state, i, pos, borrow == 2);
     }
     if borrow != 0 {
-        check(original == 4 || is_vector_borrow(original), pos, "expected vector to borrow");
-        check(mode <= 1 || original != 4, pos, "postconditions cannot borrow owned vector parameters");
-        check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
-        ty = borrow;
+        check(is_vector(original), pos, "expected vector to borrow");
+        check(mode <= 1 || !is_owner(original), pos, "postconditions cannot borrow owned vector parameters");
+        check(borrow == 1 || is_exclusive(original) || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
+        ty = vector_type(element_type(original), borrow);
     }
     // A postcondition loan must not overlap an earlier entry observation.
     if collecting(mode) { return evaluated(fresh(state, ty)); }
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
-    if mode != 0 && ty == 4 { return evaluated(fresh(state, ty)); }
+    if mode != 0 && is_owner(ty) { return evaluated(fresh(state, ty)); }
     if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
-    if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
+    if is_owner(original) && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
         vec::set(state, i + 7, pos);
     }
     let id = fresh(state, ty);
-    if ty == 4 {
+    if is_owner(ty) {
         access(state, i, pos, true, 0);
         vec::set(state, i + 3, 1);
     }
     if is_vector_borrow(ty) { access(state, i, pos, is_exclusive(ty), id); }
     let mut binding = -1;
     if emitting(mode) {
-        if ty >= 16 && !is_slice(ty) && postfix(s, state) {
+        if is_aggregate(ty) && !is_slice(ty) && postfix(s, state) {
             binding = i;
         } else {
             emit_local(out, state, i, id);
         }
     }
-    if ty >= 16 { return Operand { id: id, binding: binding, owner: i, origin: name }; }
+    if is_aggregate(ty) { return Operand { id: id, binding: binding, owner: i, origin: name }; }
     return evaluated(id);
 }
 
@@ -1306,7 +1665,7 @@ fn parse_operand(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: 
             }
         }
     }
-    if owner >= 0 && type_of(left) < 16 {
+    if owner >= 0 && !is_aggregate(type_of(left)) {
         access(state, owner, first.origin, false, 0);
         owner = -1;
     }
@@ -1468,20 +1827,19 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         let ret = (mode - 2) / 2;
         check(ret != 0, pos, "unit function has no result");
         let id = fresh(state, ret);
-        if emit && ret != 4 { emit_result(out, functions, id); }
+        if emit && !is_owner(ret) { emit_result(out, functions, id); }
         return evaluated(id);
     }
     if eat(s, state, "&") {
         if mode > 1 && eat(s, state, "result") {
-            check((mode - 2) / 2 == 4, pos, "expected a returned vector to borrow");
-            let id = fresh(state, 5);
+            let ret = (mode - 2) / 2;
+            check(is_owner(ret), pos, "expected a returned vector to borrow");
+            let id = fresh(state, vector_type(element_type(ret), 1));
             if emit { emit_result(out, functions, id); }
             return evaluated(id);
         }
-        let mut borrow = 5;
-        if eat(s, state, "mut") {
-            borrow = 6;
-        }
+        let mut borrow = 1;
+        if eat(s, state, "mut") { borrow = 2; }
         let name = ident(s, state);
         return read_local(out, s, functions, state, name, pos, borrow);
     }
@@ -1637,6 +1995,12 @@ fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     return;
 }
 
+fn require_bound(ty: i64, pos: i64) {
+    check(is_integer(ty), pos, "expected integer");
+    require_kind(ty, 14, pos);
+    return;
+}
+
 fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
     if !matches(s, cursor(state), "modifies") { return; }
     let mut seen = vec::new();
@@ -1654,10 +2018,10 @@ fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &
         vec::set(&mut seen, index, 1);
         expect(s, state, "[");
         let first = value(out, s, functions, state);
-        check(type_of(first) == 14, vec::get(state, 4), "expected integer");
+        require_bound(type_of(first), vec::get(state, 4));
         expect(s, state, "..");
         let stop = value(out, s, functions, state);
-        check(type_of(stop) == 14, vec::get(state, 4), "expected integer");
+        require_bound(type_of(stop), vec::get(state, 4));
         expect(s, state, "]");
         expect(s, state, ";");
     }
@@ -1672,7 +2036,7 @@ fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         let temporary = vec::get(state, 1);
         vec::set(state, 3, -3);
         let rank = value(out, s, functions, state);
-        check(type_of(rank) == 14, vec::get(state, 4), "expected integer");
+        require_bound(type_of(rank), vec::get(state, 4));
         expect(s, state, ";");
         vec::set(state, 1, temporary);
         vec::set(state, 3, 0);
@@ -1687,7 +2051,7 @@ fn loop_test(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "decreases") &&
         !matches(s, cursor(state), "{") {
         let token = cursor(state);
-        check(token < vec::len(s), token, "expected {");
+        check(byte(s, token) >= 0, token, "expected {");
         step(s, state);
         if !field && constructor_type(s, functions, state, token) != 0 { skip_braces(s, state); }
         field = matches(s, token, ".");
@@ -1818,7 +2182,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
             emit_update(out, functions, state, i, &fields, index, id);
             return false;
         }
-        if type_of(id) == 4 {
+        if is_owner(type_of(id)) {
             emit_drop(out, state, i);
             vec::set(state, i + 3, 0);
             vec::set(state, i + 8, 1);
@@ -1875,7 +2239,8 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     vec::push(&mut state, 0);
     vec::push(&mut state, 0);
     init_bindings(s, functions, &mut state, f);
-    let mut i = f + 4;
+    vec::set(&mut state, 10, namespace(functions, f));
+    let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let name = vec::get(functions, i);
         check(local(s, &state, name) < 0, name, "duplicate local");
@@ -1909,13 +2274,21 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
 }
 
 fn main() {
-    let s = read_source();
-    let functions = signatures(&s);
+    compile_source(read_source());
+    return;
+}
+
+fn compile_source(input: Vec<i64>) {
+    let mut functions = type_table();
+    let mut s = project_sources(input, &mut functions);
+    signatures(&mut s, &mut functions);
+    let root = application(&functions);
     let mut f = vec::get(&functions, 0);
     let mut entry = -1;
     while f < vec::len(&functions) {
         let name = vec::get(&functions, f);
-        if matches(&s, name, "main") {
+        if matches(&s, name, "main") && !standard_module(namespace(&functions, f)) {
+            check(namespace(&functions, f) == root, name, "a library cannot define main");
             check(vec::get(&functions, f + 3) == 0, name, "main cannot have parameters");
             let ret = vec::get(&functions, f + 1);
             check(ret == 0 || ret == 14, name, "main must return i64 or no value");
@@ -1923,7 +2296,9 @@ fn main() {
         }
         f = next_function(&functions, f);
     }
-    check(entry >= 0, 0, "missing main");
+    let mut base = 0;
+    if root != 0 { base = vec::get(&functions, root); }
+    check(entry >= 0, base, "missing main");
     let mut out = vec::new();
     begin_program(&mut out, &functions, entry);
     f = vec::get(&functions, 0);
@@ -1937,17 +2312,17 @@ fn main() {
 
 // C11 backend
 fn c_type(ty: i64) -> str {
-    if ty == 4 {
-        return "vela_rt_vec";
+    if is_owner(ty) {
+        return "xeno_rt_vec";
     }
-    if ty == 5 {
-        return "const vela_rt_vec *";
+    if is_vector_borrow(ty) && !is_exclusive(ty) {
+        return "const xeno_rt_vec *";
     }
-    if ty == 6 {
-        return "vela_rt_vec *";
+    if is_vector_borrow(ty) {
+        return "xeno_rt_vec *";
     }
     if ty == 3 {
-        return "vela_rt_str";
+        return "xeno_rt_str";
     }
     if ty == 0 {
         return "void";
@@ -1967,7 +2342,7 @@ fn c_type(ty: i64) -> str {
 }
 
 fn write_type(ty: i64) {
-    if ty >= 16 {
+    if is_aggregate(ty) {
         io::print("struct r");
         io::print(ty);
     } else {
@@ -2058,8 +2433,8 @@ fn write_record(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
     return;
 }
 
-// Keep C symbol numbers independent of layout metadata so an older compiler
-// can rebuild this compiler's scalar-only source byte for byte.
+// Signature offsets give distinct C symbols even for identical source names
+// in the application and its libraries.
 fn function_name(functions: &Vec<i64>, f: i64) {
     io::print("f");
     io::print(f - vec::get(functions, 0));
@@ -2072,12 +2447,12 @@ fn signature(functions: &Vec<i64>, f: i64) {
     io::print(" ");
     function_name(functions, f);
     io::print("(");
-    let mut i = f + 4;
+    let mut i = first_parameter(f);
     if i == next_function(functions, f) {
         io::print("void");
     }
     while i < next_function(functions, f) {
-        if i > f + 4 {
+        if i > first_parameter(f) {
             io::print(",");
         }
         write_type(vec::get(functions, i + 1));
@@ -2091,8 +2466,11 @@ fn signature(functions: &Vec<i64>, f: i64) {
 
 fn temp(id: i64) {
     io::print("t");
-    // The counter alone guarantees uniqueness. Preserve the old type suffix.
-    io::print((id >> 32) * 16 + (id & 15));
+    // Keep vector temporary names stable across a compiler upgrade.
+    let ty = type_of(id);
+    let mut suffix = ty & 15;
+    if is_vector(ty) { suffix = 4 + vector_permission(ty); }
+    io::print((id >> 32) * 16 + suffix);
     return;
 }
 
@@ -2126,12 +2504,12 @@ fn write_arguments(args: &Vec<i64>) {
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
     declare(id);
     if matches(s, name, "vec") && matches(s, member, "new") {
-        io::println("(vela_rt_vec){0};");
+        io::println("(xeno_rt_vec){0};");
         return;
     }
     if matches(s, member, "len") {
         if matches(s, name, "vec") {
-            io::print("vela_rt_vec_len(");
+            io::print("xeno_rt_vec_len(");
             write_arguments(args);
             io::println(");");
         } else {
@@ -2140,7 +2518,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         }
         return;
     }
-    io::print("vela_rt_");
+    io::print("xeno_rt_");
     let printing = matches(s, member, "print") || matches(s, member, "println");
     if printing {
         if type_of(vec::get(args, 0)) == 14 {
@@ -2153,6 +2531,13 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if matches(s, name, "text") { io::print("text_"); }
         // Only builtin names checked by the front end reach this branch.
         write_name(s, member);
+        if matches(s, name, "vec") {
+            let item = element_type(type_of(vec::get(args, 0)));
+            if item != 14 {
+                io::print("_");
+                write_integer_name(item);
+            }
+        }
     }
     io::print("(");
     write_arguments(args);
@@ -2348,7 +2733,7 @@ fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
 // Materialized temporaries never alias their source or destination. A byte
 // copy avoids expanding a nested struct into thousands of scalar assignments.
 fn start_load(out: &Vec<i64>, id: i64) {
-    if type_of(id) < 16 {
+    if !is_aggregate(type_of(id)) {
         declare(id);
     } else {
         aggregate_temp(out, id);
@@ -2360,7 +2745,7 @@ fn start_load(out: &Vec<i64>, id: i64) {
 }
 
 fn finish_copy(id: i64) {
-    if type_of(id) >= 16 {
+    if is_aggregate(type_of(id)) {
         io::print(",sizeof ");
         temp(id);
         io::print(")");
@@ -2370,12 +2755,12 @@ fn finish_copy(id: i64) {
 }
 
 fn start_store(id: i64) {
-    if type_of(id) >= 16 { io::print("__builtin_memcpy(&"); }
+    if is_aggregate(type_of(id)) { io::print("__builtin_memcpy(&"); }
     return;
 }
 
 fn store_temp(id: i64) {
-    if type_of(id) >= 16 { io::print(",&"); } else { io::print("="); }
+    if is_aggregate(type_of(id)) { io::print(",&"); } else { io::print("="); }
     temp(id);
     finish_copy(id);
     return;
@@ -2412,15 +2797,15 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
     start_load(out, id);
     let ty = type_of(id);
     let original = vec::get(state, i + 1);
-    if ty == 4 {
-        io::print("vela_rt_take(");
+    if is_owner(ty) {
+        io::print("xeno_rt_take(");
     }
-    if original == 4 {
+    if is_owner(original) {
         io::print("&");
     }
     io::print("x");
     io::print(vec::get(state, i));
-    if ty == 4 {
+    if is_owner(ty) {
         io::print(")");
     }
     finish_copy(id);
@@ -2429,14 +2814,14 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
 
 fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) {
     let name = vec::get(state, i);
-    io::print("vela_rt_drop(&x");
+    io::print("xeno_rt_drop(&x");
     io::print(name);
     io::println(");");
     return;
 }
 
 fn trap(pos: i64, reason: str) {
-    io::print(")vela_rt_fail(");
+    io::print(")xeno_rt_fail(");
     io::print(pos);
     io::print(",\"");
     io::print(reason);
@@ -2467,9 +2852,9 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         declare(id);
         if is_signed(ty) {
             if left {
-                io::print("vela_rt_signed_shl(");
+                io::print("xeno_rt_signed_shl(");
             } else {
-                io::print("vela_rt_signed_shr(");
+                io::print("xeno_rt_signed_shr(");
             }
             temp(a);
             io::print(",");
@@ -2568,7 +2953,7 @@ fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
 
 fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
     declare(id);
-    io::print("(vela_rt_str){(const unsigned char *)\"");
+    io::print("(xeno_rt_str){(const unsigned char *)\"");
     let mut i = 0;
     while i < vec::len(bytes) {
         let ch = vec::get(bytes, i);
@@ -2587,7 +2972,7 @@ fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
 
 fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
     start_load(out, id);
-    if type_of(id) == 5 { io::print("&"); }
+    if is_vector_borrow(type_of(id)) { io::print("&"); }
     io::print("returned");
     finish_copy(id);
     return;
@@ -2635,7 +3020,7 @@ fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaratio
     if declaration {
         write_storage(out, type_of(id));
         io::print(" ");
-        if type_of(id) >= 16 {
+        if is_aggregate(type_of(id)) {
             io::print("x");
             io::print(name);
             io::println(";");
@@ -2741,7 +3126,7 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 
 fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     io::println("#include \"runtime.h\"");
-    let mut ty = 16;
+    let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
         write_record(out, functions, ty);
         ty = next_record(functions, ty);
@@ -2749,7 +3134,7 @@ fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
         declare_sequence(out, functions, vec::get(functions, f + 1));
-        let mut i = f + 4;
+        let mut i = first_parameter(f);
         while i < next_function(functions, f) {
             declare_sequence(out, functions, vec::get(functions, i + 1));
             i = i + 2;
@@ -2764,14 +3149,14 @@ fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     io::print("int main(void){");
     if vec::get(functions, entry + 1) == 14 {
-        io::print("vela_rt_print_i64(");
+        io::print("xeno_rt_print_i64(");
         function_name(functions, entry);
         io::println("(),1,0);");
     } else {
         function_name(functions, entry);
         io::println("();");
     }
-    io::println("if(fflush(stdout)==EOF)vela_rt_fail(0,\"output error\");");
+    io::println("if(fflush(stdout)==EOF)xeno_rt_fail(0,\"output error\");");
     io::println("return 0;}");
     return;
 }

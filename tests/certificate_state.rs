@@ -1,9 +1,9 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::certify;
+use xeno::certify;
 
-const SOURCE: &str = include_str!("../proof/examples/advance_by.vela");
+const SOURCE: &str = include_str!("../proof/examples/advance_by.xeno");
 const PROOF: &str = include_str!("../proof/examples/advance_by.lean");
 
 #[test]
@@ -11,7 +11,7 @@ fn a_hand_proof_covers_the_actual_two_word_frame_and_a_finite_return() {
     let cert = certify(SOURCE, Some(PROOF)).unwrap();
     let replay = cert.lean
         + r#"
-open Vela
+open Xeno
 example : Distinct subject.locals.slots := subject.locals.distinct
 
 example (x y : Loop.State subject) (id : Nat) (v : Word)
@@ -74,7 +74,7 @@ example : subject.stackWords = 16 := by decide
     check_replay(replay);
 }
 
-const QUOTA: &str = include_str!("../proof/examples/quota_grant.vela");
+const QUOTA: &str = include_str!("../proof/examples/quota_grant.xeno");
 const QUOTA_PROOF: &str = include_str!("../proof/examples/quota_grant.lean");
 
 #[test]
@@ -82,7 +82,7 @@ fn a_conditional_contract_implies_the_exact_minimum_and_machine_return_bound() {
     let cert = certify(QUOTA, Some(QUOTA_PROOF)).unwrap();
     let replay = cert.lean
         + r#"
-open Vela
+open Xeno
 example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
     (pre : conditions a s.r10 subject.pre = some true) :
     ∃ v, Loop.runObject subject text {s with args := a, stack := ra :: stack, skip := 0}
@@ -154,7 +154,9 @@ fn unsupported_loop_locals_are_reported_at_their_initializer_in_both_modes() {
     for proof in [None, Some(PROOF)] {
         let error = certify(&source, proof).unwrap_err();
         assert!(
-            error.message.contains("certified loop locals must be i64"),
+            error
+                .message
+                .contains("certified loop locals must be integers"),
             "{error:?}"
         );
         assert_eq!(error.offset, source.find("true"));
