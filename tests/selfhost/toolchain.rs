@@ -549,3 +549,6 @@ mod project_tests;
 
 #[path = "toolchain/defaults.rs"]
 mod defaults;
+
+#[path = "toolchain/optimized.rs"]
+mod optimized;

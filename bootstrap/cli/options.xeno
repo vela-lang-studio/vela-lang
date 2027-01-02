@@ -38,6 +38,11 @@ fn driver_output(path: &Vec<i64>) {
 
 fn driver_option(arg: &Vec<i64>, options: driver_options, compiler: bool) -> driver_options {
     let mut next = options;
+    if driver_is(arg, "--release") {
+        pkg_check(next.emit < 0, "expected one build format");
+        next.emit = emit_release();
+        return next;
+    }
     if driver_is(arg, "--locked") {
         pkg_check(next.locked == 0, "duplicate --locked option");
         next.locked = 1;
@@ -159,10 +164,12 @@ fn driver_options_for(links: &mut Vec<i64>, stop: i64) -> driver_options {
     pkg_check(options.solver < 0 || verify || options.verified != 0 || driver_certified(options), "--solver requires verification");
     pkg_check(options.verified == 0 || options.ffi == 0, "cannot verify foreign code");
     if options.emit < 0 { options.emit = emit_exe(); }
-    pkg_check(options.cc < 0 || options.emit == emit_bare(), "--cc requires freestanding object output");
+    pkg_check(build || options.emit != emit_release(), "--release requires build");
+    pkg_check(options.cc < 0 || options.emit == emit_bare() || options.emit == emit_release(),
+        "--cc requires --release or freestanding object output");
     if vec::len(links) > 0 {
         pkg_check(options.ffi != 0, "link inputs require --allow-ffi");
-        pkg_check(options.emit == emit_exe() || options.emit == emit_shared(), "cannot link this output format");
+        pkg_check(artifact_executable(options.emit) || options.emit == emit_shared(), "cannot link this output format");
     }
     return options;
 }
