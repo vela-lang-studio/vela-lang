@@ -396,6 +396,43 @@ fn straight_line_mutation_and_conditional_loops_pay_no_register_save_cost() {
 }
 
 #[test]
+fn a_loop_condition_observes_the_current_locals_and_runs_once_per_test() {
+    let session = Session::bootstrap();
+    let source = r#"
+        fn more(v:&mut Vec<i64>,limit:i64)->bool {
+            let previous=vec::get(v,0);
+            vec::set(v,0,previous+1);
+            return previous<limit;
+        }
+        pub extern "C" fn count(n:i64)->i64
+            ensures result==old(n)*4+1;
+        {
+            let mut k=n;
+            let mut v=vec::new();
+            vec::push(&mut v,45);
+            v=vec::new();
+            vec::push(&mut v,0);
+            if n<0 {return n*4+1;}
+            while more(&mut v,n) {k=k+1;}
+            let mut sum=vec::get(&v,0);
+            if n==0 {return sum;}
+            let mut i=0;
+            while i<n {
+                let mut j=1;
+                while j>0 {sum=sum+j; j=j-1;}
+                i=i+1;
+            }
+            return sum+k;
+        }
+    "#;
+    run(
+        &session,
+        source,
+        "int main(void) {return count(-1)!=-3 || count(0)!=1 || count(9)!=37;}",
+    );
+}
+
+#[test]
 fn frame_offsets_on_both_sides_of_the_signed_byte_limit_stay_distinct() {
     let session = Session::bootstrap();
     let parameters = (0..15).map(|i| format!("p{i}:i64,")).collect::<String>();
