@@ -2,6 +2,8 @@
 use crate::Diagnostic;
 use crate::target::linux_x86_64::{ELF_HEADER, ElfKind, PAGE_SIZE, elf_kind};
 
+mod tables;
+
 type Check<T> = Result<T, &'static str>;
 type Section = [u8; 64];
 type Symbol = [u8; 24];
@@ -31,6 +33,16 @@ fn virtual_end(address: u64, size: u64) -> Check<u64> {
         .checked_add(size)
         .filter(|end| *end <= i64::MAX as u64)
         .ok_or("invalid ELF address range")
+}
+
+fn maps(segment: &Segment, offset: u64, address: u64, size: u64) -> bool {
+    let Some(delta) = offset.checked_sub(wide(segment, 8)) else {
+        return false;
+    };
+    address.checked_sub(wide(segment, 16)) == Some(delta)
+        && wide(segment, 32)
+            .checked_sub(delta)
+            .is_some_and(|len| len >= size)
 }
 
 struct Elf<'a> {
@@ -76,15 +88,18 @@ impl<'a> Elf<'a> {
         self.sections.get(index).ok_or("invalid ELF section index")
     }
 
-    fn symbols(&self) -> Check<(&'a [Symbol], &'a [u8])> {
-        let mut tables = self.sections.iter().filter(|s| word(*s, 4) == 2);
-        let table = tables.next().ok_or("missing ELF symbol table")?;
+    fn table(&self, kind: u32) -> Check<Option<&'a Section>> {
+        let mut tables = self.sections.iter().filter(|s| word(*s, 4) == kind);
+        let table = tables.next();
+        if tables.next().is_some() {
+            return Err("duplicate ELF table");
+        }
+        Ok(table)
+    }
+
+    fn symbols(&self, table: &Section) -> Check<(&'a [Symbol], &'a [u8])> {
         let (entries, tail) = self.contents(table)?.as_chunks::<24>();
-        if tables.next().is_some()
-            || wide(table, 56) != 24
-            || entries.is_empty()
-            || !tail.is_empty()
-        {
+        if wide(table, 56) != 24 || entries.is_empty() || !tail.is_empty() {
             return Err("invalid ELF symbol table");
         }
         if entries[0] != [0; 24] {
@@ -94,7 +109,74 @@ impl<'a> Elf<'a> {
         if word(names, 4) != 3 {
             return Err("invalid ELF string table");
         }
-        Ok((entries, self.contents(names)?))
+        let strings = self.contents(names)?;
+        if strings.first() != Some(&0) || strings.last() != Some(&0) {
+            return Err("invalid ELF string table");
+        }
+        if !(1..=entries.len()).contains(&(word(table, 44) as usize)) {
+            return Err("invalid ELF local symbol count");
+        }
+        Ok((entries, strings))
+    }
+
+    fn definition(&self, table: Option<&Section>, name: &[u8]) -> Check<Option<&'a Symbol>> {
+        let Some(table) = table else {
+            return Ok(None);
+        };
+        let (symbols, names) = self.symbols(table)?;
+        let mut found = None;
+        for (index, symbol) in symbols.iter().enumerate().skip(1) {
+            let id = half(symbol, 6);
+            if !matches!(id, 0 | 0xfff1 | 0xfff2) {
+                let section = self.section(id)?;
+                if symbol[4] & 15 == 2 {
+                    let base = wide(section, 16);
+                    if wide(section, 8) & 6 != 6
+                        || base > i64::MAX as u64
+                        || wide(symbol, 8) > i64::MAX as u64
+                        || wide(symbol, 8)
+                            .checked_sub(base)
+                            .is_none_or(|delta| delta >= wide(section, 32))
+                    {
+                        return Err("invalid ELF function section");
+                    }
+                }
+            }
+            let key = string(names, word(symbol, 0))?;
+            if key.is_empty() && symbol[4] >> 4 != 0 {
+                return Err("empty ELF symbol name");
+            }
+            if key == name {
+                if index < word(table, 44) as usize {
+                    return Err("linked function in local symbol range");
+                }
+                if found.replace(symbol).is_some() {
+                    return Err("ambiguous linked function");
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn shared(&self) -> bool {
+        self.kind == ElfKind::PositionIndependent && wide(self.data, 24) == 0
+    }
+
+    fn linked_symbol(&self, name: &[u8]) -> Check<&'a Symbol> {
+        let regular = self.table(2)?;
+        let dynamic = self.table(11)?;
+        self.check_dynamic(dynamic)?;
+        let symbol = self.definition(regular, name)?;
+        let exported = self.definition(dynamic, name)?;
+        if symbol.is_none() && regular.is_some() || self.shared() && exported.is_none() {
+            return Err("missing linked function");
+        }
+        if let (Some(left), Some(right)) = (symbol, exported)
+            && left[4..] != right[4..]
+        {
+            return Err("inconsistent linked function");
+        }
+        symbol.or(exported).ok_or("missing linked function")
     }
 
     fn programs(&self) -> Check<&'a [Segment]> {
@@ -114,6 +196,7 @@ impl<'a> Elf<'a> {
         // code() has checked the section extent and the function within it.
         let file = wide(section, 24) + (address - wide(section, 16));
         let end = virtual_end(address, size)?;
+        self.check_relocations(address / PAGE_SIZE..=(end - 1) / PAGE_SIZE)?;
         let mut mapped = false;
         let entry = wide(self.data, 24);
         let mut executable = false;
@@ -147,10 +230,7 @@ impl<'a> Elf<'a> {
                 return Err("invalid ELF segment alignment");
             }
             executable |= word(segment, 4) & 1 != 0 && (base..base + len).contains(&entry);
-            if file >= offset
-                && file + size <= offset + len
-                && address.checked_sub(base) == Some(file - offset)
-            {
+            if maps(segment, file, address, size) {
                 if word(segment, 4) != 5 {
                     return Err("expected a read-only executable function mapping");
                 }
@@ -171,7 +251,12 @@ impl<'a> Elf<'a> {
         if !mapped {
             return Err("unmapped function");
         }
-        if !executable || entry == 0 || self.kind == ElfKind::PositionIndependent && !interpreter {
+        if self.shared() && interpreter
+            || !self.shared()
+                && (!executable
+                    || entry == 0
+                    || self.kind == ElfKind::PositionIndependent && !interpreter)
+        {
             return Err("expected an executable ELF entry");
         }
         Ok(())
@@ -210,7 +295,8 @@ fn compare(object: &[u8], image: &[u8]) -> Check<usize> {
     {
         return Err("expected a relocation-free ELF function");
     }
-    let (symbols, names) = input.symbols()?;
+    let table = input.table(2)?.ok_or("missing ELF symbol table")?;
+    let (symbols, names) = input.symbols(table)?;
     let [_, function] = symbols else {
         return Err("expected a single ELF function");
     };
@@ -219,6 +305,9 @@ fn compare(object: &[u8], image: &[u8]) -> Check<usize> {
         || wide(function, 16) != wide(input.section(half(function, 6))?, 32)
     {
         return Err("expected a single relocatable ELF function");
+    }
+    if word(table, 44) != 1 {
+        return Err("input function in local symbol range");
     }
     let name = string(names, word(function, 0))?;
     if name.is_empty() {
@@ -229,14 +318,7 @@ fn compare(object: &[u8], image: &[u8]) -> Check<usize> {
     if output.kind == ElfKind::Relocatable {
         return Err("expected a linked ELF image");
     }
-    let (symbols, names) = output.symbols()?;
-    let mut definition = None;
-    for symbol in symbols {
-        if string(names, word(symbol, 0))? == name && definition.replace(symbol).is_some() {
-            return Err("ambiguous linked function");
-        }
-    }
-    let symbol = definition.ok_or("missing linked function")?;
+    let symbol = output.linked_symbol(name)?;
     if wide(symbol, 16) != expected.len() as u64 {
         return Err("function size differs");
     }
@@ -247,7 +329,15 @@ fn compare(object: &[u8], image: &[u8]) -> Check<usize> {
     Ok(expected.len())
 }
 
-/// Compare one function in an ELF object to its linked definition.
+/// Return the number of identical, file-backed instruction bytes in one linked function.
+///
+/// The input must be a single relocation-free Linux x86-64 ELF function object.
+/// The image must retain an unambiguous symbol and a unique read-only executable
+/// mapping at its file offset. A shared library must also export the function.
+///
+/// This compares two snapshots only. Use [`crate::check_certificate`] with the
+/// same object to check its source and proof. This check does not verify an
+/// entire executable, dynamic loading, interposition or subsequent execution.
 pub fn check_linked_function(object: &[u8], image: &[u8]) -> Result<usize, Diagnostic> {
     compare(object, image).map_err(|error| Diagnostic::tool(format!("linked ELF: {error}")))
 }
