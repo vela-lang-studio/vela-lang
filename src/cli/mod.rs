@@ -19,6 +19,7 @@ const USAGE: &str = "usage: xeno init [dir] [--name NAME] [--lib]
        xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
        xeno verify [input] [--lib] [--total] [--emit-smt FILE]
        xeno verify FILE --object OBJ [--proof PROOF]
+       xeno --version
 input: file.xeno, project directory, or Xeno.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
 
@@ -35,6 +36,10 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     }
     let command = args[0].as_str();
     match command {
+        "--version" | "-V" if args.len() == 1 => {
+            return writeln!(io::stdout().lock(), "xeno {}", env!("CARGO_PKG_VERSION"))
+                .map_err(|err| err.to_string());
+        }
         "init" => return input::init(&args[1..]),
         "add" | "remove" => return input::dependency(command, &args[1..]),
         "build" | "check" | "run" | "test" | "verify" | "lock" | "update" | "tree" => {}
