@@ -199,11 +199,28 @@ def update (env : Bindings α) (id : Nat) (value : α) : Bindings α :=
 def raised (slots : Bindings Nat) : Bindings Nat :=
   fun k => (slots k).map Nat.succ
 
+-- A C caller only promises the low bits of a narrow INTEGER argument.
+inductive Narrow where
+  | u8
+
+def Narrow.bits : Narrow → Nat
+  | .u8 => 8
+
+def Narrow.low (k : Narrow) (x : Word) : Word :=
+  BitVec.ofNat 64 (x.toNat % 2^k.bits)
+
+inductive Unary where
+  | low (k : Narrow)
+
+def Unary.eval (x : Word) : Unary → Option Word
+  | .low k => some (k.low x)
+
 inductive Expr where
   | var (id : Nat)
   | arg (reg : Arg)
   | result
   | lit (value : Word)
+  | unary (op : Unary) (arg : Expr)
   | bin (op : Op) (left right : Expr)
   | choose (cond yes no : Expr)
 
@@ -217,6 +234,7 @@ def eval (a : Inputs) (result : Word) (expr : Expr) (env : Bindings Word := fun 
   | .choose c yes no => do
     let v ← eval a result c env
     if v.toInt = 0 then eval a result no env else eval a result yes env
+  | .unary op arg => (eval a result arg env).bind fun x => op.eval x
   | .bin op l r => do
     let x ← eval a result l env
     let y ← eval a result r env
@@ -226,6 +244,7 @@ inductive Inst where
   | readStack (offset : Nat) | writeStack (offset : Nat) | popRight | dropStack
   | zeroRight | testRight | jnzFar (bytes : Nat)
   | loadArg (reg : Arg)
+  | extend (k : Narrow)
   | movabs (value : Word)
   | push | pop | saveRight
   | pushDX | cqo | idiv | zeroDX | div | mul | popDX
@@ -241,6 +260,7 @@ inductive Inst where
 def Inst.width : Inst → Nat
   | .push | .pop | .ret | .pushCX | .popCX | .pushDX | .popDX => 1
   | .popRight | .jb | .jno | .jae | .jnz | .ud2 | .cqo | .zeroDX => 2
+  | .extend .u8 => 3
   | .loadArg _ | .saveRight | .saveResult | .readResult | .setCX | .logic _
   | .cmp | .test | .testRight | .alu .add | .alu .sub | .shift _ | .idiv | .div | .mul => 3
   | .alu .mul | .cmpCount | .cmov _ | .cmovu _ => 4
@@ -252,6 +272,9 @@ def Inst.width : Inst → Nat
 def span : List Inst → Nat
   | [] => 0
   | i :: rest => i.width + span rest
+
+def Unary.code : Unary → List Inst
+  | .low k => [.extend k]
 
 def Bin.unsignedCode : Bin → List Inst
   | .mul => [.pushDX, .mul, .popDX]
@@ -282,6 +305,7 @@ def lower (expr : Expr) (slots : Bindings Nat := fun _ => none) : List Inst :=
   | .arg r => [.loadArg r]
   | .result => [.readResult]
   | .lit n => [.movabs n]
+  | .unary op arg => lower arg slots ++ op.code
   | .choose c yes no => lower c slots ++ branch (lower yes slots) (lower no slots)
   | .bin op l r =>
     lower l slots ++ [.push] ++ lower r (raised slots) ++ (.saveRight :: .pop :: op.code)
@@ -301,6 +325,7 @@ def displacement (a b c d : Nat) : Nat := a + 256 * (b + 256 * (c + 256 * d))
 def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | [] => some ⟨[], rfl⟩
   | 72 :: 184 :: a :: b :: c :: d :: e :: f :: g :: h :: t => prepend _ t (.movabs (littleEndian [a,b,c,d,e,f,g,h])) rfl (decodeSized t)
+  | 15 :: 182 :: 192 :: t => prepend _ t (.extend .u8) rfl (decodeSized t)
   | 72 :: 137 :: 248 :: t => prepend _ t (.loadArg .rdi) rfl (decodeSized t)
   | 72 :: 137 :: 240 :: t => prepend _ t (.loadArg .rsi) rfl (decodeSized t)
   | 72 :: 137 :: 208 :: t => prepend _ t (.loadArg .rdx) rfl (decodeSized t)
@@ -384,6 +409,13 @@ inductive Stop where
   | trap
   | returned (value returnAddress : Word) (stack : List Word)
 
+def Narrow.machine (k : Narrow) (x : Word) : Word :=
+  (x.setWidth k.bits).zeroExtend 64
+
+theorem Narrow.extendCorrect (k : Narrow) (x : Word) : k.machine x = k.low x := by
+  apply BitVec.eq_of_toNat_eq
+  simp only [Narrow.machine, Narrow.low, BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+
 def Logic.machine (x y : Word) : Logic → Word
   | .band => x &&& y
   | .bor => x ||| y
@@ -458,6 +490,7 @@ def unsignedDivide (s : CPU) : Except Stop CPU :=
     else .error .trap
 
 def perform (s : CPU) : Inst → Except Stop CPU
+    | .extend k => .ok {s with rax := k.machine s.rax}
     | .loadArg r => .ok {s with rax := s.args r}
     | .movabs n => .ok {s with rax := n}
     | .readStack offset =>
@@ -604,6 +637,12 @@ def Computed (s : CPU) (value : Option Word) (out : Except Stop CPU) : Prop :=
   match value with
   | none => out = .error .trap
   | some v => ∃ scratch flags, out = .ok {s with rax := v, r11 := scratch, flags := flags, skip := 0}
+
+theorem unaryCorrect (op : Unary) (s : CPU) (ready : s.skip = 0) :
+    Computed s (op.eval s.rax) (run op.code s) := by
+  cases op with
+  | low k =>
+    exact ⟨s.r11, s.flags, by simp [Unary.code, run, step, perform, ready, Narrow.extendCorrect]⟩
 
 theorem arithmetic (op : Bin) (s : CPU) (ready : s.skip = 0) :
     Computed s (checked (op.math s.rax.toInt s.r11.toInt)) (run [.alu op, .jno, .ud2] s) := by
@@ -811,6 +850,18 @@ theorem expressionWith (body : Expr) (s : CPU) (ready : s.skip = 0)
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
   | lit n =>
     exact ⟨s.r11, s.flags, by simp [lower, run, step, perform, ready]⟩
+  | unary op arg ih =>
+    have first := ih s ready slots layout
+    rw [eval, lower, sequence]
+    cases ev : eval s.args s.r10 arg env with
+    | none =>
+      simp [Computed, ev] at first
+      simp [first, Computed]
+    | some v =>
+      simp only [Computed, ev] at first
+      obtain ⟨tmp, fl, h⟩ := first
+      rw [h]
+      exact unaryCorrect op {s with rax := v, r11 := tmp, flags := fl, skip := 0} rfl
   | choose c yes no ihc ihy ihn =>
     have cond := ihc s ready slots layout
     rw [eval, lower, sequence]
@@ -1372,6 +1423,7 @@ theorem finish_correct (post : List Expr) (s : CPU) (ra : Word)
 
 -- Count syntax nodes once, including a shared suffix exactly once at each sequence.
 def Expr.nodes : Expr → Nat
+  | .unary _ v => 1 + v.nodes
   | .bin _ v next => 1 + v.nodes + next.nodes
   | .choose c yes no => 1 + c.nodes + yes.nodes + no.nodes
   | _ => 1
@@ -1400,6 +1452,9 @@ theorem spanBranch (yes no : List Inst) :
   simp only [branch, span, spanAppend, Inst.width]
   omega
 
+theorem spanUnary (op : Unary) : span op.code ≤ 28 := by
+  cases op <;> rename_i k <;> cases k <;> decide
+
 theorem spanOperation (op : Op) : span op.code ≤ 23 := by
   cases op <;> rename_i kind <;> cases kind <;> decide
 
@@ -1409,6 +1464,11 @@ theorem spanExpression (e : Expr) (slots : Bindings Nat) :
   | var id =>
     cases loc : slots id <;> simp [lower, loc, span, Inst.width, Expr.nodes]
   | arg | result | lit => simp [lower, span, Inst.width, Expr.nodes]
+  | unary op arg ih =>
+    specialize ih slots
+    have limit := spanUnary op
+    simp only [lower, spanAppend, Expr.nodes]
+    omega
   | bin op l r ihl ihr =>
     specialize ihl slots
     specialize ihr (raised slots)

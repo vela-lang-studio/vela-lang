@@ -251,8 +251,14 @@ impl Emitter {
                 self.bytes.extend([0x48, 0x8b, 0x84, 0x24]); // mov rax,[rsp+disp32]
                 self.bytes.extend(offset);
             }
-            Kind::Local(id) => self.load_argument(ARGUMENTS[*id]),
-            Kind::Result => self.bytes.extend([0x4c, 0x89, 0xd0]),
+            Kind::Local(id) => {
+                self.load_argument(ARGUMENTS[*id]);
+                self.extend(expr.ty);
+            }
+            Kind::Result => {
+                self.bytes.extend([0x4c, 0x89, 0xd0]);
+                self.extend(expr.ty);
+            }
             Kind::Int(n) if matches!(expr.ty, Ty::I64 | Ty::U64) => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),
             Kind::Neg(v) | Kind::Not(v) => {
@@ -305,6 +311,12 @@ impl Emitter {
         patch(&mut self.bytes, first)?;
         no(self)?;
         patch(&mut self.bytes, second)
+    }
+
+    fn extend(&mut self, ty: Ty) {
+        if ty == Ty::U8 {
+            self.bytes.extend([0x0f, 0xb6, 0xc0]); // movzx eax,al
+        }
     }
 
     fn immediate(&mut self, n: i64) {
