@@ -28,7 +28,7 @@ impl Elf<'_> {
     }
 
     pub(super) fn check_dynamic(&self, symbols: Option<&Section>) -> Check<()> {
-        let programs = self.programs()?;
+        let programs = self.programs;
         let mut segments = programs.iter().filter(|p| word(*p, 0) == 2);
         let Some(symbols) = symbols else {
             if self.kind == ElfKind::PositionIndependent || segments.next().is_some() {
@@ -76,6 +76,10 @@ impl Elf<'_> {
                 return Err("unmapped ELF dynamic section");
             }
         }
+        self.check_tags(table, symbols, names)
+    }
+
+    fn check_tags(&self, table: &Section, symbols: &Section, names: &Section) -> Check<()> {
         let mut required = [
             (5, Some(wide(names, 16))),
             (6, Some(wide(symbols, 16))),
@@ -96,10 +100,7 @@ impl Elf<'_> {
                     return Err("expected shared library, found PIE");
                 }
                 (1, value) if self.shared() => {
-                    let name = string(
-                        strings,
-                        u32::try_from(value).map_err(|_| "invalid ELF dependency offset")?,
-                    )?;
+                    let name = string(strings, value)?;
                     let name = str::from_utf8(name).map_err(|_| "invalid ELF dependency name")?;
                     if name.is_empty()
                         || name.contains(['/', ':', '$'])
@@ -112,10 +113,7 @@ impl Elf<'_> {
                     if !self.shared() || soname {
                         return Err("unexpected ELF SONAME");
                     }
-                    string(
-                        strings,
-                        u32::try_from(value).map_err(|_| "invalid ELF SONAME offset")?,
-                    )?;
+                    string(strings, value)?;
                     soname = true;
                 }
                 (22, _) => return Err("unsupported text relocation"),
