@@ -436,7 +436,7 @@ fn entry_text(dir: &Path) {
         source,
         "text",
         "inspect(len(s)=2, byte(s, 0)=195, byte(s, 1)=169) [index=2, length=2]",
-        7,
+        6,
     );
     for wrong in [
         model.replacen("#x00000000000000c3", "#x0000000000000100", 1),

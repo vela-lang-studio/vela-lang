@@ -111,13 +111,13 @@ fn prove_sequence(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
         return;
     }
     let source = temporary(temps, op.a);
-    let size = sequence_length(smt, source);
-    if op.kind == 18 { remember(temps, op.id, size); return; }
+    if op.kind == 18 { remember(temps, op.id, sequence_length(smt, source)); return; }
     let index = temporary(temps, op.b);
     if op.kind == 19 {
-        prove_index(smt, state, assume, index, size, op.pos, "text index");
+        prove_index(smt, state, assume, index, source, op.pos, "text index");
         remember(temps, op.id, binary(smt, 14, "text_byte", source, index));
     } else {
+        let size = sequence_length(smt, source);
         prove_index(smt, state, assume, index, size, op.pos, "vector index");
         remember(temps, op.id, element_at(smt, source, index));
     }
