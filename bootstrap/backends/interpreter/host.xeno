@@ -20,6 +20,10 @@ fn vm_output_byte(byte: i64) {
     return;
 }
 
+fn vm_error_byte(byte: i64) -> i64 {
+    return vm_flag(io::write_err(byte));
+}
+
 fn vm_output_number(n: i64, newline: bool) {
     if newline { io::println(n); } else { io::print(n); }
     return;
@@ -35,11 +39,11 @@ fn vm_host_close(state: &[i64]) {
     return;
 }
 
-fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, pos: i64, state: &mut [i64]) -> i64 {
+fn vm_host(program: &Vec<i64>, heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, pos: i64, state: &mut [i64]) -> i64 {
     let skip_args = state[0];
     if kind == 13 { return env::count() - skip_args; }
     if kind == 14 {
-        check(arg >= 0 && arg < env::count() - skip_args, pos, "argument index out of bounds");
+        source_check(program, arg >= 0 && arg < env::count() - skip_args, pos, "argument index out of bounds");
         let bytes = env::arg(skip_args + arg);
         let buffer = vm_new_vector(heap, pos);
         vm_from_bytes(heap, buffer, &bytes, pos);

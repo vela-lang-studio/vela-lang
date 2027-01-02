@@ -49,7 +49,9 @@ fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, p
     }
     if options.emit == emit_wasm() {
         pkg_check(options.ffi == 0, "Wasm does not support C ABI");
-        let bytes = wasm::build(input);
+        let mut source = input;
+        attach_files(&mut source, files);
+        let bytes = wasm::build(source);
         return host_bytes(&bytes, 0);
     }
     return driver_native(input, options, links, path, files);
@@ -78,11 +80,11 @@ fn driver_interpret(stop: i64, skip: i64) {
     if host_suffix(&entry, pkg_entry_source(true)) {
         pkg_fail_at("run requires an application with main, found library ", &entry, pkg_all(&entry));
     }
+    attach_files(&mut input, &files);
     if options.engine == engine_jit() {
         pkg_check(skip == env::count(), "JIT does not support program arguments");
-        driver_jit(input, options, &files);
+        driver_jit(input, options);
     } else {
-        attach_files(&mut input, &files);
         interpreter::run(input, skip);
     }
     return;

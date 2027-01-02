@@ -28,8 +28,5 @@ pub fn jit_driver(runner: &str) -> String {
 }
 
 pub fn with_driver(driver: &str) -> String {
-    let stream = include_str!("../../bootstrap/backends/wasm/stream.xeno");
-    let source = pack::packed();
-    assert!(source.contains(stream));
-    source.replacen(stream, driver, 1)
+    pack::with_entry(driver)
 }

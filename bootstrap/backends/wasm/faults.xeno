@@ -1,10 +1,15 @@
-fn wasm_name(out: &mut Vec<i64>, name: str) {
-    wasm_u(out, text::len(name));
+fn wasm_raw_text(out: &mut Vec<i64>, name: str) {
     let mut i = 0;
     while i < text::len(name) {
         vec::push(out, text::byte(name, i));
         i = i + 1;
     }
+    return;
+}
+
+fn wasm_name(out: &mut Vec<i64>, name: str) {
+    wasm_u(out, text::len(name));
+    wasm_raw_text(out, name);
     return;
 }
 
@@ -38,7 +43,7 @@ fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
     return;
 }
 
-fn wasm_diagnostics(image: &mut Vec<i64>, exports: &mut Vec<i64>) {
+fn wasm_diagnostics(image: &mut Vec<i64>, exports: &mut Vec<i64>, diagnostic: bool) {
     let mut global = vec::new();
     vec::push(&mut global, 1);
     vec::push(&mut global, 0x7e);
@@ -53,11 +58,8 @@ fn wasm_diagnostics(image: &mut Vec<i64>, exports: &mut Vec<i64>) {
     let mut errors = vec::new();
     wasm_name(&mut errors, "xeno.errors");
     let messages = "assertion failed\0precondition failed\0postcondition failed\0loop invariant failed\0invalid boolean\0integer overflow\0division by zero\0shift count out of range\0byte out of range\0text index out of bounds\0vector index out of bounds\0cannot pop an empty vector\0vector capacity exceeded\0array index out of bounds\0slice out of bounds";
-    let mut i = 0;
-    while i < text::len(messages) {
-        vec::push(&mut errors, text::byte(messages, i));
-        i = i + 1;
-    }
+    wasm_raw_text(&mut errors, messages);
+    if diagnostic { wasm_raw_text(&mut errors, "\0invalid write_err result"); }
     wasm_section(image, 0, &errors);
     return;
 }

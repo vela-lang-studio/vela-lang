@@ -25,6 +25,7 @@ struct Body<'a> {
     vector_temp: u32,
     first_function: u32,
     write_id: u32,
+    write_err_id: u32,
     decimal_id: u32,
 }
 

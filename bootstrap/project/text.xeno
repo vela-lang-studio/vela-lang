@@ -159,7 +159,7 @@ fn pkg_letter(b: i64) -> bool {
     return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122;
 }
 
-fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
+fn pkg_name_spelling(s: &Vec<i64>, name: pkg_span) -> bool {
     if name.start == name.end || !pkg_letter(vec::get(s, name.start)) { return false; }
     let mut i = name.start + 1;
     while i < name.end {
@@ -167,8 +167,13 @@ fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
         if !pkg_letter(c) && !pkg_digit(c) { return false; }
         i = i + 1;
     }
+    return true;
+}
+
+fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
+    if !pkg_name_spelling(s, name) { return false; }
     let reserved = "fn struct return if else true false let mut while bool str Vec pub extern requires ensures result invariant decreases assert i8 i16 i32 i64 u8 u16 u32 u64 io vec text std math mem bytes fs env process";
-    i = 0;
+    let mut i = 0;
     while i < text::len(reserved) {
         let mut j = name.start;
         while i < text::len(reserved) && text::byte(reserved, i) != 32 {

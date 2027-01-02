@@ -3,3 +3,5 @@ fn main() {
     publish_image(&image);
     return;
 }
+
+fn location_byte(byte: i64) -> bool { return false; }

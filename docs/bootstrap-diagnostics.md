@@ -30,16 +30,41 @@ cmp examples/offline/Xeno.lock "$d/demo/Xeno.lock"
 - 行和列从 1 开始。LF 换行，CRLF 只换一次行。列按 Unicode 标量计数，制表符占一列，组合字符各计一列。终端显示宽度可能不同。文件末尾也有位置。单文件编码错误可能落在截断序列中，这时用 `路径:byte N` 给出从 0 开始的文件内字节位置。
 - `check`、`check --lib`、直接原生 `build`、`--emit obj|header|static|shared` 与 `build --session` 的词法、解析、名称、类型和借用检查可以使用这份映射。项目没有入口函数时指向本轮所选根文件的开头。真正生成代码、运行、链接、校验证据或执行外部工具时仍可能只有原诊断。
 - 清单、锁、校验和及读取失败发生在前端检查之前。项目文件编码错误由[项目加载器](../bootstrap/project/text.xeno)报告文件名。内嵌标准库错误保留组合后的原始字节位置。以上情况都不会猜测用户文件的行列。
-- 解释器 `run` 也会定位上述前端错误，以及断言、前置条件、后置条件和循环不变式失败。运行时算术、索引和资源上限等错误仍可能只有字节位置。
+- 解释器 `run` 也会定位上述前端错误、C 导入、仅有 C 导出时缺少入口、断言和契约失败，以及算术、下标、切片和参数越界。调用栈、帧内存和指令上限会使用当前指令的位置。堆、工作量和程序大小上限仍可能只有字节位置。
 - `run --jit` 为 JIT 返回的程序陷阱提供源码位置。Node 启动失败、无效事件和没有源码位置的宿主错误不会指向用户文件。
 - `verify`、`verify --total`、`build --verified` 和 `build --total` 为需要诊断重放的首个失败证明义务提供位置，包括反例和求解器回答 `unknown`。缺少求解器、非预期协议回复和前置条件不一致等直接拒绝仍有原来的诊断。
-- `verify`、`run --jit` 和 `build --emit wasm` 在各自包内执行的前端检查仍可能只报告组合字节。`test`、优化与独立 C、受证对象等入口中的其他编译包仍使用原诊断。`build --verified` 和 `build --total` 会先经过验证包，可能在进入直接原生前端前失败。未新增源码摘录或插入符。标准错误不可写时，退出状态和原始标准输出仍可用于判断失败。
+- `verify`、`verify --total`、`build --verified`、`build --total`、`run --jit` 和 `build --emit wasm` 已接入[相同的前端定位](#验证与-wasm-前端)。`test`、优化与独立 C、受证对象等入口中的其他编译包仍使用原诊断。未新增源码摘录或插入符。标准错误不可写时，退出状态和原始标准输出仍可用于判断失败。
+
+## 查看解释器的运行时错误
+
+将 `X` 设为自举工具的绝对路径。下面的程序先输出一个四字节的 Unicode 字符，随后在 `+` 处触发有符号 8 位溢出。
+
+~~~sh
+set -eu
+d=$(mktemp -d)
+(
+cd "$d"
+printf 'fn main() {\r\n io::print("🌱"); let x = i8(127) + i8(1);\r\n return;\r\n}' > overflow.xeno
+if "$X" run overflow.xeno >stdout 2>stderr; then exit 1; else test "$?" -eq 1; fi
+test "$(head -n 1 stderr)" = 'overflow.xeno:2:34'
+printf '🌱\n#error byte 49 integer overflow\n' | cmp - stdout
+)
+~~~
+
+[解释器](../bootstrap/backends/interpreter/execute.xeno)把检查时保留的源码借给需要报告错误的运算。只有失败时才查找路径和计算行列。指令已经记录组合字节位置，未单独记录位置的指令沿用所属函数名的位置。资源上限的行列说明哪条指令或哪次函数调用被拒绝，不推断是哪条早先的语句耗尽了资源。
+
+[命令测试](../tests/selfhost/toolchain/diagnostics.rs)让一个三包程序在执行中清空自己的依赖源文件，再触发十种越界或空向量错误。每次都核对原始文件、行列、标准输出、退出状态和锁。另有递归深度、宽调用帧和一百万条指令边界的样例。用以下命令重跑。
+
+~~~sh
+cargo test --locked --offline --test bootstrap_interpreter
+cargo test --locked --offline --test selfhost -- toolchain::diagnostics::interpreter
+~~~
 
 ## 快照、流和缓存
 
 [项目加载器](../bootstrap/project/loader.xeno)按根包优先的顺序检查清单和来源，读取所选入口与依赖源码，同时保存路径、路径字节数和源码字节数。前端收到的源按依赖顺序排列。失败时[文件驱动](../bootstrap/cli/diagnostics.xeno)反向遍历同一批文件记录，匹配从文件首字节到文件末尾的闭区间。它只在命中的文件中扫描位置以前的字符。报告错误无需再次打开源码或读取锁。
 
-驱动在文件检查、直接原生前端、会话和解释器入口把记录附在内存向量的 EOF 后。路径先按上述转义规则保存，定位模块可以独立输出字节。所有记录编码为负数，末字标明附表占用的长度，能够常数时间取得源码长度。[项目帧解码](../bootstrap/frontend/modules.xeno)保留每个包独立的 EOF，[标准库选择](../bootstrap/frontend/libraries.xeno)在追加库源码前暂存附表，保持被跳过的模块原有位置。文件表没有标准库记录。
+文件检查、直接原生前端、会话、解释器、验证、Wasm 和 JIT 入口都能把记录附在内存向量的 EOF 后。路径先按上述转义规则保存，定位模块可以独立输出字节。所有记录编码为负数，末字标明附表占用的长度，能够常数时间取得源码长度。[项目帧解码](../bootstrap/frontend/modules.xeno)保留每个包独立的 EOF，[标准库选择](../bootstrap/frontend/libraries.xeno)在追加库源码前暂存附表，保持被跳过的模块原有位置。文件表没有标准库记录。
 
 [流式入口](../bootstrap/frontend/stream.xeno)只接收原始字节和[现有项目帧](bootstrap-modules.md)，没有文件名，也不增加宿主写入操作。用户输入的字节不能构造负数记录。文件驱动的无参数入口同样保持原协议。[缓存](bootstrap-cache.md)和验证器收到原始快照，[会话](../bootstrap/backends/x86_64/session/reuse.xeno)仅为基线保留源码字节和原有 EOF。路径长度不改变符号索引、代码位置和缓存输入。
 
@@ -51,7 +76,7 @@ cmp examples/offline/Xeno.lock "$d/demo/Xeno.lock"
 
 `e1b6e27` 在 [Wasm 包](../bootstrap/backends/wasm/library.xeno)中让调用方提供空模块输出向量，并返回编译时已有的组合源码。这样 `run --jit` 在 Node 进程结束后仍能使用原快照。既有 `for_execution`、`for_test` 和独立 `--emit wasm` 路径沿用同一个发射器。JIT 和解释器现在会保留源码到执行结束，大文件的驻留内存可能增加。
 
-验证、Wasm 和证书包仍可独立编译成 Wasm。它们的流式前端不依赖宿主 stderr。要使这些前端直接报出路径，需要能把检查失败返回调用者，同时保持既有首错和输出顺序。在文件驱动中提前多跑一遍前端会增加正常输入的开销，也可能掩盖更早的后端错误。
+验证、Wasm 和证书包仍可独立编译成 Wasm。统一工具把文件表交给当前被调用的前端，避免预先多跑一次检查，也不会改变首个错误的选择。
 
 ### 复现
 
@@ -105,3 +130,23 @@ Linux x86-64 上，`0e6b9eb` 三代直接重建、保留对象再链接和 GCC�
 | `0e6b9eb` | 12 | 786.1 | 766.5 | 738.7 | 682.8 |
 
 首轮构建中位耗时增加 7.0%。随后把编码诊断调用移到错误分支。第二轮未观察到相同回退。共享主机负载有明显变化，样本不足以断言普遍提速。直接自举工具由 1,671,168 字节增至 1,687,552 字节。
+
+### 解释器运行时错误的复查
+
+`a96c9c3` 对照 `d38e5f4`，按 `improve-codebase-architecture` 复查了 [V02、V03、V05、V06、V07、V09、V10、V12、V16 和 V18](requirements.md)。解释器直接借用同一份源码，原有文件映射仍负责路径和行列。向量读写和弹出只在失败时进入诊断函数。独立流式入口保持原字节输出。纯验证库和 Wasm 包没有引入宿主操作。
+
+Linux x86-64 上七组 79 项回归通过。直接自举三代和重新组装后构建的 ELF 均为 1,630,208 字节，SHA-256 为 `6d3ba0bce5df114a1cd8b704b165db7ec9b4d334ee49ce6deaae17a235edd811`。另用八种整数宽度和符号组合的边界值对照 Python 整数结果、新旧解释器及流式解释器。1,700 组中有 452 个预期陷阱，90 组另与 JIT 对照。验证、证书和 Wasm 包分别用种子和自举工具编成六个通过 Node 模块校验的 Wasm 文件。
+
+共享主机上交替运行[解释器负载](../benchmarks/interpreter_dispatch.py)，九组各八次的进程 CPU 时间中位数变化在 −12.9% 至 +6.5% 之间。另在两个逻辑 CPU 上分别打乱执行顺序，标量、向量和紧凑数据每种各取 60 个样本。新版向量读取与写入的中位耗时分别低 3.9% 和 5.4%，紧凑数据在 1% 以内波动。未据此推断一般性能。
+
+## 验证与 Wasm 前端
+
+从 `376ce9a` 起，[验证包](../bootstrap/verification/library.xeno)的 `generate_at` 把位置表附在生成证明查询所需的那份源码副本上。原始字节继续用于缓存、复核求解器回复以及定位失败的证明义务。`verify` 和 `build --verified` 等入口的前端错误能够在启动求解器前指向文件。[Wasm 入口](../bootstrap/cli/toolchain/entry.xeno)把表附到原输入后再编译，JIT 继续保留检查后的源码用于陷阱定位。
+
+[位置显示](../bootstrap/cli/diagnostics.xeno)只负责把文件表和位置变成消息。驱动和解释器通过[批量接口](../bootstrap/cli/stderr.xeno)提交。验证和 Wasm 的库入口只使用[单字节写入](../bootstrap/cli/portable.xeno)，不需要访问文件或获取程序参数。[独立 Wasm 编译器](../bootstrap/backends/wasm/stream.xeno)没有文件表，依旧只导入 `xeno.read` 和 `xeno.write`。组装自定义驱动时用[库入口](../bootstrap/backends/wasm/library.xeno)替换完整的流式入口。编译为 Wasm 的带文件定位接口还需 `xeno.write_err`。前端的字节位置和行列属于同一次读取，宿主不能写入这条消息时仍保留标准输出的诊断及失败状态。
+
+在本页第一个示例的临时项目中，把 `check` 依次换成 `verify`、`run --jit` 和 `build --emit wasm`，均在第 3 行第 10 列报告 `absent`，不会生成目标文件。`--lib` 选择根库时，错误路径是 `src/lib.xeno`，与应用入口分开。截断的 UTF-8 仍给文件内字节位置。
+
+[定位测试](../tests/selfhost/toolchain/diagnostics.rs)覆盖两个输出流、锁和文件保留，[导入测试](../tests/bootstrap_wasm_self.rs)检查自定义入口和独立入口的真实模块。[日用对照](../scripts/bootstrap-parity.py)在种子、直接自举和两款优化编译器上核对七种命令。对照 `30efae1` 的三款自举工具，23 个样例分别运行六种命令，414 次的退出码和标准输出不变，位置与本轮 `check` 一致。另将标准错误重定向到 `/dev/full` 复核 36 次。直接自举工具对 16 份验证样例和三份标准库重建 Wasm，并各运行 `verify --total --emit-smt`，共 3,082 条查询、1,088,145 字节的 SMT 文件。前后两版的 Wasm、SMT 和验证摘要逐份相同。
+
+自举包之间使用受信任的内存协议。`Vec<i64>` 表示的源码是原始字节，只有驱动按当前快照构造文件表。接口不接受调用者伪造的负值记录。独立流式工具从 `io::read` 接收非负字节，结束符不计入源码。[Wasm 绑定表](../bootstrap/backends/wasm/program.xeno)只为实际源码位置留槽。复查发现此前会给文件路径也留一份槽，`6455aa4` 改为使用 `source_length`，附加 1,024 字节的测试路径不再改变槽数。

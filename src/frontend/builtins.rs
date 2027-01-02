@@ -85,6 +85,7 @@ pub(super) fn call(
         ("env", "var") => (Host(HostOp::EnvVar), &[bytes, buffer], Bool),
         ("io", "read") => (Read, &[], Ty::I64),
         ("io", "write") => (Write, &[Ty::I64], Unit),
+        ("io", "write_err") => (WriteErr, &[Ty::I64], Bool),
         _ => {
             return Err(Diagnostic::new(
                 pos,

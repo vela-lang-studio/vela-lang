@@ -463,6 +463,7 @@ impl Emitter<'_> {
             Builtin::Host(HostOp::EnvVar) => "xeno_rt_env_var",
             Builtin::Read => "xeno_rt_read",
             Builtin::Write => "xeno_rt_write",
+            Builtin::WriteErr => "xeno_rt_write_err",
             Builtin::Print | Builtin::Println => {
                 values.push(u8::from(op == Builtin::Println).to_string());
                 if args[0].ty == Ty::Str {

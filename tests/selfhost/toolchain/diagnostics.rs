@@ -1,7 +1,7 @@
 use super::{Path, copy_project, fs, run, tools};
 
 #[test]
-fn run_reports_the_checked_file_without_changing_the_byte_diagnostic() {
+fn tools_report_the_checked_file_without_changing_the_byte_diagnostic() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let tool = tools(root);
@@ -9,21 +9,32 @@ fn run_reports_the_checked_file_without_changing_the_byte_diagnostic() {
     let source = "fn main()->i64{\r\n\tlet text=\"层🌱\"; return absent;\r\n}";
     fs::write(root.join(name), source).unwrap();
     let pos = source.find("absent").unwrap();
-    let out = run(root, &tool, &["run", name]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(
-        out.stdout,
-        format!("\n#error byte {pos} unknown local\n").as_bytes()
-    );
-    assert!(
-        out.stderr
-            .starts_with("路径\\x5c\\x09 test.xeno:2:24\n".as_bytes()),
-        "{out:?}"
-    );
+    for args in [
+        &["run", name][..],
+        &["verify", name, "--emit-smt", "query.smt2"],
+        &["build", name, "--verified", "-o", "native"],
+        &["run", name, "--jit"],
+        &["build", name, "--emit", "wasm", "-o", "program.wasm"],
+    ] {
+        let out = run(root, &tool, args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {pos} unknown local\n").as_bytes()
+        );
+        assert!(
+            out.stderr
+                .starts_with("路径\\x5c\\x09 test.xeno:2:24\n".as_bytes()),
+            "{args:?} {out:?}"
+        );
+        for file in ["query.smt2", "native", "program.wasm"] {
+            assert!(!root.join(file).exists());
+        }
+    }
 }
 
 #[test]
-fn run_locates_the_failed_dependency_before_execution() {
+fn the_locked_dependency_is_named_before_proving_emitting_or_executing() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let tool = tools(root);
@@ -34,21 +45,29 @@ fn run_locates_the_failed_dependency_before_execution() {
     fs::write(app.join("scale/src/lib.xeno"), dependency).unwrap();
     let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
     let pos = units.len() + 1 + dependency.find("absent").unwrap();
-    let out = run(
-        root,
-        &tool,
-        &["run", "app/Xeno.toml", "--locked", "--offline"],
-    );
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(
-        out.stdout,
-        format!("\n#error byte {pos} unknown local\n").as_bytes()
-    );
-    assert!(
-        out.stderr.starts_with(b"app/scale/src/lib.xeno:2:10\n"),
-        "{out:?}"
-    );
-    assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+    for (verb, tail) in [
+        ("run", &[][..]),
+        ("build", &["--emit", "wasm", "-o", "app.wasm"]),
+        ("run", &["--jit"]),
+        ("verify", &["--total"]),
+        ("build", &["--total", "-o", "native"]),
+    ] {
+        let mut args = vec![verb, "app/Xeno.toml", "--locked", "--offline"];
+        args.extend_from_slice(tail);
+        let out = run(root, &tool, &args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {pos} unknown local\n").as_bytes()
+        );
+        assert!(
+            out.stderr.starts_with(b"app/scale/src/lib.xeno:2:10\n"),
+            "{args:?} {out:?}"
+        );
+        assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+        assert!(!root.join("app.wasm").exists());
+        assert!(!root.join("native").exists());
+    }
 }
 
 #[test]
@@ -255,4 +274,185 @@ fn runtime_traps_name_the_dependency_and_host_errors_do_not() {
     assert!(missing.stdout.starts_with(b"#error JIT "), "{missing:?}");
     assert!(!String::from_utf8_lossy(&missing.stderr).contains(".xeno:"));
     assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+}
+
+fn interpreter_fault(out: std::process::Output, at: &str, stdout: &str) {
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, stdout.as_bytes(), "{out:?}");
+    assert!(
+        out.stderr.starts_with(format!("{at}\n").as_bytes()),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn interpreter_reports_the_exact_arithmetic_operator_after_guest_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    for (expr, byte, column, message) in [
+        ("1 / 0", 43, 28, "division by zero"),
+        ("u64(1) % u64(0)", 48, 33, "division by zero"),
+        ("u64(0) - u64(1)", 48, 33, "integer overflow"),
+        ("i8(127) + i8(1)", 49, 34, "integer overflow"),
+        ("u8(256)", 41, 26, "integer overflow"),
+        ("1 << 64", 43, 28, "shift count out of range"),
+    ] {
+        let source =
+            format!("fn main() {{\r\n io::print(\"🌱\"); let x = {expr};\r\n return;\r\n}}");
+        fs::write(root.join("出错.xeno"), source).unwrap();
+        let out = run(root, &tool, &["run", "出错.xeno"]);
+        interpreter_fault(
+            out,
+            &format!("出错.xeno:2:{column}"),
+            &format!("🌱\n#error byte {byte} {message}\n"),
+        );
+    }
+}
+
+#[test]
+fn interpreter_bounds_checks_keep_the_locked_snapshot_after_the_program_replaces_a_dependency() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    fs::write(
+        app.join("src/main.xeno"),
+        "fn main()->i64 {
+            let path=env::arg(0);
+            let empty=vec::new(u8);
+            assert fs::publish(&path,&empty,false);
+            return scale::twice();
+        }",
+    )
+    .unwrap();
+    let name = "app/scale/src/lib.xeno";
+    let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
+    let prefix = "fn len(a:&[i64])->i64{return a.len();}\r\npub fn twice()->i64 {\r\n let mut v=vec::new(); let mut a=[42];\r\n";
+    for (statement, column, message) in [
+        ("let x=vec::get(&v,0);", 9, "vector index out of bounds"),
+        ("let x=vec::pop(&mut v);", 9, "cannot pop an empty vector"),
+        ("vec::set(&mut v,0,1);", 3, "vector index out of bounds"),
+        ("let x=text::byte(\"\",0);", 9, "text index out of bounds"),
+        ("io::write(256);", 3, "byte out of range"),
+        ("let x=env::arg(1);", 9, "argument index out of bounds"),
+        ("let x=a[1];", 10, "array index out of bounds"),
+        ("a[1]=42;", 4, "array index out of bounds"),
+        ("let x=len(&a[..2]);", 15, "slice out of bounds"),
+        ("let x=len(&v[..1]);", 15, "slice out of bounds"),
+    ] {
+        let source = format!("{prefix}  {statement}\r\n return 28;\r\n}}");
+        fs::write(root.join(name), source).unwrap();
+        let out = run(
+            root,
+            &tool,
+            &["run", "app/Xeno.toml", "--locked", "--offline", "--", name],
+        );
+        assert!(fs::read(root.join(name)).unwrap().is_empty());
+        assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+        let byte = units.len() + 1 + prefix.len() + column - 1;
+        interpreter_fault(
+            out,
+            &format!("{name}:4:{column}"),
+            &format!("\n#error byte {byte} {message}\n"),
+        );
+    }
+}
+
+#[test]
+fn interpreter_identifies_the_unsupported_import_or_missing_entry_in_an_abi_declaration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    for (source, byte, at, reason) in [
+        (
+            "extern \"C\" fn test(n:i64)->i64;\nfn main()->i64 {return 42;}",
+            14,
+            "1:15",
+            "interpreter cannot execute programs with C imports",
+        ),
+        (
+            "pub extern \"C\" fn f()->i64{return 1;}",
+            0,
+            "1:1",
+            "missing main function",
+        ),
+    ] {
+        fs::write(root.join("abi.xeno"), source).unwrap();
+        let out = run(root, &tool, &["run", "abi.xeno"]);
+        interpreter_fault(
+            out,
+            &format!("abi.xeno:{at}"),
+            &format!("\n#error byte {byte} {reason}\n"),
+        );
+    }
+}
+
+#[test]
+fn interpreter_limits_identify_the_rejected_instruction_or_call_site() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let check = |source: &str, at: usize, location: &str, output: &str, limit: &str| {
+        fs::write(root.join("limits.xeno"), source).unwrap();
+        let out = run(root, &tool, &["run", "limits.xeno"]);
+        interpreter_fault(
+            out,
+            &format!("limits.xeno:{location}"),
+            &format!("{output}\n#error byte {at} interpreter {limit} limit exceeded\n"),
+        );
+    };
+    for (count, limit) in [(0, "stack"), (800, "memory")] {
+        let mut source = String::from("fn again()->i64 {");
+        for i in 0..count {
+            source.push_str(&format!("let x{i}={i};"));
+        }
+        source.push_str("\n return again();}\nfn main()->i64{return again();}");
+        check(&source, source.find("again();").unwrap(), "2:9", "", limit);
+    }
+    let exhausted = "fn main(){let mut i=0;while i<111109{i=i+1;}
+        io::write(65);io::write(66);io::write(67);io::write(68);io::write(69);io::write(70);
+        io::write(71);return;}";
+    check(
+        exhausted,
+        exhausted.rfind("io::write").unwrap(),
+        "3:9",
+        "ABCDEF",
+        "instruction",
+    );
+}
+
+#[test]
+fn verification_and_wasm_use_the_selected_library_and_keep_encoding_errors_byte_precise() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    fs::write(app.join("src/lib.xeno"), "pub fn demo() -> i64 {return 1 }").unwrap();
+    fs::write(root.join("end.xeno"), b"//\r\n//\xe6\x96").unwrap();
+    for (file, flags, prefix) in [
+        ("app", &["--lib", "--locked"][..], "app/src/lib.xeno:1:32\n"),
+        ("end.xeno", &[][..], "end.xeno:byte 8\n"),
+    ] {
+        let call = |verb, extra: &[&str]| {
+            let mut args = vec![verb, file];
+            args.extend_from_slice(flags);
+            args.extend_from_slice(extra);
+            run(root, &tool, &args)
+        };
+        let expected = call("check", &[]);
+        assert_eq!(expected.status.code(), Some(1), "{expected:?}");
+        for out in [
+            call("verify", &["--emit-smt", "query.smt2"]),
+            call("build", &["--emit", "wasm", "-o", "out.wasm"]),
+        ] {
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(out.stdout, expected.stdout);
+            assert!(out.stderr.starts_with(prefix.as_bytes()), "{out:?}");
+        }
+        assert!(!root.join("query.smt2").exists() && !root.join("out.wasm").exists());
+    }
 }

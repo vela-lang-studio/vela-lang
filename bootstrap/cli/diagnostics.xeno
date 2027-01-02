@@ -71,7 +71,7 @@ fn report_source(s: &Vec<i64>, pos: i64, valid: bool) {
             vec::push(&mut message, u8(58));
             source_coordinate(&mut message, s, start, pos, valid);
             vec::push(&mut message, u8(10));
-            let reported = process::write_stderr(&message);
+            write_location(&message);
             return;
         }
         at = path;

@@ -54,7 +54,7 @@ python3 -B scripts/bootstrap-daily.py --seed "$seed" "$d/xeno" "$d/gcc" "$d/clan
 
 | 优先级与场景 | Rust 种子 | 自举工具 | 建议 |
 | --- | --- | --- | --- |
-| 高，失败输出 | `check/build/verify/run` 遇到未声明变量都在 stderr 标出路径、行列及源码 | 四条命令的 stdout 都有 `#error byte 22 unknown local`。`check`、默认 `build` 和解释器 `run` 的 stderr 另有 `bad.xeno:1:23`。`verify`、`run --jit` 和 `build --emit wasm` 对这个前端错误仍只有工具内部位置 | 先检查退出码，分流保存两路输出。[定位范围](bootstrap-diagnostics.md)区分前端错误、运行时陷阱和验证反例 |
+| 高，失败输出 | `check/build/verify/run` 遇到未声明变量都在 stderr 标出路径、行列及源码 | 四条命令及 `build --total`、`run --jit`、`build --emit wasm` 都在 stdout 保留 `#error byte 22 unknown local`，另在 stderr 报 `bad.xeno:1:23`，暂无源码摘录 | 先检查退出码，分流保存两路输出。[定位范围](bootstrap-diagnostics.md)区分前端错误、运行时陷阱和验证反例 |
 | 高，程序已经输出后失败 | 解释器和 JIT 都在 stdout 留下 `hello`，断言诊断走 stderr | 两种引擎都在 `hello` 后继续写 stdout 错误协议，同时在 stderr 指出断言位置 | 失败时丢弃本次结果，避免把错误当成程序数据。更改旧协议需要专门的兼容方案 |
 | 高，已有显式目标 | 对样例重复 `build good.xeno -o answer` 会替换已有文件 | 第二次拒绝，旧 inode 与内容都保留 | 显式输出选新路径。日常重复构建可用默认输出 |
 | 高，锁已失效 | 将根版本从 0.1.0 改到 0.2.0 后，默认 `check app` 刷新锁 | 默认检查报告 `version differs from lock`，原锁不变 | 两者都在 `build --locked` 时先拒绝旧锁，即使有缓存。明确运行 `update app --offline` 后再锁定 |
@@ -67,7 +67,7 @@ python3 -B scripts/bootstrap-daily.py --seed "$seed" "$d/xeno" "$d/gcc" "$d/clan
 - 无参数时，种子打印帮助。自举工具从 stdin 编译源码并把 ELF 写入 stdout，需要帮助时用 `--help`。
 - 在相同的三个包上，`build app --locked --offline --session` 连收两次构建请求，报告 `reused=0` 和 `reused=3`。种子拒绝 `--session`。会话内复用与上表的持久缓存独立。
 - 自举工具支持 `--node PATH` 和 `--solver PATH`，种子拒绝这两个选项。两者都可从 PATH 运行 JIT 和验证，都拒绝向 JIT 传递程序参数。
-- `pack`、`bootstrap`、`bootstrap --rebuild` 属于自举工具的组装与重建流程，另见[独立重建](bootstrap-rebuild.md)。这组命令由组装和重建专项覆盖。
+- `pack`、`bootstrap`、`bootstrap --rebuild` 和 [`bootstrap --replay-core`](bootstrap-replay-core.md) 属于自举工具的组装与重建流程，另见[独立重建](bootstrap-rebuild.md)。这组命令由组装和重建专项覆盖。
 
 ## 架构复查
 

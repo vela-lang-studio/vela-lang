@@ -23,24 +23,24 @@ fn main() -> i64 {
 
 | 里程碑 | 进度 | 主线已通过的验收 |
 | --- | --- | --- |
-| 系统语言内核与标准库 | 已可用 | [显式 `return` 和分号](docs/language.md)、定宽整数、结构体、数组、切片、向量及[核心库](docs/standard-library.md)。[三份标准库](docs/bootstrap-parity.md#已修复的入口问题)可直接验证 |
-| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。[局部规则的五条定理](docs/bootstrap-borrow-safety.md)已重放，[借用冲突判定](docs/bootstrap-verified-loan.md)已验证到机器码，整体安全性仍待验证 |
+| 系统语言内核与标准库 | 已可用 | [显式 `return` 和分号](docs/language.md)、定宽整数、结构体、数组、切片、向量及[核心库](docs/standard-library.md)，可[分开写入标准错误](docs/error-stream.md)。[三份标准库](docs/bootstrap-parity.md#已修复的入口问题)可直接验证 |
+| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。[局部规则的五条定理](docs/bootstrap-borrow-safety.md)已重放，[借用冲突判定](docs/bootstrap-verified-loan.md)已验证到机器码。[编号与槽链表模型](docs/bootstrap-loan-chain.md)能核对嵌套调用的首个冲突，整体安全性仍待验证 |
 | 原生构建与 C ABI | 已可用 | [双向调用](docs/bootstrap-cabi.md)、独立编译与[链接](docs/bootstrap-linker.md)、静态库、共享库和[无宿主对象](docs/bootstrap-cc.md#无宿主目标文件) |
 | 解释执行、JIT 与 Wasm | 已可用 | [非 JIT 解释器](docs/bootstrap-interpreter.md)、[V8 JIT](docs/bootstrap-jit.md) 和 [Wasm 输出](docs/bootstrap-wasm.md)已通过跨实现对照。已优化[指令分派](docs/interpreter-dispatch.md)和[文件复制](docs/interpreter-bytes.md)。三引擎均可测试含 C 导出的库，宿主接口覆盖范围不同 |
 | 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、[转义与多行值](docs/bootstrap-strings.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)、[会话内按包复用](docs/bootstrap-session.md)和[源文件定位](docs/bootstrap-diagnostics.md) |
 | 完整自举 | 推进中 | [一条命令重建三代](docs/bootstrap-rebuild.md)，七包源码、锁、目标文件和程序逐字节一致，已通过[搬迁后的四包验收](docs/bootstrap-readiness.md)和[解释运行编译器](docs/bootstrap-compact-vm.md)。仍有[种子命令差异](docs/bootstrap-parity.md) |
-| Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)、[含越界下标的候选反例](docs/bootstrap-counterexamples.md#越界时的下标和长度)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。[Lean 重放](docs/lean-replay-cost.md)保持 30 秒时限。16 个示例共核对 6,235 字节。另核对[范围检查](docs/bootstrap-verified-core.md)、[基址换算](docs/bootstrap-verified-address.md)和[借用判定](docs/bootstrap-verified-loan.md)共 2,350 字节，尚无整库或全工具链证明 |
-| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-codegen.md#编译与链接成本)实测比 rustc 快 7.48 至 17.19 倍。[优化构建](docs/bootstrap-release-cost.md)在 2,048 函数样本最快达 4.93 倍，64 函数时慢于 rustc，部分[运行负载](docs/bootstrap-codegen.md#用户程序运行)有差距 |
+| Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)、[含越界下标的候选反例](docs/bootstrap-counterexamples.md#越界时的下标和长度)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。[Lean 重放](docs/lean-replay-cost.md)保持 30 秒时限。16 个示例共核对 6,235 字节。用 [`bootstrap --replay-core`](docs/bootstrap-replay-core.md) 另核对[范围检查](docs/bootstrap-verified-core.md)、[基址换算](docs/bootstrap-verified-address.md)和[借用判定](docs/bootstrap-verified-loan.md)共 2,350 字节，尚无整库或全工具链证明 |
+| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-native-loads.md#编译成本)速度为同轮 rustc 的 8.15 至 17.42 倍。[优化构建](docs/bootstrap-release-cost.md)在 2,048 函数样本最快达 4.93 倍，64 函数时慢于 rustc，[短循环](docs/bootstrap-native-loads.md#短函数与标准库)有回退 |
 | 编译器分包与扩展 | 已分包 | [前端、各后端与验证器](docs/compiler-packages.md)分目录维护。为交叉编译预留目标与 ABI 接口，本阶段不提供跨平台编译 |
 
 **近期进展与下一步**
 
-- [x] [六份前端](docs/bootstrap-verified-loan.md)在复验构建中调用同一个借用判定，已核对 884 个指令字节和全部六处调用。
-- [x] [常量除数优化](docs/bootstrap-release-cost.md)使 2,048 函数样本的完整优化构建省时 13.5% 至 23.3%（直接驱动）。小样本有回退。
-- [x] [解释运行、验证与 JIT](docs/bootstrap-diagnostics.md#运行和验证共用原快照)能从原文件快照定位失败的断言，保留字节诊断协议。
-- [ ] 让自举工具直接生成和复验上述三个受证函数，核对链接后的调用位置。
-- [ ] 缩短直接原生程序的向量访问时间，检查小函数和 C 调用的寄存器开销。
-- [ ] 补齐验证和 Wasm 前端的文件定位，并把槽链表的登记与释放接到借用证明。
+- [x] [解释器运行时错误](docs/bootstrap-diagnostics.md#解释器运行时错误的复查)可定位到源码行列，涵盖算术、下标、切片、参数和指令上限。
+- [x] [`io::write_err`](docs/error-stream.md) 已在两套编译器的解释、JIT、直接原生、优化原生和 Wasm 路径核对成功与失败。
+- [x] [验证与 Wasm 前端](docs/bootstrap-diagnostics.md#验证与-wasm-前端)能定位源码行列，含锁定依赖和独立库入口。
+- [ ] 证明借用调用中三参数转发与适配器的传参、返回和栈恢复。
+- [ ] 通过显式离线更新恢复历史包名和锁中大小写混用的十六进制摘要。
+- [ ] 缩短优化构建时间，同时核对峰值内存和生成代码的运行速度。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 
@@ -114,6 +114,13 @@ scripts/bootstrap-toolchain.sh -o "$d/xeno"
 ```sh
 "$d/xeno" bootstrap --rebuild -o "$d/rebuilt"
 "$d/rebuilt/xeno" run examples/offline --locked
+```
+
+若需[重放编译器中的三个受证函数](docs/bootstrap-replay-core.md)，使用统一工具和 Lean 4.19.0。命令会核对实际链接的定义和指定调用位置。它与上面的普通三代重建可以分别运行。
+
+```sh
+"$d/xeno" bootstrap --replay-core --lean "$(command -v lean)" -o "$d/checked"
+"$d/checked/xeno" run examples/offline --locked
 ```
 
 该工具链的 [`test` 命令](docs/bootstrap-project-tests.md)能对同一份项目快照做验证、解释执行、JIT 或原生测试。

@@ -27,10 +27,11 @@ fn node(bytes: &[u8], js: &str) -> Vec<u8> {
         const bytes=require("node:fs").readFileSync(0);
         const module=new WebAssembly.Module(bytes);
         assert(WebAssembly.validate(bytes));
-        const input=[], output=[], offsets=[];
+        const input=[], output=[], offsets=[], errors=[], replies=[];
         const imports={xeno:{
           read(){offsets.push(api["xeno.fault"].value>>8n);return input.shift()??-1;},
-          write(x){offsets.push(api["xeno.fault"].value>>8n);output.push(x);}
+          write(x){offsets.push(api["xeno.fault"].value>>8n);output.push(x);},
+          write_err(x){offsets.push(api["xeno.fault"].value>>8n);errors.push(x);return replies.shift()??1;}
         }};
         const api=new WebAssembly.Instance(module,imports).exports;"#;
     let mut child = Command::new("node")
@@ -401,6 +402,113 @@ fn byte_streams_are_selected_by_use_and_guarded_at_the_guest_call_site() {
     compare_fault(&generator, "fn main(){io::write(-1);return;}");
 }
 
+fn diagnostic_images(source: &str) -> [Vec<u8>; 2] {
+    [
+        compile(&compiler(), source).unwrap(),
+        xeno::compile(source).unwrap().emit_wasm().unwrap(),
+    ]
+}
+
+#[test]
+fn diagnostic_writes_use_a_separate_optional_import_and_return_the_host_status() {
+    let source = "pub fn send(x:i64)->bool{return io::write_err(x);}";
+    for image in diagnostic_images(source) {
+        node(
+            &image,
+            &format!(
+                r#"assert.deepEqual(WebAssembly.Module.imports(module),
+              [{{module:'xeno',name:'write_err',kind:'function'}}]);
+            replies.push(0,1);
+            assert.equal(api.send(0n),0);
+            assert.equal(api.send(255n),1);
+            assert.deepEqual(errors,[0,255]);
+            assert.deepEqual(output,[]);
+            assert.deepEqual(offsets,[{pos}n,{pos}n]);
+            assert.equal(api["xeno.fault"].value,0n);"#,
+                pos = source.find("io::write_err").unwrap(),
+            ),
+        );
+    }
+}
+
+#[test]
+fn diagnostic_writes_trap_at_the_call_for_invalid_bytes_or_non_boolean_replies() {
+    let source = "pub fn send(x:i64)->bool{return io::write_err(x);}";
+    for image in diagnostic_images(source) {
+        node(
+            &image,
+            &format!(
+                r#"const messages=Buffer.from(WebAssembly.Module.customSections(module,"xeno.errors")[0]).toString().split("\0");
+            function trap(byte,reason){{
+                assert.throws(()=>api.send(byte),WebAssembly.RuntimeError);
+                const tag=api["xeno.fault"].value;
+                assert.equal(tag>>8n,{pos}n);
+                assert.equal(messages[Number(tag&255n)-1],reason);
+            }}
+            for(const byte of [-9223372036854775808n,-1n,256n,4294967296n,9223372036854775807n])trap(byte,"byte out of range");
+            assert.deepEqual(errors,[]);
+            for(const reply of [-1,2,2147483647,-2147483648]){{
+                replies.push(reply);
+                trap(65n,"invalid write_err result");
+            }}
+            assert.deepEqual(errors,[65,65,65,65]);
+            assert.equal(api.send(66n),1);
+            assert.equal(api["xeno.fault"].value,0n);"#,
+                pos = source.find("io::write_err").unwrap(),
+            ),
+        );
+    }
+}
+
+#[test]
+fn diagnostic_imports_keep_user_calls_gc_types_and_decimal_output_distinct() {
+    let generator = compiler();
+    for (body, ports, expected) in [
+        (
+            "if send(io::read()){return 42;}",
+            "['read','write_err']",
+            "[]",
+        ),
+        (
+            "if send(255){io::write(65);return 42;}",
+            "['write','write_err']",
+            "[65]",
+        ),
+        (
+            r#"let mut bytes=vec::new(u8);
+            vec::push(&mut bytes,u8(io::read()));
+            if send(i64(vec::get(&bytes,0))){
+                io::println(42);
+                io::print("β");
+                return 42;
+            }"#,
+            "['read','write','write_err']",
+            "[52,50,10,206,178]",
+        ),
+    ] {
+        let source = format!(
+            "fn send(x:i64)->bool{{return io::write_err(x);}}fn main()->i64{{{body}return 0;}}"
+        );
+        let image = compile(&generator, &source).unwrap();
+        node(
+            &image,
+            &format!(
+                r#"
+            assert.deepEqual(WebAssembly.Module.imports(module).map(x=>x.name),{ports});
+            input.push(255,255);
+            replies.push(0,1);
+            assert.equal(api.main(),0n);
+            assert.deepEqual(output,[]);
+            assert.equal(api.main(),42n);
+            assert.deepEqual(output,{expected});
+            assert.deepEqual(errors,[255,255]);
+            assert.equal(api["xeno.fault"].value,0n);
+        "#
+            ),
+        );
+    }
+}
+
 #[test]
 fn text_output_and_decimal_extremes_work_through_the_standard_host() {
     let source = r#"fn greet(x:str)->str{return x;}
@@ -564,13 +672,39 @@ fn record_fields_follow_evaluation_order_and_updates_rebuild_only_the_selected_p
 #[test]
 fn shared_stream_entry_publishes_only_finalized_module_bytes() {
     let source = "fn main()->i64 {return helper(21);}fn helper(n:i64)->i64{return n*2;}";
-    let alternate = packed().replace(
-        include_str!("../bootstrap/backends/wasm/stream.xeno"),
-        include_str!("../bootstrap/cli/stream.xeno"),
-    );
+    let alternate = pack::with_entry(include_str!("../bootstrap/cli/stream.xeno"));
     let generic = xeno::compile(&alternate).unwrap();
     let mut bytes = Vec::new();
     let status = generic.run(&mut source.as_bytes(), &mut bytes);
     assert!(status.is_ok(), "{status:?}");
     assert_eq!(bytes, compile(&compiler(), source).unwrap());
+}
+
+#[test]
+fn file_metadata_never_allocates_binding_slots_in_the_emitter() {
+    let probe = pack::with_entry(
+        r#"
+        fn main() {
+            let mut table=type_table();
+            let mut source=declared_source(read_source(), &mut table);
+            let mut plain=vec::new();
+            begin_program(&mut plain,&source,&table,-1);
+            let mut files=vec::new();
+            let mut i=0;
+            while i<1024 {vec::push(&mut files,97);i=i+1;}
+            vec::push(&mut files,1024);
+            vec::push(&mut files,source_length(&source));
+            attach_files(&mut source,&files);
+            let mut located=vec::new();
+            begin_program(&mut located,&source,&table,-1);
+            assert vec::len(&plain)==vec::len(&located);
+            return;
+        }
+    "#,
+    );
+    let program = xeno::compile(&probe).unwrap();
+    let source = "fn main()->i64{return mem::align_up(41,2);}";
+    program
+        .run(&mut source.as_bytes(), &mut Vec::new())
+        .unwrap();
 }

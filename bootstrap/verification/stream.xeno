@@ -31,3 +31,5 @@ fn main() {
     publish_solver_bytes(solver_check(input, total, &data));
     return;
 }
+
+fn location_byte(byte: i64) -> bool { return false; }

@@ -15,3 +15,5 @@ pub fn prepare_execution(input: Vec<i64>, info: &mut Vec<i64>, image: &mut Vec<i
 pub fn for_test(input: Vec<i64>, info: &mut Vec<i64>) -> Vec<i64> {
     return wasm_program(input, info, true);
 }
+
+fn location_byte(byte: i64) -> bool { return io::write_err(byte); }

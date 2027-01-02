@@ -11,15 +11,15 @@ fn wasm_type(section: &mut Vec<i64>, code: &Vec<i64>, ty: i64, pos: i64) {
 
 // Emit instructions in one pass once the imported function count is
 // known. Negative markers are local declarations, Xeno calls, byte writes,
-// decimal output, text payloads and constructor metadata, in that order.
-fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64, pos: i64) {
+// decimal output, text, constructor metadata and diagnostic byte writes.
+fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64, pos: i64, first: i64) {
     let mut locals = vec::new();
     let mut body = vec::new();
     let mut count = 0;
     let mut i = vec::get(code, f + 1);
     while i < vec::get(code, f + 2) {
         let op = vec::get(code, i);
-        assert op >= -6 && op <= 255;
+        assert op >= -7 && op <= 255;
         i = i + 1;
         if op == -1 {
             count = count + 1;
@@ -28,13 +28,12 @@ fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64
             i = i + 1;
         }
         if op == -2 {
-            let imports = vec::get(code, 10) + vec::get(code, 11);
-            wasm_index(&mut body, 0x10, imports + vec::get(code, i));
+            wasm_index(&mut body, 0x10, first + vec::get(code, i));
             i = i + 1;
         }
         if op == -3 { wasm_index(&mut body, 0x10, vec::get(code, 10)); }
         if op == -4 {
-            wasm_index(&mut body, 0x10, vec::get(code, 10) + vec::get(code, 11) + vec::get(code, 2));
+            wasm_index(&mut body, 0x10, first + vec::get(code, 2));
         }
         if op == -5 {
             let stop = i + 1 + vec::get(code, i);
@@ -42,6 +41,7 @@ fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64
             i = stop;
         }
         if op == -6 { i = i + 3; }
+        if op == -7 { wasm_index(&mut body, 0x10, first - 1); }
         if op >= 0 { vec::push(&mut body, op); }
     }
     let mut header = vec::new();
@@ -79,7 +79,10 @@ fn wasm_module(types: &Vec<i64>, code: &Vec<i64>, image: &mut Vec<i64>) {
     let mut data = vec::new();
     let mut sigs = vec::new();
     let mut imports = vec::new();
-    let first = vec::get(code, 10) + vec::get(code, 11);
+    let read = vec::get(code, 10);
+    let write = vec::get(code, 11) & 1;
+    let diagnostic = vec::get(code, 11) >> 1;
+    let first = read + write + diagnostic;
     let mut funcs = vec::new();
     let mut exports = vec::new();
     let mut bodies = vec::new();
@@ -87,7 +90,7 @@ fn wasm_module(types: &Vec<i64>, code: &Vec<i64>, image: &mut Vec<i64>) {
     wasm_u(&mut sigs, count + first + gc);
     wasm_gc_types(&mut sigs, gc);
     if gc > 3 { wasm_records(&mut sigs, types, code); }
-    wasm_imports(&mut sigs, &mut imports, vec::get(code, 10), vec::get(code, 11), gc);
+    wasm_imports(&mut sigs, &mut imports, read, write, diagnostic, gc);
     wasm_u(&mut funcs, count);
     wasm_u(&mut bodies, count);
     let mut visible = vec::get(code, 8);
@@ -121,17 +124,17 @@ fn wasm_module(types: &Vec<i64>, code: &Vec<i64>, image: &mut Vec<i64>) {
             vec::push(&mut exports, 0);
             wasm_u(&mut exports, first + vec::get(code, f));
         }
-        wasm_body(&mut bodies, &mut data, code, f, vec::get(types, f));
+        wasm_body(&mut bodies, &mut data, code, f, vec::get(types, f), first);
         f = next_function(types, f);
     }
     if vec::get(code, 12) != 0 {
-        wasm_decimal(&mut sigs, &mut funcs, &mut bodies, vec::get(code, 10), first + vec::get(code, 2), gc);
+        wasm_decimal(&mut sigs, &mut funcs, &mut bodies, read, first + vec::get(code, 2), gc);
     }
     wasm_section(image, 1, &sigs);
     if first != 0 { wasm_section(image, 2, &imports); }
     wasm_section(image, 3, &funcs);
     if vec::get(code, 13) != 0 { wasm_memory_section(image, vec::len(&data)); }
-    if vec::get(code, 8) != 0 { wasm_diagnostics(image, &mut exports); }
+    if vec::get(code, 8) != 0 { wasm_diagnostics(image, &mut exports, diagnostic != 0); }
     wasm_section(image, 7, &exports);
     wasm_section(image, 10, &bodies);
     if vec::get(code, 13) != 0 { wasm_data_section(image, &data); }

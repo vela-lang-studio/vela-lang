@@ -476,6 +476,7 @@ pub enum Builtin {
     TextByte,
     Read,
     Write,
+    WriteErr,
     Println,
 }
 

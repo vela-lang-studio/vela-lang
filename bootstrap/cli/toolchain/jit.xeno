@@ -1,8 +1,7 @@
-fn driver_jit(input: Vec<i64>, options: driver_options, files: &Vec<i64>) {
+fn driver_jit(input: Vec<i64>, options: driver_options) {
     let mut info = vec::new();
     let mut module = vec::new();
-    let mut source = wasm::prepare_execution(input, &mut info, &mut module);
-    attach_files(&mut source, files);
+    let source = wasm::prepare_execution(input, &mut info, &mut module);
     let entry = vec::get(&info, 0);
     pkg_check(entry >= 0, "missing main function");
     driver_execute_jit(&module, entry, options, vec::get(&info, 1) != 0, &source);
