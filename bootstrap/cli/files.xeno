@@ -1,64 +1,7 @@
-fn driver_bytes(data: &Vec<i64>, start: i64) -> Vec<u8> {
-    let mut bytes = vec::new(u8);
-    let mut i = start;
-    while i < vec::len(data) {
-        vec::push(&mut bytes, u8(vec::get(data, i)));
-        i = i + 1;
-    }
-    return bytes;
-}
-
-fn driver_values(bytes: &Vec<u8>) -> Vec<i64> {
-    let mut data = vec::new();
-    let mut i = 0;
-    while i < vec::len(bytes) {
-        vec::push(&mut data, i64(vec::get(bytes, i)));
-        i = i + 1;
-    }
-    return data;
-}
-
-fn driver_read(path: &Vec<i64>, directory: bool) -> Vec<i64> {
-    let name = driver_bytes(path, 0);
-    let mut data = vec::new(u8);
-    if directory {
-        if fs::list(&name, &mut data) { return driver_values(&data); }
-    } else {
-        if fs::read(&name, &mut data) { return driver_values(&data); }
-    }
-    let mut missing = vec::new();
-    vec::push(&mut missing, -1);
-    return missing;
-}
-
-fn driver_arg(index: i64) -> Vec<i64> {
-    if index < 0 {
-        let mut current = vec::new();
-        vec::push(&mut current, 46);
-        return current;
-    }
-    let bytes = env::arg(index);
-    let arg = driver_values(&bytes);
-    pkg_check(vec::len(&arg) > 0 && pkg_utf8(&arg), "expected a nonempty UTF-8 argument");
-    return arg;
-}
-
-fn project_read(path: &Vec<i64>) -> Vec<i64> {
-    return driver_read(path, false);
-}
-
-fn project_list(path: &Vec<i64>) -> Vec<i64> {
-    return driver_read(path, true);
-}
-
-fn driver_missing(data: &Vec<i64>) -> bool {
-    return vec::len(data) == 1 && pkg_byte(data, 0) == -1;
-}
-
 fn driver_root(path: &Vec<i64>, manifest: bool) -> Vec<i64> {
     let mut root = vec::new();
     if manifest {
-        let name = driver_filename(path);
+        let name = host_filename(path);
         if name.start == 0 { vec::push(&mut root, 46); }
         pkg_append(&mut root, path, pkg_span { start: 0, end: name.start });
     } else {
@@ -72,10 +15,10 @@ fn driver_ensure_lock(root: &Vec<i64>, locked: bool) {
     if locked { return; }
     let path = pkg_join(root, "Xeno.lock");
     let old = project_read(&path);
-    if !driver_missing(&old) { return; }
+    if !host_missing(&old) { return; }
     let lock = project_lock(root);
-    let bytes = driver_bytes(&lock, 0);
-    let name = driver_bytes(&path, 0);
+    let bytes = host_bytes(&lock, 0);
+    let name = host_bytes(&path, 0);
     pkg_check(fs::create(&name, &bytes, false), "cannot create Xeno.lock");
     return;
 }

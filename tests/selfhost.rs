@@ -346,3 +346,76 @@ fn an_object_with_a_c_import_requires_explicit_permission_in_the_driver() {
     );
     assert_eq!(success(run(dir, &dir.join("app"), &[])), b"42\n");
 }
+
+#[test]
+fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let driver = compile_driver(dir);
+    copy_project(Path::new("bootstrap"), &dir.join("bootstrap"));
+    copy_project(Path::new("std"), &dir.join("std"));
+    let assembly = Path::new("src/backends/x86_64/runtime.S");
+    fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
+    fs::copy(assembly, dir.join(assembly)).unwrap();
+    let scripts = dir.join("scripts");
+    fs::create_dir(&scripts).unwrap();
+    let pack = scripts.join("bootstrap-native-source.py");
+    fs::copy("scripts/bootstrap-native-source.py", &pack).unwrap();
+    let packed = |mode: &str, name: &str| {
+        let mut args = vec!["pack"];
+        if !mode.is_empty() {
+            args.push(mode);
+        }
+        args.extend(["-o", name]);
+        success(run(dir, &driver, &args));
+        let mut reference = Command::new(&pack);
+        if !mode.is_empty() {
+            reference.arg(mode);
+        }
+        let expected = success(reference.output().unwrap());
+        let data = fs::read(dir.join(name)).unwrap();
+        assert!(data == expected, "different source bytes for {name}");
+    };
+    for (mode, name) in [
+        ("", "elf.xeno"),
+        ("--c", "c.xeno"),
+        ("--verify", "verification.xeno"),
+        ("--driver", "repacked.xeno"),
+    ] {
+        packed(mode, name);
+    }
+    success(run(
+        dir,
+        &driver,
+        &["build", "repacked.xeno", "-o", "rebuilt"],
+    ));
+    assert!(fs::read(&driver).unwrap() == fs::read(dir.join("rebuilt")).unwrap());
+    let library = dir.join("std/bytes.xeno");
+    let mut text = fs::read(&library).unwrap();
+    text.extend_from_slice("// 中文\t\\\"\0\r\n".as_bytes());
+    fs::write(&library, text).unwrap();
+    packed("--driver", "modified.xeno");
+    assert!(
+        fs::read(dir.join("modified.xeno")).unwrap()
+            != fs::read(dir.join("repacked.xeno")).unwrap()
+    );
+    fs::write(dir.join(assembly), "// different runtime\n").unwrap();
+    for opts in [
+        &["--driver", "-o", "stale.xeno"][..],
+        &["-o", "stale.xeno"],
+        &["--c", "--driver", "-o", "stale.xeno"],
+        &["--c", "-o", "c.xeno"],
+        &["--c", "-o", "Xeno.toml"],
+    ] {
+        let mut args = vec!["pack"];
+        args.extend_from_slice(opts);
+        assert!(!run(dir, &driver, &args).status.success(), "{args:?}");
+    }
+    assert!(!dir.join("stale.xeno").exists());
+    assert!(!dir.join("Xeno.toml").exists());
+    packed("--c", "portable.xeno");
+    fs::write(dir.join("bootstrap/sources"), "../std/math.xeno\n").unwrap();
+    let fail = run(dir, &driver, &["pack", "--c", "-o", "invalid.xeno"]);
+    assert!(!fail.status.success());
+    assert!(!dir.join("invalid.xeno").exists());
+}

@@ -6,24 +6,24 @@ fn driver_is(value: &Vec<i64>, word: str) -> bool {
     return pkg_is(value, pkg_all(value), word);
 }
 
-fn driver_suffix(path: &Vec<i64>, suffix: str) -> bool {
-    let start = vec::len(path) - text::len(suffix);
-    return start >= 0 && pkg_prefix(path, start, suffix);
-}
-
-fn driver_filename(path: &Vec<i64>) -> pkg_span {
-    let n = vec::len(path);
-    let mut first = n;
-    while first > 0 && vec::get(path, first - 1) != 47 { first = first - 1; }
-    return pkg_span { start: first, end: n };
+fn driver_arg(index: i64) -> Vec<i64> {
+    if index < 0 {
+        let mut current = vec::new();
+        vec::push(&mut current, 46);
+        return current;
+    }
+    let bytes = env::arg(index);
+    let arg = host_values(&bytes);
+    pkg_check(vec::len(&arg) > 0 && pkg_utf8(&arg), "expected a nonempty UTF-8 argument");
+    return arg;
 }
 
 fn driver_output(path: &Vec<i64>) {
-    let name = driver_filename(path);
+    let name = host_filename(path);
     let project = pkg_is(path, name, "Xeno.toml") || pkg_is(path, name, "Xeno.lock")
                || pkg_is(path, name, "Vela.toml") || pkg_is(path, name, "Vela.lock");
-    pkg_check(!project && !driver_suffix(path, ".xeno") && !driver_suffix(path, ".vela")
-        && !driver_suffix(path, ".lean"), "protected output path");
+    pkg_check(!project && !host_suffix(path, ".xeno") && !host_suffix(path, ".vela")
+        && !host_suffix(path, ".lean"), "protected output path");
     return;
 }
 

@@ -1,0 +1,56 @@
+fn host_bytes(data: &Vec<i64>, start: i64) -> Vec<u8> {
+    let mut bytes = vec::new(u8);
+    let mut i = start;
+    while i < vec::len(data) {
+        vec::push(&mut bytes, u8(vec::get(data, i)));
+        i = i + 1;
+    }
+    return bytes;
+}
+
+fn host_values(bytes: &Vec<u8>) -> Vec<i64> {
+    let mut data = vec::new();
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        vec::push(&mut data, i64(vec::get(bytes, i)));
+        i = i + 1;
+    }
+    return data;
+}
+
+fn host_read(path: &Vec<i64>, directory: bool) -> Vec<i64> {
+    let name = host_bytes(path, 0);
+    let mut data = vec::new(u8);
+    if directory {
+        if fs::list(&name, &mut data) { return host_values(&data); }
+    } else {
+        if fs::read(&name, &mut data) { return host_values(&data); }
+    }
+    let mut missing = vec::new();
+    vec::push(&mut missing, -1);
+    return missing;
+}
+
+fn project_read(path: &Vec<i64>) -> Vec<i64> {
+    return host_read(path, false);
+}
+
+fn project_list(path: &Vec<i64>) -> Vec<i64> {
+    return host_read(path, true);
+}
+
+fn host_missing(data: &Vec<i64>) -> bool {
+    return vec::len(data) == 1 && pkg_byte(data, 0) == -1;
+}
+
+fn host_suffix(path: &Vec<i64>, suffix: str) -> bool {
+    let start = vec::len(path) - text::len(suffix);
+    return start >= 0 && pkg_prefix(path, start, suffix);
+}
+
+fn host_filename(path: &Vec<i64>) -> pkg_span {
+    let n = vec::len(path);
+    let mut first = n;
+    while first > 0 && vec::get(path, first - 1) != 47 { first = first - 1; }
+    return pkg_span { start: first, end: n };
+}
