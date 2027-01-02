@@ -1,0 +1,26 @@
+fn link_header(out: &mut Vec<u8>, entry: i64, segments: i64) {
+    link_set(out, 0, 0x010102464c457f, 8);
+    link_set(out, 16, 3, 2); // ET_DYN
+    link_set(out, 18, link_machine(), 2);
+    link_set(out, 20, 1, 4);
+    link_set(out, 24, entry, 8);
+    link_set(out, 32, 64, 8);
+    link_set(out, 52, 64, 2);
+    link_set(out, 54, 56, 2);
+    link_set(out, 56, segments, 2);
+    return;
+}
+
+fn link_segment(out: &mut Vec<u8>, index: i64, kind: i64, flags: i64, start: i64,
+                size: i64, memory: i64, align: i64) {
+    let p = 64 + index * 56;
+    link_set(out, p, kind, 4);
+    link_set(out, p + 4, flags, 4);
+    link_set(out, p + 8, start, 8);
+    link_set(out, p + 16, start, 8);
+    link_set(out, p + 24, start, 8);
+    link_set(out, p + 32, size, 8);
+    link_set(out, p + 40, memory, 8);
+    link_set(out, p + 48, align, 8);
+    return;
+}

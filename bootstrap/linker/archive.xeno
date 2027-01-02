@@ -75,8 +75,7 @@ fn link_archive(inputs: &Vec<u8>) -> Vec<u8> {
         let file = link_input(inputs, at);
         link_check(link_valid_name(inputs, file.name), "invalid archive member name");
         link_unique(&mut files, inputs, file.name, "duplicate archive member");
-        link_check(file.name.end - file.name.start > 2 && link_read(inputs, file.name.end - 2, 2) == 0x6f2e,
-                   "expected a relocatable x86-64 ELF .o file");
+        link_check(link_suffix(inputs, file.name, ".o"), "expected a relocatable .o file");
         if file.name.end - file.name.start > 15 {
             link_copy(&mut long_names, inputs, file.name);
             link_text(&mut long_names, "/\n");

@@ -1,4 +1,12 @@
+bytes.xeno
 inputs.xeno
+paths.xeno
 names.xeno
-elf.xeno
 archive.xeno
+elf64/reader.xeno
+elf64/program.xeno
+elf64/layout.xeno
+elf64/relocations.xeno
+linux_x86_64/entry.xeno
+linux_x86_64/relocations.xeno
+image.xeno

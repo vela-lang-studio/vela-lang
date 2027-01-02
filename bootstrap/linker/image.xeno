@@ -1,0 +1,37 @@
+fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
+    link_check(!shared, "shared library linking is not supported");
+    let mut out = vec::new(u8);
+    let mut placements = vec::new();
+    vec::push(&mut placements, 0);
+    let mut globals = link_names();
+    let mut units = vec::new();
+    link_fill(&mut out, 512);
+    let entry = vec::len(&out);
+    let site = link_start(&mut out);
+
+    let mut at = 0;
+    while at < vec::len(inputs) {
+        let file = link_input(inputs, at);
+        link_unit(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals);
+        at = file.data.end;
+    }
+    let target = link_main(inputs, &globals);
+    link_check(target > 0, "missing main");
+    link_bind_entry(&mut out, site, target);
+
+    let size = vec::len(&out);
+    let bss = link_align(size, 4096);
+    let memory = vec::get(&placements, 0);
+    link_check(bss + memory <= 0x7fff_ffff, "linked program too large");
+    link_relocate(&mut out, inputs, &units, &placements, &globals, bss);
+    link_segment(&mut out, 0, 1, 5, 0, size, size, 4096);
+    let mut stack = 1;
+    if memory > 0 {
+        link_fill(&mut out, bss);
+        link_segment(&mut out, 1, 1, 6, bss, 0, memory, 4096);
+        stack = 2;
+    }
+    link_header(&mut out, entry, stack + 1);
+    link_segment(&mut out, stack, 0x6474e551, 6, 0, 0, 0, 16);
+    return out;
+}

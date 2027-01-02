@@ -1,64 +1,4 @@
-// A span always refers to the original input, including when its offsets
-// were read relative to an ELF member or one of its string tables.
-struct link_span { start: i64, end: i64 }
-struct link_file { name: link_span, data: link_span }
-
-fn link_check(ok: bool, message: str) {
-    if !ok {
-        io::print("#error link ");
-        io::println(message);
-        assert false;
-    }
-    return;
-}
-
-fn link_region(base: link_span, offset: i64, size: i64) -> link_span {
-    let len = base.end - base.start;
-    link_check(offset >= 0 && offset <= len && size >= 0 && size <= len - offset, "invalid link input range");
-    return link_span { start: base.start + offset, end: base.start + offset + size };
-}
-
-fn link_byte(data: &Vec<u8>, i: i64) -> i64 {
-    return i64(vec::get(data, i));
-}
-
-// The caller checks the enclosing header or table before reading fields.
-fn link_read(data: &Vec<u8>, start: i64, size: i64) -> i64 {
-    let mut value = 0;
-    let mut i = 0;
-    while i < size {
-        value = value | (link_byte(data, start + i) << (8 * i));
-        i = i + 1;
-    }
-    return value;
-}
-
-fn link_put(out: &mut Vec<u8>, value: i64, size: i64) {
-    let mut i = 0;
-    while i < size {
-        vec::push(out, u8((value >> (i * 8)) & 255));
-        i = i + 1;
-    }
-    return;
-}
-
-fn link_copy(out: &mut Vec<u8>, data: &Vec<u8>, span: link_span) {
-    let mut i = span.start;
-    while i < span.end {
-        vec::push(out, vec::get(data, i));
-        i = i + 1;
-    }
-    return;
-}
-
-fn link_text(out: &mut Vec<u8>, value: str) {
-    let mut i = 0;
-    while i < text::len(value) {
-        vec::push(out, u8(text::byte(value, i)));
-        i = i + 1;
-    }
-    return;
-}
+struct link_file { path: link_span, name: link_span, data: link_span }
 
 // A file carries two little-endian lengths followed by name and data.
 fn link_add(inputs: &mut Vec<u8>, name: &Vec<u8>, data: &Vec<u8>) {
@@ -74,7 +14,5 @@ fn link_input(inputs: &Vec<u8>, at: i64) -> link_file {
     let header = link_region(all, at, 16);
     let name = link_region(all, header.end, link_read(inputs, at, 8));
     let data = link_region(all, name.end, link_read(inputs, at + 8, 8));
-    let mut base = name.end;
-    while base > name.start && link_byte(inputs, base - 1) != 47 { base = base - 1; }
-    return link_file { name: link_span { start: base, end: name.end }, data: data };
+    return link_file { path: name, name: link_basename(inputs, name), data: data };
 }

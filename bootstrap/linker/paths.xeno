@@ -1,0 +1,40 @@
+// Host input names are byte ranges independent of the target file format.
+fn link_basename(data: &Vec<u8>, path: link_span) -> link_span {
+    let mut base = path.end;
+    while base > path.start && link_byte(data, base - 1) != 47 { base = base - 1; }
+    return link_span { start: base, end: path.end };
+}
+
+fn link_suffix(data: &Vec<u8>, name: link_span, suffix: str) -> bool {
+    let first = name.end - text::len(suffix);
+    return first > name.start && link_matches(data, link_span { start: first, end: name.end }, suffix);
+}
+
+// Encoding is checked at the binary input seam too, since callers may
+// assemble the inputs without going through a command-line parser.
+fn link_valid_name(data: &Vec<u8>, name: link_span) -> bool {
+    let mut i = name.start;
+    while i < name.end {
+        let mut c = link_byte(data, i);
+        i = i + 1;
+        if c < 32 || c == 127 { return false; }
+        if c >= 128 {
+            if c < 194 || c > 244 { return false; }
+            let mut count = 1;
+            let mut min = 160; // exclude the two-byte C1 controls as well
+            if c >= 224 { count = 2; min = 2048; }
+            if c >= 240 { count = 3; min = 65536; }
+            c = c & (63 >> count);
+            while count > 0 {
+                if i == name.end { return false; }
+                let b = link_byte(data, i);
+                if b < 128 || b > 191 { return false; }
+                c = (c << 6) | (b & 63);
+                count = count - 1;
+                i = i + 1;
+            }
+            if c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) { return false; }
+        }
+    }
+    return name.start < name.end;
+}

@@ -1,0 +1,100 @@
+// Placement zero means a non-loaded section. Positive addresses are in
+// the executable segment. A negative address encodes -(bss_offset + 1)
+// until the final text size is known. Element zero holds total BSS size.
+fn link_place(out: &mut Vec<u8>, data: &Vec<u8>, elf: link_elf, placements: &mut Vec<i64>) {
+    let mut p = elf.sections.start;
+    while p < elf.sections.end {
+        let kind = link_read(data, p + 4, 4);
+        let flags = link_read(data, p + 8, 8);
+        let n = link_read(data, p + 32, 8);
+        let mut addr = 0;
+        if (flags & 2) != 0 && n != 0 {
+            let align = link_read(data, p + 48, 8);
+            link_check(n > 0 && n <= 0x7fff_ffff && (flags & 0x400) == 0, "unsupported ELF section size or TLS");
+            if kind == 8 && (flags & 7) == 3 {
+                let offset = link_align(vec::get(placements, 0), align);
+                link_check(offset <= 0x7fff_ffff - n, "linked program too large");
+                vec::set(placements, 0, offset + n);
+                addr = -offset - 1;
+            } else {
+                link_check(link_readonly_section(kind) && (flags & 1) == 0, "unsupported allocated ELF section");
+                addr = link_align(vec::len(out), align);
+                link_check(addr <= 0x7fff_ffff - n, "linked program too large");
+                link_fill(out, addr);
+                link_copy(out, data, link_contents(data, elf.image, p));
+            }
+        }
+        vec::push(placements, addr);
+        p = p + 64;
+    }
+    return;
+}
+
+fn link_definition(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, base: i64, symbol: i64) -> i64 {
+    let section = link_read(data, symbol + 6, 2);
+    let p = link_section(elf.sections, section);
+    let size = link_read(data, p + 32, 8);
+    let value = link_read(data, symbol + 8, 8);
+    let n = link_read(data, symbol + 16, 8);
+    link_check(value >= 0 && value <= size && n >= 0 && n <= size - value, "invalid ELF symbol extent");
+    let start = vec::get(placements, base + section);
+    link_check(start != 0, "symbol outside loadable section");
+    if start < 0 { return start - value; }
+    return start + value;
+}
+
+// A global entry adds its address, size and ELF binding/type to the name.
+fn link_define(globals: &mut Vec<i64>, data: &Vec<u8>, name: link_span, address: i64, size: i64, info: i64) {
+    let existing = link_find(globals, data, name);
+    if existing == 0 {
+        link_insert(globals, data, name);
+        vec::push(globals, address);
+        vec::push(globals, size);
+        vec::push(globals, info);
+    } else {
+        if info >> 4 == 2 { return; }
+        if vec::get(globals, existing + 5) >> 4 == 1 {
+            link_reject_name(data, name, "duplicate strong definition");
+        }
+        vec::set(globals, existing + 3, address);
+        vec::set(globals, existing + 4, size);
+        vec::set(globals, existing + 5, info);
+    }
+    return;
+}
+
+fn link_unit(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut Vec<i64>,
+             placements: &mut Vec<i64>, globals: &mut Vec<i64>) {
+    let elf = link_object(data, image);
+    let base = vec::len(placements);
+    vec::push(units, image.start);
+    vec::push(units, image.end);
+    vec::push(units, base);
+    link_place(out, data, elf, placements);
+    let mut i = elf.symbols.start;
+    while i < elf.symbols.end {
+        let info = link_byte(data, i + 4);
+        let binding = info >> 4;
+        if link_read(data, i + 6, 2) != 0 && binding != 0 {
+            link_check(binding == 1 || binding == 2, "unsupported ELF symbol binding");
+            let name = link_string(data, elf.strings, link_read(data, i, 4));
+            let address = link_definition(data, elf, placements, base, i);
+            link_define(globals, data, name, address, link_read(data, i + 16, 8), info);
+        }
+        i = i + 24;
+    }
+    return;
+}
+
+fn link_main(data: &Vec<u8>, globals: &Vec<i64>) -> i64 {
+    let mut i = 257;
+    while i < vec::len(globals) {
+        let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
+        if link_matches(data, name, "main") {
+            link_check((vec::get(globals, i + 5) & 15) == 2, "main is not a function");
+            return vec::get(globals, i + 3);
+        }
+        i = i + 6;
+    }
+    return 0;
+}
