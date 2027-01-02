@@ -66,7 +66,7 @@ fn emit_theorem(plan: CertificatePlan, subject: &Vec<i64>, code: &Vec<u8>, proof
     }
     vec::push(&mut term, 10);
     lean_append(&mut term, subject);
-    lean_add(&mut term, "def text : List Nat := [");
+    lean_add(&mut term, "def text : List Nat := instructionBytes[");
     let mut i = 0;
     while i < vec::len(code) {
         if i > 0 { lean_add(&mut term, ", "); }

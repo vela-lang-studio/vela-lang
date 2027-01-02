@@ -74,3 +74,9 @@ python3 -B scripts/bootstrap-daily.py --seed "$seed" "$d/xeno" "$d/gcc" "$d/clan
 [验证入口](../bootstrap/verification/buffer.xeno)继续由同一个前端遍历所有正文，项目应用和库规则统一留在 [checked_entry](../bootstrap/frontend/functions.xeno)。验证器没有模拟入口，没有引入第二套语义检查。检查模式下仍由[证明程序](../bootstrap/verification/program.xeno)拒绝外部导入。解释与 JIT 的[运行入口](../bootstrap/cli/toolchain/entry.xeno)读取现有项目快照的入口路径，避免重复打开文件，保留锁失败优先级。独立复查重放了项目应用、纯库、非法入口和验证后拒绝生成可执行文件的情况。
 
 验收按可观察行为覆盖差异，工具之间不共享缓存，也不复用验证回复。三款自举工具重复构建得到逐字节相同的直接 ELF，[日用验收](bootstrap-readiness.md)的九种产物相同。这些结果只说明所列样例在当前宿主环境的行为，仍需分别评估其他源码、宿主依赖、编译性能和机器码证明范围。
+
+## 合流复验
+
+在 `6d9cbba` 上重新检查四款工具。种子、直接 ELF、GCC 和 Clang 版的摘要前 12 位依次为 `90e13329862d`、`e33a3eb0636f`、`fa92e86046b1`、`714f05040ed5`。每个工具分别重放三份标准库的 1,386 条查询，以及无入口私有函数的 5 条查询。结果 JSON 的 SHA-256 为 `521b161f8ce7ddb068897b646ab72f467267bbb357fb69fd047829ddd484a8c6`。
+
+直接将包含合法 `main` 的单文件命名为 `src/lib.xeno`、`mysrc/lib.xeno` 或 `lib.xeno`，三次执行都得到 42。只有项目选出的库入口触发纯库提示。

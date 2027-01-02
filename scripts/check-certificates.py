@@ -50,7 +50,7 @@ def certify(xeno, examples, tmp, name):
     prefix = "def text : List Nat := "
     [data] = [line[len(prefix):] for line in replay.read_text().splitlines()
               if line.startswith(prefix)]
-    text = bytes(ast.literal_eval(data))
+    text = bytes(ast.literal_eval(data.removeprefix("instructionBytes")))
     return obj, text
 
 

@@ -1,0 +1,118 @@
+{
+  "commit": "78d30dd85f5b7883d6c8899654dfa999ebcf6a90",
+  "hosts": {
+    "before": "b57d4c0dd287e268e4b4bec18083f585e4f8d3a56bdb39871229264c99eebef0",
+    "after": "bbe0f03bf02a4c75c638d605979f0453fccc64339e1676fe14ee9f05928fdf01"
+  },
+  "system": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+  "affinity": [8],
+  "load_start": [16.0107421875, 17.5595703125, 21.681640625],
+  "samples": 2,
+  "warmups": 0,
+  "seeds": [17, 59],
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
+  "results": {
+    "compiler": {
+      "outputs": [42],
+      "c": {
+        "before": {
+          "emit_ms": [719.020113],
+          "emit_cpu_ms": [574.802],
+          "bytes": 6170724,
+          "dynamic_64": 210,
+          "sha256": "b9e946b49f85d6345dd265e51aa36acb84104ebfb43f4c65ce5d44a397f66873"
+        },
+        "after": {
+          "emit_ms": [760.617377],
+          "emit_cpu_ms": [579.8860000000132],
+          "bytes": 6134920,
+          "dynamic_64": 48,
+          "sha256": "6075f13deda64b062cba386a2c0e8cdc36f76c58ce0f5461ff56fde665d670c7"
+        }
+      },
+      "replay": {
+        "before_gcc": {
+          "compile_ms": [37694.597809],
+          "compile_cpu_ms": [36132.633],
+          "link_ms": [27.197055],
+          "link_cpu_ms": [25.961999999999534],
+          "sha256": "17f4f432be2d52f960881ac6ed19a02fc399653c5359e44d97e375b43a715c3f",
+          "bytes": 1578208,
+          "object_bytes": 2072120
+        },
+        "before_clang": {
+          "compile_ms": [38969.404618],
+          "compile_cpu_ms": [36256.185],
+          "link_ms": [34.937392],
+          "link_cpu_ms": [34.6140000000014],
+          "sha256": "7c606be1ab2313d1b654ce0422ed83df4f9021694a34532384c130bb5c4101d4",
+          "bytes": 1730472,
+          "object_bytes": 2575952
+        },
+        "after_gcc": {
+          "compile_ms": [36915.267642],
+          "compile_cpu_ms": [35668.04099999998],
+          "link_ms": [20.885928],
+          "link_cpu_ms": [20.62399999999616],
+          "sha256": "b4d0e3078f76c4ae9c669cffda4f231cc7e785f1342277a28e95dfd2978a6bb5",
+          "bytes": 1578208,
+          "object_bytes": 2072120
+        },
+        "after_clang": {
+          "compile_ms": [36183.362706],
+          "compile_cpu_ms": [34324.16600000003],
+          "link_ms": [51.570569],
+          "link_cpu_ms": [47.67899999994552],
+          "sha256": "350885891c71efa5eff47174bf42f6d7939ae9fb1ad72e97e6ffba8b17a3cfd5",
+          "bytes": 1730472,
+          "object_bytes": 2575952
+        }
+      },
+      "results": {
+        "before_gcc": {
+          "build_ms": [41397.104699, 35197.806665],
+          "cpu_ms": [38663.65100000004, 34680.803000000014],
+          "bytes": 1578208,
+          "sha256": "17f4f432be2d52f960881ac6ed19a02fc399653c5359e44d97e375b43a715c3f",
+          "median_ms": {
+            "build": 38297.455682,
+            "cpu": 36672.22700000003
+          }
+        },
+        "after_gcc": {
+          "build_ms": [40899.850072, 31301.77117],
+          "cpu_ms": [38541.801000000036, 31227.66200000001],
+          "bytes": 1578208,
+          "sha256": "b4d0e3078f76c4ae9c669cffda4f231cc7e785f1342277a28e95dfd2978a6bb5",
+          "median_ms": {
+            "build": 36100.810621,
+            "cpu": 34884.73150000002
+          }
+        },
+        "before_clang": {
+          "build_ms": [38856.80301, 28569.775223],
+          "cpu_ms": [36606.21200000003, 28393.656000000075],
+          "bytes": 1730472,
+          "sha256": "7c606be1ab2313d1b654ce0422ed83df4f9021694a34532384c130bb5c4101d4",
+          "median_ms": {
+            "build": 33713.289116500004,
+            "cpu": 32499.934000000052
+          }
+        },
+        "after_clang": {
+          "build_ms": [29188.019392, 29969.59931],
+          "cpu_ms": [28915.245999999956, 29751.244000000006],
+          "bytes": 1730472,
+          "sha256": "350885891c71efa5eff47174bf42f6d7939ae9fb1ad72e97e6ffba8b17a3cfd5",
+          "median_ms": {
+            "build": 29578.809351,
+            "cpu": 29333.24499999998
+          }
+        }
+      }
+    }
+  },
+  "load_end": [15.55419921875, 19.47216796875, 21.67919921875]
+}

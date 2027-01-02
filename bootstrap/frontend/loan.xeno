@@ -1,0 +1,12 @@
+fn loan_action(active: i64, exclusive: i64, hold: i64) -> i64
+    ensures result == -1 || result == 0 || result == 1;
+    ensures (result == -1) == (active < 0 || active != 0 && exclusive != 0);
+    ensures (result == 1) == (active == 0 && hold != 0);
+{
+    if active == 0 {
+        if hold != 0 { return 1; }
+        return 0;
+    }
+    if active < 0 || exclusive != 0 { return -1; }
+    return 0;
+}

@@ -16,7 +16,11 @@ fn failed_goal(smt: &mut Vec<i64>, stop: i64, pos: i64, reason: str) {
 // reply consumption can attach its operands to a counterexample.
 fn prove_index(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool,
     index: i64, size: i64, pos: i64, reason: str) {
-    let valid = binary(smt, 2, "bvult", index, size);
+    // Preserve the text symbol for the replay, even though the actual
+    // bounds proof still uses a fresh definition of its byte length.
+    let mut limit = size;
+    if type_of(size) == 3 { limit = sequence_length(smt, size); }
+    let valid = binary(smt, 2, "bvult", index, limit);
     let checking = vec::get(smt, 1) > 0;
     arithmetic(smt, state, assume, valid, pos, reason);
     if checking && vec::get(smt, 1) < 0 && vec::get(smt, 3) == 1 {
@@ -183,7 +187,7 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
             remaining = model_fields(smt, source, functions, data, &mut path, input, remaining);
         } else {
             let value = model_parameter(smt, source, data, &path, input);
-            // Only an i64 or a vector or slice length can be an operand.
+            if ty == 3 && size_id == input.root { size = value; size_id = 0; }
             if ty == 14 || is_vector(ty) || is_slice(ty) {
                 if base + 14 == index_id { index = value; index_id = 0; }
                 if base + 14 == size_id { size = value; size_id = 0; }
