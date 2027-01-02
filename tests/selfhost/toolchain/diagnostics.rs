@@ -256,3 +256,34 @@ fn runtime_traps_name_the_dependency_and_host_errors_do_not() {
     assert!(!String::from_utf8_lossy(&missing.stderr).contains(".xeno:"));
     assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
 }
+
+#[test]
+fn interpreter_reports_the_exact_arithmetic_operator_after_guest_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    for (expr, byte, column, message) in [
+        ("1 / 0", 43, 28, "division by zero"),
+        ("u64(1) % u64(0)", 48, 33, "division by zero"),
+        ("u64(0) - u64(1)", 48, 33, "integer overflow"),
+        ("i8(127) + i8(1)", 49, 34, "integer overflow"),
+        ("u8(256)", 41, 26, "integer overflow"),
+        ("1 << 64", 43, 28, "shift count out of range"),
+    ] {
+        let source =
+            format!("fn main() {{\r\n io::print(\"🌱\"); let x = {expr};\r\n return;\r\n}}");
+        fs::write(root.join("出错.xeno"), source).unwrap();
+        let out = run(root, &tool, &["run", "出错.xeno"]);
+        assert_eq!(out.status.code(), Some(1), "{expr} {out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("🌱\n#error byte {byte} {message}\n").as_bytes(),
+            "{expr}"
+        );
+        assert!(
+            out.stderr
+                .starts_with(format!("出错.xeno:2:{column}\n").as_bytes()),
+            "{expr} {out:?}"
+        );
+    }
+}

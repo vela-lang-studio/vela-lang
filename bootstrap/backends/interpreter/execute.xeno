@@ -40,7 +40,7 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
                     ty = type_of(a);
                 }
                 let right = vec::get(&values, vm_slot(temps, b));
-                let value = vm_binary(-op, left, right, ty, pos);
+                let value = vm_binary(program, -op, left, right, ty, pos);
                 vec::set(&mut values, vm_slot(temps, id), value);
             } else {
                 if op == 1 { vec::set(&mut values, vm_slot(temps, id), a); }
@@ -117,7 +117,7 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
             }
             if op == 13 {
                 let value = vec::get(&values, vm_slot(temps, a));
-                vec::set(&mut values, vm_slot(temps, id), vm_cast(value, type_of(a), type_of(id), pos));
+                vec::set(&mut values, vm_slot(temps, id), vm_cast(program, value, type_of(a), type_of(id), pos));
             }
             if op == 14 {
                 vec::set(&mut values, vm_slot(temps, id), pc);
