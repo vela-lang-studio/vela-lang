@@ -1,0 +1,85 @@
+fn remember_divisor(out: &mut Vec<i64>, id: i64, n: i64) {
+    if type_of(id) == 14 && n > 0 {
+        // Temporary numbers restart in each function. Also require the same byte boundary.
+        let end = vec::len(out);
+        vec::set(out, 6, id);
+        vec::set(out, 7, end);
+        vec::set(out, 8, n);
+    }
+    return;
+}
+
+fn positive_divisor(out: &mut Vec<i64>, d: i64, remainder: bool) {
+    if d == 1 {
+        if remainder { machine(out, "31c0"); }
+        return;
+    }
+    let mut shift = 0;
+    let mut top = d - 1;
+    while top > 1 {
+        top = top >> 1;
+        shift = shift + 1;
+    }
+    // Divide 2^(64+shift) by d one bit at a time. The remainder stays in [0,d).
+    let mut rem = 1 << shift;
+    let mut factor = 0;
+    let mut i = 0;
+    while i < 64 {
+        factor = factor << 1;
+        let gap = d - rem;
+        if rem >= gap {
+            rem = rem - gap;
+            factor = factor | 1;
+        } else {
+            rem = rem + rem;
+        }
+        i = i + 1;
+    }
+    // Round strictly up. The factor's high bit is set, so signed imul
+    // loses one copy of the dividend in its high word.
+    machine(out, "4889c748ba"); // mov rdi, rax / movabs rdx, factor
+    qword(out, factor + 1);
+    machine(out, "48f7ea4801fa"); // imul rdx / add rdx, rdi
+    machine(out, "4889f848c1e83f48c1fa"); // mov rax, rdi / shr rax, 63 / sar rdx, shift
+    vec::push(out, shift);
+    machine(out, "4801d0"); // add rax, rdx
+    if remainder {
+        machine(out, "480fafc14829c74889f8"); // imul rax, rcx / sub rdi, rax / mov rax, rdi
+    }
+    return;
+}
+
+fn divide(out: &mut Vec<i64>, right: i64, end: i64, pos: i64, remainder: bool) {
+    if right == vec::get(out, 6) && end == vec::get(out, 7) {
+        let d = vec::get(out, 8);
+        positive_divisor(out, d, remainder);
+        return;
+    }
+    let ty = type_of(right);
+    machine(out, "4885c9"); // test rcx, rcx
+    trap(out, 0x84, pos, rt_zero());
+    let mut done = 0;
+    if width(ty) == 64 {
+        // Only nonnegative inputs with both upper halves zero can take div ecx.
+        machine(out, "4889c24809ca48c1ea20"); // mov rdx, rax / or rdx, rcx / shr rdx, 32
+        let wide = branch(out, 0x85);
+        machine(out, "31d2f7f1"); // xor edx, edx / div ecx
+        done = branch(out, 0xe9);
+        patch_here(out, wide);
+    }
+    if is_signed(ty) {
+        machine(out, "4883f9ff"); // cmp rcx, -1
+        let safe = branch(out, 0x85);
+        machine(out, "48ba"); // movabs rdx, signed minimum
+        qword(out, -1 << (width(ty) - 1));
+        machine(out, "4839d0"); // cmp rax, rdx
+        trap(out, 0x84, pos, rt_overflow());
+        patch_here(out, safe);
+        machine(out, "489948f7f9"); // cqo / idiv rcx
+    } else {
+        machine(out, "31d248f7f1"); // xor edx, edx / div rcx
+    }
+    if done != 0 { patch_here(out, done); }
+    if remainder { machine(out, "4889d0"); } // mov rax, rdx
+    return;
+}

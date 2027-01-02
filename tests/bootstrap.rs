@@ -6,6 +6,8 @@ use tempfile::TempDir;
 
 #[path = "bootstrap/cabi.rs"]
 mod cabi;
+#[path = "bootstrap/division.rs"]
+mod division;
 #[path = "bootstrap/host.rs"]
 mod host;
 #[path = "bootstrap/modules.rs"]
@@ -237,6 +239,7 @@ fn check_programs(session: Session) {
     fixed_width_integers(&session);
     fixed_width_bits(&session);
     fixed_width_arithmetic(&session);
+    division::check(&session);
     scalar_expressions(&session);
     contracts(&session);
     sequence_contracts(&session);
