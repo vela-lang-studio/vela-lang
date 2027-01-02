@@ -9,11 +9,11 @@
 | 名称、声明、表达式与借用 | [frontend](../src/frontend) | [frontend](../bootstrap/frontend) |
 | 类型、布局和函数信息 | [ir](../src/ir) 的结构化程序 | [ir](../bootstrap/ir) 中的类型表、签名、临时值和局部槽 |
 | 随工具链提供的源码 | [stdlib](../src/stdlib) | [按需装入标准模块](../bootstrap/frontend/libraries.xeno)，两者复用 [std](../std) |
-| 契约与证明 | [verification](../src/verification) 与 [Lean 模型](../proof/Compiler.lean) | [verification](../bootstrap/verification)，当前只覆盖[已建模子集](bootstrap-verification.md) |
+| 契约与证明 | [verification](../src/verification) 与 [Lean 模型](../proof/Compiler.lean) | [verification](../bootstrap/verification)，当前覆盖[自动标量契约](bootstrap-verification.md)与[机器码证明子集](bootstrap-certificates.md) |
 | 开发用 x86-64 | [x86_64](../src/backends/x86_64) | [x86_64](../bootstrap/backends/x86_64) |
 | C11 与头文件 | [c](../src/backends/c) | [c](../bootstrap/backends/c) 与 [header](../bootstrap/backends/header) |
 | 解释、Wasm 和即时编译 | [interpreter](../src/backends/interpreter)、[wasm](../src/backends/wasm)、[jit](../src/backends/jit) | 待迁移 |
-| 受证对象生成 | [certified_amd64](../src/backends/certified_amd64) | 待迁移 |
+| 受证对象生成 | [certified_amd64](../src/backends/certified_amd64) | [AMD64 编码](../bootstrap/backends/certified_amd64)与[证明重放](../bootstrap/verification/certificate) |
 | 原生目标文件的链接与归档 | [linker](../src/linker) | [应用与库对象](../bootstrap/backends/x86_64/object.xeno)可交给宿主链接器或种子 `xeno link` |
 
 ## 边界

@@ -1,0 +1,96 @@
+// A call subject has exactly one local helper. Its arguments are evaluated
+// after a straight-line prefix and before the optional result binding.
+struct CertificatePlan {
+    head: i64, helper: i64, call: i64, prefix: i64, binding: i64, rest: i64
+}
+
+fn certificate_plan(out: &Vec<i64>, f: ProofFunction) -> CertificatePlan {
+    let mut plan = CertificatePlan {
+        head: loop_head(out, f), helper: vec::get(out, 1), call: -1,
+        prefix: 0, binding: -1, rest: f.post
+    };
+    if plan.helper < 0 { return plan; }
+    let h = proof_function(out, plan.helper);
+    check(plan.head < 0 && loop_head(out, h) < 0, f.pos, "unsupported loop inside certified call");
+    let mut i = action_at(out, f.body, f.post);
+    while i < f.post {
+        let op = proof_step(out, i);
+        if op.kind == 12 {
+            plan.call = i;
+            let use_at = after_step(i, op);
+            let use = proof_step(out, use_at);
+            check(use.id == i, op.pos, "expected a direct certified call");
+            if use.kind == 5 {
+                check(use_at + 10 == f.post, op.pos, "unsupported certified call return");
+            } else {
+                check(use.kind == 6 && use.b == 1, op.pos, "expected certified call binding");
+                plan.binding = use.a;
+                plan.rest = use_at + 5;
+            }
+            return plan;
+        }
+        check(op.kind == 6 || op.kind == 4 && op.a == 0, f.pos, "unsupported certified call prefix");
+        plan.prefix = plan.prefix + 1;
+        i = action_at(out, i + 5, f.post);
+    }
+    error(f.pos, "missing certified call", "");
+    return plan;
+}
+
+fn loop_head(out: &Vec<i64>, f: ProofFunction) -> i64 {
+    let mut head = -1;
+    let mut count = 0;
+    let mut i = f.body;
+    while i < f.post {
+        let op = proof_step(out, i);
+        if op.kind == 13 {
+            check(head < 0, f.pos, "unsupported certified loop placement");
+            head = i;
+        }
+        if op.kind == 4 || op.kind == 5 || op.kind == 6 || op.kind == 10 || op.kind == 13 {
+            count = count + 1;
+            check(count <= 256, f.pos, "certificate statement limit exceeded");
+        }
+        i = after_step(i, op);
+    }
+    return head;
+}
+
+// Return information determines whether an if has a shared continuation.
+// Keep the choice identical for the model and the instruction encoder.
+fn block_returns(out: &Vec<i64>, start: i64, stop: i64) -> bool {
+    let mut i = action_at(out, start, stop);
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind == 5 { return true; }
+        let mut next = after_step(i, op);
+        if op.kind == 10 {
+            if op.b == stop { return block_returns(out, i + 5, op.a) && block_returns(out, op.a, op.b); }
+            next = op.b;
+        }
+        i = action_at(out, next, stop);
+    }
+    return false;
+}
+
+fn branch_end(out: &Vec<i64>, at: i64, stop: i64, op: ProofStep) -> i64 {
+    if op.a == op.b && block_returns(out, at + 5, op.a) { return stop; }
+    return op.b;
+}
+
+fn action_at(out: &Vec<i64>, start: i64, stop: i64) -> i64 {
+    let mut i = start;
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind >= 4 && op.kind <= 6 || op.kind >= 10 && op.kind < 32 { return i; }
+        i = after_step(i, op);
+    }
+    return stop;
+}
+
+fn narrow(ty: i64) -> bool { return is_integer(ty) && ty < 14; }
+
+fn operand_type(out: &Vec<i64>, op: ProofStep) -> i64 {
+    if op.a < 0 { return type_of(vec::get(out, op.b + 2)); }
+    return type_of(vec::get(out, op.a + 2));
+}

@@ -1,0 +1,148 @@
+fn lean_width(term: &mut Vec<i64>, ty: i64) {
+    assert is_integer(ty);
+    if is_signed(ty) { lean_add(term, ".i"); } else { lean_add(term, ".u"); }
+    lean_integer(term, width(ty));
+    return;
+}
+
+fn lean_type(term: &mut Vec<i64>, ty: i64) {
+    if narrow(ty) { lean_add(term, "(.narrow "); }
+    lean_width(term, ty);
+    if narrow(ty) { lean_add(term, ")"); }
+    return;
+}
+
+fn lean_low(term: &mut Vec<i64>, ty: i64) {
+    lean_add(term, ".unary (.low ");
+    lean_width(term, ty);
+    lean_add(term, ") (");
+    return;
+}
+
+fn lean_cast(term: &mut Vec<i64>, from: i64, to: i64) {
+    lean_add(term, ".unary (.cast ");
+    lean_type(term, from);
+    lean_add(term, " ");
+    lean_type(term, to);
+    lean_add(term, ") (");
+    return;
+}
+
+fn lean_literal(term: &mut Vec<i64>, value: i64, ty: i64) {
+    lean_add(term, ".lit ");
+    if ty == 2 { lean_integer(term, value); return; }
+    if is_signed(ty) {
+        lean_add(term, "(BitVec.ofInt 64 (");
+        lean_integer(term, value);
+        lean_add(term, "))");
+        return;
+    }
+    lean_add(term, "(BitVec.ofNat 64 ");
+    if value >= 0 {
+        lean_integer(term, value);
+    } else {
+        // The unsigned quotient by ten always fits a signed 64-bit word.
+        let half = (value >> 1) & 0x7fff_ffff_ffff_ffff;
+        lean_integer(term, half / 5);
+        lean_integer(term, (half % 5) * 2 + (value & 1));
+    }
+    lean_add(term, ")");
+    return;
+}
+
+fn lean_operator(kind: i64, ty: i64, pos: i64) -> str {
+    if kind == token_kind("==") || kind == token_kind("!") { return "cmp .eq"; }
+    if kind == token_kind("!=") { return "cmp .ne"; }
+    if kind == token_kind("&") { return "logic .band"; }
+    if kind == token_kind("|") { return "logic .bor"; }
+    if kind == token_kind("^") { return "logic .bxor"; }
+    if kind == token_kind("<<") { return "shift .left"; }
+    if is_signed(ty) {
+        if kind == token_kind("+") { return "arith .add"; }
+        if kind == token_kind("-") { return "arith .sub"; }
+        if kind == token_kind("*") { return "arith .mul"; }
+        if kind == token_kind("/") { return "div .quot"; }
+        if kind == token_kind("%") { return "div .rem"; }
+        if kind == token_kind(">>") { return "shift .right"; }
+        if kind == token_kind("<") { return "cmp .lt"; }
+        if kind == token_kind(">") { return "cmp .gt"; }
+        if kind == token_kind("<=") { return "cmp .le"; }
+        if kind == token_kind(">=") { return "cmp .ge"; }
+    } else {
+        if kind == token_kind("+") { return "unsigned .add"; }
+        if kind == token_kind("-") { return "unsigned .sub"; }
+        if kind == token_kind("*") { return "unsigned .mul"; }
+        if kind == token_kind("/") { return "udiv .quot"; }
+        if kind == token_kind("%") { return "udiv .rem"; }
+        if kind == token_kind(">>") { return "shift .logical"; }
+        if kind == token_kind("<") { return "ucmp .lt"; }
+        if kind == token_kind(">") { return "ucmp .gt"; }
+        if kind == token_kind("<=") { return "ucmp .le"; }
+        if kind == token_kind(">=") { return "ucmp .ge"; }
+    }
+    error(pos, "unsupported certified operator", "");
+    return "";
+}
+
+fn lean_binary(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, op: ProofStep) {
+    let ty = operand_type(out, op);
+    let kind = op.kind;
+    let shift = narrow(ty) && (kind == token_kind("<<") || kind == token_kind(">>"));
+    let checked = narrow(ty) && (kind == token_kind("+") || kind == token_kind("-") ||
+        kind == token_kind("*") || kind == token_kind("/") && is_signed(ty));
+    if shift { lean_low(term, ty); }
+    if checked { lean_cast(term, 14 + (ty & 1), ty); }
+    lean_add(term, ".bin (.");
+    if kind == token_kind("%") && narrow(ty) && is_signed(ty) {
+        lean_add(term, "nrem ");
+        lean_width(term, ty);
+    } else {
+        lean_add(term, lean_operator(kind, ty, op.pos));
+    }
+    if shift {
+        lean_add(term, " (some ");
+        lean_width(term, ty);
+        lean_add(term, ")");
+    }
+    lean_add(term, ") (");
+    if op.a < 0 { lean_add(term, ".lit 0"); } else { lean_expr(out, term, f, op.a); }
+    lean_add(term, ") (");
+    lean_expr(out, term, f, op.b);
+    lean_add(term, ")");
+    if shift || checked { lean_add(term, ")"); }
+    return;
+}
+
+fn lean_expr(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, at: i64) {
+    let op = proof_step(out, at);
+    let ty = type_of(op.id);
+    if op.kind == 1 { lean_literal(term, op.a, ty); return; }
+    if op.kind == 2 && op.a >= f.params {
+        lean_add(term, ".var ");
+        lean_integer(term, op.a);
+        return;
+    }
+    if op.kind == 2 || op.kind == 3 {
+        if narrow(ty) { lean_low(term, ty); }
+        if op.kind == 2 { lean_add(term, lean_argument(op.a)); } else { lean_add(term, ".result"); }
+        if narrow(ty) { lean_add(term, ")"); }
+        return;
+    }
+    if op.kind == 7 {
+        lean_cast(term, operand_type(out, op), ty);
+        lean_expr(out, term, f, op.a);
+        lean_add(term, ")");
+        return;
+    }
+    if op.kind == 9 {
+        lean_add(term, ".choose (");
+        lean_expr(out, term, f, op.a);
+        if op.pos == 1 { lean_add(term, ") (.lit 1) ("); } else { lean_add(term, ") ("); }
+        lean_expr(out, term, f, op.b);
+        if op.pos == 1 { lean_add(term, ")"); } else { lean_add(term, ") (.lit 0)"); }
+        return;
+    }
+    check(op.kind >= 32, op.pos, "unsupported certified expression");
+    lean_binary(out, term, f, op);
+    return;
+}

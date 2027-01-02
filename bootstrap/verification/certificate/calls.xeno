@@ -1,0 +1,66 @@
+fn model_scope(plan: CertificatePlan) -> str {
+    if plan.head >= 0 { return "Loop."; }
+    if plan.call >= 0 { return "Calls."; }
+    return "";
+}
+
+fn model_tail(plan: CertificatePlan) -> str {
+    if plan.prefix > 0 { return " continuation prologue"; }
+    if plan.binding >= 0 { return " continuation"; }
+    return "";
+}
+
+fn model_translation(plan: CertificatePlan) -> str {
+    if plan.prefix > 0 { return "translationFrom prologue continuation"; }
+    if plan.binding >= 0 { return "translationWith continuation"; }
+    return "translation";
+}
+
+fn reflect_continuation(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, plan: CertificatePlan) {
+    if plan.prefix > 0 {
+        lean_add(term, "def prologue : Calls.Prefix := [");
+        let mut i = action_at(out, f.body, plan.call);
+        let mut first = true;
+        while i < plan.call {
+            let op = proof_step(out, i);
+            if !first { lean_add(term, ", "); }
+            if op.kind == 6 { lean_binding(term, op); } else { lean_add(term, ".check ("); }
+            lean_expr(out, term, f, op.id);
+            lean_add(term, ")");
+            first = false;
+            i = action_at(out, i + 5, plan.call);
+        }
+        lean_add(term, "]\n");
+    }
+    if plan.prefix == 0 && plan.binding < 0 { return; }
+    lean_add(term, "def continuation : Calls.Suffix := ");
+    if plan.binding < 0 { lean_add(term, "none\n"); return; }
+    lean_add(term, "some ⟨");
+    lean_integer(term, plan.binding);
+    lean_add(term, ", ");
+    reflect_block(out, term, f, plan.rest, f.post);
+    lean_add(term, ", ");
+    let ty = vec::get(out, plan.helper + 1);
+    if narrow(ty) { lean_add(term, "some "); lean_width(term, ty); } else { lean_add(term, "none"); }
+    lean_add(term, "⟩\n");
+    return;
+}
+
+fn reflect_call(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, plan: CertificatePlan) {
+    let h = proof_function(out, plan.helper);
+    lean_add(term, "[");
+    let mut i = 0;
+    while i < h.params {
+        if i > 0 { lean_add(term, ", "); }
+        lean_expr(out, term, f, vec::get(out, plan.call + 5 + i));
+        i = i + 1;
+    }
+    lean_add(term, "], ⟨");
+    lean_conditions(out, term, h, h.start, h.captures);
+    lean_add(term, ", ");
+    reflect_block(out, term, h, h.body, h.post);
+    lean_add(term, ", ");
+    lean_conditions(out, term, h, h.post, h.stop);
+    lean_add(term, "⟩");
+    return;
+}

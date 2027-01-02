@@ -1,0 +1,48 @@
+fn lean_binding(term: &mut Vec<i64>, op: ProofStep) {
+    if op.b == 1 { lean_add(term, ".bind "); } else { lean_add(term, ".write "); }
+    lean_integer(term, op.a);
+    lean_add(term, " (");
+    return;
+}
+
+fn reflect_block(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, start: i64, stop: i64) {
+    let at = action_at(out, start, stop);
+    if at == stop { lean_add(term, ".fallthrough"); return; }
+    let op = proof_step(out, at);
+    if op.kind == 5 {
+        check(at + 10 == stop && vec::get(out, at + 5) == 11, f.pos, "unsupported certified return");
+        lean_add(term, ".ret (");
+        lean_expr(out, term, f, op.id);
+        lean_add(term, ")");
+        return;
+    }
+    if op.kind == 10 {
+        let tail = branch_end(out, at, stop, op);
+        if tail < stop { lean_add(term, ".seq ("); }
+        lean_add(term, ".choose (");
+        lean_expr(out, term, f, op.id);
+        lean_add(term, ") (");
+        reflect_block(out, term, f, at + 5, op.a);
+        lean_add(term, ") (");
+        reflect_block(out, term, f, op.a, tail);
+        lean_add(term, ")");
+        if tail < stop {
+            lean_add(term, ") (");
+            reflect_block(out, term, f, tail, stop);
+            lean_add(term, ")");
+        }
+        return;
+    }
+    if op.kind == 6 {
+        lean_binding(term, op);
+    } else {
+        check(op.kind == 4 && op.a == 0, f.pos, "unsupported certified statement");
+        lean_add(term, ".choose (");
+    }
+    lean_expr(out, term, f, op.id);
+    lean_add(term, ") (");
+    reflect_block(out, term, f, at + 5, stop);
+    lean_add(term, ")");
+    if op.kind == 4 { lean_add(term, " .trap"); }
+    return;
+}

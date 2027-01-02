@@ -1,0 +1,103 @@
+// Narrow inputs need extension before use. A checked narrowing also
+// compares the normalized result against the original full-width word.
+fn extend_rax(code: &mut Vec<u8>, ty: i64) {
+    if ty == 8 { x64(code, 0x48_0f_be_c0); }
+    if ty == 9 { x64(code, 0x0f_b6_c0); }
+    if ty == 10 { x64(code, 0x48_0f_bf_c0); }
+    if ty == 11 { x64(code, 0x0f_b7_c0); }
+    if ty == 12 { x64(code, 0x48_63_c0); }
+    if ty == 13 { x64(code, 0x89_c0); }
+    return;
+}
+
+fn check_rax(code: &mut Vec<u8>, ty: i64) {
+    if narrow(ty) {
+        x64(code, 0x49_89_c3);
+        extend_rax(code, ty);
+        x64(code, 0x4c_39_d8_74_02_0f_0b);
+    }
+    return;
+}
+
+fn conditional_move(kind: i64, signed: bool) -> i64 {
+    if kind == token_kind("==") || kind == token_kind("!") { return 0x44; }
+    if kind == token_kind("!=") { return 0x45; }
+    if signed {
+        if kind == token_kind("<") { return 0x4c; }
+        if kind == token_kind(">=") { return 0x4d; }
+        if kind == token_kind("<=") { return 0x4e; }
+        if kind == token_kind(">") { return 0x4f; }
+    } else {
+        if kind == token_kind("<") { return 0x42; }
+        if kind == token_kind(">=") { return 0x43; }
+        if kind == token_kind("<=") { return 0x46; }
+        if kind == token_kind(">") { return 0x47; }
+    }
+    return 0;
+}
+
+fn machine_division(code: &mut Vec<u8>, ty: i64, remainder: bool) {
+    x64(code, 0x52);
+    if is_signed(ty) { x64(code, 0x48_99_49_f7_fb); } else { x64(code, 0x31_d2_49_f7_f3); }
+    if remainder {
+        if is_signed(ty) && narrow(ty) {
+            // MIN % -1 traps on the quotient even when the remainder is zero.
+            check_rax(code, ty);
+            x64(code, 0x48_92);
+        } else {
+            x64(code, 0x48_89_d0);
+        }
+    }
+    x64(code, 0x5a);
+    if !remainder && is_signed(ty) { check_rax(code, ty); }
+    return;
+}
+
+fn machine_shift(code: &mut Vec<u8>, ty: i64, left: bool) {
+    x64(code, 0x49_83_fb);
+    x64(code, width(ty));
+    x64(code, 0x72_02_0f_0b);
+    x64(code, 0x51_4c_89_d9);
+    let mut opcode = 0xe8;
+    if left { opcode = 0xe0; } else { if is_signed(ty) { opcode = 0xf8; } }
+    x64(code, 0x48_d3);
+    x64(code, opcode);
+    x64(code, 0x59);
+    extend_rax(code, ty);
+    return;
+}
+
+// Binary operations start with the original lhs in RAX and rhs in R11.
+fn machine_operation(code: &mut Vec<u8>, ty: i64, kind: i64) {
+    let signed = is_signed(ty);
+    let move = conditional_move(kind, signed);
+    if move != 0 {
+        x64(code, 0x4c_39_d8);
+        immediate(code, 0);
+        x64(code, 0x41_bb_01_00_00_00);
+        x64(code, 0x49_0f);
+        x64(code, move);
+        x64(code, 0xc3);
+        return;
+    }
+    if kind == token_kind("/") || kind == token_kind("%") {
+        machine_division(code, ty, kind == token_kind("%"));
+        return;
+    }
+    if kind == token_kind("<<") || kind == token_kind(">>") {
+        machine_shift(code, ty, kind == token_kind("<<"));
+        return;
+    }
+    if kind == token_kind("&") { x64(code, 0x4c_21_d8); return; }
+    if kind == token_kind("|") { x64(code, 0x4c_09_d8); return; }
+    if kind == token_kind("^") { x64(code, 0x4c_31_d8); return; }
+    if kind == token_kind("+") { x64(code, 0x4c_01_d8); }
+    if kind == token_kind("-") { x64(code, 0x4c_29_d8); }
+    if kind == token_kind("*") {
+        if signed { x64(code, 0x49_0f_af_c3); } else { x64(code, 0x52_49_f7_e3_5a); }
+    }
+    assert kind == token_kind("+") || kind == token_kind("-") || kind == token_kind("*");
+    if signed { x64(code, 0x71_02_0f_0b); } else { x64(code, 0x73_02_0f_0b); }
+    check_rax(code, ty);
+    return;
+}
