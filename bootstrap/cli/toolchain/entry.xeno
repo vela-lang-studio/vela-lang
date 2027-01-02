@@ -1,12 +1,14 @@
 fn emit_wasm() -> i64 { return 5; }
 
 fn driver_build_format(name: &Vec<i64>) -> i64 {
+    if driver_is(name, "certified-obj") { return emit_certified(); }
     if driver_is(name, "wasm") { return emit_wasm(); }
     return driver_format(name, false);
 }
 
-fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>) -> Vec<u8> {
-    if options.verified != 0 { driver_prove(&input, options); }
+fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>) -> Vec<u8> {
+    if driver_certified(options) { return driver_certified_object(&input, options); }
+    if options.verified != 0 { driver_verify_source(&input, options, entry); }
     if options.emit == emit_wasm() {
         pkg_check(options.ffi == 0, "Wasm does not support C ABI");
         let bytes = wasm::build(input);
@@ -32,7 +34,8 @@ fn driver_run() {
 fn driver_interpret(stop: i64, skip: i64) {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, stop);
-    let input = driver_source(options, false);
+    let mut entry = vec::new();
+    let input = driver_source(options, false, &mut entry);
     if options.jit != 0 {
         pkg_check(skip == env::count(), "JIT does not support program arguments");
         driver_jit(input, options);
@@ -57,6 +60,8 @@ fn main() {
             io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm -o FILE");
             io::println("xeno verify [file.xeno | project] [--lib] [--locked] [--total] [--solver PATH] [--emit-smt FILE]");
             io::println("xeno build [input] [--verified | --total] [--solver PATH] -o FILE");
+            io::println("xeno build FILE --emit certified-obj [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean] -o NEW.o");
+            io::println("xeno verify FILE --object FILE.o [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean]");
             io::println("xeno run [file.xeno | project] [--locked] [--offline] [--jit [--node PATH] | -- ARGS...]");
         }
     }

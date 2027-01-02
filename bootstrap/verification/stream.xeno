@@ -1,20 +1,33 @@
-// The command alone owns process options and the external response file.
+// The command alone owns process options and the external response files.
+fn solver_file(index: i64) -> Vec<u8> {
+    let file = env::arg(index);
+    let mut data = vec::new(u8);
+    check(fs::read(&file, &mut data), 0, "cannot read solver responses");
+    return data;
+}
+
 fn main() {
-    let total = env::count() == 1 || env::count() == 3;
+    let total = env::count() > 0 && option_is(env::arg(0), "--total");
     let mut index = 0;
-    if total {
-        check(option_is(0, "--total"), 0, "expected --total");
-        index = 1;
-    }
+    if total { index = 1; }
     let input = read_source();
     if env::count() == index {
         publish_solver_bytes(solver_query(input, total));
         return;
     }
-    check(env::count() == index + 2 && option_is(index, "--check"), 0, "expected --check FILE");
-    let file = env::arg(index + 1);
-    let mut data = vec::new(u8);
-    check(fs::read(&file, &mut data), 0, "cannot read solver responses");
+    if env::count() == index + 3 && option_is(env::arg(index), "--diagnose") {
+        let data = solver_file(index + 1);
+        let replay = solver_file(index + 2);
+        solver_diagnose(input, total, &data, &replay);
+        return;
+    }
+    let inspect = option_is(env::arg(index), "--inspect");
+    check(env::count() == index + 2 && (option_is(env::arg(index), "--check") || inspect), 0, "expected --check FILE, --inspect FILE or --diagnose FILE REPLAY");
+    let data = solver_file(index + 1);
+    if inspect {
+        publish_solver_bytes(solver_inspect(input, total, &data));
+        return;
+    }
     publish_solver_bytes(solver_check(input, total, &data));
     return;
 }

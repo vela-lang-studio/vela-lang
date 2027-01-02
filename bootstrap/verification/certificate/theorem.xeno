@@ -16,84 +16,89 @@ fn proof_hashes(proof: &Vec<i64>) -> i64 {
     return count;
 }
 
-fn print_hashes(n: i64) {
+fn lean_hashes(term: &mut Vec<i64>, n: i64) {
     let mut i = 0;
-    while i < n { io::write(35); i = i + 1; }
+    while i < n { vec::push(term, 35); i = i + 1; }
     return;
 }
 
-fn print_lean(data: &Vec<i64>) {
+fn lean_append(term: &mut Vec<i64>, data: &Vec<i64>) {
     let mut i = 0;
     while i < vec::len(data) {
-        io::write(vec::get(data, i));
+        vec::push(term, vec::get(data, i));
         i = i + 1;
     }
     return;
 }
 
-fn print_user_contract(plan: CertificatePlan, proof: &Vec<i64>) {
+fn lean_user_contract(term: &mut Vec<i64>, plan: CertificatePlan, proof: &Vec<i64>) {
     let hashes = proof_hashes(proof);
-    io::print("\ntheorem user_contract : ");
-    io::print(model_scope(plan));
-    io::print("Meets subject");
-    io::print(model_tail(plan));
-    io::print(" := inputProof r");
-    print_hashes(hashes);
-    io::write(34);
-    print_lean(proof);
-    io::write(34);
-    print_hashes(hashes);
-    io::print("\n\n");
+    lean_add(term, "\ntheorem user_contract : ");
+    lean_add(term, model_scope(plan));
+    lean_add(term, "Meets subject");
+    lean_add(term, model_tail(plan));
+    lean_add(term, " := inputProof r");
+    lean_hashes(term, hashes);
+    vec::push(term, 34);
+    lean_append(term, proof);
+    vec::push(term, 34);
+    lean_hashes(term, hashes);
+    lean_add(term, "\n\n");
     return;
 }
 
 // A translation theorem is independent of the source-level SMT result.
 // Only a proof of Meets can be linked into the stronger Certified theorem.
-fn emit_theorem(plan: CertificatePlan, subject: &Vec<i64>, code: &Vec<u8>, proof: &Vec<i64>, automatic: bool) {
+fn emit_theorem(plan: CertificatePlan, subject: &Vec<i64>, code: &Vec<u8>, proof: &Vec<i64>, automatic: bool) -> Vec<i64> {
+    let mut term = vec::new();
     let scope = model_scope(plan);
-    io::println(lean_model());
+    lean_add(&mut term, lean_model());
+    vec::push(&mut term, 10);
     if plan.head >= 0 {
-        io::println(lean_loop());
-        io::print(lean_steps());
+        lean_add(&mut term, lean_loop());
+        vec::push(&mut term, 10);
+        lean_add(&mut term, lean_steps());
     }
     if plan.call >= 0 {
-        io::println(lean_prefix());
-        io::print(lean_calls());
+        lean_add(&mut term, lean_prefix());
+        vec::push(&mut term, 10);
+        lean_add(&mut term, lean_calls());
     }
-    io::write(10);
-    print_lean(subject);
-    io::print("def text : List Nat := [");
+    vec::push(&mut term, 10);
+    lean_append(&mut term, subject);
+    lean_add(&mut term, "def text : List Nat := [");
     let mut i = 0;
     while i < vec::len(code) {
-        if i > 0 { io::print(", "); }
-        io::print(i64(vec::get(code, i)));
+        if i > 0 { lean_add(&mut term, ", "); }
+        lean_integer(&mut term, i64(vec::get(code, i)));
         i = i + 1;
     }
-    io::print("]\n\n");
-    if !automatic { print_user_contract(plan, proof); }
-    io::print("set_option maxRecDepth 16384 in\ntheorem object_correct : ");
-    io::print(scope);
+    lean_add(&mut term, "]\n\n");
+    if !automatic { lean_user_contract(&mut term, plan, proof); }
+    lean_add(&mut term, "set_option maxRecDepth 16384 in\ntheorem object_correct : ");
+    lean_add(&mut term, scope);
     if automatic {
-        io::print("Preserves subject text");
-        io::print(model_tail(plan));
-        io::print(" := ");
+        lean_add(&mut term, "Preserves subject text");
+        lean_add(&mut term, model_tail(plan));
+        lean_add(&mut term, " := ");
     } else {
-        io::print("Certified subject text");
-        io::print(model_tail(plan));
-        io::print(" :=\n  ");
-        io::print(scope);
-        io::print("link (");
+        lean_add(&mut term, "Certified subject text");
+        lean_add(&mut term, model_tail(plan));
+        lean_add(&mut term, " :=\n  ");
+        lean_add(&mut term, scope);
+        lean_add(&mut term, "link (");
     }
-    io::print(scope);
-    io::print(model_translation(plan));
-    io::print(" subject text (by rfl)");
-    if !automatic { io::print(") user_contract"); }
-    io::print("\n\nend Xeno\n");
+    lean_add(&mut term, scope);
+    lean_add(&mut term, model_translation(plan));
+    lean_add(&mut term, " subject text (by rfl)");
+    if !automatic { lean_add(&mut term, ") user_contract"); }
+    lean_add(&mut term, "\n\nend Xeno\n");
     i = 0;
     while i < theorem_count(plan.head >= 0) {
-        io::print("#print axioms ");
-        io::println(theorem_name(i));
+        lean_add(&mut term, "#print axioms ");
+        lean_add(&mut term, theorem_name(i));
+        vec::push(&mut term, 10);
         i = i + 1;
     }
-    return;
+    return term;
 }

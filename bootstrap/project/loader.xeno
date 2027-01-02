@@ -37,6 +37,11 @@ fn pkg_tree(lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>) -> Vec<i64> {
     return out;
 }
 
+fn pkg_entry_source(library: bool) -> str {
+    if library { return "src/lib.xeno"; }
+    return "src/main.xeno";
+}
+
 fn pkg_load(root: &Vec<i64>, library: bool, tree: bool) -> Vec<i64> {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let lock = pkg_file(root, "Xeno.lock");
@@ -55,8 +60,7 @@ fn pkg_load(root: &Vec<i64>, library: bool, tree: bool) -> Vec<i64> {
         let node = pkg_at(&nodes, i);
         let dir = pkg_dir(root, &lock, node.origin);
         let manifest = pkg_file(&dir, "Xeno.toml");
-        let mut entry = "src/lib.xeno";
-        if i == count - 1 && !library { entry = "src/main.xeno"; }
+        let entry = pkg_entry_source(i != count - 1 || library);
         let source = pkg_file(&dir, entry);
         if pkg_vendor(&lock, node.origin) {
             let actual = project_checksum(&manifest, &source);

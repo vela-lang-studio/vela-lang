@@ -1,5 +1,13 @@
-// Header: next symbol, response cursor (zero while emitting), response count.
-// The remaining words carry either SMT-LIB bytes or raw solver replies.
+// Next symbol, reply cursor, query count and optional diagnostic mode.
+// A negative cursor stops both output and reply consumption at a failed goal.
+fn smt_header() -> i64 { return 4; }
+
+fn smt_buffer() -> Vec<i64> {
+    let mut data = vec::new();
+    while vec::len(&data) < smt_header() { vec::push(&mut data, 0); }
+    return data;
+}
+
 fn smt_text(smt: &mut Vec<i64>, word: str) {
     if vec::get(smt, 1) != 0 { return; }
     let mut i = 0;
@@ -31,52 +39,65 @@ fn smt_number(smt: &mut Vec<i64>, n: i64) {
 
 fn total_proof(out: &Vec<i64>) -> bool { return vec::get(out, 4) != 0; }
 
-fn solver_program(input: Vec<i64>, total: bool) -> Vec<i64> {
-    let mut functions = type_table();
-    let source = declared_source(input, &mut functions);
+fn solver_program(source: &Vec<i64>, functions: &mut Vec<i64>, total: bool) -> Vec<i64> {
     // Check library bodies without imposing native object export rules.
     // Applications keep the regular entry requirement.
-    if vec::get(&functions, 7) != 0 { vec::set(&mut functions, 6, 2); }
+    if vec::get(functions, 7) != 0 { vec::set(functions, 6, 2); }
     let mut initial = vec::new();
     if total { vec::push(&mut initial, 1); }
-    return compile_functions_with(&source, &functions, true, initial);
+    return compile_functions_with(source, functions, true, initial);
 }
 
-fn solver_bytes(out: &Vec<i64>, checking: bool, responses: &Vec<u8>) -> Vec<i64> {
-    let mut smt = vec::new();
-    vec::push(&mut smt, 0);
-    vec::push(&mut smt, 0);
-    vec::push(&mut smt, 0);
-    if checking {
-        vec::set(&mut smt, 1, 3);
-        let mut i = 0;
-        while i < vec::len(responses) {
-            vec::push(&mut smt, i64(vec::get(responses, i)));
-            i = i + 1;
-        }
-    }
-    prove_program(out, &mut smt);
-    if checking { finish_responses(&mut smt, out); }
+fn solver_bytes(smt: Vec<i64>) -> Vec<i64> {
     // Remove the header without allocating a second copy of the entire query.
-    let mut i = 3;
-    while i < vec::len(&smt) {
-        let b = vec::get(&smt, i);
-        vec::set(&mut smt, i - 3, b);
+    let mut bytes = smt;
+    let mut i = smt_header();
+    while i < vec::len(&bytes) {
+        let b = vec::get(&bytes, i);
+        vec::set(&mut bytes, i - smt_header(), b);
         i = i + 1;
     }
-    while vec::len(&smt) > i - 3 { let discarded = vec::pop(&mut smt); }
+    while vec::len(&bytes) > i - smt_header() { let discarded = vec::pop(&mut bytes); }
+    return bytes;
+}
+
+fn solver_script(out: &Vec<i64>, limit: i64) -> Vec<i64> {
+    let mut smt = smt_buffer();
+    vec::set(&mut smt, 2, limit);
+    prove_program(out, &mut smt);
+    if limit > 0 {
+        assert vec::get(&smt, 1) < 0;
+        vec::set(&mut smt, 1, 0);
+    }
+    return smt;
+}
+
+fn solver_responses(out: &Vec<i64>, responses: &Vec<u8>, inspect: bool) -> Vec<i64> {
+    let mut smt = smt_buffer();
+    vec::set(&mut smt, 1, smt_header());
+    if inspect { vec::set(&mut smt, 3, 1); }
+    let mut i = 0;
+    while i < vec::len(responses) {
+        vec::push(&mut smt, i64(vec::get(responses, i)));
+        i = i + 1;
+    }
+    prove_program(out, &mut smt);
+    if vec::get(&smt, 1) >= 0 { finish_responses(&mut smt, out); }
     return smt;
 }
 
 fn solver_query(input: Vec<i64>, total: bool) -> Vec<i64> {
-    let out = solver_program(input, total);
-    let empty = vec::new(u8);
-    return solver_bytes(&out, false, &empty);
+    let mut functions = type_table();
+    let source = declared_source(input, &mut functions);
+    let out = solver_program(&source, &mut functions, total);
+    return solver_bytes(solver_script(&out, 0));
 }
 
 fn solver_check(input: Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
-    let out = solver_program(input, total);
-    return solver_bytes(&out, true, responses);
+    let mut functions = type_table();
+    let source = declared_source(input, &mut functions);
+    let out = solver_program(&source, &mut functions, total);
+    return solver_bytes(solver_responses(&out, responses, false));
 }
 
 fn publish_solver_bytes(bytes: Vec<i64>) {
@@ -90,7 +111,6 @@ fn publish_solver_bytes(bytes: Vec<i64>) {
 
 // The shared frontend also allows publishing a precompiled proof image.
 fn publish_image(out: &Vec<i64>) {
-    let empty = vec::new(u8);
-    publish_solver_bytes(solver_bytes(out, false, &empty));
+    publish_solver_bytes(solver_bytes(solver_script(out, 0)));
     return;
 }

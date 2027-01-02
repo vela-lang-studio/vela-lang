@@ -54,3 +54,11 @@ fn host_filename(path: &Vec<i64>) -> pkg_span {
     while first > 0 && vec::get(path, first - 1) != 47 { first = first - 1; }
     return pkg_span { start: first, end: n };
 }
+
+fn host_parent(path: &Vec<i64>) -> Vec<i64> {
+    let mut root = vec::new();
+    let name = host_filename(path);
+    if name.start == 0 { vec::push(&mut root, 46); }
+    pkg_append(&mut root, path, pkg_span { start: 0, end: name.start });
+    return root;
+}

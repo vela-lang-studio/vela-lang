@@ -1,0 +1,19 @@
+// Each operation owns its compiler state. The caller retains one immutable
+// source snapshot for object generation, reflection and report checking.
+fn source_copy(input: &Vec<i64>) -> Vec<i64> {
+    let mut source = vec::new();
+    lean_append(&mut source, input);
+    return source;
+}
+
+pub fn candidate(input: &Vec<i64>) -> Vec<u8> {
+    return certificate_object(source_copy(input));
+}
+
+pub fn reflect(input: &Vec<i64>, object: &Vec<u8>, proof: &Vec<u8>, automatic: bool) -> Vec<i64> {
+    return certificate_theorem(source_copy(input), object, proof, automatic);
+}
+
+pub fn audit(input: &Vec<i64>, report: &Vec<u8>) -> Vec<i64> {
+    return certificate_report(source_copy(input), report);
+}

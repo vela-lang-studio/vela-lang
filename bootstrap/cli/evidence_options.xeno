@@ -1,0 +1,48 @@
+fn emit_certified() -> i64 { return 6; }
+
+fn evidence_arg(arg: &Vec<i64>) -> bool {
+    return driver_is(arg, "--object") || driver_is(arg, "--proof")
+        || driver_is(arg, "--emit-lean") || driver_is(arg, "--lean");
+}
+
+fn evidence_option(arg: &Vec<i64>, index: i64, options: evidence_options, verify: bool) -> evidence_options {
+    let mut next = options;
+    if driver_is(arg, "--object") {
+        pkg_check(verify && next.object < 0, "unexpected --object option");
+        next.object = index;
+    } else {
+        if driver_is(arg, "--proof") {
+            pkg_check(next.proof < 0, "duplicate --proof option");
+            next.proof = index;
+        } else {
+            let value = driver_arg(index);
+            if driver_is(arg, "--emit-lean") {
+                pkg_check(next.theorem < 0 && host_suffix(&value, ".lean"), "expected one .lean output");
+                next.theorem = index;
+            } else {
+                pkg_check(next.lean < 0 && pkg_byte(&value, 0) == 47, "expected one absolute Lean path");
+                next.lean = index;
+            }
+        }
+    }
+    return next;
+}
+
+fn driver_certified(options: driver_options) -> bool {
+    return options.emit == emit_certified() || options.evidence.object >= 0;
+}
+
+fn evidence_validate(options: driver_options) {
+    let evidence = options.evidence;
+    if !driver_certified(options) {
+        pkg_check(evidence.proof < 0 && evidence.theorem < 0 && evidence.lean < 0,
+            "proof options require --emit certified-obj or verify --object");
+        return;
+    }
+    pkg_check(options.input >= 0 && options.locked == 0 && options.library == 0,
+        "certified objects require one Xeno source file");
+    pkg_check(options.verified == 0 && options.total == 0 && options.ffi == 0 && options.smt < 0,
+        "incompatible certificate options");
+    pkg_check(evidence.proof < 0 || options.solver < 0, "unexpected --solver with a Lean proof");
+    return;
+}

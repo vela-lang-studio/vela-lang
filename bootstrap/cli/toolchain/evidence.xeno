@@ -1,0 +1,52 @@
+fn driver_evidence_file(index: i64) -> Vec<u8> {
+    let path = env::arg(index);
+    let mut data = vec::new(u8);
+    pkg_check(fs::read(&path, &mut data), "cannot read certificate input");
+    return data;
+}
+
+// The object passed to reflection is also the object released by build.
+// No pathname is looked up again between checking and publication.
+fn driver_certify(input: &Vec<i64>, object: &Vec<u8>, options: driver_options) {
+    let evidence = options.evidence;
+    let mut proof = vec::new(u8);
+    if evidence.proof >= 0 {
+        proof = driver_evidence_file(evidence.proof);
+    } else {
+        let mut automatic = options;
+        automatic.total = 1;
+        let verified = driver_prove(input, automatic);
+        driver_print(&verified);
+    }
+    let term = certificate::reflect(input, object, &proof, evidence.proof < 0);
+    let theorem = host_bytes(&term, 0);
+    let report = driver_lean(evidence.lean, &theorem);
+    let summary = certificate::audit(input, &report);
+    if evidence.theorem >= 0 {
+        driver_publish(evidence.theorem, &theorem, emit_certified());
+    }
+    driver_print(&summary);
+    return;
+}
+
+fn driver_certified_object(input: &Vec<i64>, options: driver_options) -> Vec<u8> {
+    // Avoid leaving an orphan witness for a known publication conflict.
+    // The exclusive create still decides the result in a race.
+    if options.evidence.theorem >= 0 {
+        let path = driver_arg(options.output);
+        let name = host_filename(&path);
+        let parent = host_parent(&path);
+        let entries = lock_listing(&parent);
+        let message = "expected a fresh object output";
+        pkg_check(name.start < name.end && !pkg_is(&path, name, ".") && !pkg_is(&path, name, ".."), message);
+        let mut i = 0;
+        while i < vec::len(&entries) {
+            let entry = lock_next(&entries, i);
+            pkg_check(!pkg_same(&path, name, &entries, entry), message);
+            i = entry.end + 1;
+        }
+    }
+    let object = certificate::candidate(input);
+    driver_certify(input, &object, options);
+    return object;
+}

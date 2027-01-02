@@ -16,6 +16,8 @@ mod certificate;
 mod ranges;
 #[path = "bootstrap_verify/sequences.rs"]
 mod sequences;
+#[path = "bootstrap_verify/witness.rs"]
+mod witness;
 
 #[path = "support/child.rs"]
 mod child;

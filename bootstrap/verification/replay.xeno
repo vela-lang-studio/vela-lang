@@ -1,12 +1,23 @@
 fn check_response(smt: &mut Vec<i64>, pos: i64, reason: str, consistency: bool) {
     let i = vec::get(smt, 1);
     check(i < vec::len(smt), pos, "missing solver response");
-    check(!starts_with(smt, i, "unknown\n"), pos, "solver returned unknown");
+    if starts_with(smt, i, "unknown\n") {
+        check(vec::get(smt, 3) == 1, pos, "solver returned unknown");
+        failed_goal(smt, i + 8, pos, reason);
+        vec::set(smt, 3, 2);
+        return;
+    }
     check(!starts_with(smt, i, "timeout\n"), pos, "solver timeout");
     let sat = starts_with(smt, i, "sat\n");
     let unsat = starts_with(smt, i, "unsat\n");
     check(sat || unsat, pos, "unexpected solver response");
-    if sat && !consistency { error(pos, reason, " obligation counterexample"); }
+    if sat && !consistency {
+        if vec::get(smt, 3) == 1 {
+            failed_goal(smt, i + 4, pos, reason);
+            return;
+        }
+        error(pos, reason, " obligation counterexample");
+    }
     if unsat && consistency { error(pos, reason, ""); }
     let count = vec::get(smt, 2);
     vec::set(smt, 2, count + 1);
@@ -17,7 +28,7 @@ fn check_response(smt: &mut Vec<i64>, pos: i64, reason: str, consistency: bool) 
 fn finish_responses(smt: &mut Vec<i64>, out: &Vec<i64>) {
     check(vec::get(smt, 1) == vec::len(smt), 0, "unexpected solver response");
     let count = vec::get(smt, 2);
-    while vec::len(smt) > 3 { let discarded = vec::pop(smt); }
+    while vec::len(smt) > smt_header() { let discarded = vec::pop(smt); }
     vec::set(smt, 1, 0);
     smt_text(smt, "checked ");
     smt_number(smt, count);

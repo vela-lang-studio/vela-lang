@@ -38,26 +38,24 @@ fn a_locked_multi_package_toolchain_rebuilds_its_sources_and_itself() {
         tree,
         success(run(dir, seed, &["tree", "tools", "--locked"]))
     );
-    for name in ["interpreter", "wasm", "verify", "jit"] {
-        assert!(String::from_utf8_lossy(&tree).contains(name));
-    }
+    let description = String::from_utf8_lossy(&tree);
     success(run(dir, seed, &["check", "tools", "--locked"]));
     assemble(&compiler, &second);
-    for file in [
-        "Xeno.toml",
-        "Xeno.lock",
-        "src/main.xeno",
-        "interpreter/Xeno.toml",
-        "interpreter/src/lib.xeno",
-        "wasm/Xeno.toml",
-        "wasm/src/lib.xeno",
-        "verify/Xeno.toml",
-        "verify/src/lib.xeno",
-        "jit/Xeno.toml",
-        "jit/src/lib.xeno",
-    ] {
+    let mut files = vec![
+        "Xeno.toml".to_owned(),
+        "Xeno.lock".to_owned(),
+        "src/main.xeno".to_owned(),
+    ];
+    let packages = include_str!("../../bootstrap/toolchain").lines().skip(1);
+    for row in packages {
+        let name = row.split_whitespace().next().unwrap();
+        assert!(description.contains(name), "{name}");
+        files.push(format!("{name}/Xeno.toml"));
+        files.push(format!("{name}/src/lib.xeno"));
+    }
+    for file in files {
         assert!(
-            fs::read(first.join(file)).unwrap() == fs::read(second.join(file)).unwrap(),
+            fs::read(first.join(&file)).unwrap() == fs::read(second.join(&file)).unwrap(),
             "{file}"
         );
     }
@@ -515,3 +513,6 @@ fn the_embedded_jit_is_relocatable_keeps_raw_output_and_does_not_fall_back() {
         assert_ne!(result.stdout, b"42\n");
     }
 }
+
+#[path = "toolchain/evidence.rs"]
+mod evidence;

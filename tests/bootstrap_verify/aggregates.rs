@@ -11,6 +11,7 @@ fn self_hosted_aggregates() {
     shared_slices(work.path());
     exclusive_slices(work.path());
     borrowed_loop_effects(work.path());
+    compare_effects(work.path());
     byte_library(work.path());
 }
 
@@ -335,4 +336,86 @@ fn borrowed_fields(dir: &Path) {
         solve(dir, &loop_case.replace("!=u8(0)", "==u8(0)")),
         "assertion obligation counterexample",
     );
+}
+
+// This independent interpreter also runs programs rejected by the verifier.
+// A write of the same value is observable to modifies but not to execution.
+fn compare_effects(dir: &Path) {
+    let check = |source: &str, rejection: Option<&str>, runs: bool| {
+        let program = xeno::compile(source).unwrap();
+        let proof = program.verify_total();
+        let actual = super::total(dir, source);
+        if let Some(reason) = rejection {
+            let error = proof.unwrap_err();
+            assert!(error.message.contains(reason), "{error:?}");
+            refused(actual, reason);
+        } else {
+            proof.unwrap();
+            assert!(
+                actual.status.success() && actual.stderr.is_empty(),
+                "{actual:?}"
+            );
+        }
+        assert_eq!(program.run(&mut &b""[..], &mut Vec::new()).is_ok(), runs);
+    };
+    let empty = "fn noop(xs:&mut Vec<i64>) requires vec::len(xs)==2;
+            modifies xs[2..2]; {return;}
+        fn main(){
+            let mut v=vec::new(); vec::push(&mut v,1); vec::push(&mut v,2);
+            noop(&mut v); assert vec::get(&v,0)==1; return;
+        }";
+    check(empty, None, true);
+    check(
+        &empty.replace("2..2", "2..3"),
+        Some("invalid modifies range"),
+        true,
+    );
+    check(
+        &empty.replace(
+            "{return;}",
+            "{let n=vec::get(xs,0);vec::set(xs,0,n);return;}",
+        ),
+        Some("write outside modifies range"),
+        true,
+    );
+
+    let guard = "struct Packet {pad:u8,body:[i64;3]}
+        fn step(xs:&mut [i64])->bool
+            requires xs.len()==1;
+            modifies xs[0..1];
+            ensures result==(old(xs[0])==0);
+            ensures xs[0]==1;
+        {let before=xs[0];xs[0]=1;return before==0;}
+        fn relay(xs:&mut [i64])->bool
+            requires xs.len()==1;
+            modifies xs[0..1];
+            ensures result==(old(xs[0])==0);
+            ensures xs[0]==1;
+        {return step(&mut xs[..]);}
+        fn main(){
+            let mut item=Packet{pad:u8(6),body:[20,0,30]};
+            let copy=item;
+            while false || relay(&mut item.body[1..2])
+                invariant 0<=item.body[1] && item.body[1]<=1;
+                decreases 1-item.body[1]; {}
+            assert item.body[1]==1 && copy.body[1]==0;
+            return;
+        }";
+    check(guard, None, true);
+    for bad in ["item.body[1]==0", "copy.body[1]==1"] {
+        check(
+            &guard.replace("item.body[1]==1 && copy.body[1]==0", bad),
+            Some("assertion obligation counterexample"),
+            false,
+        );
+    }
+    let swap = "fn swap(x:&mut [i64], y:&mut [i64]) requires x.len()==1 && y.len()==1;
+        modifies x[0..1]; modifies y[0..1];
+        ensures x[0]==old(y[0]) && y[0]==old(x[0]);
+        {let before=x[0];x[0]=y[0];y[0]=before;return;}
+        fn main(){let mut a=[7];let mut b=[5];swap(&mut a,&mut b);assert a[0]==5 && b[0]==7;return;}";
+    check(swap, None, true);
+    let alias = swap.replace("&mut b)", "&mut a)");
+    assert!(xeno::compile(&alias).is_err());
+    refused(super::total(dir, &alias), "conflicting borrow");
 }
