@@ -50,8 +50,8 @@ def cases(before, root):
     src = root / "small.xeno"
     src.write_text("fn main()->i64{return 42;}\n")
     output = root / "elf"
-    args = ["build", src, "-o", output]
-    bench.run([tool, *args])
+    args = ["build", src.name, "-o", output.name]
+    bench.run([tool, *args], cwd=root)
     if bench.run([output])[1:] != (b"42\n", b""):
         raise ValueError("unexpected answer from compiled program")
     image = output.read_bytes()
@@ -61,10 +61,11 @@ def cases(before, root):
 
 def measure(opts, hosts, args, stdin, expected, artifact):
     rows = {name: {} for name in hosts}
+    cwd = artifact[0].parent if artifact else bench.ROOT
     for i in range(-opts.warmups, opts.samples):
         for name in order(list(hosts), i):
             start = cpu_ms()
-            elapsed, out, err = bench.run([hosts[name], "run", *args], stdin)
+            elapsed, out, err = bench.run([hosts[name], "run", *args], stdin, cwd=cwd)
             cpu = cpu_ms() - start
             if out != expected or err:
                 raise ValueError(f"{name} {args}: {out[:80]!r} {err[:80]!r}")
