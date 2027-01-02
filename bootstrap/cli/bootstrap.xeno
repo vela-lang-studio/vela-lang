@@ -34,7 +34,7 @@ fn driver_bootstrap() {
     pkg_check(vec::len(&rows) > 0, "empty compiler package list");
     let mut project = vec::new();
     pkg_text(&mut project, "xeno");
-    let mut manifest = project_init_manifest(&project);
+    let mut manifest = project_manifest(&project, driver_version());
     let mut sources = vec::new();
     let mut stops = vec::new();
     let mut headers = vec::new();
@@ -72,7 +72,7 @@ fn driver_bootstrap() {
         let mut dir = pkg_join(&root, "");
         pkg_append(&mut dir, &name, pkg_all(&name));
         driver_new_directory(&dir);
-        let config = project_init_manifest(&name);
+        let config = project_manifest(&name, driver_version());
         let body = pkg_span { start: vec::get(&stops, module - 1), end: vec::get(&stops, module) };
         driver_package(&dir, &config, &sources, body, true);
         module = module + 1;
