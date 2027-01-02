@@ -8,7 +8,7 @@ mod scalar;
 mod sequence;
 mod solver;
 use crate::{Diagnostic, Program, ir::*};
-use std::fmt::Write;
+use std::{collections::HashMap, fmt::Write};
 
 #[derive(Debug)]
 pub struct Verification {
@@ -65,6 +65,7 @@ struct Proof<'a> {
     uses_sequences: bool,
     uses_text: bool,
     entry_measure: Option<String>,
+    dividends: HashMap<usize, String>,
     current: usize,
     next: usize,
     component: Vec<usize>,
@@ -96,6 +97,7 @@ impl Program {
             uses_sequences: false,
             uses_text: false,
             entry_measure: None,
+            dividends: HashMap::new(),
             current: 0,
             next: 0,
             component: calls::components(&self.functions, total)?,
@@ -187,6 +189,7 @@ impl<'a> Proof<'a> {
     }
 
     fn function(&mut self, f: &'a Function) -> Result<(), Diagnostic> {
+        self.dividends.clear();
         writeln!(self.script, "(push 1)\n; {}", f.name).unwrap();
         for (i, param) in f.locals[..f.params].iter().enumerate() {
             self.declare(&format!("p{i}"), param.ty);
@@ -323,7 +326,7 @@ impl<'a> Proof<'a> {
                         self.measure(state, expr)?;
                     }
                     // An arbitrary iteration may start with any values for the written locals.
-                    self.freshen_writes(state, test, body)?;
+                    self.freshen_writes(state, test, body, invariants)?;
                     self.invariants(state, invariants, None)?;
                     let rank = if let Some(expr) = measure {
                         // Definedness and nonnegativity hold initially and on every back edge.
@@ -383,6 +386,7 @@ impl<'a> Proof<'a> {
         state: &mut State,
         test: &Expr,
         body: &Block,
+        invariants: &[Expr],
     ) -> Result<(), Diagnostic> {
         let functions = &self.program.functions;
         let f = &functions[self.current];
@@ -394,13 +398,14 @@ impl<'a> Proof<'a> {
         };
         calls::expression(functions, test, &mut record)?;
         calls::block(functions, body, &mut record)?;
-        for (id, change) in changes.into_iter().enumerate() {
+        for (id, change) in changes.iter().copied().enumerate() {
             if let Some(change) = change
                 && !state.locals[id].is_empty()
             {
                 self.freshen(state, id, f.locals[id].ty, change);
             }
         }
+        self.conserved_remainders(state, body, invariants, &changes);
         Ok(())
     }
 
