@@ -74,6 +74,30 @@ fn each_compiler_source_is_selected_by_a_target_and_only_once_per_build() {
         }
     }
     assert!(unused.is_empty(), "unselected compiler files: {unused:?}");
+    let mut names = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    for row in include_str!("../bootstrap/headers")
+        .lines()
+        .chain(include_str!("../bootstrap/models").lines())
+    {
+        let fields: Vec<_> = row.split(' ').collect();
+        let [owner, name, path] = fields.as_slice() else {
+            panic!("invalid compiler resource {row}")
+        };
+        assert!(packages.contains(owner), "unselected resource {row}");
+        assert!(
+            names.insert((*owner, *name)),
+            "duplicate resource function {row}"
+        );
+        assert!(
+            paths.insert((*owner, *path)),
+            "duplicate resource path {row}"
+        );
+        assert!(
+            root.parent().unwrap().join(path).is_file(),
+            "missing resource {row}"
+        );
+    }
 }
 
 #[test]

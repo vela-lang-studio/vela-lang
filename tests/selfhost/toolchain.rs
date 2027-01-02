@@ -396,6 +396,39 @@ fn package_entries_can_move_inside_a_group_and_cannot_repeat_after_expansion() {
         copy_project(Path::new(folder), &dir.join(folder));
     }
     super::copy_compiler_resources(dir);
+    let list = dir.join("bootstrap/headers");
+    let headers = fs::read_to_string(&list).unwrap();
+    for (extra, reason) in [
+        (
+            "c c_runtime_source src/backends/c/buffers.h",
+            "duplicate resource name",
+        ),
+        (
+            "c duplicate src/backends/c/runtime.h",
+            "duplicate resource path",
+        ),
+        (
+            "absent x src/backends/c/runtime.h",
+            "unknown resource owner",
+        ),
+        ("c x ../outside.h", "invalid compiler source"),
+        (
+            "c x src/backends/c/other.lean",
+            "invalid compiler header path",
+        ),
+    ] {
+        fs::write(&list, format!("{headers}{extra}\n")).unwrap();
+        let rejected = run(dir, &driver, &["bootstrap", "-o", "invalid-project"]);
+        assert!(
+            !rejected.status.success() && !dir.join("invalid-project").exists(),
+            "{extra}"
+        );
+        assert!(
+            String::from_utf8_lossy(&rejected.stdout).contains(reason),
+            "{extra} {rejected:?}"
+        );
+    }
+    fs::write(&list, &headers).unwrap();
     let target = dir.join("bootstrap/targets/driver");
     let original = fs::read_to_string(&target).unwrap();
     fs::write(&target, original.replace("cli/native.xeno\n", "")).unwrap();

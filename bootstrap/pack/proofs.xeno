@@ -13,35 +13,69 @@ fn pack_word(data: &Vec<i64>, start: i64, end: i64, target: bool) -> pkg_span {
 }
 
 fn pack_models(out: &mut Vec<i64>, target: &Vec<i64>) {
-    pack_resources(out, target, "bootstrap/models", false);
+    let mut file = vec::new();
+    pkg_text(&mut file, "bootstrap/models");
+    let rows = pack_read(&file);
+    pack_resources(out, target, &rows, false);
     return;
 }
 
-fn pack_resources(out: &mut Vec<i64>, target: &Vec<i64>, manifest: str, headers: bool) {
-    let mut file = vec::new();
-    pkg_text(&mut file, manifest);
-    let rows = pack_read(&file);
-    pkg_check(vec::len(&rows) > 0, "empty model list");
-    let base = vec::new();
+// Header resources belong to packages of the full compiler. Validate
+// membership while the package plan is available, before publishing it.
+fn pack_headers(packages: &Vec<i64>) -> Vec<i64> {
+    let mut path = vec::new();
+    pkg_text(&mut path, "bootstrap/headers");
+    let rows = pack_read(&path);
     let mut i = 0;
     while i < vec::len(&rows) {
         let row = pack_line(&rows, i);
         let owner = pack_word(&rows, i, row.end, true);
-        let name = pack_word(&rows, owner.end + 1, row.end, false);
-        let path = pack_path(&base, &rows, pkg_span { start: name.end + 1, end: row.end });
+        let mut found = false;
+        let mut j = 0;
+        while j < vec::len(packages) && !found {
+            let item = pack_line(packages, j);
+            let name = pack_word(packages, j, item.end, true);
+            found = pkg_same(&rows, owner, packages, name);
+            j = pack_next(packages, item);
+        }
+        if !found { pkg_fail_at("unknown resource owner ", &rows, owner); }
+        i = pack_next(&rows, row);
+    }
+    return rows;
+}
+
+fn pack_resources(out: &mut Vec<i64>, target: &Vec<i64>, rows: &Vec<i64>, headers: bool) {
+    pkg_check(vec::len(rows) > 0, "empty model list");
+    let base = vec::new();
+    let mut seen = vec::new();
+    let mut i = 0;
+    while i < vec::len(rows) {
+        let row = pack_line(rows, i);
+        let owner = pack_word(rows, i, row.end, true);
+        let name = pack_word(rows, owner.end + 1, row.end, false);
+        let location = pkg_span { start: name.end + 1, end: row.end };
+        let path = pack_path(&base, rows, location);
         if headers { pkg_check(host_suffix(&path, ".h"), "invalid compiler header path"); }
         else {
             pkg_check(host_suffix(&path, ".lean") || host_suffix(&path, ".smt2") || host_suffix(&path, ".cjs"), "invalid model path");
         }
-        if pkg_same(&rows, owner, target, pkg_all(target)) {
+        if pkg_same(rows, owner, target, pkg_all(target)) {
+            let mut j = 0;
+            while j < vec::len(&seen) {
+                pkg_check(!pkg_same(rows, name, rows, pkg_load_span(&seen, j)), "duplicate resource name");
+                pkg_check(!pkg_same(rows, location, rows, pkg_load_span(&seen, j + 2)), "duplicate resource path");
+                j = j + 4;
+            }
+            pkg_save_span(&mut seen, name);
+            pkg_save_span(&mut seen, location);
             let source = pack_read(&path);
             pkg_text(out, "fn ");
-            pkg_append(out, &rows, name);
+            pkg_append(out, rows, name);
             pkg_text(out, "() -> str { return ");
             pack_quoted(out, &source, pkg_all(&source));
             pkg_text(out, "; }\n");
         }
-        i = pack_next(&rows, row);
+        i = pack_next(rows, row);
     }
     return;
 }

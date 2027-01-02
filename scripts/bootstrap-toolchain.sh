@@ -29,7 +29,7 @@ else
 fi
 
 cd "$root"
-isolated() { env -i PATH=/nonexistent "$@"; }
+isolated() { env -i PATH=/nonexistent TMPDIR="$work" LEAN_NUM_THREADS=1 "$@"; }
 scripts/bootstrap-native-source.py --driver > "$work/first.xeno"
 "$work/seed" build "$work/first.xeno" -o "$work/driver1"
 rm -- "$work/seed"

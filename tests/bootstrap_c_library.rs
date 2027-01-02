@@ -216,6 +216,13 @@ fn a_freestanding_translation_unit_never_needs_libc_or_an_os_entry_point() {
             r#"pub extern "C" fn v_add(x:i64,y:i64)->i64 {return x+y;}
             fn main()->i64{return 99;}"#,
         ),
+        (
+            "local",
+            r#"pub extern "C" fn v_add(x:i64,y:i64)->i64 {
+                let mut data=[u8(0);4096];data[x]=u8(y);
+                let copy=data;return x+i64(copy[x]);
+            }"#,
+        ),
         ("wire", include_str!("../examples/ffi/wire.xeno")),
         (
             "page",
@@ -257,8 +264,13 @@ fn a_freestanding_translation_unit_never_needs_libc_or_an_os_entry_point() {
             "{case} {}",
             String::from_utf8_lossy(&undef)
         );
+        let symbols = success(Command::new("nm").arg(&object).output().unwrap());
+        let local_copy = String::from_utf8_lossy(&symbols)
+            .lines()
+            .any(|s| s.ends_with(" t memcpy"));
+        assert_eq!(local_copy, matches!(case, "page" | "local"), "{case}");
         let mut client = Command::new(&cc);
-        if case == "entry" {
+        if case == "entry" || case == "local" {
             client.args(["-nostdlib", "-static", "examples/ffi/entry_x86_64_linux.s"]);
         } else {
             let header = xeno::compile(source).unwrap().c_header();

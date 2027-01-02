@@ -239,7 +239,11 @@ fn failed_proofs_and_unsuitable_inputs_never_reach_the_freestanding_compiler() {
     let compiler = tools(dir);
     let cc = dir.join("cc wrapper");
     let solver = executable("z3");
-    fs::write(&cc, "#!/bin/sh\n: > launched\nprintf 'not an object'\n").unwrap();
+    fs::write(
+        &cc,
+        "#!/bin/sh\n[ -d \"$TMPDIR\" ] || exit 1\n: > launched\nprintf 'not an object'\n",
+    )
+    .unwrap();
     fs::set_permissions(&cc, fs::Permissions::from_mode(0o700)).unwrap();
     let base = [
         "build",
