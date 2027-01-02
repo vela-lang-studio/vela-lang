@@ -12,14 +12,14 @@ fn merge_value(smt: &mut Vec<i64>, test: i64, left: i64, right: i64) -> i64 {
     if left == right { return left; }
     assert type_of(left) == type_of(right);
     let id = define(smt, type_of(left));
-    smt_text("(ite ");
-    term(test);
-    smt_text(" ");
-    term(left);
-    smt_text(" ");
-    term(right);
-    smt_line("))");
-    if is_vector(type_of(id)) { merge_elements(id, test, left, right); }
+    smt_text(smt, "(ite ");
+    term(smt, test);
+    smt_text(smt, " ");
+    term(smt, left);
+    smt_text(smt, " ");
+    term(smt, right);
+    smt_line(smt, "))");
+    if is_vector(type_of(id)) { merge_elements(smt, id, test, left, right); }
     return id;
 }
 

@@ -1,0 +1,20 @@
+// The command alone owns process options and the external response file.
+fn main() {
+    let total = env::count() == 1 || env::count() == 3;
+    let mut index = 0;
+    if total {
+        check(option_is(0, "--total"), 0, "expected --total");
+        index = 1;
+    }
+    let input = read_source();
+    if env::count() == index {
+        publish_solver_bytes(solver_query(input, total));
+        return;
+    }
+    check(env::count() == index + 2 && option_is(index, "--check"), 0, "expected --check FILE");
+    let file = env::arg(index + 1);
+    let mut data = vec::new(u8);
+    check(fs::read(&file, &mut data), 0, "cannot read solver responses");
+    publish_solver_bytes(solver_check(input, total, &data));
+    return;
+}

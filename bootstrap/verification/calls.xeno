@@ -73,7 +73,7 @@ fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
         while i < current.post {
             let op = proof_step(out, i);
             if op.kind == 12 && vec::get(out, op.a + 3) == vec::get(out, f + 3) {
-                check(total_proof(), current.pos, "unsupported recursion in verification");
+                check(total_proof(out), current.pos, "unsupported recursion in verification");
                 check(current.measure != current.body, current.pos, "missing decreases clause on recursive function");
                 vec::set(out, i, 16);
             }
