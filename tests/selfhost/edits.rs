@@ -6,6 +6,31 @@ fn tracked(root: &Path) -> [Vec<u8>; 2] {
     ["Xeno.toml", "Xeno.lock"].map(|file| fs::read(root.join(file)).unwrap())
 }
 
+fn offer_newer(root: &Path) {
+    let vendor = root.join("vendor/units");
+    copy_project(&vendor.join("1.2.0"), &vendor.join("1.3.0"));
+    let manifest = vendor.join("1.3.0/Xeno.toml");
+    let text = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("1.2.0", "1.3.0");
+    fs::write(manifest, text).unwrap();
+}
+
+fn refuses(root: &Path, tool: &Path, args: &[&str], reason: &str) {
+    let previous = tracked(root);
+    let out = run(root, tool, args);
+    assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
+    let message = if tool == Path::new(env!("CARGO_BIN_EXE_xeno")) {
+        out.stderr
+    } else {
+        assert!(out.stdout.starts_with(b"#error project "), "{out:?}");
+        out.stdout
+    };
+    let diagnostic = String::from_utf8(message).unwrap();
+    assert!(diagnostic.contains(reason), "{args:?} {diagnostic}");
+    assert_eq!(tracked(root), previous);
+}
+
 #[test]
 fn added_paths_round_trip_through_both_tools_and_preserve_the_seed_lock() {
     let temp = tempfile::tempdir().unwrap();
@@ -334,16 +359,7 @@ fn edits_and_updates_preserve_pins_and_round_trip_a_real_project() {
     ));
     success(run(&root, &driver, &["add", "units@^1.0", "--offline"]));
     assert_eq!(tracked(&root), start);
-    let vendor = root.join("vendor/units");
-    copy_project(&vendor.join("1.2.0"), &vendor.join("1.3.0"));
-    let manifest = vendor.join("1.3.0/Xeno.toml");
-    fs::write(
-        &manifest,
-        fs::read_to_string(&manifest)
-            .unwrap()
-            .replace("1.2.0", "1.3.0"),
-    )
-    .unwrap();
+    offer_newer(&root);
     success(run(&root, &driver, &["remove", "units"]));
     success(run(&root, &driver, &["add", "units", "--version", "^1.0"]));
     assert_eq!(tracked(&root), start);
@@ -429,6 +445,8 @@ fn invalid_edits_and_failed_lock_publication_leave_the_manifest_unchanged() {
 
 #[path = "edits/format.rs"]
 mod format;
+#[path = "edits/order.rs"]
+mod order;
 #[path = "edits/recovery.rs"]
 mod recovery;
 

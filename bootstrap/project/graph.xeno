@@ -162,11 +162,31 @@ fn pkg_lock_format(s: &Vec<i64>, at: i64) -> i64 {
 }
 
 fn pkg_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) -> Vec<i64> {
-    return pkg_read_lock(s, nodes, edges, false);
+    let lock = pkg_lock_entries(s, nodes, edges, false);
+    pkg_order(nodes, edges);
+    return lock;
 }
 
-// An explicit update validates the old graph but takes all paths and pins from a fresh resolution.
-fn pkg_read_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>, updating: bool) -> Vec<i64> {
+// An edit resolves a fresh graph. The old entries may follow any topological
+// order. Every edge points backwards, so each non-root package must have a
+// later consumer. Following consumers then ends at the single root.
+fn pkg_previous_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>, updating: bool) -> Vec<i64> {
+    let lock = pkg_lock_entries(s, nodes, edges, updating);
+    let mut used = vec::new(u8);
+    while vec::len(&used) < pkg_count(nodes) - 1 { vec::push(&mut used, u8(0)); }
+    let mut i = 0;
+    while i < vec::len(edges) {
+        vec::set(&mut used, vec::get(edges, i), u8(1));
+        i = i + 1;
+    }
+    while vec::len(&used) > 0 {
+        pkg_check(vec::pop(&mut used) == u8(1), "unreachable package in lock");
+    }
+    return lock;
+}
+
+// Check each entry before either caller validates reachability from the root.
+fn pkg_lock_entries(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>, updating: bool) -> Vec<i64> {
     let mut lock = pkg_values();
     let format = pkg_key(s, pkg_start(s), &mut lock);
     pkg_check(pkg_is(&lock, format.span, "format"), "unsupported lock format");
@@ -246,6 +266,5 @@ fn pkg_read_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>, updat
         });
     }
     pkg_check(pkg_count(nodes) > 0, "empty lock");
-    pkg_order(nodes, edges);
     return lock;
 }

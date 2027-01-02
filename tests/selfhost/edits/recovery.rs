@@ -1,19 +1,4 @@
-use super::{Path, compile_driver, copy_project, fs, run, success, tracked};
-
-fn refuses(root: &Path, tool: &Path, args: &[&str], reason: &str) {
-    let previous = tracked(root);
-    let out = run(root, tool, args);
-    assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
-    let message = if tool == Path::new(env!("CARGO_BIN_EXE_xeno")) {
-        out.stderr
-    } else {
-        assert!(out.stdout.starts_with(b"#error project "), "{out:?}");
-        out.stdout
-    };
-    let diagnostic = String::from_utf8(message).unwrap();
-    assert!(diagnostic.contains(reason), "{args:?} {diagnostic}");
-    assert_eq!(tracked(root), previous);
-}
+use super::{Path, compile_driver, copy_project, fs, refuses, run, success, tracked};
 
 fn checksum(lock: &str) -> String {
     let graph = lock.parse::<toml::Table>().unwrap();
