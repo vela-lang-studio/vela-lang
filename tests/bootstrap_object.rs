@@ -146,3 +146,67 @@ fn linked_object_compiler_reproduces_its_own_object_without_tools() {
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, b"42\n");
 }
+
+#[test]
+fn exported_scalar_links_from_static_and_shared_libraries() {
+    let session = Session::bootstrap();
+    let obj = session.object(include_str!("../examples/ffi/math.xeno"), "math.o");
+    let symbols = success(Command::new("nm").args(["-g", "--defined-only"]).arg(&obj));
+    let globals = String::from_utf8(symbols).unwrap();
+    assert_eq!(globals.lines().count(), 1, "{globals}");
+    assert!(globals.ends_with(" T v_add\n"), "{globals}");
+    let header = session.path("xeno_math.h");
+    fs::write(
+        header,
+        "#include <stdint.h>\nint64_t v_add(int64_t,int64_t);\n",
+    )
+    .unwrap();
+    let archive = session.path("libmath.a");
+    success(Command::new("ar").arg("crsD").arg(&archive).arg(&obj));
+    let shared = session.path("libmath.so");
+    success(
+        compiler()
+            .args(["-shared", "-Wl,-z,defs,-z,text"])
+            .arg(&obj)
+            .arg("-o")
+            .arg(&shared),
+    );
+    for library in [archive, shared] {
+        success(
+            compiler()
+                .arg("-I")
+                .arg(session.work.path())
+                .arg("examples/ffi/caller.c")
+                .arg(library)
+                .arg("-o")
+                .arg(session.path("program")),
+        );
+        let out = session.invoke("program", b"");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+}
+
+#[test]
+fn library_host_access_is_rejected_at_the_builtin_without_object_bytes() {
+    let session = Session::bootstrap();
+    for expr in [
+        "env::count()",
+        "env::arg(0)",
+        "fs::read(&path,&mut data)",
+        "fs::list(&path,&mut data)",
+        "fs::create(&path,&path,false)",
+    ] {
+        let source = format!(
+            "pub extern \"C\" fn test_host(){{let path=vec::new(u8);let mut data=vec::new(u8);let y={expr};return;}}"
+        );
+        let offset = source.find(expr).unwrap();
+        let err = session.invoke("xenoc-obj", source.as_bytes());
+        assert_eq!(err.status.code(), Some(1), "{source}");
+        assert_eq!(
+            String::from_utf8(err.stdout).unwrap(),
+            format!("\n#error byte {offset} host operations require an executable\n"),
+            "{source}"
+        );
+    }
+}

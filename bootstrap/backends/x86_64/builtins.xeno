@@ -82,6 +82,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         return;
     }
     if matches(s, name, "env") || matches(s, name, "fs") {
+        check(vec::get(out, 4) == 0, name, "host operations require an executable");
         if matches(s, member, "count") {
             runtime_branch(out, 0xe8, rt_arg_count());
             return;
