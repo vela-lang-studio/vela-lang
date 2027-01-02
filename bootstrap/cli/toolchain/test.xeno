@@ -1,4 +1,4 @@
-fn driver_test_plan(options: driver_options) -> Vec<i64> {
+fn driver_test_plan(options: driver_options, header: &mut Vec<i64>) -> Vec<i64> {
     let path = driver_arg(options.input);
     let manifest = pkg_is(&path, host_filename(&path), "Xeno.toml");
     let mut file = false;
@@ -11,6 +11,13 @@ fn driver_test_plan(options: driver_options) -> Vec<i64> {
     driver_ensure_lock(&root, options.locked != 0);
     let tests = project_tests(&root);
     host_unlock();
+    if project_test_library(&tests) {
+        let library = pkg_join(&root, pkg_entry_source(true));
+        pkg_text(header, "testing with ");
+        pkg_append(header, &library, pkg_all(&library));
+    } else {
+        pkg_text(header, "testing without the application entry");
+    }
     return tests;
 }
 
@@ -38,7 +45,10 @@ fn driver_run_module(modules: &Vec<i64>, offset: i64, options: driver_options) -
 fn driver_test() {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, env::count());
-    let plan = driver_test_plan(options);
+    let mut header = vec::new();
+    let plan = driver_test_plan(options, &mut header);
+    let mut reports = vec::new();
+    let mut locations = vec::new();
     let count = project_test_count(&plan);
     let mut modules = vec::new();
     let mut offsets = vec::new();
@@ -48,10 +58,16 @@ fn driver_test() {
     }
     let mut i = 0;
     while i < count {
+        let notice = driver_test_line("checking ", &plan, i);
+        driver_report(notice);
         let source = project_test_bundle(&plan, i);
+        let start = vec::len(&reports);
         if options.verified != 0 {
             let proof = driver_prove(&source, options);
+            vec::push(&mut reports, 32);
+            pkg_append(&mut reports, &proof, pkg_span {start: 0, end: vec::len(&proof) - 1});
         }
+        pkg_save_span(&mut locations, pkg_span {start: start, end: vec::len(&reports)});
         if options.engine == engine_jit() {
             driver_test_module(source, &mut modules);
         } else {
@@ -59,9 +75,11 @@ fn driver_test() {
         }
         i = i + 1;
     }
+    driver_report(header);
     let mut module = 0;
     i = 0;
     while i < count {
+        driver_report(driver_test_line("running ", &plan, i));
         if options.engine == engine_native() {
             let image = driver_test_binary(&binaries, &offsets, i);
             let input = vec::new(u8);
@@ -76,7 +94,14 @@ fn driver_test() {
                 interpreter::run_test(project_test_bundle(&plan, i));
             }
         }
+        let mut line = driver_test_line("ok ", &plan, i);
+        pkg_append(&mut line, &reports, pkg_load_span(&locations, i * 2));
+        driver_report(line);
         i = i + 1;
     }
+    let mut summary = vec::new();
+    pkg_number(&mut summary, count);
+    pkg_text(&mut summary, " passed");
+    driver_report(summary);
     return;
 }
