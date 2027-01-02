@@ -5,7 +5,7 @@ fn index_writes(out: &mut Vec<i64>, f: ProofFunction) {
     let mut i = f.body;
     while i < f.post {
         let op = proof_step(out, i);
-        if op.kind == 2 && is_exclusive(type_of(op.id)) { remember(&mut sites, op.id, i); }
+        if (op.kind == 2 || op.kind == 0x10006) && is_exclusive(type_of(op.id)) { remember(&mut sites, op.id, i); }
         if op.kind == 30 && is_exclusive(type_of(op.id)) {
             let origin = vec::get(&sites, op.id >> 32);
             vec::set(out, origin + 4, op.a);
@@ -30,7 +30,7 @@ fn index_writes(out: &mut Vec<i64>, f: ProofFunction) {
                 if is_exclusive(vec::get(out, target + 7 + j)) {
                     let argument = i + 5 + j;
                     let origin = vec::get(&sites, vec::get(out, argument) >> 32);
-                    assert vec::get(out, origin) == 2;
+                    assert vec::get(out, origin) == 2 || vec::get(out, origin) == 0x10006;
                     // Negative operands identify the originating read step.
                     vec::set(out, argument, -origin);
                 }
@@ -42,8 +42,9 @@ fn index_writes(out: &mut Vec<i64>, f: ProofFunction) {
     return;
 }
 
-fn write_back(smt: &mut Vec<i64>, state: &mut Vec<i64>, called: &mut Vec<i64>,
-    temps: &Vec<i64>, origin: ProofStep, param: i64, pos: i64) {
+fn write_back(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, called: &mut Vec<i64>,
+    temps: &Vec<i64>, at: i64, param: i64, pos: i64) {
+    let origin = proof_step(out, at);
     let slot = proof_slot(origin.a);
     let original = vec::get(state, slot);
     let slice = is_slice(type_of(origin.id));
@@ -63,6 +64,13 @@ fn write_back(smt: &mut Vec<i64>, state: &mut Vec<i64>, called: &mut Vec<i64>,
     prove_forward(smt, vec::get(called, 0), write_range(state, slot), region, pos);
     freshen_slot(smt, called, param, slice);
     let returned = vec::get(called, param);
+    if origin.kind == 0x10006 {
+        let part = vec::get(out, at + 5);
+        let field = array_field(smt, original, part, element_type(type_of(returned)));
+        let updated = replace_window(smt, field, start, returned);
+        vec::set(state, slot, replace_field(smt, original, part, updated));
+        return;
+    }
     if slice {
         vec::set(state, slot, replace_window(smt, original, start, returned));
     } else {

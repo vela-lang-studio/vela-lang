@@ -115,7 +115,7 @@ fn prove_call(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     while i < op.b {
         let arg = vec::get(out, args + i);
         if arg < 0 {
-            write_back(smt, state, &mut called, temps, proof_step(out, -arg), proof_slot(i), op.pos);
+            write_back(out, smt, state, &mut called, temps, -arg, proof_slot(i), op.pos);
         }
         i = i + 1;
     }

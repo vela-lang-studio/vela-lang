@@ -106,7 +106,8 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
             prove_array(out, smt, state, &mut temps, i, op, mode == 4);
         }
         if op.kind == 30 || op.kind == 31 { prove_window(smt, state, &mut temps, op, mode == 4); }
-        if op.kind >= 32 {
+        if op.kind >= 0x10000 { prove_record(out, smt, state, &mut temps, i, op); }
+        if op.kind >= 32 && op.kind < 0x10000 {
             let id = operation(smt, state, mode == 4, op, temporary(&temps, op.a), temporary(&temps, op.b));
             remember(&mut temps, op.id, id);
         }

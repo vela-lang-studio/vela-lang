@@ -4,6 +4,9 @@ use std::path::Path;
 #[test]
 fn self_hosted_aggregates() {
     let work = verifier("verify");
+    records(work.path());
+    array_fields(work.path());
+    borrowed_fields(work.path());
     arrays(work.path());
     shared_slices(work.path());
     exclusive_slices(work.path());
@@ -78,7 +81,7 @@ fn shared_slices(dir: &Path) {
         solve(dir, &source.replace("return xs[0]", "return xs[1]")),
         "array index obligation counterexample",
     );
-    let vectors="fn use_it(xs:&[u16]) {return;}
+    let vectors = "fn use_it(xs:&[u16]) {return;}
         fn relay(v:&Vec<u16>) requires vec::len(v)==32768; {use_it(&v[..]);return;}
         fn main(){let mut v=vec::new(u16);vec::push(&mut v,u16(42));assert (&v[..])[0]==u16(42);return;}";
     checked(dir, vectors);
@@ -191,5 +194,145 @@ fn byte_library(dir: &Path) {
     refused(
         super::total(dir, &project(&corrupted)),
         "postcondition obligation counterexample",
+    );
+}
+
+fn records(dir: &Path) {
+    let counter = include_str!("../../examples/verified/counter.xeno");
+    let out = super::total(dir, counter);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let data = "pub struct Unit { value:u16 }
+        pub fn make(x:u16)->Unit ensures result.value==x; {return Unit{value:x};}";
+    let app = "struct Unit { value:i8 }
+        fn main(){let u=Unit{value:i8(-1)};let v=data::make(u16(42));
+            assert v.value==u16(42) && u.value==i8(-1);return;}";
+    let project = format!(
+        "#!xeno-project-v1\n2\ndata {} 0\n{data}\napp {} 1 0\n{app}\n",
+        data.len(),
+        app.len()
+    );
+    checked(dir, &project);
+    refused(
+        solve(dir, &project.replace("==u16(42)", "==u16(41)")),
+        "assertion obligation counterexample",
+    );
+    let packet = include_str!("../../examples/verified/packet.xeno");
+    checked(dir, packet);
+    refused(
+        solve(dir, &packet.replace("next.to.port =", "next.from.port =")),
+        "postcondition obligation counterexample",
+    );
+    let source = "struct Pair {x:i8, y:u64}
+        struct Outer {a:Pair,b:Pair,z:i32}
+        fn change(h:Outer,b:bool)->Outer
+            ensures result.a.x==h.a.x && result.a.y==h.a.y;
+            ensures result.z==h.z;
+            ensures b || result.b.x==h.a.x;
+            ensures !b || result.b.x==i8(-42);
+            ensures result.b.y==old(h.a.y);
+        {
+            let mut copy=h;
+            copy.b=copy.a;
+            if b {copy.b.x=i8(-42);}
+            return copy;
+        }
+        fn main(){
+            let mut v=vec::new(i8);
+            vec::push(&mut v,i8(-2));vec::push(&mut v,i8(-1));
+            let h=Outer{z:i32(-3),b:Pair{x:vec::pop(&mut v),y:u64(0)},a:Pair{y:u64(0xffff_ffff_ffff_ffff),x:vec::pop(&mut v)}};
+            assert h.b.x==i8(-1) && h.a.x==i8(-2);
+            let copy=change(h,true);
+            assert copy.z==i32(-3) && copy.b.y==u64(0xffff_ffff_ffff_ffff);
+            assert copy.b.x==i8(-42) && h.b.x==i8(-1);
+            return;
+        }";
+    checked(dir, source);
+    refused(
+        solve(dir, &source.replace("copy.b=copy.a;", "copy.a=copy.b;")),
+        "postcondition obligation counterexample",
+    );
+}
+
+fn array_fields(dir: &Path) {
+    let packet = include_str!("../../examples/verified/inline_frame.xeno");
+    checked(dir, packet);
+    refused(
+        solve(
+            dir,
+            &packet.replace("return next;", "next.data[0]=u8(0);return next;"),
+        ),
+        "postcondition obligation counterexample",
+    );
+    let record = "struct Payload {tag:u8, a:[i16;3], b:[u64;2], c:u8}
+        struct Msg {header:u16, inner:Payload, tail:u64}
+        fn edit(m:Msg,i:i64)->Msg
+            requires 0<=i && i<3;
+            ensures result.inner.a[i]==i16(-42);
+            ensures result.inner.b[0]==m.inner.b[0];
+            ensures result.inner.c==m.inner.c && result.inner.tag==m.inner.tag;
+            ensures result.header==m.header && result.tail==m.tail;
+        {let mut tmp=m;tmp.inner.a[i]=i16(-42);return tmp;}
+        fn main(){
+            let data=Payload{a:[i16(-1);3],b:[u64(7);2],tag:u8(9),c:u8(3)};
+            let mut m=Msg{header:u16(5),inner:data,tail:u64(9)};
+            let copy=edit(m,2);
+            m.inner.a=copy.inner.a;
+            assert m.inner.a[2]==i16(-42) && data.a[2]==i16(-1);
+            assert m.inner.b[1]==u64(7) && copy.inner.c==u8(3);
+            return;
+        }";
+    checked(dir, record);
+    refused(
+        solve(dir, &record.replace("tmp.inner.a[i]", "tmp.inner.a[3]")),
+        "array index obligation counterexample",
+    );
+}
+
+fn borrowed_fields(dir: &Path) {
+    let program = "struct Stripe {tag:u16, data:[u16;6], tail:u64}
+        struct Packet {kind:u32, stripe:Stripe, version:u8}
+        fn set(xs:&mut [u16], i:i64)
+            requires 0<=i && i<xs.len();
+            modifies xs[i..i+1];
+            ensures xs[i]==u16(42);
+        {xs[i]=u16(42);return;}
+        fn read(xs:&[u16],i:i64)->u16
+            requires 0<=i && i<xs.len();
+            ensures result==xs[i];
+        {return xs[i];}
+        fn work(msg:Packet,i:i64,j:i64)->Packet
+            requires 1<=i && i<5;
+            requires 0<=j && j<6 && i!=j;
+            ensures result.stripe.data[i]==u16(42);
+            ensures result.stripe.data[j]==msg.stripe.data[j];
+            ensures result.stripe.tag==msg.stripe.tag && result.stripe.tail==msg.stripe.tail;
+            ensures result.kind==msg.kind && result.version==msg.version;
+        {
+            let mut updated=msg;
+            set(&mut updated.stripe.data[1..5],i-1);
+            assert read(&updated.stripe.data,i)==u16(42);
+            return updated;
+        }
+        fn main(){return;}";
+    checked(dir, program);
+    refused(
+        solve(dir, &program.replace("i-1);", "i);")),
+        "call precondition obligation counterexample",
+    );
+    refused(
+        solve(dir, &program.replace("&& i!=j", "")),
+        "postcondition obligation counterexample",
+    );
+    let loop_case = "struct Page {bytes:[u8;65536]}
+        fn put(xs:&mut [u8]) requires xs.len()==1; ensures xs[0]==u8(1); {xs[0]=u8(1); return;}
+        fn main(){
+            let mut p=Page{bytes:[u8(0);65536]};
+            while p.bytes[65535]==u8(0) { put(&mut p.bytes[65535..]); }
+            assert p.bytes[65535]!=u8(0); return;
+        }";
+    checked(dir, loop_case);
+    refused(
+        solve(dir, &loop_case.replace("!=u8(0)", "==u8(0)")),
+        "assertion obligation counterexample",
     );
 }
