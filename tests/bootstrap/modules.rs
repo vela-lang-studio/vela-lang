@@ -156,7 +156,187 @@ pub(super) fn check(session: &Session) {
     ] {
         reject(session, &packages(lib, middle, root), why);
     }
+    record_namespaces(session);
+    record_errors(session);
+    record_visibility(session);
     malformed_inputs(session);
+}
+
+fn record_namespaces(session: &Session) {
+    let local = packages(
+        "struct Item{n:u8} pub fn number()->i64{return i64(Item{n:u8(20)}.n);}",
+        "struct Item{n:i16} pub fn number()->i64{return base::number()+i64(Item{n:i16(21)}.n);}",
+        "struct Item{n:i64} fn main()->i64{return calc::number()+Item{n:1}.n;}",
+    );
+    assert_eq!(run(session, &local, b"").stdout, b"42\n");
+    let types_only = packages(
+        "pub struct Entry{n:u16}",
+        "pub struct Word{m:u32}",
+        "fn main()->i64{return 42;}",
+    );
+    assert_eq!(run(session, &types_only, b"").stdout, b"42\n");
+
+    let signatures = packages(
+        "pub struct Word{n:u16} pub fn make()->Word{return Word{n:u16(42)};}",
+        "pub struct Envelope{code:base::Word,count:i64}
+         fn wrap(code:base::Word)->Envelope{return Envelope{code:code,count:0};}
+         pub fn make()->Envelope{return wrap(base::make());}",
+        "fn main()->i64{
+            let msg:calc::Envelope=calc::make();
+            assert mem::size_of(calc::Envelope)==16;
+            assert mem::align_of(calc::Envelope)==8;
+            assert mem::offset_of(calc::Envelope,count)==8;
+            assert mem::offset_of(calc::Envelope,code.n)==0;
+            return i64(msg.code.n)+msg.count;
+        }",
+    );
+    assert_eq!(run(session, &signatures, b"").stdout, b"42\n");
+
+    let constructors = packages(
+        "pub struct Code { n:u16, bytes:[u8;18] }",
+        "pub struct Packet { code:base::Code, count:i64 }
+         pub fn make(n:u8)->Packet ensures result.code.bytes[17]==n; {
+             let code:base::Code=base::Code{bytes:[n;18],n:u16(40)};
+             return Packet{code:code,count:0};
+         }
+         pub fn read(p:Packet)->i64 ensures result==i64(old(p.code.bytes[17])); {
+             return i64(p.code.bytes[17]);
+         }",
+        "fn mark(n:i64)->i64{io::write(65);return n;}
+         fn main()->i64{
+             let input:calc::Packet=calc::make(u8(io::read()));
+             let mut changed=calc::Packet{count:mark(input.count),code:input.code};
+             changed.code.bytes[17]=u8(2);
+             assert calc::read(input)==255;
+             assert mem::size_of(calc::Packet)==32;
+             return i64(changed.code.n)+calc::read(changed);
+         }",
+    );
+    assert_eq!(run(session, &constructors, &[255]).stdout, b"A42\n");
+
+    let loop_test = packages(
+        "pub fn delta()->i64{return 1;}",
+        "pub struct Value{n:i64}",
+        "fn main()->i64{
+             let Value=false;
+             let mut i=40;
+             while calc::Value{n:i}.n<42
+               invariant calc::Value{n:i}.n<=42;
+               decreases 42-i;
+             {i=i+1;}
+             while Value {}
+             return i;
+         }",
+    );
+    assert_eq!(run(session, &loop_test, b"").stdout, b"42\n");
+}
+
+fn record_errors(session: &Session) {
+    let base = "pub struct Token{n:u8}";
+    let calc = "pub struct Token{n:u8} pub fn take(t:Token){return;}";
+    let app = "struct Token{n:u8} fn main(){calc::take(Token{n:u8(1)});return;}";
+    reject(
+        session,
+        &packages(base, calc, app),
+        "expected calc::Token, found Token",
+    );
+    let private = "struct Token{n:u8}";
+    reject(
+        session,
+        &packages(
+            base,
+            private,
+            "fn main(){let t=calc::Token{n:u8(1)};return;}",
+        ),
+        "struct 'calc::Token' is private",
+    );
+}
+
+fn record_visibility(session: &Session) {
+    let base = "pub struct Token { n:u8 }";
+    let calc = "pub struct Token { n:u8 }
+        pub fn relay()->base::Token{return base::Token{n:u8(42)};}
+        pub fn take(t:base::Token)->u8{return t.n;}";
+    let app = "fn main()->i64{let got=calc::relay();return i64(calc::take(got));}";
+    assert_eq!(
+        run(session, &packages(base, calc, app), b"").stdout,
+        b"42\n"
+    );
+    for (body, reason) in [
+        ("let t=base::Token{n:u8(1)};", "not a direct dependency"),
+        (
+            "let t:base::Token=calc::relay();",
+            "not a direct dependency",
+        ),
+        (
+            "let t=mem::align_of(base::Token);",
+            "not a direct dependency",
+        ),
+        ("let t:Token=calc::relay();", "expected type"),
+        (
+            "let t:calc::Token=calc::relay();",
+            "expected calc::Token, found base::Token",
+        ),
+        (
+            "let t=calc::take(calc::Token{n:u8(0)});",
+            "expected base::Token, found calc::Token",
+        ),
+        (
+            "let t=mem::size_of(calc::Missing);",
+            "unknown struct 'calc::Missing'",
+        ),
+        (
+            "let t=calc::Missing{n:0};",
+            "unknown struct 'calc::Missing'",
+        ),
+        ("let t=calc::Token{};", "missing field 'n'"),
+        (
+            "let t=calc::Token{n:u8(1),n:u8(2)};",
+            "duplicate field initializer",
+        ),
+        ("let t=calc::Token{n:0};", "field type mismatch"),
+    ] {
+        let main = format!("fn main(){{{body}return;}}");
+        reject(session, &packages(base, calc, &main), reason);
+    }
+
+    let main = "fn main(){return;}";
+    for (lib, middle, reason) in [
+        (
+            "struct Token{n:u8}",
+            "pub struct Public{item:base::Token}",
+            "struct 'base::Token' is private",
+        ),
+        (
+            base,
+            "struct Token{n:u8} pub struct Public{item:Token}",
+            "public field uses a private struct",
+        ),
+        (
+            base,
+            "struct Token{n:u8} pub fn leak()->Token{return Token{n:u8(0)};}",
+            "public signature uses a private struct",
+        ),
+        (
+            base,
+            "struct Token{n:u8} struct Token{m:i8}",
+            "duplicate struct",
+        ),
+        (
+            base,
+            "fn unused(t:base::Other){return;}",
+            "unknown struct 'base::Other'",
+        ),
+        (base, "fn unused(t:Token){return;}", "expected type"),
+        (
+            base,
+            "fn unused(){let x:Token=base::Token{n:u8(0)};return;}",
+            "expected type",
+        ),
+        (base, "struct Token{t:Token}", "expected type"),
+    ] {
+        reject(session, &packages(lib, middle, main), reason);
+    }
 }
 
 fn malformed_inputs(session: &Session) {
