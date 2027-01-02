@@ -126,6 +126,7 @@ fn linked_application_runs_after_self_hosted_compilation() {
     for name in [".text", ".symtab", ".strtab", ".note.GNU-stack"] {
         assert!(String::from_utf8_lossy(&sections).contains(name));
     }
+    assert!(!String::from_utf8_lossy(&sections).contains(".bss"));
     for mode in ["-pie", "-no-pie", "-static"] {
         session.link(&object, &[mode]);
         let run = session.invoke("program", b"");
@@ -593,4 +594,102 @@ fn pointer_count_limits_use_the_size_of_each_integer_element() {
             format!("error at byte {pos}: C buffer too long\n")
         );
     }
+}
+
+#[test]
+fn callbacks_recover_program_arguments_when_the_host_uses_r12() {
+    let session = Session::bootstrap();
+    let app = session.object(
+        r#"
+        extern "C" fn call_back()->i64;
+        pub extern "C" fn args_value()->i64 {
+            if env::count()==0 {return -1;}
+            let first=env::arg(0);
+            return env::count()+i64(vec::get(&first,0));
+        }
+        fn main()->i64 {
+            assert args_value()==42;
+            return call_back();
+        }"#,
+        "args.o",
+    );
+    let relocs =
+        String::from_utf8(success(Command::new("readelf").args(["-Wr"]).arg(&app))).unwrap();
+    assert_eq!(relocs.matches("R_X86_64_PC32").count(), 2, "{relocs}");
+    assert_eq!(relocs.matches(".bss - 4").count(), 2, "{relocs}");
+    assert!(
+        relocs.contains("R_X86_64_PLT32") && relocs.contains("call_back - 4"),
+        "{relocs}"
+    );
+    // The ABI permits the host to reuse r12 between its own save and restore.
+    let host = session.path("host.S");
+    fs::write(
+        &host,
+        r#"
+        .text
+        .global call_back
+        call_back:
+            push %r12
+            lea empty(%rip), %r12
+            call args_value
+            lea empty(%rip), %rcx
+            cmp %rcx, %r12
+            je saved
+            mov $-2, %rax
+        saved:
+            pop %r12
+            ret
+        empty:
+            .quad 0
+        .section .note.GNU-stack,"",@progbits
+        "#,
+    )
+    .unwrap();
+    for flag in ["-pie", "-no-pie", "-static"] {
+        session.link(&app, &[flag, host.to_str().unwrap()]);
+        let run = success(Command::new(session.path("program")).args(["(", "extra"]));
+        assert_eq!(run, b"42\n");
+    }
+}
+
+#[test]
+fn host_arguments_survive_nested_calls_with_hidden_results_and_buffers() {
+    let session = Session::bootstrap();
+    let app = session.object(
+        r#"
+        pub struct Packet { data:[u8;17] }
+        extern "C" fn call_back()->i64;
+        pub extern "C" fn receive(#[ptr_len] out:&mut [u8], #[ptr_len] input:&[u8])->Packet {
+            let arg=env::arg(0);
+            out[1]=vec::get(&arg,0);
+            let mut result_buffer=Packet { data:[u8(0);17] };
+            result_buffer.data[16]=out[1]+input[0];
+            return result_buffer;
+        }
+        fn main()->i64 {return call_back()+env::count();}"#,
+        "args.o",
+    );
+    let host = session.path("host.c");
+    fs::write(
+        &host,
+        r#"
+        #include <stdint.h>
+        #include <stddef.h>
+        struct Packet { uint8_t data[17]; };
+        extern struct Packet receive(uint8_t *,size_t,const uint8_t *,size_t);
+        int64_t call_back(void) {
+            uint8_t out[3]={0};
+            uint8_t in[1]={1};
+            struct Packet p=receive(out,3,in,1);
+            if (out[1]!=40) return -1;
+            return p.data[16];
+        }"#,
+    )
+    .unwrap();
+    session.link(&app, &["-pie", host.to_str().unwrap()]);
+    let run = success(Command::new(session.path("program")).arg("("));
+    assert_eq!(run, b"42\n");
+    let err = session.invoke("program", b"");
+    assert_eq!(err.status.code(), Some(1), "{err:?}");
+    assert!(String::from_utf8_lossy(&err.stderr).contains("argument index out of bounds"));
 }
