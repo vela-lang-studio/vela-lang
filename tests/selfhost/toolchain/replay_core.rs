@@ -185,24 +185,38 @@ fn a_retained_address_call_cannot_disappear_behind_a_valid_function_proof() {
     let changed = source.replace("link_address(global.address, bss.start)", "global.address");
     assert_ne!(source, changed);
     fs::write(file, changed).unwrap();
-    let result = run(
-        dir,
-        &compiler,
-        &[
-            "bootstrap",
-            "--replay-core",
-            "--lean",
-            "/bin/false",
-            "-o",
-            "broken",
-        ],
+    let rejected = |output: &str, reason: &str| {
+        let result = run(
+            dir,
+            &compiler,
+            &[
+                "bootstrap",
+                "--replay-core",
+                "--lean",
+                "/bin/false",
+                "-o",
+                output,
+            ],
+        );
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains(reason),
+            "{result:?}"
+        );
+        assert!(!dir.join(output).join("xeno").exists());
+    };
+    rejected("broken", "unexpected certified call count");
+
+    // Restore the total with a second call in the wrong function.
+    let relocations = dir.join("bootstrap/linker/elf64/relocations.xeno");
+    let source = fs::read_to_string(&relocations).unwrap();
+    let changed = source.replace(
+        "link_patch(out, kind,",
+        "let extra = link_address(operand, bss);\n        link_patch(out, kind,",
     );
-    assert_eq!(result.status.code(), Some(1), "{result:?}");
-    assert!(
-        String::from_utf8_lossy(&result.stdout).contains("unexpected certified call count"),
-        "{result:?}"
-    );
-    assert!(!dir.join("broken/xeno").exists());
+    assert_ne!(source, changed);
+    fs::write(relocations, changed).unwrap();
+    rejected("misplaced", "unexpected certified caller");
 }
 
 #[test]
