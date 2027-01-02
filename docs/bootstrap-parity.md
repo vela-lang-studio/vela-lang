@@ -67,7 +67,7 @@ python3 -B scripts/bootstrap-daily.py --seed "$seed" "$d/xeno" "$d/gcc" "$d/clan
 - 无参数时，种子打印帮助。自举工具从 stdin 编译源码并把 ELF 写入 stdout，需要帮助时用 `--help`。
 - 在相同的三个包上，`build app --locked --offline --session` 连收两次构建请求，报告 `reused=0` 和 `reused=3`。种子拒绝 `--session`。会话内复用与上表的持久缓存独立。
 - 自举工具支持 `--node PATH` 和 `--solver PATH`，种子拒绝这两个选项。两者都可从 PATH 运行 JIT 和验证，都拒绝向 JIT 传递程序参数。
-- `pack`、`bootstrap`、`bootstrap --rebuild` 属于自举工具的组装与重建流程，另见[独立重建](bootstrap-rebuild.md)。这组命令由组装和重建专项覆盖。
+- `pack`、`bootstrap`、`bootstrap --rebuild` 和 [`bootstrap --replay-core`](bootstrap-replay-core.md) 属于自举工具的组装与重建流程，另见[独立重建](bootstrap-rebuild.md)。这组命令由组装和重建专项覆盖。
 
 ## 架构复查
 
