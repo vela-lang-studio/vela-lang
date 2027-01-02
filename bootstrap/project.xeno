@@ -44,6 +44,33 @@ fn pkg_number(out: &mut Vec<i64>, n: i64) {
     return;
 }
 
+fn pkg_utf8(bytes: &Vec<i64>) -> bool {
+    let mut i = 0;
+    let mut remaining = 0;
+    let mut low = 128;
+    let mut high = 191;
+    while i < vec::len(bytes) {
+        let b = vec::get(bytes, i);
+        if remaining != 0 {
+            if b < low || b > high { return false; }
+            remaining = remaining - 1;
+            low = 128;
+            high = 191;
+        } else {
+            if b < 0 || b > 244 || b >= 128 && b < 194 { return false; }
+            if b >= 194 { remaining = 1; }
+            if b >= 224 { remaining = 2; }
+            if b >= 240 { remaining = 3; }
+            if b == 224 { low = 160; }
+            if b == 237 { high = 159; }
+            if b == 240 { low = 144; }
+            if b == 244 { high = 143; }
+        }
+        i = i + 1;
+    }
+    return remaining == 0;
+}
+
 fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
     let mut path = vec::new();
     pkg_append(&mut path, dir, pkg_all(dir));
@@ -62,6 +89,7 @@ fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
         io::write(10);
         assert false;
     }
+    pkg_check(pkg_utf8(&data), "invalid UTF-8 in project file");
     return data;
 }
 
@@ -323,12 +351,37 @@ fn pkg_space(s: &Vec<i64>, at: i64) -> i64 {
     return i;
 }
 
-fn pkg_line(s: &Vec<i64>, at: i64) -> i64 {
+fn pkg_trivia(s: &Vec<i64>, at: i64) -> i64 {
     let mut i = pkg_space(s, at);
-    if i == vec::len(s) { return i; }
-    pkg_check(pkg_byte(s, i) == 10, "expected end of line");
-    while pkg_byte(s, i) == 10 { i = pkg_space(s, i + 1); }
+    while i < vec::len(s) {
+        if vec::get(s, i) == 35 {
+            while i < vec::len(s) && vec::get(s, i) != 13 && vec::get(s, i) != 10 {
+                let b = vec::get(s, i);
+                pkg_check(b == 9 || b >= 32 && b != 127, "invalid byte in comment");
+                i = i + 1;
+            }
+        }
+        if pkg_byte(s, i) == 13 {
+            i = i + 1;
+            pkg_check(pkg_byte(s, i) == 10, "expected LF after CR");
+        }
+        if pkg_byte(s, i) != 10 { return i; }
+        i = pkg_space(s, i + 1);
+    }
     return i;
+}
+
+fn pkg_start(s: &Vec<i64>) -> i64 {
+    if pkg_byte(s, 0) == 239 && pkg_byte(s, 1) == 187 && pkg_byte(s, 2) == 191 {
+        return pkg_trivia(s, 3);
+    }
+    return pkg_trivia(s, 0);
+}
+
+fn pkg_line(s: &Vec<i64>, at: i64) -> i64 {
+    let b = pkg_byte(s, pkg_space(s, at));
+    pkg_check(b == -1 || b == 10 || b == 13 || b == 35, "expected end of line");
+    return pkg_trivia(s, at);
 }
 
 fn pkg_expect(s: &Vec<i64>, at: i64, word: str) -> i64 {
@@ -340,11 +393,17 @@ fn pkg_field(s: &Vec<i64>, at: i64, key: str) -> i64 {
     return pkg_expect(s, pkg_expect(s, at, key), "=");
 }
 
+fn pkg_quote(b: i64) -> bool {
+    return b == 34 || b == 39;
+}
+
 fn pkg_string(s: &Vec<i64>, at: i64) -> pkg_span {
-    pkg_check(pkg_byte(s, at) == 34, "expected quoted string");
+    let quote = pkg_byte(s, at);
+    pkg_check(pkg_quote(quote), "expected quoted string");
     let mut i = at + 1;
-    while pkg_byte(s, i) != 34 {
-        pkg_check(pkg_byte(s, i) >= 32 && pkg_byte(s, i) != 92, "invalid or escaped string");
+    while pkg_byte(s, i) != quote {
+        let b = pkg_byte(s, i);
+        pkg_check(b >= 32 && b != 127 && (quote == 39 || b != 92), "invalid or escaped string");
         i = i + 1;
     }
     return pkg_span { start: at + 1, end: i };
@@ -409,7 +468,7 @@ fn pkg_lex(s: &Vec<i64>, a: pkg_span, t: &Vec<i64>, b: pkg_span) -> i64 {
 }
 
 fn pkg_edges(lock: &Vec<i64>, at: i64, nodes: &Vec<i64>, edges: &mut Vec<i64>) -> i64 {
-    let mut p = pkg_expect(lock, pkg_field(lock, at, "dependencies"), "[");
+    let mut p = pkg_trivia(lock, pkg_expect(lock, pkg_field(lock, at, "dependencies"), "["));
     let mut previous = pkg_span { start: 0, end: 0 };
     while pkg_byte(lock, p) != 93 {
         let dep = pkg_string(lock, p);
@@ -418,8 +477,8 @@ fn pkg_edges(lock: &Vec<i64>, at: i64, nodes: &Vec<i64>, edges: &mut Vec<i64>) -
         pkg_check(pkg_lex(lock, previous, lock, dep) < 0, "duplicate or unordered dependency");
         vec::push(edges, id);
         previous = dep;
-        p = pkg_space(lock, dep.end + 1);
-        if pkg_byte(lock, p) != 93 { p = pkg_expect(lock, p, ","); }
+        p = pkg_trivia(lock, dep.end + 1);
+        if pkg_byte(lock, p) != 93 { p = pkg_trivia(lock, pkg_expect(lock, p, ",")); }
     }
     return pkg_line(lock, p + 1);
 }
@@ -473,7 +532,7 @@ fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span,
 }
 
 fn pkg_lock(lock: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) {
-    let mut p = pkg_field(lock, 0, "format");
+    let mut p = pkg_field(lock, pkg_start(lock), "format");
     pkg_check(pkg_byte(lock, p) == 49, "unsupported lock format");
     p = pkg_line(lock, p + 1);
     while p < vec::len(lock) {
@@ -602,7 +661,7 @@ fn pkg_dependency(s: &Vec<i64>, at: i64, lock: &Vec<i64>, parent: pkg_span, dep:
     let mut m = at;
     let mut path = pkg_span { start: 0, end: 0 };
     let mut req = pkg_span { start: 0, end: 0 };
-    if pkg_byte(s, m) == 34 {
+    if pkg_quote(pkg_byte(s, m)) {
         req = pkg_string(s, m);
         m = req.end + 1;
     } else {
@@ -631,7 +690,7 @@ fn pkg_dependency(s: &Vec<i64>, at: i64, lock: &Vec<i64>, parent: pkg_span, dep:
 }
 
 fn pkg_manifest(manifest: &Vec<i64>, lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, node: pkg_node) {
-    let mut m = pkg_line(manifest, pkg_expect(manifest, 0, "[package]"));
+    let mut m = pkg_line(manifest, pkg_expect(manifest, pkg_start(manifest), "[package]"));
     let actual = pkg_value(manifest, m, "name");
     let revision = pkg_value(manifest, pkg_line(manifest, actual.end + 1), "version");
     pkg_check(pkg_same(manifest, actual, lock, node.name), "package name differs from lock");
@@ -645,9 +704,14 @@ fn pkg_manifest(manifest: &Vec<i64>, lock: &Vec<i64>, nodes: &Vec<i64>, edges: &
     while vec::len(&seen) < count { vec::push(&mut seen, 0); }
     let mut found = 0;
     while m < vec::len(manifest) {
-        let start = m;
-        while pkg_letter(pkg_byte(manifest, m)) || pkg_digit(pkg_byte(manifest, m)) { m = m + 1; }
-        let key = pkg_span { start: start, end: m };
+        let mut key = pkg_span { start: m, end: m };
+        if pkg_quote(pkg_byte(manifest, m)) {
+            key = pkg_string(manifest, m);
+            m = key.end + 1;
+        } else {
+            while pkg_letter(pkg_byte(manifest, m)) || pkg_digit(pkg_byte(manifest, m)) { m = m + 1; }
+            key.end = m;
+        }
         let dep = pkg_direct(manifest, key, lock, nodes, edges, node.edges, &mut seen);
         m = pkg_expect(manifest, pkg_space(manifest, m), "=");
         m = pkg_dependency(manifest, m, lock, node.origin, dep);
@@ -677,6 +741,7 @@ fn pkg_emit(out: &mut Vec<i64>, lock: &Vec<i64>, node: pkg_node, edges: &Vec<i64
 }
 
 fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
+    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let lock = pkg_file(root, "Xeno.lock");
     let mut nodes = vec::new();
     let mut edges = vec::new();

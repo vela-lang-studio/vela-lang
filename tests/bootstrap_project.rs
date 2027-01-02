@@ -7,6 +7,7 @@ fn fixture_bytes() -> Vec<i64> {
     let mut data = vec::new();
     let mut left = io::read() + io::read() * 256;
     assert left >= 0;
+    if left == 65535 { vec::push(&mut data, -1); return data; }
     while left > 0 {
         let b = io::read();
         assert b >= 0;
@@ -454,4 +455,66 @@ fn prerelease_identifiers_follow_semantic_order_and_require_an_opted_in_core() {
             "1.2-alpha",
         ],
     );
+}
+
+#[test]
+fn file_reads_distinguish_missing_empty_and_invalid_utf8() {
+    let mut missing = Vec::new();
+    send(&mut missing, b".");
+    send(&mut missing, b"./Xeno.lock");
+    missing.extend(u16::MAX.to_le_bytes());
+    let valid = single("answer", "1.0.0");
+    for source in [
+        &[0xff][..],
+        &[0xe2, 0x82],
+        &[0xed, 0xa0, 0x80],
+        &[0xc0, 0x80],
+        &[0xf4, 0x90, 0x80, 0x80],
+    ] {
+        let mut input = valid[..valid.len() - b"fn main() { return; }".len() - 2].to_vec();
+        send(&mut input, source);
+        assert!(bundle(&input).unwrap_err().contains("UTF-8"));
+    }
+    let mut empty = valid[..valid.len() - b"fn main() { return; }".len() - 2].to_vec();
+    send(&mut empty, b"");
+    assert_eq!(
+        bundle(&empty).unwrap(),
+        b"#!xeno-project-v1\n1\nanswer 0 0\n\n"
+    );
+    assert!(
+        bundle(&missing)
+            .unwrap_err()
+            .contains("cannot read ./Xeno.lock")
+    );
+}
+
+#[test]
+fn comments_literal_strings_crlf_and_multiline_arrays_preserve_paths_and_pins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    project::init_library(&root.join("a#b"), "units").unwrap();
+    let manifest = "\u{feff}# heading\r\n\t[package] # app\r\nname='app'\r\nversion='1.0.0'\r\n\r\n[dependencies]\r\n'units' = {path='a#b', version='^0.1'} # note";
+    fs::write(root.join("Xeno.toml"), manifest).unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    let path = root.join("Xeno.lock");
+    let lock = fs::read_to_string(&path)
+        .unwrap()
+        .replace("[\"units\"]", "[\n 'units', # one edge\n]")
+        .replace("format = 1", "# generated\nformat = 1 # version")
+        .replace('\n', "\r\n");
+    fs::write(path, lock).unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Locked).unwrap();
+    let input = file_sequence(
+        root,
+        &[
+            "Xeno.lock",
+            "Xeno.toml",
+            "src/main.xeno",
+            "a#b/Xeno.toml",
+            "a#b/src/lib.xeno",
+        ],
+    );
+    let output = String::from_utf8(bundle(&input).unwrap()).unwrap();
+    assert!(output.starts_with("#!xeno-project-v1\n2\nunits "));
 }
