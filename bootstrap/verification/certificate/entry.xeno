@@ -5,42 +5,9 @@ fn certificate_file(index: i64) -> Vec<u8> {
     return data;
 }
 
-// Use a raw string delimiter longer than any sequence of hashes after a
-// quotation mark in the proof. Only the model's inputProof interprets it.
-fn proof_hashes(proof: &Vec<i64>) -> i64 {
-    let mut count = 1;
-    let mut i = 0;
-    while i < vec::len(proof) {
-        if vec::get(proof, i) == 34 {
-            let mut j = i + 1;
-            while byte(proof, j) == 35 { j = j + 1; }
-            if j - i > count { count = j - i; }
-            i = j;
-        } else {
-            i = i + 1;
-        }
-    }
-    return count;
-}
-
-fn print_hashes(n: i64) {
-    let mut i = 0;
-    while i < n { io::write(35); i = i + 1; }
-    return;
-}
-
-fn print_lean(data: &Vec<i64>) {
-    let mut i = 0;
-    while i < vec::len(data) {
-        io::write(vec::get(data, i));
-        i = i + 1;
-    }
-    return;
-}
-
 fn publish_image(out: &Vec<i64>) {
     let object = env::count() == 1 && option_is(0, "--object");
-    check(object || env::count() == 2, 0, "expected --object or OBJECT PROOF");
+    check(object || env::count() == 2, 0, "expected --object, --translate OBJECT, OBJECT PROOF or --check REPORT");
     let f = proof_function(out, vec::get(out, 0));
     let plan = certificate_plan(out, f);
     let mut subject = vec::new();
@@ -54,64 +21,24 @@ fn publish_image(out: &Vec<i64>) {
         }
         return;
     }
-    let input = certificate_file(1);
+    let automatic = option_is(0, "--translate");
     let mut proof = vec::new();
-    let mut i = 0;
-    while i < vec::len(&input) {
-        vec::push(&mut proof, i64(vec::get(&input, i)));
-        i = i + 1;
+    let mut image = 1;
+    if !automatic {
+        let input = certificate_file(1);
+        let mut i = 0;
+        while i < vec::len(&input) {
+            vec::push(&mut proof, i64(vec::get(&input, i)));
+            i = i + 1;
+        }
+        validate_utf8(&proof, 0);
+        if option_is(0, "--check") {
+            check_axioms(plan.head >= 0, &proof);
+            return;
+        }
+        image = 0;
     }
-    validate_utf8(&proof, 0);
-    if option_is(0, "--check") {
-        check_axioms(plan.head >= 0, &proof);
-        return;
-    }
-    let code = certified_text(out, certificate_file(0));
-    let hashes = proof_hashes(&proof);
-    let scope = model_scope(plan);
-    io::println(lean_model());
-    if plan.head >= 0 {
-        io::println(lean_loop());
-        io::print(lean_steps());
-    }
-    if plan.call >= 0 {
-        io::println(lean_prefix());
-        io::print(lean_calls());
-    }
-    io::write(10);
-    print_lean(&subject);
-    io::print("def text : List Nat := [");
-    i = 0;
-    while i < vec::len(&code) {
-        if i > 0 { io::print(", "); }
-        io::print(i64(vec::get(&code, i)));
-        i = i + 1;
-    }
-    io::print("]\n\n\ntheorem user_contract : ");
-    io::print(scope);
-    io::print("Meets subject");
-    io::print(model_tail(plan));
-    io::print(" := inputProof r");
-    print_hashes(hashes);
-    io::write(34);
-    print_lean(&proof);
-    io::write(34);
-    print_hashes(hashes);
-    io::print("\n\nset_option maxRecDepth 16384 in\ntheorem object_correct : ");
-    io::print(scope);
-    io::print("Certified subject text");
-    io::print(model_tail(plan));
-    io::print(" :=\n  ");
-    io::print(scope);
-    io::print("link (");
-    io::print(scope);
-    io::print(model_translation(plan));
-    io::print(" subject text (by rfl)) user_contract\n\nend Xeno\n");
-    i = 0;
-    while i < theorem_count(plan.head >= 0) {
-        io::print("#print axioms ");
-        io::println(theorem_name(i));
-        i = i + 1;
-    }
+    let code = certified_text(out, certificate_file(image));
+    emit_theorem(plan, &subject, &code, &proof, automatic);
     return;
 }
