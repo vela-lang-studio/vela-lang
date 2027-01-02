@@ -1,0 +1,5 @@
+fn main() {
+    let image = compile_wasm(read_source());
+    publish_image(&image);
+    return;
+}

@@ -1,5 +1,7 @@
 sources
+ir/erase_ranges.xeno
 verification/program.xeno
+verification/options.xeno
 verification/unsupported.xeno
 verification/certificate/sources
 backends/certified_amd64/sources

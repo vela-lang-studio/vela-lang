@@ -18,17 +18,6 @@ fn proof_function(out: &Vec<i64>, f: i64) -> ProofFunction {
     };
 }
 
-fn option_is(index: i64, name: str) -> bool {
-    let arg = env::arg(index);
-    if vec::len(&arg) != text::len(name) { return false; }
-    let mut i = 0;
-    while i < vec::len(&arg) {
-        if i64(vec::get(&arg, i)) != text::byte(name, i) { return false; }
-        i = i + 1;
-    }
-    return true;
-}
-
 fn c_linkage() -> bool { return true; }
 
 fn proof_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
@@ -53,7 +42,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
     vec::set(out, f, at);
     let pos = vec::get(functions, f);
     let ret = vec::get(functions, f + 1);
-    check(ret == 0 || ret == 2 || is_integer(ret), pos, "unsupported result type in verification");
+    check(ret == 0 || ret == 2 || is_integer(ret) || proof_sequence(out, ret), pos, "unsupported result type in verification");
     vec::push(out, pos);
     vec::push(out, ret);
     vec::push(out, params);
@@ -64,7 +53,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let ty = vec::get(functions, i + 1);
-        check(ty == 2 || is_integer(ty), vec::get(functions, i), "unsupported parameter type in verification");
+        check(ty == 2 || is_integer(ty) || proof_sequence(out, ty), vec::get(functions, i), "unsupported parameter type in verification");
         vec::push(out, ty);
         i = i + 2;
     }
@@ -98,6 +87,9 @@ fn save_operand(out: &mut Vec<i64>) { return; }
 // Steps 1..6 encode literals, locals, result, predicates, returns and writes.
 // 7 is a cast, 8..9 a short circuit, 10 a branch, 11 a return and 12 a call.
 // 13 is a loop, 14 the end of its test, 15 a measure and 16 a recursive call.
+// 17 is a UTF-8 literal, 18 reads a length, and 19 reads a UTF-8 byte.
+// 20..24 cover vector creation, get, push, pop and set. Set carries a third operand.
+// 25 binds one exclusive parameter to its entry write range.
 // Operators use their source token bytes. The type is carried by each temporary.
 struct ProofStep { kind: i64, pos: i64, id: i64, a: i64, b: i64 }
 
@@ -108,6 +100,8 @@ fn proof_step(out: &Vec<i64>, i: i64) -> ProofStep {
 
 fn after_step(i: i64, op: ProofStep) -> i64 {
     if op.kind == 12 || op.kind == 16 { return i + 5 + op.b; }
+    if op.kind == 17 { return i + 5 + op.a; }
+    if op.kind == 24 { return i + 6; }
     return i + 5;
 }
 
@@ -228,7 +222,7 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
 }
 
 fn begin_measure(out: &Vec<i64>) -> i64 {
-    if total_proof() { return vec::len(out); }
+    if total_proof(out) { return vec::len(out); }
     return -1;
 }
 
@@ -258,7 +252,7 @@ fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
         if op.kind == 15 { measure_pos = op.pos; }
         i = after_step(i, op);
     }
-    check(!total_proof() || measure_pos >= 0, vec::get(&out, vec::get(&out, 0)), "missing loop decreases clause");
+    check(!total_proof(out) || measure_pos >= 0, vec::get(&out, vec::get(&out, 0)), "missing loop decreases clause");
     let stop = vec::len(out);
     vec::set(out, head + 1, measure_pos);
     vec::set(out, head + 3, done);

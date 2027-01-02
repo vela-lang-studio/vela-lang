@@ -1,0 +1,60 @@
+// Keep all integer operands in i64 lanes. Truncation implements bit
+// operations, while casts and arithmetic compare before accepting it.
+fn wasm_extend(out: &mut Vec<i64>, ty: i64) {
+    if width(ty) == 64 { return; }
+    if !is_signed(ty) {
+        wasm_i64(out, (1 << width(ty)) - 1);
+        vec::push(out, 0x83);
+    } else {
+        if width(ty) == 8 { vec::push(out, 0xc2); }
+        if width(ty) == 16 { vec::push(out, 0xc3); }
+        if width(ty) == 32 { vec::push(out, 0xc4); }
+    }
+    return;
+}
+
+fn wasm_width(out: &mut Vec<i64>, ty: i64, pos: i64) {
+    if width(ty) < 64 {
+        let slot = wasm_scratch(out);
+        wasm_index(out, 0x22, slot);
+        wasm_extend(out, ty);
+        wasm_get(out, slot);
+        vec::push(out, 0x52);
+        wasm_trap(out, pos, 6);
+        wasm_get(out, slot);
+    }
+    return;
+}
+
+fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
+    let from = type_of(inner);
+    let to = type_of(id);
+    if from == to { return; }
+    if from == 15 || to == 15 {
+        let slot = wasm_scratch(out);
+        wasm_index(out, 0x22, slot);
+        wasm_i64(out, 0);
+        vec::push(out, 0x53);
+        wasm_trap(out, pos, 6);
+        wasm_get(out, slot);
+    }
+    wasm_width(out, to, pos);
+    return;
+}
+
+fn wasm_shift(out: &mut Vec<i64>, ty: i64, pos: i64, left: bool) {
+    let slot = wasm_scratch(out);
+    wasm_index(out, 0x22, slot);
+    wasm_i64(out, width(ty));
+    vec::push(out, 0x5a);
+    wasm_trap(out, pos, 8);
+    wasm_get(out, slot);
+    if left {
+        vec::push(out, 0x86);
+        wasm_extend(out, ty);
+    } else {
+        if is_signed(ty) { vec::push(out, 0x87); }
+        else { vec::push(out, 0x88); }
+    }
+    return;
+}

@@ -1,0 +1,46 @@
+// LEB128 encodes Wasm section lengths, indices and signed immediates.
+fn wasm_u(out: &mut Vec<i64>, value: i64) {
+    assert value >= 0;
+    let mut n = value;
+    while n >= 128 {
+        vec::push(out, 128 | (n & 127));
+        n = n >> 7;
+    }
+    vec::push(out, n);
+    return;
+}
+
+fn wasm_i(out: &mut Vec<i64>, value: i64) {
+    let mut n = value;
+    while n < -64 || n > 63 {
+        vec::push(out, 128 | (n & 127));
+        n = n >> 7;
+    }
+    vec::push(out, n & 127);
+    return;
+}
+
+fn wasm_bytes(out: &mut Vec<i64>, data: &Vec<i64>, start: i64, stop: i64) {
+    let mut i = start;
+    while i < stop {
+        vec::push(out, vec::get(data, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn wasm_section(image: &mut Vec<i64>, tag: i64, body: &Vec<i64>) {
+    vec::push(image, tag);
+    wasm_u(image, vec::len(body));
+    wasm_bytes(image, body, 0, vec::len(body));
+    return;
+}
+
+fn publish_image(out: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(out) {
+        io::write(vec::get(out, i));
+        i = i + 1;
+    }
+    return;
+}

@@ -1,0 +1,190 @@
+// Retain the shared field descriptors in the prefix before the function
+// ordinals. Only runtime records receive a GC type. Register their field
+// types first so every concrete reference points to an earlier declaration.
+fn wasm_record_table(out: &mut Vec<i64>, types: &Vec<i64>) {
+    let mut ty = vec::get(types, 2);
+    while ty < vec::get(types, 0) {
+        let stop = next_record(types, ty);
+        let mut i = ty + 4;
+        while i < stop {
+            vec::set(out, i, vec::get(types, i));
+            i = i + 1;
+        }
+        ty = stop;
+    }
+    return;
+}
+
+fn wasm_record_type(out: &mut Vec<i64>, ty: i64) {
+    if vec::get(out, ty) != 0 { return; }
+    check(vec::get(out, ty + 5) <= 10000, vec::get(out, ty + 4), "Wasm struct exceeds 10000 fields");
+    let mut field = first_field(out, ty);
+    while field < next_record(out, ty) {
+        let kind = vec::get(out, field + 1);
+        if is_record(kind) { wasm_record_type(out, kind); }
+        field = field + 4;
+    }
+    let mut index = vec::get(out, 14);
+    if index < 3 { index = 3; }
+    vec::set(out, ty, index);
+    vec::set(out, 14, index + 1);
+    return;
+}
+
+fn wasm_records(sigs: &mut Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) {
+    let mut order = vec::new();
+    while vec::len(&order) < vec::get(code, 14) { vec::push(&mut order, 0); }
+    let mut ty = vec::get(types, 2);
+    while ty < vec::get(types, 0) {
+        let id = vec::get(code, ty);
+        if id != 0 { vec::set(&mut order, id, ty); }
+        ty = next_record(types, ty);
+    }
+    let mut i = 3;
+    while i < vec::len(&order) {
+        ty = vec::get(&order, i);
+        vec::push(sigs, 0x5f);
+        wasm_u(sigs, vec::get(types, ty + 5));
+        let mut field = first_field(types, ty);
+        while field < next_record(types, ty) {
+            wasm_type(sigs, code, vec::get(types, field + 1), vec::get(types, field));
+            vec::push(sigs, 0);
+            field = field + 4;
+        }
+        i = i + 1;
+    }
+    return;
+}
+
+fn wasm_field_index(out: &Vec<i64>, ty: i64, field: i64) -> i64 {
+    return (field - first_field(out, ty)) / 4;
+}
+
+fn wasm_project(out: &mut Vec<i64>, ty: i64, fields: &Vec<i64>) {
+    let mut current = ty;
+    let mut i = 2;
+    while i < vec::len(fields) {
+        let field = vec::get(fields, i);
+        let index = wasm_field_index(out, current, field);
+        let record = vec::get(out, current);
+        wasm_field(out, record, index);
+        current = vec::get(out, field + 1);
+        i = i + 1;
+    }
+    return;
+}
+
+fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
+    wasm_project(out, type_of(base), fields);
+    return;
+}
+
+// Slots are local to a function. The upper half identifies that function.
+// A by-value field cannot contain an ancestor of its own record type,
+// so a path update needs at most one temporary per record.
+fn wasm_update_slot(out: &mut Vec<i64>, ty: i64) -> i64 {
+    if is_integer(ty) { return wasm_scratch(out) + 2; }
+    if is_array(ty) { return wasm_buffer_slot(out, ty); }
+    let f = vec::get(out, 0);
+    let saved = vec::get(out, ty + 2);
+    if (saved >> 32) == f { return saved & 0xffff_ffff; }
+    let slot = wasm_local(out, ty);
+    vec::set(out, ty + 2, (f << 32) | slot);
+    return slot;
+}
+
+fn wasm_release_field(out: &mut Vec<i64>, slot: i64, ty: i64) {
+    if is_array(ty) { wasm_clear(out, slot, 0); }
+    if is_record(ty) {
+        let record = vec::get(out, ty);
+        wasm_clear(out, slot, record);
+    }
+    return;
+}
+
+// Constructors can nest even within one type. Only an outermost
+// constructor may reuse its previous set of field temporaries.
+fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    let ty = type_of(id);
+    wasm_record_type(out, ty);
+    let previous = vec::get(out, ty + 1);
+    let f = vec::get(out, 0);
+    let saved = vec::get(out, ty + 3);
+    let mut first = saved & 0xffff_ffff;
+    if previous != 0 || (saved >> 32) != f {
+        first = vec::get(out, 4);
+        let mut field = first_field(types, ty);
+        while field < next_record(types, ty) {
+            let slot = wasm_local(out, vec::get(types, field + 1));
+            field = field + 4;
+        }
+        if previous == 0 { vec::set(out, ty + 3, (f << 32) | first); }
+    }
+    let marker = vec::len(out);
+    vec::set(out, ty + 1, marker);
+    vec::push(out, -6);
+    vec::push(out, previous);
+    vec::push(out, first);
+    vec::push(out, 0);
+    return;
+}
+
+fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
+    let ty = type_of(id);
+    let marker = vec::get(out, ty + 1);
+    let first = vec::get(out, marker + 2);
+    let count = vec::get(out, marker + 3) + 1;
+    vec::set(out, marker + 3, count);
+    wasm_set(out, first + wasm_field_index(types, ty, field));
+    if count == vec::get(types, ty + 5) {
+        let previous = vec::get(out, marker + 1);
+        vec::set(out, ty + 1, previous);
+        let mut i = 0;
+        while i < count {
+            wasm_get(out, first + i);
+            let kind = vec::get(types, first_field(types, ty) + 4 * i + 1);
+            wasm_release_field(out, first + i, kind);
+            i = i + 1;
+        }
+        let record = vec::get(out, ty);
+        wasm_gc(out, 0, record);
+    }
+    return;
+}
+
+// Replace only the path to a changed field. Every enclosing immutable
+// record keeps sharing its unaffected siblings with the old value.
+fn wasm_rebuild(out: &mut Vec<i64>, ty: i64, fields: &Vec<i64>, depth: i64, value: i64) {
+    let old_slot = wasm_update_slot(out, ty);
+    wasm_set(out, old_slot);
+    let record = vec::get(out, ty);
+    let target = vec::get(fields, depth);
+    let mut field = first_field(out, ty);
+    while field < next_record(out, ty) {
+        if field == target && depth + 1 == vec::len(fields) {
+            wasm_get(out, value);
+        } else {
+            let index = wasm_field_index(out, ty, field);
+            wasm_get(out, old_slot);
+            wasm_field(out, record, index);
+            if field == target {
+                let child = vec::get(out, field + 1);
+                wasm_rebuild(out, child, fields, depth + 1, value);
+            }
+        }
+        field = field + 4;
+    }
+    wasm_gc(out, 0, record);
+    wasm_clear(out, old_slot, record);
+    return;
+}
+
+fn wasm_replace(out: &mut Vec<i64>, slot: i64, ty: i64, fields: &Vec<i64>, value: i64) {
+    if vec::len(fields) == 0 { wasm_get(out, value); }
+    else {
+        wasm_get(out, slot);
+        wasm_rebuild(out, ty, fields, 2, value);
+    }
+    wasm_set(out, slot);
+    return;
+}

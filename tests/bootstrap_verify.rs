@@ -6,8 +6,14 @@ use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+#[path = "bootstrap_verify/buffer.rs"]
+mod buffer;
 #[path = "bootstrap_verify/certificate.rs"]
 mod certificate;
+#[path = "bootstrap_verify/ranges.rs"]
+mod ranges;
+#[path = "bootstrap_verify/sequences.rs"]
+mod sequences;
 
 #[path = "support/child.rs"]
 mod child;
@@ -68,6 +74,18 @@ fn replay(dir: &Path, script: &str) -> String {
 fn self_hosted_verification_is_replayed_by_z3() {
     let work = verifier("verify");
     let dir = work.path();
+    buffer::libraries(dir);
+    buffer::compare(dir);
+    sequences::text(dir);
+    sequences::vectors(dir);
+    sequences::short_circuit(dir);
+    sequences::loop_effects(dir);
+    sequences::exclusive(dir);
+    sequences::vector_lengths(dir);
+    ranges::direct(dir);
+    ranges::forwarding(dir);
+    ranges::inductive_ranges(dir);
+    ranges::all_intervals(dir);
     recursive_termination(dir);
     loop_termination(dir);
     defined_invariants(dir);

@@ -1,0 +1,68 @@
+// Returns branch out of the function body to a single contract epilogue.
+fn wasm_nest(out: &mut Vec<i64>, delta: i64) {
+    let depth = vec::get(out, 6);
+    vec::set(out, 6, depth + delta);
+    return;
+}
+
+fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 {
+    wasm_nest(out, 1);
+    vec::push(out, 0x04);
+    vec::push(out, 0x40);
+    return 0;
+}
+
+fn begin_else(out: &mut Vec<i64>, site: i64) -> i64 {
+    vec::push(out, 0x05);
+    return site;
+}
+
+fn end_if(out: &mut Vec<i64>, site: i64) {
+    wasm_nest(out, -1);
+    vec::push(out, 0x0b);
+    return;
+}
+
+fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    wasm_nest(out, 2);
+    vec::push(out, 0x02);
+    vec::push(out, 0x40);
+    vec::push(out, 0x03);
+    vec::push(out, 0x40);
+    return 0;
+}
+
+fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 {
+    vec::push(out, 0x45);
+    wasm_index(out, 0x0d, 1);
+    return 0;
+}
+
+fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
+    wasm_nest(out, -2);
+    wasm_index(out, 0x0c, 0);
+    vec::push(out, 0x0b);
+    vec::push(out, 0x0b);
+    return;
+}
+
+fn begin_short(out: &mut Vec<i64>, left: i64, level: i64) -> i64 {
+    vec::push(out, 0x04);
+    vec::push(out, 0x7f);
+    if level == 1 {
+        vec::push(out, 0x41);
+        vec::push(out, 1);
+        vec::push(out, 0x05);
+    }
+    return level;
+}
+
+fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
+    if site == 2 {
+        vec::push(out, 0x05);
+        vec::push(out, 0x41);
+        vec::push(out, 0);
+    }
+    vec::push(out, 0x0b);
+    return;
+}

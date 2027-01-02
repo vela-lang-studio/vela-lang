@@ -9,10 +9,10 @@
 | 名称、声明、表达式与借用 | [frontend](../src/frontend) | [frontend](../bootstrap/frontend) |
 | 类型、布局和函数信息 | [ir](../src/ir) 的结构化程序 | [ir](../bootstrap/ir) 中的类型表、签名、临时值和局部槽 |
 | 随工具链提供的源码 | [stdlib](../src/stdlib) | [按需装入标准模块](../bootstrap/frontend/libraries.xeno)，两者复用 [std](../std) |
-| 契约与证明 | [verification](../src/verification) 与 [Lean 模型](../proof/Compiler.lean) | [verification](../bootstrap/verification)，当前覆盖[自动标量契约](bootstrap-verification.md)与[机器码证明子集](bootstrap-certificates.md) |
+| 契约与证明 | [verification](../src/verification) 与 [Lean 模型](../proof/Compiler.lean) | [verification](../bootstrap/verification)，当前覆盖[标量与序列契约](bootstrap-verification.md)与[机器码证明子集](bootstrap-certificates.md) |
 | 开发用 x86-64 | [x86_64](../src/backends/x86_64) | [x86_64](../bootstrap/backends/x86_64) |
 | C11 与头文件 | [c](../src/backends/c) | [c](../bootstrap/backends/c) 与 [header](../bootstrap/backends/header) |
-| 解释、Wasm 和即时编译 | [interpreter](../src/backends/interpreter)、[wasm](../src/backends/wasm)、[jit](../src/backends/jit) | [Xeno 解释器](bootstrap-interpreter.md)与其[宿主适配](../bootstrap/backends/interpreter/host.xeno)。Wasm 和 JIT 待迁移 |
+| 解释、Wasm 和即时编译 | [interpreter](../src/backends/interpreter)、[wasm](../src/backends/wasm)、[jit](../src/backends/jit) | [Xeno 解释器](bootstrap-interpreter.md)与其[宿主适配](../bootstrap/backends/interpreter/host.xeno)。[Wasm 后端](bootstrap-wasm.md)可在引擎内重建。JIT 待迁移 |
 | 受证对象生成 | [certified_amd64](../src/backends/certified_amd64) | [AMD64 编码](../bootstrap/backends/certified_amd64)与[证明重放](../bootstrap/verification/certificate) |
 | 原生目标文件的链接与归档 | [linker](../src/linker) | [自举链接器](bootstrap-linker.md)分离[ELF 格式](../bootstrap/linker/elf64)和[目标平台](../bootstrap/linker/linux_x86_64) |
 

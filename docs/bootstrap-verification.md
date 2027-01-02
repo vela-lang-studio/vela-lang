@@ -1,6 +1,6 @@
-# 用 Xeno 生成并重放标量证明义务
+# 用 Xeno 生成并重放源程序证明义务
 
-这一步覆盖 [V09a、V09b、V09d、V10 和 V16](requirements.md)。二代自举编译器能构建独立的 Xeno 验证器。验证器从受检前端读取参数、临时值、契约和源码字节位置，独立生成 QF_BV 查询并逐条比对外部 Z3 的响应。它不执行待验证的函数。需要将手写证明与对象字节关联时，另见[自举机器码证书](bootstrap-certificates.md)和[机器码模型](certificates.md)。
+这一步覆盖 [V09a、V09b、V09d、V10 和 V16](requirements.md)。二代自举编译器能构建独立的 Xeno 验证器。验证器从受检前端读取参数、临时值、契约和源码字节位置，对标量生成 QF_BV 查询，涉及序列时生成 QF_AUFBV 查询并逐条比对外部 Z3 的响应。它不执行待验证的函数。需要将手写证明与对象字节关联时，另见[自举机器码证书](bootstrap-certificates.md)和[机器码模型](certificates.md)。
 
 ## 复验
 
@@ -18,6 +18,7 @@ PATH=/nonexistent "$work/stage2" < "$work/verify.xeno" > "$work/verify"
 chmod +x "$work/verify"
 bootstrap/verification/check.sh "$work/verify" < proof/examples/successor.xeno
 bootstrap/verification/check.sh "$work/verify" --total < examples/verified/termination.xeno
+bootstrap/verification/check.sh "$work/verify" --total < examples/verified/drain.xeno
 ```
 
 [进程脚本](../bootstrap/verification/check.sh)把输入只保存一次。它用这份快照先生成 SMT 并统计查询数，拒绝空查询集，再运行 Z3。成功退出且错误流为空后用同一快照和响应文件重放，核对响应数量和验证模式。求解器每个查询的预算为 5 秒，整个进程的预算为 30 秒。只有脚本成功才表示本次外部求解及检查均通过。
@@ -32,13 +33,32 @@ z3 -t:5000 -T:30 "$work/goals.smt2" > "$work/answers"
 
 要同时验证终止性，可在生成与检查命令上都加 `--total`，检查时写成 `--total --check FILE`。独立使用 `--check` 只比较响应序列，无法鉴别响应文件的来源或时效。不要从已有文件推断新程序通过了验证。
 
+## 从另一个 Xeno 包调用
+
+[验证清单](../bootstrap/verification/sources)与共享前端、标准库源码和 `utf8_model()` 一起组成验证包。包内可使用两个[缓冲入口](../bootstrap/verification/buffer.xeno)，再由调用者所需的公开函数包装。独立命令另选[参数读取](../bootstrap/verification/options.xeno)和[流入口](../bootstrap/verification/stream.xeno)。
+
+```xeno
+pub fn generate(input: Vec<i64>, total: bool) -> Vec<i64> {
+    return solver_query(input, total);
+}
+pub fn replay(input: Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
+    return solver_check(input, total, responses);
+}
+```
+
+两次传入同一份源码的副本，`total` 也须一致。前者返回原始 SMT-LIB 字节，后者核对未加工的求解器响应并返回带换行的摘要。每个 `i64` 元素表示一个字节。失败沿用自举前端的诊断与退出行为。宿主仍须独立执行求解、设置超时并核对退出状态与错误流。查询文本现在完整保存在内存中，内存需求随查询长度增长。
+
+输入可用[多包流](bootstrap-modules.md)。`#!xeno-library-v1` 由前端检查库入口，允许无 C 导出的纯 Xeno 库，禁止 `main`。没有函数体供验证的库会失败。`#!xeno-project-v1` 仍要求应用根包提供 `main`。未建模的内建操作和 C 导入即使出现在未使用的依赖中也会被拒绝。
+
+架构复查发现逐项发射曾反复读取宿主命令参数，难以在一个进程中采用两种模式。现在完全由调用参数传入模式，重放与生成共用证明遍历，每次调用独立初始化符号编号和响应游标。[两包测试](../tests/bootstrap_verify/buffer.rs)让一个包公开验证函数，另一个包在带无关命令参数的同一进程中先检查真实响应，再生成部分与总正确性查询，逐字节对照独立命令的结果。迁移时另对照旧验证器的 76 组输入，其中 64 份有效 SMT 文本与 12 组拒绝结果相同，8 组真实响应的摘要相同。
+
 ## 语义和证据
 
-- 输入须有 `main` 或根包的 `pub extern "C"` 导出。所有函数都要检查，包括从未调用的函数。参数与结果支持八种定宽整数、`bool` 和无值返回。支持全部整数运算和转换、布尔运算、短路求值、局部变量、赋值、`old`、前后置、断言、`if`、`else` 和显式返回。
+- 单文件输入须有 `main` 或 `pub extern "C"` 导出。多包应用须有根包的 `main`，库可直接验证纯 Xeno 函数。所有函数都要检查，包括从未调用的函数。参数与结果支持八种定宽整数、`bool`、`str`、整数向量和无值返回。参数还可借用向量。支持全部整数运算和转换、布尔运算、短路求值、局部变量、赋值、`old`、前后置、断言、`if`、`else` 和显式返回。
 - 一般函数的前置条件逐条安全求值并成为假设，合取必须有解。`main` 还须从无条件入口满足前置。先捕获入口值，再对任意候选返回值检查后置的安全性，最后证明函数体的实际结果满足后置。断言先证明再用于后续推理。逻辑短路只在确实会求值的路径检查右侧，每个提前返回都独立检查后置。分支汇合只保留仍可继续的路径，用 `ite` 合并进入分支前已存在的局部变量。
 - [定宽整数](../bootstrap/verification/scalar.xeno)遵循受检临时值的位宽和符号。加减按符号变化或无符号进借位判断溢出，乘法检查双倍位宽的精确积。除余排除零除和有符号最小值遇到负一。移位先检查完整的 64 位计数，再按操作数宽度编码。转换用 65 位比较源值与目标值，区分符号不同但比特相同的整数。
 - [加一](../proof/examples/successor.xeno)实测返回 `sat`、`unsat`、`unsat`。第一条表示输入存在，后两条排除溢出与违反后置的输入。去掉上界会在加号处报告溢出反例。另有[交换局部变量](../proof/examples/swap.xeno)的验证。Z3 遇到极小资源预算返回 `unknown` 时，验证器单独报告。显式 `timeout`、缺失、多余或畸形响应都失败。仅返回 `unknown` 时不猜测原因。
-- 默认验证部分正确性，允许没有度量的循环、拒绝递归，仅对 `decreases` 做前端检查。`--total` 增加终止义务，允许直接递归和互递归。C 导入、运行时聚合值、借用和 I/O 会被拒绝。尚未从模型提取反例参数。验证依赖前端、步骤与源码对应关系、SMT 编码、Z3、响应检查和进程脚本，未证明资源可用性、验证器本身和目标机器码。普通构建没有自动启用此验证器。
+- 默认验证部分正确性，允许没有度量的循环、拒绝递归，仅对 `decreases` 做前端检查。`--total` 增加终止义务，允许直接递归和互递归。C 导入、运行时数组、切片、结构体和 I/O 会被拒绝。尚未从模型提取反例参数。验证依赖前端、步骤与源码对应关系、SMT 编码、Z3、响应检查和进程脚本，未证明资源可用性、验证器本身和目标机器码。普通构建没有自动启用此验证器。
 
 [独立测试](../tests/bootstrap_verify.rs)可用 `cargo test --locked --test bootstrap_verify` 运行。实测第二、第三代编译器在无命令搜索路径的环境下分别生成逐字节相同的验证器，均通过加一函数。原有自举与分包测试同时通过。
 
@@ -69,3 +89,7 @@ z3 -t:5000 -T:30 "$work/goals.smt2" > "$work/answers"
 [终止示例](../examples/verified/termination.xeno)的 28 条义务全部通过。以 `--total` 重放十六个手写机器码证书示例的源程序，其中十五个通过。[批量取余](../proof/examples/batch_remainder.xeno)的余数不变式在本机上述预算下收到 `unknown`，验证器报错且不给出结论。这次源级重放没有使用手写证明。
 
 架构复查发现两个容易遗漏的边界。仅检查深度优先遍历发现的回边会漏掉同一分量内的其他调用，当前先完整分组再检查每条内边。度量如果沿用普通表达式发射，会让未执行的证明条件影响程序运行。前端现在始终检查度量的语法和类型，只有请求总正确性的证明层记录表达式，直接原生与 C 后端仍擦除度量。自举和分包回归覆盖运行时擦除与跨代固定点，另有[自举验证测试](../tests/bootstrap_verify.rs)覆盖停滞的内外层循环、遗漏度量和互递归参数顺序。
+
+### 文本、向量与写入范围
+
+[序列验证专题](bootstrap-sequences.md)给出四个源程序、六个标准库字节序写入函数的实际查询数和重放命令，另含反例、130 项区间穷举、架构复查和限制。向量与文本使用独立的逻辑模型，机器码证书仍限于受证子集。

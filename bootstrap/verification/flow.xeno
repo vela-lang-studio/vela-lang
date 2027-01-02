@@ -12,13 +12,14 @@ fn merge_value(smt: &mut Vec<i64>, test: i64, left: i64, right: i64) -> i64 {
     if left == right { return left; }
     assert type_of(left) == type_of(right);
     let id = define(smt, type_of(left));
-    smt_text("(ite ");
-    term(test);
-    smt_text(" ");
-    term(left);
-    smt_text(" ");
-    term(right);
-    smt_line("))");
+    smt_text(smt, "(ite ");
+    term(smt, test);
+    smt_text(smt, " ");
+    term(smt, left);
+    smt_text(smt, " ");
+    term(smt, right);
+    smt_line(smt, "))");
+    if is_vector(type_of(id)) { merge_elements(smt, id, test, left, right); }
     return id;
 }
 
@@ -39,9 +40,38 @@ fn prove_if(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: ProofFu
     while i < count {
         let id = merge_value(smt, test, vec::get(&yes, i), vec::get(state, i));
         vec::set(state, i, id);
-        i = i + 1;
+        i = i + 3;
     }
     let continuation = binary(smt, 2, "or", vec::get(&yes, 0), vec::get(state, 0));
     vec::set(state, 0, continuation);
+    return;
+}
+
+// A short-circuited operand can contain writes. Save the skipped path
+// and its incoming bindings until execution of the right operand rejoins.
+fn enter_short(smt: &mut Vec<i64>, state: &mut Vec<i64>, skipped: &mut Vec<i64>, guard: i64) {
+    let path_id = vec::get(state, 0);
+    let skip = negate(smt, guard);
+    vec::push(skipped, binary(smt, 2, "and", path_id, skip));
+    let mut i = 2;
+    while i < vec::len(state) {
+        vec::push(skipped, vec::get(state, i));
+        i = i + 3;
+    }
+    vec::push(skipped, guard);
+    vec::set(state, 0, binary(smt, 2, "and", path_id, guard));
+    return;
+}
+
+fn leave_short(smt: &mut Vec<i64>, state: &mut Vec<i64>, skipped: &mut Vec<i64>) {
+    let guard = vec::pop(skipped);
+    let mut i = vec::len(state);
+    while i > 2 {
+        i = i - 3;
+        let id = merge_value(smt, guard, vec::get(state, i), vec::pop(skipped));
+        vec::set(state, i, id);
+    }
+    let path_id = vec::get(state, 0);
+    vec::set(state, 0, binary(smt, 2, "or", vec::pop(skipped), path_id));
     return;
 }
