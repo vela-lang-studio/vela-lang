@@ -78,8 +78,13 @@ fn sequence_body(out: &mut Vec<i64>, ty: i64) {
     return;
 }
 
+fn c_note_array(out: &mut Vec<i64>, ty: i64) {
+    if is_array(ty) { vec::set(out, 2, 1); }
+    return;
+}
+
 fn declared_sequence(out: &Vec<i64>, ty: i64) -> bool {
-    let mut i = 2;
+    let mut i = 3;
     while i < vec::get(out, 1) {
         if vec::get(out, i) == ty { return true; }
         i = i + 1;
@@ -89,6 +94,7 @@ fn declared_sequence(out: &Vec<i64>, ty: i64) -> bool {
 
 fn declare_sequence(out: &mut Vec<i64>, declared: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
     if is_indexed(ty) && !declared_sequence(declared, ty) {
+        c_note_array(declared, ty);
         vec::push(declared, ty);
         let stop = vec::len(declared);
         vec::set(declared, 1, stop);

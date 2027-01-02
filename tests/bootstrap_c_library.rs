@@ -30,6 +30,10 @@ fn compiler(dir: &Path, target: &str) {
 }
 
 fn consumer(dir: &Path) {
+    consumer_call(dir, "c::build(input, env::count() == 2)");
+}
+
+fn consumer_call(dir: &Path, call: &str) {
     compiler(dir, "driver");
     let project = dir.join("tools");
     let mut driver = Command::new(dir.join("driver"));
@@ -41,11 +45,12 @@ fn consumer(dir: &Path) {
             let mut input = vec::new();
             let mut b = io::read();
             while b >= 0 { vec::push(&mut input, b); b = io::read(); }
-            let image = c::build(input, env::count() == 2);
+            let image = ENTRY;
             let path = env::arg(0);
             assert fs::create(&path, &image, false);
             return;
-        }"#,
+        }"#
+        .replace("ENTRY", call),
     )
     .unwrap();
     success(child::output(
@@ -196,4 +201,147 @@ fn checked_arithmetic_and_escaped_text_fit_in_a_twelve_mib_compiler_process() {
         assert!(success(output).is_empty());
         assert!(fs::read(file).unwrap() == expected);
     }
+}
+
+#[test]
+fn a_freestanding_translation_unit_never_needs_libc_or_an_os_entry_point() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer_call(dir, "c::freestanding(input)");
+    let output = dir.join("bare.c");
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let cases = [
+        (
+            "entry",
+            r#"pub extern "C" fn v_add(x:i64,y:i64)->i64 {return x+y;}
+            fn main()->i64{return 99;}"#,
+        ),
+        (
+            "local",
+            r#"pub extern "C" fn v_add(x:i64,y:i64)->i64 {
+                let mut data=[u8(0);4096];data[x]=u8(y);
+                let copy=data;return x+i64(copy[x]);
+            }"#,
+        ),
+        ("wire", include_str!("../examples/ffi/wire.xeno")),
+        (
+            "page",
+            r#"pub struct Page { data:[u8;4096] }
+            pub extern "C" fn fill_page(byte:u8, offset:i64)->Page
+                requires 0 <= offset && offset < 4096;
+            {let mut page=Page {data:[byte;4096]};page.data[offset]=u8(7);return page;}
+            pub extern "C" fn copy_page(page:Page)->Page {return page;}
+            pub extern "C" fn first()->i64 {return text::byte("船",0);}"#,
+        ),
+    ];
+    for (case, source) in cases {
+        success(emit(
+            dir,
+            Command::new(dir.join("consumer")).arg(&output),
+            source,
+        ));
+        let object = dir.join("bare.o");
+        success(
+            Command::new(&cc)
+                .args([
+                    "-std=c11",
+                    "-O3",
+                    "-ffreestanding",
+                    "-fno-stack-protector",
+                    "-fno-asynchronous-unwind-tables",
+                    "-fno-unwind-tables",
+                    "-c",
+                ])
+                .arg(&output)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .unwrap(),
+        );
+        let undef = success(Command::new("nm").arg("-u").arg(&object).output().unwrap());
+        assert!(
+            undef.is_empty(),
+            "{case} {}",
+            String::from_utf8_lossy(&undef)
+        );
+        let symbols = success(Command::new("nm").arg(&object).output().unwrap());
+        let local_copy = String::from_utf8_lossy(&symbols)
+            .lines()
+            .any(|s| s.ends_with(" t memcpy"));
+        assert_eq!(local_copy, matches!(case, "page" | "local"), "{case}");
+        let mut client = Command::new(&cc);
+        if case == "entry" || case == "local" {
+            client.args(["-nostdlib", "-static", "examples/ffi/entry_x86_64_linux.s"]);
+        } else {
+            let header = xeno::compile(source).unwrap().c_header();
+            fs::write(dir.join(format!("{case}.h")), header).unwrap();
+            client.arg("-O2").arg("-iquote").arg(dir);
+            if case == "wire" {
+                client.arg("examples/ffi/wire.c");
+            } else {
+                fs::write(
+                    dir.join("client.c"),
+                    r#"#include "page.h"
+                int main(void){
+                    struct Page page=copy_page(fill_page(1,1023));
+                    for (int i=0;i<4096;i++) if (page.data[i] != (i==1023?7:1)) return 1;
+                    return first()!=0xe8;
+                }"#,
+                )
+                .unwrap();
+                client.arg(dir.join("client.c"));
+            }
+        }
+        success(
+            client
+                .arg(&object)
+                .arg("-o")
+                .arg(dir.join("program"))
+                .output()
+                .unwrap(),
+        );
+        success(child::output(Command::new(dir.join("program")).env_clear()));
+        fs::remove_file(&output).unwrap();
+    }
+}
+
+#[test]
+fn unreachable_dependencies_still_block_freestanding_code_generation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer_call(dir, "c::freestanding(input)");
+    let output = dir.join("bare.c");
+    for body in [
+        r#"extern "C" fn host();"#,
+        "fn unused(){let v=vec::new(u16);return;}",
+        "fn unused(v:Vec<u8>){return;}",
+        "fn unused(v:&Vec<i64>){return;}",
+        "fn unused(v:&mut Vec<i16>){return;}",
+        "fn unused(){io::write(1);return;}",
+        "fn unused()->i64{return io::read();}",
+        "fn unused()->i64{return env::count();}",
+        "fn unused()->bool{return fs::unlock();}",
+    ] {
+        let source = format!(r#"pub extern "C" fn a(){{return;}} {body}"#);
+        let program = xeno::compile(&source).unwrap();
+        assert!(program.emit_c(xeno::NativeTarget::Freestanding).is_err());
+        let out = emit(
+            dir,
+            Command::new(dir.join("consumer")).arg(&output),
+            &source,
+        );
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success() && !output.exists(), "{body} {log}");
+        assert!(
+            log.contains("freestanding") && log.contains("#error byte"),
+            "{body} {log}"
+        );
+    }
+    let out = emit(
+        dir,
+        Command::new(dir.join("consumer")).arg(&output),
+        "fn main(){return;}",
+    );
+    assert!(!out.status.success() && !output.exists());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("exported C function"));
 }

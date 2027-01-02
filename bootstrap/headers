@@ -1,3 +1,4 @@
 c c_runtime_source src/backends/c/runtime.h
 c c_process_source src/backends/c/process.h
 c c_buffers_source src/backends/c/buffers.h
+c c_copy_source src/backends/c/record_copy.h

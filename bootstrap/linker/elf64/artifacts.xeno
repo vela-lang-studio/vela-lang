@@ -1,0 +1,58 @@
+// A compiler can introduce external calls when lowering aggregate operations.
+// Check the emitted symbol table even if the source declared no imports.
+fn link_check_object(data: &Vec<u8>, bare: bool) {
+    let elf = link_object(data, link_span { start: 0, end: vec::len(data) });
+    if !bare { return; }
+    link_check(elf.symbols.start < elf.symbols.end, "missing freestanding object symbol table");
+    let mut exported = false;
+    let mut p = elf.symbols.start;
+    while p < elf.symbols.end {
+        let symbol = link_symbol_at(data, elf, p);
+        // The first symbol is the reserved null entry.
+        if symbol.section == 0 && (p != elf.symbols.start || symbol.name.start != symbol.name.end) {
+            link_reject_name(data, symbol.name, "undefined symbol in freestanding object");
+        }
+        if link_exported_function(symbol) && symbol.section < 0xff00 { exported = true; }
+        p = p + 24;
+    }
+    link_check(exported, "freestanding object requires an exported function");
+    return;
+}
+
+// A hosted PIE and a shared library are both ET_DYN. Require an interpreter
+// for PIE and file-backed executable bytes at the entry for either output.
+fn link_check_executable(data: &Vec<u8>) {
+    let image = link_span { start: 0, end: vec::len(data) };
+    let kind = link_elf_type(data, image);
+    link_check(kind == 2 || kind == 3, "expected a compatible executable ELF");
+    // Stripped executables may omit sections. If present, reject truncated tables.
+    if link_read(data, 40, 8) != 0 || link_read(data, 60, 2) != 0 {
+        let elf = link_read_elf(data, image, kind, 2);
+    }
+    let entry = link_read(data, 24, 8);
+    let table = link_program_headers(data, image);
+    let mut interpreter = false;
+    let mut executable = false;
+    let mut p = table.start;
+    while p < table.end {
+        let segment = link_read(data, p, 4);
+        if segment == 1 || segment == 3 {
+            let size = link_read(data, p + 32, 8);
+            let bytes = link_region(image, link_read(data, p + 8, 8), size);
+            if segment == 1 {
+                let address = link_read(data, p + 16, 8);
+                link_check(address >= 0 && link_read(data, p + 40, 8) >= size, "invalid ELF load segment");
+                if (link_read(data, p + 4, 4) & 1) != 0 && entry >= address && entry - address < size {
+                    executable = true;
+                }
+            } else {
+                link_check(!interpreter && size > 1 && link_byte(data, bytes.start) == 47 &&
+                    link_byte(data, bytes.end - 1) == 0, "invalid ELF interpreter");
+                interpreter = true;
+            }
+        }
+        p = p + 56;
+    }
+    link_check(entry > 0 && executable && (kind == 2 || interpreter), "expected an executable ELF entry");
+    return;
+}

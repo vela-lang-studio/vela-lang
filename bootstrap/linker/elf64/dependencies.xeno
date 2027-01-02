@@ -1,10 +1,7 @@
 // ET_DYN also covers PIE applications. Check the loadable program
 // headers before trusting section metadata about a dependency.
 fn link_dynamic_segment(data: &Vec<u8>, image: link_span) -> link_span {
-    let h = image.start;
-    let count = link_read(data, h + 56, 2);
-    link_check(count > 0 && link_read(data, h + 54, 2) == 56, "invalid ELF program headers");
-    let table = link_region(image, link_read(data, h + 32, 8), count * 56);
+    let table = link_program_headers(data, image);
     let mut segment = link_span { start: 0, end: 0 };
     let mut p = table.start;
     while p < table.end {
@@ -104,14 +101,12 @@ fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, pr
     while i < elf.symbols.end {
         let symbol = link_symbol_at(data, elf, i);
         let binding = symbol.binding;
-        let visibility = (symbol.info >> 8) & 3;
         // Only function imports with an actual dependency are supported.
         // A strong untyped reference may be a deferred host callback.
         if binding == 1 && symbol.section == 0 && (!needed || (symbol.info & 15) != 2) {
             link_reject_name(data, symbol.name, "undefined symbol");
         }
-        if (symbol.info & 15) == 2 && (binding == 1 || binding == 2) &&
-           (visibility == 0 || visibility == 3) && symbol.section != 0 {
+        if link_exported_function(symbol) {
             link_unique(providers, data, symbol.name, "conflicting dynamic symbol");
         }
         i = i + 24;

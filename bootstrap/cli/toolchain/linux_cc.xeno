@@ -1,0 +1,78 @@
+fn driver_cc_path(command: &mut Vec<u8>, path: &Vec<u8>, compiler: bool) {
+    let mut message = "expected an absolute C source path";
+    if compiler { message = "expected an absolute C compiler path"; }
+    link_check(vec::len(path) != 0 && link_byte(path, 0) == 47, message);
+    let mut i = 0;
+    while i < vec::len(path) {
+        let byte = vec::get(path, i);
+        link_check(byte != u8(0), message);
+        // env treats '=' as an assignment only before the tool's arguments.
+        link_check(!compiler || byte != u8(61), "C compiler path cannot contain '='");
+        vec::push(command, byte);
+        i = i + 1;
+    }
+    vec::push(command, u8(0));
+    return;
+}
+
+// Keep TMPDIR for compiler-owned scratch files. The hosted tools need as and ld
+// even when the caller has deliberately removed its own command search path.
+fn driver_cc_command(cc: &Vec<u8>, compile: bool) -> Vec<u8> {
+    let mut command = vec::new(u8);
+    link_text(&mut command, "/usr/bin/env\0-u\0LD_RUN_PATH\0--\0PATH=/usr/bin:/bin\0");
+    if vec::len(cc) == 0 {
+        link_text(&mut command, "/usr/bin/cc\0");
+    } else {
+        driver_cc_path(&mut command, cc, true);
+    }
+    if compile { link_text(&mut command, "-std=c11\0-O3\0-pipe\0-c\0-x\0c\0"); }
+    return command;
+}
+
+fn driver_cc_run(command: &mut Vec<u8>, input: &Vec<u8>, failure: str) -> Vec<u8> {
+    link_text(command, "-o\0/proc/self/fd/1\0");
+    let mut output = vec::new(u8);
+    let status = process::run(command, input, &mut output);
+    link_check(status == 0, failure);
+    return output;
+}
+
+fn driver_cc_object(command: &mut Vec<u8>, input: &Vec<u8>, bare: bool) -> Vec<u8> {
+    let object = driver_cc_run(command, input, "C compiler failed");
+    link_check_object(&object, bare);
+    return object;
+}
+
+fn driver_cc_compile(cc: &Vec<u8>, source: &Vec<u8>, bare: bool) -> Vec<u8> {
+    let mut command = driver_cc_command(cc, true);
+    if bare {
+        link_text(&mut command, "-ffreestanding\0-fno-stack-protector\0-fno-asynchronous-unwind-tables\0-fno-unwind-tables\0");
+    }
+    link_text(&mut command, "-\0");
+    return driver_cc_object(&mut command, source, bare);
+}
+
+fn driver_cc_host(cc: &Vec<u8>, header: &Vec<u8>, path: &Vec<u8>) -> Vec<u8> {
+    let mut command = driver_cc_command(cc, true);
+    link_text(&mut command, "-include\0/proc/self/fd/0\0");
+    driver_cc_path(&mut command, path, false);
+    return driver_cc_object(&mut command, header, false);
+}
+
+// The driver supplies complete, NUL-terminated arguments from its link plan.
+fn driver_cc_link(cc: &Vec<u8>, object: &Vec<u8>, args: &Vec<u8>) -> Vec<u8> {
+    let mut command = driver_cc_command(cc, false);
+    if link_is_archive(object, link_span { start: 0, end: vec::len(object) }) {
+        // Only the driver's own bundle stands for an explicit list of objects.
+        link_text(&mut command, "-Wl,--push-state,--whole-archive\0/proc/self/fd/0\0-Wl,--pop-state\0");
+    } else {
+        link_check_object(object, false);
+        link_text(&mut command, "/proc/self/fd/0\0");
+    }
+    let n = vec::len(args);
+    link_check(n == 0 || link_byte(args, n - 1) == 0, "unterminated C link argument");
+    link_copy(&mut command, args, link_span { start: 0, end: n });
+    let image = driver_cc_run(&mut command, object, "C linker failed");
+    link_check_executable(&image);
+    return image;
+}
