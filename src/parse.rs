@@ -346,15 +346,34 @@ impl<'s> Parser<'s, '_> {
         let mut locals = Vec::new();
         let mut names = HashSet::new();
         while !self.eat(")") {
+            let ptr_len = self.eat("#");
+            if ptr_len {
+                self.expect("[")?;
+                self.expect("ptr_len")?;
+                self.expect("]")?;
+            }
             let param = self.ident()?;
             if !names.insert(param.text) {
                 return Err(Diagnostic::new(param.pos, "duplicate parameter"));
             }
             self.expect(":")?;
+            let ty = self.ty()?;
+            if ptr_len && (abi == Abi::Vela || !matches!(ty, Ty::Slice(_))) {
+                return Err(Diagnostic::new(
+                    param.pos,
+                    "#[ptr_len] requires a C ABI slice parameter",
+                ));
+            }
+            if !ptr_len && abi != Abi::Vela && matches!(ty, Ty::Slice(_)) {
+                return Err(Diagnostic::new(
+                    param.pos,
+                    "C ABI slice parameters require #[ptr_len]",
+                ));
+            }
             locals.push(Local {
                 mutable: false,
                 name: param.text.into(),
-                ty: self.ty()?,
+                ty,
             });
             if !self.eat(",") {
                 self.expect(")")?;
@@ -375,15 +394,16 @@ impl<'s> Parser<'s, '_> {
             ));
         }
         if abi != Abi::Vela {
-            for ty in locals.iter().map(|p| p.ty).chain([ret]) {
+            for (index, ty) in locals.iter().map(|p| p.ty).chain([ret]).enumerate() {
                 match ty {
+                    Ty::Slice(_) if index < locals.len() => {}
                     Ty::Record(id) => self.expose_record(id, name.pos)?,
                     Ty::Unit => {}
                     t if t.is_integer() => {}
                     _ => {
                         return Err(Diagnostic::new(
                             name.pos,
-                            "C ABI requires integer parameters or public structs and a compatible or unit return",
+                            "C ABI requires integer parameters, public structs or #[ptr_len] slices and an integer, public struct or unit return",
                         ));
                     }
                 }

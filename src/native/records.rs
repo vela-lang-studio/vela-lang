@@ -192,9 +192,15 @@ impl Emitter<'_> {
         if view.start.is_some() || view.end.is_some() {
             self.line(format_args!("if ((uint64_t)({lo}) > (uint64_t)({hi}) || (uint64_t)({hi}) > (uint64_t)({len})) vela_rt_fail({pos}, \"slice out of bounds\");"));
         }
+        // A zero-length C buffer may be null, even after another empty reborrow.
+        let ptr = if view.start.is_some() {
+            format!("({lo}) ? {data} + ({lo}) : {data}")
+        } else {
+            data
+        };
         let result = self.temp();
         self.line(format_args!(
-            "{} {result} = {{ {data} + ({lo}), ({hi}) - ({lo}) }};",
+            "{} {result} = {{ {ptr}, ({hi}) - ({lo}) }};",
             c_type(self.program, result_ty)
         ));
         Ok(result)
