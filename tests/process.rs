@@ -6,6 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/linked_image.rs"]
+mod linked_image;
 #[path = "support/process.rs"]
 mod process;
 use process::ok;
@@ -32,35 +34,8 @@ fn hosted(dir: &Path, source: &str) -> Vec<Command> {
 
 #[test]
 fn a_linked_test_image_receives_only_its_own_input() {
-    let image = xeno::compile(
-        "fn main()->i64{assert env::count()==0;io::write(io::read());return io::read();}",
-    )
-    .unwrap()
-    .emit_elf()
-    .unwrap();
-    let runner = xeno::compile(
-        r#"
-        fn main()->i64 {
-            let mut image=vec::new(u8);
-            let mut b=io::read();
-            while b>=0 {
-                vec::push(&mut image,u8(b));
-                b=io::read();
-            }
-            let mut input=vec::new(u8);
-            vec::push(&mut input,u8(255));
-            let mut output=vec::new(u8);
-            let code=process::run_image(&image,&input,&mut output);
-            let mut i=0;
-            while i<vec::len(&output) {
-                io::write(i64(vec::get(&output,i)));
-                i=i+1;
-            }
-            return code;
-        }
-        "#,
-    )
-    .unwrap();
+    let image = linked_image::guest();
+    let runner = xeno::compile(linked_image::RUNNER).unwrap();
     let mut out = Vec::new();
     runner.run(&mut image.as_slice(), &mut out).unwrap();
     assert_eq!(out, b"\xff-1\n0\n");
