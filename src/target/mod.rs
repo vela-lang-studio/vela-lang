@@ -1,3 +1,5 @@
+pub(crate) mod linux_x86_64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTarget {
     Executable,
