@@ -276,15 +276,34 @@ fn next_record(types: &Vec<i64>, ty: i64) -> i64 {
     return first_field(types, ty) + 4 * vec::get(types, ty + 5);
 }
 
-fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
-    // Embedded functions cannot use record types from the application.
-    if name >= vec::get(types, 1) { return 0; }
+// Package starts are strictly increasing, even for empty source files.
+// Standard library text follows all user files and cannot see their records.
+fn source_module(types: &Vec<i64>, pos: i64) -> i64 {
+    if pos >= vec::get(types, 1) { return -1; }
+    let mut high = vec::get(types, 3);
+    if high == 0 { return 0; }
+    let mut low = 0;
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        let module = vec::get(types, 16 + mid);
+        if pos < vec::get(types, module) { high = mid; } else { low = mid; }
+    }
+    return vec::get(types, 16 + low);
+}
+
+fn find_record(s: &Vec<i64>, types: &Vec<i64>, module: i64, name: i64) -> i64 {
+    if module < 0 { return 0; }
     let mut ty = vec::get(types, 2);
     while ty < vec::get(types, 0) {
-        if same_name(s, vec::get(types, ty + 4), name) { return ty; }
+        let decl = vec::get(types, ty + 4);
+        if same_name(s, decl, name) && source_module(types, decl) == module { return ty; }
         ty = next_record(types, ty);
     }
     return 0;
+}
+
+fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
+    return find_record(s, types, source_module(types, name), name);
 }
 
 // A struct tag indexes the table. Arrays encode their extent and integer
@@ -854,7 +873,7 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
     while byte(s, cursor(&state)) >= 0 {
         let public = eat(s, &mut state, "pub");
         if eat(s, &mut state, "struct") {
-            check(module == 0, cursor(&state), "unexpected standard library struct");
+            check(!standard_module(module), cursor(&state), "unexpected standard library struct");
             record(s, types, &mut state, public);
         } else {
             expect(s, &mut state, "fn");
@@ -1026,10 +1045,11 @@ fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
     while package < count {
         let module = vec::get(types, 16 + package);
         let start = vec::get(types, module);
-        let before = vec::len(&functions);
-        declarations(s, types, &mut functions, start, module);
-        check(vec::len(&functions) > before || module == application(types), start, "expected a function");
-        references(&s, 0, skip(&s, start), vec::len(&s), &mut needed);
+        // A library may consist entirely of record declarations.
+        let token = skip(s, start);
+        check(byte(s, token) >= 0 || module == application(types), start, "expected a function");
+        declarations(s, types, &mut functions, token, module);
+        references(&s, 0, token, vec::len(&s), &mut needed);
         package = package + 1;
     }
     let mut base = vec::len(s) + 1;

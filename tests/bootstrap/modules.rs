@@ -156,7 +156,23 @@ pub(super) fn check(session: &Session) {
     ] {
         reject(session, &packages(lib, middle, root), why);
     }
+    record_namespaces(session);
     malformed_inputs(session);
+}
+
+fn record_namespaces(session: &Session) {
+    let local = packages(
+        "struct Item{n:u8} pub fn number()->i64{return i64(Item{n:u8(20)}.n);}",
+        "struct Item{n:i16} pub fn number()->i64{return base::number()+i64(Item{n:i16(21)}.n);}",
+        "struct Item{n:i64} fn main()->i64{return calc::number()+Item{n:1}.n;}",
+    );
+    assert_eq!(run(session, &local, b"").stdout, b"42\n");
+    let types_only = packages(
+        "pub struct Entry{n:u16}",
+        "pub struct Word{m:u32}",
+        "fn main()->i64{return 42;}",
+    );
+    assert_eq!(run(session, &types_only, b"").stdout, b"42\n");
 }
 
 fn malformed_inputs(session: &Session) {
