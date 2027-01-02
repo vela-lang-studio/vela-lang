@@ -178,3 +178,43 @@ fn check_preserves_end_of_file_positions_and_reports_limits_in_the_current_entry
         "{out:?}"
     );
 }
+
+#[test]
+fn a_skipped_standard_module_keeps_its_span_without_misattributing_a_library_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let driver = compile_driver(dir);
+    for folder in ["bootstrap", "std"] {
+        super::copy_project(std::path::Path::new(folder), &dir.join(folder));
+    }
+    super::copy_compiler_resources(dir);
+    fs::write(dir.join("std/mem.xeno"), "?").unwrap();
+    super::success(run(
+        dir,
+        &driver,
+        &["pack", "--driver", "-o", "broken.xeno"],
+    ));
+    super::success(run(dir, &driver, &["build", "broken.xeno", "-o", "broken"]));
+    let user = "fn main()->i64{return mem::align_up(1,2);}";
+    let start = user.len() + 2 + include_bytes!("../../std/math.xeno").len();
+    fs::write(dir.join("user.xeno"), user).unwrap();
+    let broken = dir.join("broken");
+    let out = run(dir, &broken, &["check", "user.xeno"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!("\n#error byte {start} expected fn\n").as_bytes()
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("user.xeno:"),
+        "{out:?}"
+    );
+    let streamed = std::process::Command::new(&broken)
+        .current_dir(dir)
+        .stdin(fs::File::open(dir.join("user.xeno")).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(streamed.status.code(), Some(1), "{streamed:?}");
+    assert_eq!(streamed.stdout, out.stdout);
+    assert_eq!(streamed.stderr, out.stderr);
+}
