@@ -1,7 +1,7 @@
 use super::{Command, Path, Stdio, Write, copy_project, fs, run, success, tools};
 use std::io::{BufRead, BufReader};
 
-fn session(dir: &Path, tool: &Path) -> std::process::Child {
+fn session(dir: &Path, tool: &Path, args: &[&str]) -> std::process::Child {
     Command::new("/usr/bin/timeout")
         .args(["-k", "1s", "30s"])
         .arg(tool)
@@ -10,7 +10,8 @@ fn session(dir: &Path, tool: &Path) -> std::process::Child {
         .env("TMPDIR", dir)
         .env("XENO_CACHE_DIR", dir.join("cache"))
         .current_dir(dir)
-        .args(["build", "demo", "--session", "--locked", "--offline"])
+        .args(["build", "--session"])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -25,7 +26,7 @@ fn a_session_reads_each_locked_snapshot_and_publishes_before_replying() {
     let tool = tools(dir);
     let project = dir.join("demo");
     copy_project(Path::new("examples/offline"), &project);
-    let mut child = session(dir, &tool);
+    let mut child = session(dir, &tool, &["demo", "--locked", "--offline"]);
     let mut responses = BufReader::new(child.stdout.take().unwrap()).lines();
     let app = project.join(".xeno/answer");
     let mut build = |request: &[u8]| {
@@ -100,7 +101,7 @@ fn invalid_session_requests_and_conflicting_modes_cannot_publish_an_artifact() {
             b"\n",
             b"build\0\n",
         ] {
-            let mut child = session(dir, exe);
+            let mut child = session(dir, exe, &["demo", "--locked", "--offline"]);
             child.stdin.take().unwrap().write_all(request).unwrap();
             let result = child.wait_with_output().unwrap();
             assert_eq!(result.status.code(), Some(1), "{result:?}");
@@ -143,7 +144,7 @@ fn stale_dependencies_abort_a_live_session_without_overwriting_the_previous_buil
     let project = dir.join("demo");
     copy_project(Path::new("examples/offline"), &project);
     let lock = fs::read(project.join("Xeno.lock")).unwrap();
-    let mut child = session(dir, &tool);
+    let mut child = session(dir, &tool, &["demo", "--locked", "--offline"]);
     let mut input = child.stdin.take().unwrap();
     let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
     input.write_all(b"build\n").unwrap();
@@ -165,4 +166,26 @@ fn stale_dependencies_abort_a_live_session_without_overwriting_the_previous_buil
     assert_eq!(fs::read(project.join("Xeno.lock")).unwrap(), lock);
     assert!(fs::read(&image).unwrap() == prior);
     assert_eq!(success(run(dir, &image, &[])), b"42\n");
+}
+
+#[test]
+fn a_session_never_creates_a_missing_lock_or_consumes_a_single_source_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    fs::remove_file(project.join("Xeno.lock")).unwrap();
+    for exe in [&tool, &dir.join("stage2")] {
+        for input in ["demo", "demo/Xeno.toml", "demo/src/main.xeno"] {
+            let mut child = session(dir, exe, &[input]);
+            child.stdin.take().unwrap().write_all(b"build\n").unwrap();
+            let result = child.wait_with_output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            assert!(result.stdout.starts_with(b"#error project "), "{result:?}");
+            assert!(!project.join("Xeno.lock").exists());
+            assert!(!project.join(".xeno").exists());
+            assert!(!dir.join(".xeno").exists());
+        }
+    }
 }
