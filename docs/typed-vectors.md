@@ -17,6 +17,8 @@ fn word_bytes(word: u16) -> Vec<u8>
 
 [标准库](standard-library.md)定义构造、长度、读写和追加弹出操作。[设计决定](adr/0009-typed-vectors.md)说明元素类型、逻辑大小和物理大小。`Vec<u8>` 可以直接存储任意字节。`Vec<i8>` 和它的原生宽度相同，但读取后负值的行为不同，不能在函数参数、返回值或赋值中互换。`Vec<T>`、`&Vec<T>` 和 `&mut Vec<T>` 分别表示所有者、共享借用和独占借用，不能通过索引或转换取得裸指针。跨 C 接口使用[带元素数量的借用](c-buffers.md)，不传递向量本身。向量操作依赖分配器，不能用于无宿主目标。
 
+单次调用需要连续元素时，可从向量取得[切片](vector-windows.md)。[自举编译器](bootstrap-vectors.md)也能构造和移动八种整数向量。
+
 ## 复现语义和证明
 
 在 Linux x86-64 上使用仓库[测试工具](../README.md)和 util-linux 的 `prlimit`。设置 `CC=clang` 可复查另一条 C 编译路径。

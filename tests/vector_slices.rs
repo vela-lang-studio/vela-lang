@@ -28,6 +28,29 @@ fn main()->i64 {
 }";
 
 #[test]
+fn a_temporary_window_can_be_observed_without_a_slice_parameter() {
+    let src = "fn main()->i64 {
+        let mut v=vec::new(u8);
+        assert (&v[..]).len()==0;
+        vec::push(&mut v,u8(42));
+        assert (&mut v[..])[0]==u8(42);
+        return i64((&v[..])[0]);
+    }";
+    check(src, b"42\n");
+    compile(src).unwrap().verify_total().unwrap();
+    let negative = format!(
+        "fn pop(v:&mut Vec<u8>)->i64 {{let x=vec::pop(v);return 0;}} {}",
+        src.replace("(&v[..])[0]", "(&v[..])[pop(&mut v)]")
+    );
+    assert!(
+        compile(&negative)
+            .unwrap_err()
+            .message
+            .contains("conflicting borrow")
+    );
+}
+
+#[test]
 fn a_write_through_a_vector_window_survives_return_and_move() {
     check(EXCHANGE, b"42\n");
 }
@@ -131,6 +154,62 @@ fn a_large_owner_can_lend_only_windows_that_respect_the_slice_byte_limit() {
             assert!(err.message.contains("slice out of bounds"), "{err:?}");
         }
     }
+}
+
+#[test]
+fn the_byte_limit_is_applied_to_the_window_after_vector_growth() {
+    for bits in [8, 16, 32, 64] {
+        for sign in ['i', 'u'] {
+            let ty = format!("{sign}{bits}");
+            let limit = 65536 / (bits / 8);
+            let source = format!(
+                "fn update(s:&mut [{ty}]) {{
+                    if s.len()!=0 {{s[s.len()-1]={ty}(42);}}
+                    return;
+                }}
+                fn size(s:&[{ty}])->i64 {{return s.len();}}
+                fn main()->i64 {{
+                    let mut v=vec::new({ty});
+                    update(&mut v[..]);
+                    assert size(&v[..])==0;
+                    let mut i=0;
+                    while i<{limit}+1 {{
+                        vec::push(&mut v,{ty}(17));
+                        i=i+1;
+                    }}
+                    update(&mut v[1..]);
+                    assert size(&v[1..])=={limit};
+                    assert size(&v[i..])==0;
+                    assert vec::get(&v,0)=={ty}(17);
+                    return i64(vec::get(&v,{limit}));
+                }}"
+            );
+            check(&source, b"42\n");
+            let invalid = source.replace("update(&mut v[1..])", "update(&mut v[0..])");
+            let offset = invalid.find("[0..]").unwrap();
+            trapped(&invalid, offset, "slice out of bounds", b"");
+        }
+    }
+}
+
+#[test]
+fn endpoints_run_once_in_order_before_the_next_argument() {
+    let src = "fn mark(i:i64,c:i64)->i64 {io::write(c);return i;}
+        fn put(a:&mut [i32], value:i64) {a[0]=i32(value);return;}
+        fn main()->i64 {
+            let mut v=vec::new(i32);
+            vec::push(&mut v,i32(1));
+            put(&mut v[mark(0,65)..mark(vec::len(&v),66)],mark(42,67));
+            return i64(vec::get(&v,0));
+        }";
+    check(src, b"ABC42\n");
+    let invalid = src.replace("mark(0,65)", "mark(2,65)");
+    trapped(
+        &invalid,
+        invalid.find("[mark").unwrap(),
+        "slice out of bounds",
+        b"AB",
+    );
 }
 
 #[test]

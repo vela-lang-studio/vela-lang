@@ -1,4 +1,4 @@
-# xeno-lang
+# Xeno
 
 ## Communication
 

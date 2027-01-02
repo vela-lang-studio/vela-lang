@@ -1,6 +1,23 @@
 use std::{fs, process::Command};
 
 #[test]
+fn the_command_reports_its_package_version_without_opening_a_project() {
+    for option in ["-V", "--version"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .arg(option)
+            .current_dir(tempfile::tempdir().unwrap().path())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            concat!("xeno ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
 fn the_installed_command_scaffolds_and_builds_a_project_using_the_advertised_names() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
@@ -37,4 +54,25 @@ fn the_installed_command_scaffolds_and_builds_a_project_using_the_advertised_nam
     ]);
     assert!(project.join(".xeno/counter.wasm").is_file());
     assert_eq!(fs::read(project.join("Xeno.lock")).unwrap(), lock);
+}
+
+#[test]
+fn building_during_migration_preserves_legacy_sources_and_manifests() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("sample.xeno"), "fn main() {return;}").unwrap();
+    for name in ["Vela.lock", "Vela.toml", "module.vela"] {
+        let file = dir.path().join(name);
+        fs::write(&file, b"keep me").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .current_dir(dir.path())
+            .args(["build", "sample.xeno", "--emit", "wasm", "-o", name])
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("refusing to overwrite"),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(file).unwrap(), b"keep me");
+    }
 }

@@ -34,6 +34,8 @@
 
 > 语言改名为xeno
 
+> 编译同样需要进过链接，支持共享库的模式
+
 语言现名为 **Xeno**，命令为 `xeno`，源码后缀为 `.xeno`。此指令替换原始委托中的语言名。保留原话、历史提交和编号以便核对。完整自举仍按 V10 分阶段验收，单文件编译器能重建自身只是第一步。
 
 ## 产品验收
@@ -47,17 +49,20 @@
 | V05 | 现代编译器设计 | 源码定位、解析、名称和类型检查、所有权分析、中间表示、后端各有清晰职责。以同一语义对照多个执行路径 | [多包前端和共享 IR](architecture.md)已用于解释器、两个原生后端、Wasm、JIT 与契约验证。项目绑定与部分链接计划独立封装。[开发 ELF](fast-integers.md)按类型和效果选择整数与向量指令 |
 | V06 | 支持解释执行、JIT 和非 JIT | 将原文“非hit”理解为非 JIT。提供真正无需动态生成机器码的执行路径和实际即时编译路径，验证输出与错误一致 | [解释器](../src/eval.rs)与 [V8 Liftoff JIT](wasm.md)已运行，JIT 缺失会失败 |
 | V07 | 支持编译到 WebAssembly | 产出可验证的标准 Wasm 二进制，由独立引擎实例化执行，记录导入、导出和限制 | [直接生成标准 Wasm](wasm.md)，独立 Node 实例化和运行通过。[项目库](project-libraries.md)只导出根库的公开标量函数和诊断全局。向量、[定长数组](arrays.md)、[切片](slices.md)及运行时结构体依赖 Wasm GC |
-| V08 | 具备核心能力的标准库 | 提供数值、集合、文本和基本 I/O，有示例和测试，能支撑实际的自举编译器 | [数值、内存对齐、向量、UTF-8 文本和字节流](standard-library.md)已跨后端运行。[八种整数向量](typed-vectors.md)支持紧凑原生存储。数值、对齐和[大小端读写](bytes.md)用 Xeno 编写且通过总正确性验证，覆盖向量和紧凑切片共 24 个字节序函数，写入保护字段外数据。[自举编译器](bootstrap-stdlib.md)随源码打包三个模块，能直接编译原有的报文和对齐示例 |
-| V09 | 形式化验证是语言内核的核心能力，目标是 Rattle 式端到端验证 | 安全义务、功能契约、可手写且可复核的证明、到目标机器上真实产物的语义保持。严格区分反例、超时、未知和不支持，公开可信基。按下文分级验收 | [整数契约](verification.md)、[逻辑序列](heap-proof.md)、[入口值](entry-values.md)、[写入范围](write-ranges.md)、[嵌套字段](records.md)、[定长数组的位向量证明](arrays.md)、[切片索引映射与写回](slices.md)、[循环与递归终止](termination.md)、[机器码证书](certificates.md)已接通。[应用和库](project-libraries.md)的验证摘要标明所选入口。十二份手写 Lean 证明可独立重放并对照链接字节，含[分支和栈上界](certificate-joins.md)、[循环终止与回跳](certificate-loops.md)、[多个局部依序更新](certificate-state.md)、[循环内条件分支](certificate-branches.md)、[循环指令计数上界](certificate-steps.md)、[一次本地调用](certificate-calls.md)、[调用前置语句与跨调用保留局部](certificate-prefix.md)、[返回后的继续执行](certificate-resume.md)和[无符号 64 位混合签名](certificate-unsigned.md)。[整数向量](typed-vectors.md)按元素位宽验证。另有八条掩码与窄化恒等式可用 Lean 重放。自动契约依赖 Z3。分配器和通用后端仍待证明 |
-| V10 | 从最小特性逐步实现自举 | 以最小程序首跑为起点。用 Xeno 编写的编译器实际编译自身，比较连续两代输出并独立运行正反例，标明宿主依赖与覆盖子集 | [单文件直接原生自举](bootstrap-native.md)与 [C 路径](bootstrap.md)支持[八种整数](bootstrap-widths.md)、[按值结构体与布局查询](bootstrap-records.md)、[定长整数数组](bootstrap-arrays.md)、[共享与独占切片](bootstrap-slices.md)、[序列契约](bootstrap-observations.md)、[入口观察](bootstrap-old.md)、[写入范围声明](bootstrap-ranges.md)和[三个标准库模块](bootstrap-stdlib.md)。旧二代升级后再重建两轮，与独立新版二代逐字节相同。初始打包需要 Python，直接原生路径另需 GNU binutils，第一代起可不依赖宿主 C。完整驱动和验证器仍依赖种子 |
-| V11 | 自己的构建系统 | 一个 Xeno 命令完成项目初始化、检查、构建和运行，按输入变化正确重建，支持可复验的离线构建 | [初始化、检查、构建与运行](packages.md)已接通，支持[独立库和双入口项目](project-libraries.md)，`--lib` 可选择库。普通开发 ELF 在完整应用之下支持[按包复用与重定位](incremental.md)，Wasm 可复用整个模块，验证构建总是重查所选入口及依赖的完整 IR |
-| V12 | 自己的依赖管理 | 清单、版本约束、直接与传递依赖、确定性解析、锁文件、冲突和环诊断、更新路径，测试真实项目图 | [自有清单、版本选择、锁定和依赖图](packages.md)已通过[离线多包样例](../examples/offline)和冲突、环、失效测试。[`add` 和 `remove`](project-deps.md)支持路径和本地版本库，覆盖并发编辑、版本回退、失败恢复和锁定重建。[库与消费应用](project-libraries.md)可独立锁定依赖。无公共注册表 |
+| V08 | 具备核心能力的标准库 | 提供数值、集合、文本和基本 I/O，有示例和测试，能支撑实际的自举编译器 | [数值、内存对齐、向量、UTF-8 文本和字节流](standard-library.md)已跨后端运行。[八种整数向量](typed-vectors.md)支持紧凑原生存储，[向量切片](vector-windows.md)复用字节序库。数值、对齐和[大小端读写](bytes.md)用 Xeno 编写且通过总正确性验证，覆盖向量和紧凑切片共 24 个字节序函数，写入保护字段外数据。[自举编译器](bootstrap-stdlib.md)随源码打包三个模块，能直接编译原有的报文和对齐示例 |
+| V09 | 形式化验证是语言内核的核心能力，目标是 Rattle 式端到端验证 | 安全义务、功能契约、可手写且可复核的证明、到目标机器上真实产物的语义保持。严格区分反例、超时、未知和不支持，公开可信基。按下文分级验收 | [整数契约](verification.md)、[逻辑序列](heap-proof.md)、[入口值](entry-values.md)、[写入范围](write-ranges.md)、[嵌套字段](records.md)、[定长数组的位向量证明](arrays.md)、[切片索引映射与写回](slices.md)、[循环与递归终止](termination.md)、[机器码证书](certificates.md)已接通。[应用和库](project-libraries.md)的验证摘要标明所选入口。十六份手写 Lean 证明可独立重放并对照链接字节，含[分支和栈上界](certificate-joins.md)、[循环终止与回跳](certificate-loops.md)、[多个局部依序更新](certificate-state.md)、[循环内条件分支](certificate-branches.md)、[循环指令计数上界](certificate-steps.md)、[一次本地调用](certificate-calls.md)、[调用前置语句与跨调用保留局部](certificate-prefix.md)、[返回后的继续执行](certificate-resume.md)、[无符号 64 位混合签名](certificate-unsigned.md)和[定宽签名、窄化与返回值正规化](certificate-widths.md)。[向量视图](vector-windows.md)验证长度、窗口写回与循环效果。[项目测试](project-tests.md)可先验证再执行。[整数向量](typed-vectors.md)按元素位宽验证。另有八条掩码与窄化恒等式可用 Lean 重放。自动契约依赖 Z3。分配器和通用后端仍待证明 |
+| V10 | 从最小特性逐步实现自举 | 以最小程序首跑为起点。用 Xeno 编写的编译器实际编译自身，比较连续两代输出并独立运行正反例，标明宿主依赖与覆盖子集 | [单文件直接原生自举](bootstrap-native.md)与 [C 路径](bootstrap.md)支持[八种整数](bootstrap-widths.md)、[按值结构体与布局查询](bootstrap-records.md)、[定长整数数组](bootstrap-arrays.md)、[共享与独占切片](bootstrap-slices.md)、[序列契约](bootstrap-observations.md)、[入口观察](bootstrap-old.md)、[写入范围声明](bootstrap-ranges.md)、[三个标准库模块](bootstrap-stdlib.md)和[八种整数向量](bootstrap-vectors.md)。两条路径都可编译[多包应用流](bootstrap-modules.md)。[跨更名升级](xeno.md)中旧二代升级后再重建两轮，与独立新版二代逐字节相同。初始打包需要 Python，直接原生路径另需 GNU binutils，第一代起可不依赖宿主 C。完整驱动和验证器仍依赖种子 |
+| V11 | 自己的构建系统 | 一个 Xeno 命令完成项目初始化、检查、构建和运行，按输入变化正确重建，支持可复验的离线构建 | [初始化、检查、构建与运行](packages.md)已接通，支持[独立库和双入口项目](project-libraries.md)，`--lib` 可选择库。[项目测试](project-tests.md)支持解释器、JIT、直接 ELF、契约和终止性检查。普通开发 ELF 在完整应用之下支持[按包复用与重定位](incremental.md)，Wasm 可复用整个模块，验证构建总是重查所选入口及依赖的完整 IR |
+| V12 | 自己的依赖管理 | 清单、版本约束、直接与传递依赖、确定性解析、锁文件、冲突和环诊断、更新路径，测试真实项目图 | [自有清单、版本选择、锁定和依赖图](packages.md)已通过[离线多包样例](../examples/offline)和冲突、环、失效测试。[`add` 和 `remove`](project-deps.md)支持路径和本地版本库，覆盖并发编辑、版本回退、失败恢复和锁定重建。[库与消费应用](project-libraries.md)可独立锁定依赖。[测试入口](project-tests.md)使用同一份依赖快照。无公共注册表 |
 | V13 | 原生后端兼容 C ABI，C 与 Xeno 互相调用 | 实际 C 调用者编译、链接、调用 Xeno 导出符号。Xeno 也能声明、链接并调用外部 C 函数。给出头文件、支持的目标平台和类型布局，拒绝不兼容签名，显式处理外部信任 | [真实 C 双向链接](native.md)已覆盖 Linux x86-64 上[定宽整数](integers.md)、[按值结构体](records.md)、[原生数组成员](arrays.md)、[`#[ptr_len]` 缓冲区](c-buffers.md)与无值返回。[跨包 C 互调](project-libraries.md)通过 GCC 和 Clang 四种交叉链接。外部实现与预编译签名受信任 |
-| V14 | Xeno 必须是一门系统级编程语言 | 检验固定宽度整数与位运算、可控数据布局、确定性内存与资源管理、原生 C ABI 双向互操作、无操作系统与标准库依赖的独立目标文件。低层操作的安全和证明边界须可见 | [无宿主目标和真实 C 互调](native.md)、确定性释放、[定宽整数与位操作](integers.md)、[字节序转换](bytes.md)、[限制缓冲区写入](write-ranges.md)、[可查询的自然布局及嵌套字段](records.md)及[连续数组和无宿主页面填充](arrays.md)已实测。[动态整数向量](typed-vectors.md)按元素宽度增长。直接 ELF 在 4 MiB 地址空间限制下处理一百万字节。[共享和独占切片](slices.md)支持带写入契约的紧凑字段读写。无宿主 C 客户端已穷举结构体八个偏移和[外部缓冲区](c-buffers.md)十八个偏移上的全部 16 位值。指针有效性依赖外部调用者。其他资源类型和底层访问仍待扩展 |
+| V14 | Xeno 必须是一门系统级编程语言 | 检验固定宽度整数与位运算、可控数据布局、确定性内存与资源管理、原生 C ABI 双向互操作、无操作系统与标准库依赖的独立目标文件。低层操作的安全和证明边界须可见 | [无宿主目标和真实 C 互调](native.md)、确定性释放、[定宽整数与位操作](integers.md)、[字节序转换](bytes.md)、[限制缓冲区写入](write-ranges.md)、[可查询的自然布局及嵌套字段](records.md)及[连续数组和无宿主页面填充](arrays.md)已实测。[动态整数向量](typed-vectors.md)按元素宽度增长。直接 ELF 在 4 MiB 地址空间限制下处理一百万字节。[共享和独占切片](slices.md)支持带写入契约的紧凑字段读写。[向量窗口](vector-windows.md)对八种整数验证 64 KiB 边界，C 回调交叉链接四种组合分别穷举全部 16 位输入。无宿主 C 客户端已穷举结构体八个偏移和[外部缓冲区](c-buffers.md)十八个偏移上的全部 16 位值。指针有效性依赖外部调用者。其他资源类型和底层访问仍待扩展 |
+| V15 | 原生编译须经过链接，支持共享库模式 | 保留可检查的目标文件边界，解析符号和重定位，分别链接可执行文件与位置无关共享库。在真实加载器下检验 C 和 Xeno 双向调用、跨库依赖、导出、缺符号等失败路径，说明链接及加载的可信边界 | [开发 ELF](incremental.md)已在内存中链接片段并修补重定位。[原生 C 路径](native.md)可输出目标文件并经宿主工具链链接。独立链接命令和共享库模式在实现中 |
 
 ### 系统级能力
 
 用户指定系统级定位。这里将其转化为可复验的工程要求。首轮使用真实 C 调用者、目标文件符号和布局探针、无宿主依赖的链接与运行示例验收。允许进一步支持显式约束的底层内存访问和设备编程，不能以裸指针或关闭检查破坏安全子集。若需要外部运行时，必须标明依赖范围。语法只以 Rust 为基础参考，也可借鉴其他语言。
+
+链接是原生程序的显式阶段。开发构建可在内存中完成，允许用户单独保留目标文件、选择链接输入和输出模式。共享库需给出可复用的 C ABI、加载规则和部署示例。验证必须说明证明覆盖到目标文件、最终链接字节还是动态加载后的行为。禁止用源级契约或单个目标文件证书替代整条链接链路的证据。
 
 ### 返回和语句语法
 

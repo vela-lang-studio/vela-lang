@@ -1,6 +1,6 @@
 # Xeno 的 Linux x86-64 原生自举
 
-在这一条[单文件自举](bootstrap.md)路径上，Xeno 编译器从标准输入读取 UTF-8 源码，向标准输出写出可独立执行的 ELF64。Rust 种子生成第一代。第一代和后续各代都可以直接编译自己的完整源码，编译过程无需 C 编译器、汇编器、链接器、动态加载器或外部运行时文件。
+在这一条[单文件自举](bootstrap.md)路径上，Xeno 编译器从标准输入读取 UTF-8 源码，向标准输出写出可独立执行的 ELF64。Rust 种子生成第一代。第一代和后续各代都可以直接编译自己的完整源码，编译过程无需 C 编译器、汇编器、外部链接器、动态加载器或外部运行时文件。
 
 ## 复验
 
@@ -52,8 +52,8 @@ chmod +x count
 
 ## 覆盖和限制
 
-- 支持[自举子集](bootstrap.md)中的显式 `return`、简单语句分号、分支循环、前向调用与递归、[八种受检整数与转换](bootstrap-widths.md)和位运算、[结构体、布局查询与字段更新](bootstrap-records.md)、[定长数组](bootstrap-arrays.md)、[切片读写](bootstrap-slices.md)、[序列契约](bootstrap-observations.md)、[入口值](bootstrap-old.md)、`bool`、`str`、`Vec<i64>`、调用借用、字节流和[标准库](bootstrap-stdlib.md)。前置条件、后置条件、循环不变量和断言运行时检查。[`modifies` 和 `decreases`](bootstrap-ranges.md)检查类型、作用域与借用，不发射表达式或字面量。
-- 接受一个带入口的用户文件，可调用内置的三个函数模块。用户包和依赖解析、C ABI、目标文件、跨平台代码生成、解释器、JIT、Wasm、静态验证与证书仍在 Rust 种子的范围内。这里的私有栈调用约定不提供 C 互操作。
+- 支持[自举子集](bootstrap.md)中的显式 `return`、简单语句分号、分支循环、前向调用与递归、[八种受检整数与转换](bootstrap-widths.md)和位运算、[结构体、布局查询与字段更新](bootstrap-records.md)、[定长数组](bootstrap-arrays.md)、[切片读写](bootstrap-slices.md)、[序列契约](bootstrap-observations.md)、[入口值](bootstrap-old.md)、`bool`、`str`、[八种整数向量](bootstrap-vectors.md)、调用借用、字节流和[标准库](bootstrap-stdlib.md)。前置条件、后置条件、循环不变量和断言运行时检查。[`modifies` 和 `decreases`](bootstrap-ranges.md)检查类型、作用域与借用，不发射表达式或字面量。
+- 接受单个带入口的用户文件或[依赖已解析的多包输入](bootstrap-modules.md)，可调用内置的三个函数模块。磁盘项目和依赖解析、C ABI、目标文件、跨平台代码生成、解释器、JIT、Wasm、静态验证与证书仍在 Rust 种子的范围内。这里的私有栈调用约定不提供 C 互操作。
 - 沿用 64 层语句块限制、每个表达式 128 次递归解析预算以及按读取和确定写入判断的循环移动检查。ELF 大小限制为 2 GiB 以下，运行时源码位置按 32 位编码。源码与产物用每字节一个 `i64` 的向量暂存，每字节读写需单独系统调用。内存、栈深度和映射数量受宿主限制。陷阱终止进程，不逐帧释放。
 
 ## 实测证据

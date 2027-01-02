@@ -40,6 +40,8 @@ printf '\n// new source offset\n' >> "$d/demo/scale/src/lib.xeno"
 
 在仓库根目录可按下列命令复现。使用两个独立的种子构建目录，避免不同版本共用宿主工具产物。要重现表中版本，在 [1b1b761](https://github.com/vela-lang-studio/vela-lang/commit/1b1b761) 上运行。
 
+以下是历史样本的复现命令，请在 `1b1b761` 工作树中执行，保留当时的命令名和环境变量。
+
 ```sh
 d=$(mktemp -d)
 mkdir "$d/before"
