@@ -636,3 +636,6 @@ mod rebuild;
 
 #[path = "toolchain/borrow.rs"]
 mod borrow;
+
+#[path = "toolchain/replay_core.rs"]
+mod replay_core;

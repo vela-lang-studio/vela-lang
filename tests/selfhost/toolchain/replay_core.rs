@@ -1,0 +1,172 @@
+use super::{Path, fs, run, success, tools};
+
+#[test]
+fn replay_requires_a_fresh_directory_and_a_real_proof_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let help = success(run(dir, &compiler, &["--help"]));
+    assert!(String::from_utf8_lossy(&help).contains("bootstrap --replay-core"));
+    let target = dir.join("复验 build");
+    let root = target.to_str().unwrap();
+    for args in [
+        &["bootstrap", "--replay-core", "-o"][..],
+        &["bootstrap", "--replay-core", "--lean", "lean", "-o", root],
+        &[
+            "bootstrap",
+            "--replay-core",
+            "--skip",
+            "/bin/true",
+            "-o",
+            root,
+        ],
+        &[
+            "bootstrap",
+            "--replay-core",
+            "--lean",
+            "/bin/true",
+            "-o",
+            root,
+            "--offline",
+        ],
+    ] {
+        assert!(!run(checkout, &compiler, args).status.success(), "{args:?}");
+        assert!(!target.exists());
+    }
+    let args = [
+        "bootstrap",
+        "--replay-core",
+        "--lean",
+        "/bin/true",
+        "-o",
+        root,
+    ];
+    let rejected = run(checkout, &compiler, &args);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(
+        String::from_utf8_lossy(&rejected.stdout).contains("axiom"),
+        "{rejected:?}"
+    );
+    assert!(target.is_dir());
+    assert!(!target.join("xeno").exists());
+    fs::write(target.join("xeno"), b"saved").unwrap();
+    let duplicate = run(checkout, &compiler, &args);
+    assert_eq!(duplicate.status.code(), Some(1), "{duplicate:?}");
+    assert!(
+        String::from_utf8_lossy(&duplicate.stdout).contains("cannot create new directory"),
+        "{duplicate:?}"
+    );
+    assert_eq!(fs::read(target.join("xeno")).unwrap(), b"saved");
+}
+
+#[test]
+fn missing_extended_theorem_fails_before_publishing_the_project_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lean = dir.join("partial-lean");
+    fs::write(&lean,
+        "#!/bin/sh\n/bin/cat >/dev/null\necho \"'Xeno.object_correct' does not depend on any axioms\"\n"
+    ).unwrap();
+    fs::set_permissions(&lean, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = dir.join("partial");
+    let result = run(
+        checkout,
+        &compiler,
+        &[
+            "bootstrap",
+            "--replay-core",
+            "--lean",
+            lean.to_str().unwrap(),
+            "-o",
+            root.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("axiom"),
+        "{result:?}"
+    );
+    assert!(!root.join("xeno").exists());
+    assert!(!root.join("region.o").exists());
+}
+
+#[test]
+fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lean = super::executable("lean");
+    let root = dir.join("三 核");
+    let name = root.to_str().unwrap();
+    let result = run(
+        checkout,
+        &compiler,
+        &[
+            "bootstrap",
+            "--replay-core",
+            "--lean",
+            lean.to_str().unwrap(),
+            "-o",
+            name,
+        ],
+    );
+    assert!(result.stderr.is_empty(), "{result:?}");
+    let report = String::from_utf8(success(result)).unwrap();
+    for (function, size) in [
+        ("link_region_end", 897),
+        ("link_address", 569),
+        ("loan_action", 884),
+    ] {
+        assert!(
+            report.contains(&format!("{function}: {size} linked bytes")),
+            "{report}"
+        );
+    }
+    let image = fs::read(root.join("xeno")).unwrap();
+    use sha2::{Digest, Sha256};
+    assert!(report.contains(&format!("linked image sha256 {:x}", Sha256::digest(&image))));
+    for name in [
+        "RegionSpec.lean",
+        "AddressSpec.lean",
+        "LoanSpec.lean",
+        "project/Xeno.lock",
+    ] {
+        assert!(root.join(name).is_file(), "{name}");
+    }
+    let tool = root.join("xeno");
+    let cmd = [
+        "link",
+        "--emit",
+        "exe",
+        "--keep-symbols",
+        "xeno.o",
+        "region.o",
+        "address.o",
+        "loan.o",
+        "-o",
+        "again",
+    ];
+    success(run(&root, &tool, &cmd));
+    assert!(image == fs::read(root.join("again")).unwrap());
+    success(run(
+        &root,
+        &tool,
+        &[
+            "build",
+            "project",
+            "--locked",
+            "--offline",
+            "--allow-ffi",
+            "--emit",
+            "obj",
+            "-o",
+            "again.o",
+        ],
+    ));
+    assert!(fs::read(root.join("xeno.o")).unwrap() == fs::read(root.join("again.o")).unwrap());
+}
