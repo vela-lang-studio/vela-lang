@@ -8,7 +8,7 @@ mod scalar;
 mod sequence;
 mod solver;
 use crate::{Diagnostic, Program, ir::*};
-use std::fmt::Write;
+use std::{collections::HashMap, fmt::Write};
 
 #[derive(Debug)]
 pub struct Verification {
@@ -65,6 +65,7 @@ struct Proof<'a> {
     uses_sequences: bool,
     uses_text: bool,
     entry_measure: Option<String>,
+    dividends: HashMap<usize, String>,
     current: usize,
     next: usize,
     component: Vec<usize>,
@@ -96,6 +97,7 @@ impl Program {
             uses_sequences: false,
             uses_text: false,
             entry_measure: None,
+            dividends: HashMap::new(),
             current: 0,
             next: 0,
             component: calls::components(&self.functions, total)?,
@@ -187,6 +189,7 @@ impl<'a> Proof<'a> {
     }
 
     fn function(&mut self, f: &'a Function) -> Result<(), Diagnostic> {
+        self.dividends.clear();
         writeln!(self.script, "(push 1)\n; {}", f.name).unwrap();
         for (i, param) in f.locals[..f.params].iter().enumerate() {
             self.declare(&format!("p{i}"), param.ty);

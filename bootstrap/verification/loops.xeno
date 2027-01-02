@@ -59,7 +59,8 @@ fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: Proof
     start: i64, op: ProofStep) {
     prove_steps(out, smt, state, f, start, op.id, 3);
     freshen_writes(out, smt, state, op.id, op.b);
-    prove_steps(out, smt, state, f, start, op.id, 4);
+    let mut dividends = vec::new();
+    prove_with_dividends(out, smt, state, f, start, op.id, 4, &mut dividends);
     let before = vec::get(state, 1);
     prove_steps(out, smt, state, f, op.id, op.a, 0);
     let test = vec::get(state, 1);
@@ -68,7 +69,7 @@ fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: Proof
     let mut body = copy_state(state);
     vec::set(&mut body, 0, binary(smt, 2, "and", path_id, test));
     prove_steps(out, smt, &mut body, f, op.a, op.b, 0);
-    prove_steps(out, smt, &mut body, f, start, op.id, 5);
+    prove_with_dividends(out, smt, &mut body, f, start, op.id, 5, &mut dividends);
     if total_proof(out) {
         let smaller = binary(smt, 2, "bvslt", vec::get(&body, 1), before);
         query(smt, vec::get(&body, 0), smaller, op.pos, "loop decrease", false);

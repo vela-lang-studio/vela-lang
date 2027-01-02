@@ -58,6 +58,23 @@ impl Proof<'_> {
         self.bind(expr.ty, format!("(bvneg {a})"))
     }
 
+    fn signed_remainder(&mut self, state: &State, expr: &Expr, a: &str, b: &str) -> String {
+        let zero = literal(expr.ty, 0);
+        let small = format!("(and (bvsge {a} {zero}) (bvslt {a} {b}))");
+        let direct = format!("(ite {small} {a} (bvsrem {a} {b}))");
+        // Match the same operation at the arbitrary loop head and the back edge.
+        // A different dividend still requires an explicit equality in the SMT term.
+        if state.assume_defined {
+            self.dividends.insert(expr.pos, a.to_owned());
+        } else if let Some(x) = self.dividends.remove(&expr.pos)
+            && x != a
+        {
+            let step = format!("(and (= {a} (bvsub {x} {b})) (bvsgt {b} {zero}) (bvsge {x} {b}))");
+            return format!("(ite {step} (bvsrem {x} {b}) {direct})");
+        }
+        direct
+    }
+
     pub(super) fn binary(
         &mut self,
         state: &mut State,
@@ -105,6 +122,9 @@ impl Proof<'_> {
         // The zero and overflow obligations below apply even to equal operands.
         let value = if matches!(op, Div | Rem) && a == b {
             literal(ty, i64::from(op == Div))
+        } else if op == Rem && ty.signed() {
+            let term = self.signed_remainder(state, expr, a, b);
+            self.bind(ty, term)
         } else {
             self.bind(expr.ty, format!("({operation} {a} {rhs})"))
         };
