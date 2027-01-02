@@ -1,10 +1,7 @@
 // ET_DYN also covers PIE applications. Check the loadable program
 // headers before trusting section metadata about a dependency.
 fn link_dynamic_segment(data: &Vec<u8>, image: link_span) -> link_span {
-    let h = image.start;
-    let count = link_read(data, h + 56, 2);
-    link_check(count > 0 && link_read(data, h + 54, 2) == 56, "invalid ELF program headers");
-    let table = link_region(image, link_read(data, h + 32, 8), count * 56);
+    let table = link_program_headers(data, image);
     let mut segment = link_span { start: 0, end: 0 };
     let mut p = table.start;
     while p < table.end {
