@@ -59,7 +59,7 @@ def main(vela, tmp):
         name: certify(vela, examples, tmp, name)
         for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
                      "advance_by", "quota_grant", "tail_room", "remaining", "framed_size",
-                     "cap_size", "window_end", "be16", "checked_octet")
+                     "cap_size", "window_end", "be16", "checked_octet", "field_sum")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -119,6 +119,8 @@ def main(vela, tmp):
         ("framed_size", "49 0f 4e c3 48 85 c0 75 02 0f 0b 50 48 89 f8", 2, 2),  # < instead of <=
         ("framed_size", "48 8b 84 24 40 00 00 00", 4, 8),  # read padding for the second actual
         ("framed_size", "48 8b 84 24 10 00 00 00", 4, 0x18),  # read size instead of header
+        ("field_sum", "48 0f be c0", 2, 1),  # sign-extend AX instead of AL
+        ("field_sum", "48 63 c0", 1, 0xea),  # leave stale high bits in RAX
         ("checked_octet", "48 89 f8 0f b7 c0", 4, 1),  # check only the low byte
         ("checked_octet", "4c 39 d8 74 02", 3, 1),  # reject representable values
         ("be16", "48 89 f0 0f b6 c0", 4, 1),  # read 16 incoming bits instead of 8

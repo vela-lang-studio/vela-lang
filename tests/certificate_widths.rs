@@ -169,3 +169,14 @@ fn six_narrow_registers_ignore_dirty_padding_and_extend_by_signedness() {
         "#,
     );
 }
+
+#[test]
+fn mixed_width_hand_proof_establishes_the_complete_sum_range() {
+    let proof = include_str!("../proof/examples/field_sum.lean");
+    let cert = certify(SUM, Some(proof)).unwrap();
+    replay(
+        &cert.lean,
+        include_str!("../proof/examples/field_sum_scope.lean"),
+        &["Vela.object_correct", "Vela.cannotSignExtendOneMoreByte"],
+    );
+}

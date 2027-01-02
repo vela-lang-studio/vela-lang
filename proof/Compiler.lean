@@ -280,6 +280,21 @@ theorem Format.castTest (s t : Format) (x : Word) :
   simp only [Format.castSpec, same]
   split <;> split <;> simp_all
 
+theorem Narrow.range (k : Narrow) (x : Word) :
+    (Format.narrow k).min ≤ (k.low x).toInt ∧ (k.low x).toInt < (Format.narrow k).limit := by
+  cases k <;> simp [Format.min, Format.limit, Format.signed, Format.bits, Narrow.signed,
+    Narrow.low, Narrow.bits, BitVec.toInt_eq_toNat_cond]
+  all_goals (repeat' split) <;> omega
+
+theorem Narrow.widen (k : Narrow) (x : Word) :
+    Format.cast (.narrow k) .i64 (k.low x) = some (k.low x) := by
+  have bound := k.range x
+  rw [Format.castTest]
+  cases h : k.signed
+  · simp [Format.min, Format.signed, h] at bound
+    simp [Format.signed, h, Format.low, bound.1]
+  · simp [Format.signed, h, Format.low]
+
 inductive Unary where
   | low (k : Narrow)
   | cast (src dst : Format)
