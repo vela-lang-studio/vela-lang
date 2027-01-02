@@ -1,0 +1,83 @@
+fn machine_expr(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>, f: ProofFunction, at: i64) {
+    let op = proof_step(out, at);
+    let ty = type_of(op.id);
+    if op.kind == 1 { immediate(code, op.a); return; }
+    if op.kind == 2 && op.a >= f.params {
+        x64(code, 0x48_8b_84_24);
+        append_little(code, 4, slot_offset(slots, op.a));
+        return;
+    }
+    if op.kind == 2 || op.kind == 3 {
+        if op.kind == 2 { load_argument(code, op.a); } else { x64(code, 0x4c_89_d0); }
+        extend_rax(code, ty);
+        return;
+    }
+    if op.kind == 7 {
+        machine_expr(out, code, slots, f, op.a);
+        if is_signed(operand_type(out, op)) != is_signed(ty) { x64(code, 0x48_85_c0_79_02_0f_0b); }
+        check_rax(code, ty);
+        return;
+    }
+    if op.kind == 9 {
+        machine_expr(out, code, slots, f, op.a);
+        let yes = relative(code, 0x48_85_c0_0f_84);
+        if op.pos == 1 { immediate(code, 1); } else { machine_expr(out, code, slots, f, op.b); }
+        let no = skip_else(code, yes);
+        if op.pos == 1 { machine_expr(out, code, slots, f, op.b); } else { immediate(code, 0); }
+        patch_relative(code, no);
+        return;
+    }
+    assert op.kind >= 32;
+    if op.a < 0 { immediate(code, 0); } else { machine_expr(out, code, slots, f, op.a); }
+    machine_push(code, slots, -1);
+    machine_expr(out, code, slots, f, op.b);
+    let saved = vec::pop(slots);
+    x64(code, 0x49_89_c3_58);
+    machine_operation(code, operand_type(out, op), op.kind);
+    return;
+}
+
+fn machine_predicates(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>, f: ProofFunction, start: i64, stop: i64) {
+    let mut i = start;
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind == 4 {
+            machine_expr(out, code, slots, f, op.id);
+            x64(code, 0x48_85_c0_75_02_0f_0b);
+        }
+        i = after_step(i, op);
+    }
+    return;
+}
+
+fn machine_return(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>, f: ProofFunction) {
+    assert vec::len(slots) == 0;
+    if f.post < f.stop {
+        x64(code, 0x49_89_c2);
+        machine_predicates(out, code, slots, f, f.post, f.stop);
+        x64(code, 0x4c_89_d0);
+    }
+    x64(code, 0xc3);
+    return;
+}
+
+fn encode_object(out: &Vec<i64>, f: ProofFunction, plan: CertificatePlan) -> Vec<u8> {
+    let mut code = vec::new(u8);
+    let mut slots = vec::new();
+    machine_predicates(out, &mut code, &mut slots, f, f.start, f.captures);
+    let mut resume = 0;
+    if plan.call >= 0 {
+        resume = machine_call(out, &mut code, &mut slots, f, plan);
+    } else {
+        machine_block(out, &mut code, &mut slots, f, f.body, f.post, false);
+    }
+    machine_return(out, &mut code, &mut slots, f);
+    if plan.call >= 0 {
+        patch_relative(&mut code, resume);
+        let h = proof_function(out, plan.helper);
+        machine_predicates(out, &mut code, &mut slots, h, h.start, h.captures);
+        machine_block(out, &mut code, &mut slots, h, h.body, h.post, false);
+        machine_return(out, &mut code, &mut slots, h);
+    }
+    return certificate_object(out, &code);
+}

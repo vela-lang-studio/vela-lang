@@ -1,26 +1,38 @@
-# 用自举验证器重放机器码手写证明
+# 用自举工具生成和复核有手写证明的机器码
 
-对应 [V09b、V09c、V09d、V10、V16、V17、V18](requirements.md)。独立的 `--certificate` 目标接受单文件源码、Linux AMD64 System V 的 ELF64 可重定位文件和手写 Lean 证明。它用 Xeno 检查对象布局并生成可独立审阅的 Lean 文件。外部 Lean 4.19.0 按[同一套机器模型](certificates.md)复核，证明目标包含对象中的指令字节。此路径不使用 Z3。
+对应 [V09b、V09c、V09d、V10、V13、V15、V16、V17、V18](requirements.md)。独立的 `--certificate` 目标接受单文件源码、Linux AMD64 System V 的 ELF64 可重定位文件和手写 Lean 证明。它用 Xeno 生成候选对象，也能复核给定对象的布局与指令，生成可独立审阅的 Lean 文件。外部 Lean 4.19.0 按[同一套机器模型](certificates.md)复核，证明目标包含对象中的指令字节。此路径不使用 Z3。
 
 ## 从仓库根目录复验
 
-下例需要已有二代编译器，构建方法见[自举验证器](bootstrap-verification.md)。示例中用种子生成独立的对照文件。复核给定对象时只需要已构建的证书工具、手写证明、源码、Lean 和脚本所用的宿主命令。
+下例需要已有二代编译器，构建方法见[自举验证器](bootstrap-verification.md)。已有证书工具时，只需要手写证明、源码、Lean 和脚本所用的宿主命令即可产生经过复核的可重定位文件。下面也使用 C 编译器链接示例。
 
 ```sh
 set -eu
 scripts/bootstrap-native-source.py --certificate > "$work/certificate.xeno"
 PATH=/nonexistent "$work/stage2" < "$work/certificate.xeno" > "$work/certificate"
 chmod +x "$work/certificate"
+mkdir "$work/proved"
 for src in proof/examples/*.xeno; do
     name=$(basename "$src" .xeno)
     hand="proof/examples/$name.lean"
-    obj="$work/$name.o"
-    xeno build "$src" --emit certified-obj -o "$obj" \
-        --proof "$hand" --emit-lean "$work/$name.seed.lean"
-    PATH=/nonexistent "$work/certificate" "$obj" "$hand" < "$src" > "$work/$name.lean"
-    cmp "$work/$name.seed.lean" "$work/$name.lean"
-    bootstrap/verification/certificate/check.sh "$work/certificate" "$obj" "$hand" < "$src"
+    obj="$work/proved/$name.o"
+    bootstrap/verification/certificate/build.sh "$work/certificate" "$hand" < "$src" > "$obj"
 done
+cc -std=c11 -O2 proof/examples/linked.c "$work/proved"/*.o -o "$work/linked"
+"$work/linked"
+```
+
+[构建脚本](../bootstrap/verification/certificate/build.sh)保存一份源码，在临时目录内用 `certificate --object` 生成候选对象，从实际文件读取指令并验证，全部通过后才把字节写到标准输出。失败时 shell 重定向可能留下空文件，调用方须先检查退出状态。单独的 `--object` 不执行任何外部证明检查。
+
+若要复验已有对象或与种子独立比对，可在上述循环中构建后加入以下命令。
+
+```sh
+bootstrap/verification/certificate/check.sh "$work/certificate" "$obj" "$hand" < "$src"
+PATH=/nonexistent "$work/certificate" "$obj" "$hand" < "$src" > "$work/$name.lean"
+xeno build "$src" --emit certified-obj -o "$work/$name.seed" \
+    --proof "$hand" --emit-lean "$work/$name.seed.lean"
+cmp "$work/$name.seed" "$obj"
+cmp "$work/$name.seed.lean" "$work/$name.lean"
 ```
 
 单独运行 `certificate OBJECT PROOF` 只会生成证明材料。要得出验证结论，必须运行[重放脚本](../bootstrap/verification/certificate/check.sh)。它把输入源码固定为一份快照，在新目录内对生成的原文件执行 `lean -DwarningAsError=true`，超时、非零退出和错误流有内容都失败。脚本与种子都给 Lean 限时 30 秒，限制输出文件大小，再由 Xeno 按顺序检查每份定理的公理报告。允许无公理或使用 `propext`、`Classical.choice`、`Quot.sound`。仅运行 `certificate --check REPORT` 只报告比对的定理数量，不能验证报告的来源或对象。
@@ -33,7 +45,7 @@ done
 - 目前支持单个 C 导出和可选的一个本地辅助函数。每个函数接受至多六个整数形参，返回整数。支持[八种整数位宽与符号组合](../bootstrap/verification/certificate/expressions.xeno)、受检转换、布尔表达式、短路、局部声明、赋值、断言、提前返回和[分支汇合](../bootstrap/verification/certificate/block.xeno)。模型的参数与结果低位按签名正规化，局部值保持绑定时的类型。
 - [循环](../bootstrap/verification/certificate/loop.xeno)仅支持先声明整数局部，再执行一个带不变式和度量的循环，随后返回。循环内允许整数赋值和条件更新。[调用](../bootstrap/verification/certificate/calls.xeno)只支持一次直接调用本地辅助函数。调用前可声明、改写和断言，结果可直接返回，也能绑定后继续。此时模型还给出调用全过程的栈字数上界。调用与循环不能组合。
 - 每个函数体至多 256 个动作，包含循环不变式和分支内动作。函数级度量、`old`、按位取反、C 导入、递归、多包输入和未建模的控制流显式拒绝。
-- 可信基包括受检前端、步骤与源码映射、反射、模型与实际硬件及调用约定的一致性、宿主文件与进程、打包及构建工具、Lean 和公理检查。这里只检查给定的可重定位对象，链接后的代码、通用后端、资源可用性以及验证器自身仍需额外证据。
+- 可信基包括受检前端、步骤与源码映射、反射、模型与实际硬件及调用约定的一致性、宿主文件与进程、打包及构建工具、Lean 和公理检查。Lean 定理核对到给定的可重定位对象。链接、通用后端、资源可用性以及验证器自身仍需额外证据。
 
 ## 架构复查与回归
 
@@ -47,3 +59,12 @@ done
 将上面的复验循环用于仓库现有的十六组源码和手写证明，每个自举生成的 Lean 文件都与独立种子生成的文件逐字节相同。对给定对象执行十六次外部 Lean 重放，原有 30 秒单次限时下全部通过。三组循环各核对五条定理，其余十三组各核对一条定理，合计 28 份公理报告。对照对象生成曾在高并发时出现超时，降低并发后按原预算重新生成并复验。
 
 再次复查发现，识别调用位置、分支汇合和局部槽的规则若嵌入 Lean 文本拼接，后续机器码编码就需要重新解释控制流。现用[表达式索引](../bootstrap/verification/certificate/index.xeno)在使用点固定操作数的定义位置，[程序结构](../bootstrap/verification/certificate/shape.xeno)记录循环头、调用、前置动作与后续语句。目标 ELF 细节集中于[专用 AMD64 后端](../bootstrap/backends/certified_amd64/)，宿主超时、文件和进程由入口与脚本负责。清单直接选择指定目标，当前仅覆盖 Linux AMD64 System V，不根据运行打包器的主机推断其他平台。
+
+
+### 自举生成与真实链接
+
+[专用编码器](../bootstrap/backends/certified_amd64/encode.xeno)在 Xeno 中独立生成标量运算、控制流和本地调用指令。临时压栈和对齐都占据实际槽位。进入有共享后续语句的分支时，用 R11 标记本分支是否提前返回，释放局部槽时保留该标记。循环回跳指向不变式检查，度量只进入证明。一次本地调用先保护六个输入寄存器，计算所有实参，再按逆序恢复到目标寄存器。辅助函数跟在调用者的返回指令之后，内部相对调用无需链接器重定位。
+
+[真实对象回归](../tests/bootstrap_verify/artifacts.rs)把十六个候选对象交给 C 编译器和链接器，运行[调用者](../proof/examples/linked.c)。对每个函数，分别从 Lean 文件读取 `text`、用 `objdump` 取对象指令，再取链接后可执行文件的对应指令，三处各自取得的 6,235 个指令字节逐一相同。二、三代编译器构建的证书工具逐字节相同。二代工具经手写证明脚本生成全部十六个对象，三代工具从这些对象恢复 Lean 文件，两组文件均与独立种子对应产物逐字节一致。链接后比对和运行只覆盖这些样例。
+
+架构复查将目标字节序、System V 寄存器顺序、操作码、栈偏移和相对跳转保留在专用 AMD64 后端。证明反射和指令编码共用受检索引与程序结构，复核已有对象时不会调用候选编码器。这样即使候选编码器写错跳转，Lean 仍直接检查交给它的实际字节。脚本负责宿主临时目录、进程限时和输出时机，验证失败时不发布候选字节。

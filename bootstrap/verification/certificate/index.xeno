@@ -63,7 +63,7 @@ fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
 
 fn index_function(out: &mut Vec<i64>, at: i64, helper: i64) {
     let f = proof_function(out, at);
-    check(is_integer(f.ret) && f.params <= 6, f.pos, "unsupported certified signature");
+    check(is_integer(f.ret) && f.params <= argument_limit(), f.pos, "unsupported certified signature");
     let mut i = at + 7;
     while i < f.start {
         check(is_integer(vec::get(out, i)), f.pos, "certified parameters must be integers");

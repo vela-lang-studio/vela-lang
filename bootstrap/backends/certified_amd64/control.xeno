@@ -1,0 +1,106 @@
+fn store_local(code: &mut Vec<u8>, slots: &Vec<i64>, id: i64) {
+    x64(code, 0x48_89_84_24);
+    append_little(code, 4, slot_offset(slots, id));
+    return;
+}
+
+fn machine_updates(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>,
+    f: ProofFunction, start: i64, stop: i64) {
+    let mut i = action_at(out, start, stop);
+    while i < stop {
+        let op = proof_step(out, i);
+        machine_expr(out, code, slots, f, op.id);
+        if op.kind == 10 {
+            let first = relative(code, 0x48_85_c0_0f_84);
+            machine_updates(out, code, slots, f, i + 5, op.a);
+            let second = skip_else(code, first);
+            machine_updates(out, code, slots, f, op.a, op.b);
+            patch_relative(code, second);
+            i = action_at(out, op.b, stop);
+        } else {
+            assert op.kind == 6 && op.b == 0;
+            store_local(code, slots, op.a);
+            i = action_at(out, i + 5, stop);
+        }
+    }
+    return;
+}
+
+fn machine_loop(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>,
+    f: ProofFunction, head: i64, op: ProofStep) {
+    let header = vec::len(code);
+    machine_predicates(out, code, slots, f, head + 5, op.id);
+    let test = proof_step(out, op.a - 5);
+    machine_expr(out, code, slots, f, test.id);
+    let done = relative(code, 0x48_85_c0_0f_84);
+    machine_updates(out, code, slots, f, op.a, op.b);
+    let distance = vec::len(code) + 5 - header;
+    check(distance <= 0x7fff_ffff, op.pos, "certified loop too large");
+    x64(code, 0xe9);
+    append_little(code, 4, -distance);
+    patch_relative(code, done);
+    return;
+}
+
+fn machine_bind(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>,
+    f: ProofFunction, binding: i64, rest: i64, stop: i64, tagged: bool) {
+    machine_push(code, slots, binding);
+    machine_block(out, code, slots, f, rest, stop, tagged);
+    let popped = vec::pop(slots);
+    assert popped == binding;
+    if tagged { x64(code, 0x48_8d_64_24_08); } else { x64(code, 0x41_5b); }
+    return;
+}
+
+// An arm with a shared continuation sets R11 to one on return and zero on
+// fallthrough. Preserve that tag while releasing its stack bindings.
+fn machine_block(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>,
+    f: ProofFunction, start: i64, stop: i64, tagged: bool) {
+    let at = action_at(out, start, stop);
+    if at == stop {
+        assert tagged;
+        x64(code, 0x41_bb_00_00_00_00);
+        return;
+    }
+    let op = proof_step(out, at);
+    if op.kind == 13 {
+        machine_loop(out, code, slots, f, at, op);
+        machine_block(out, code, slots, f, op.b, stop, tagged);
+        return;
+    }
+    machine_expr(out, code, slots, f, op.id);
+    if op.kind == 5 {
+        if tagged { x64(code, 0x41_bb_01_00_00_00); }
+        return;
+    }
+    if op.kind == 6 {
+        if op.b == 1 {
+            machine_bind(out, code, slots, f, op.a, at + 5, stop, tagged);
+        } else {
+            store_local(code, slots, op.a);
+            machine_block(out, code, slots, f, at + 5, stop, tagged);
+        }
+        return;
+    }
+    let first = relative(code, 0x48_85_c0_0f_84);
+    if op.kind == 4 {
+        machine_block(out, code, slots, f, at + 5, stop, tagged);
+        let trap = skip_else(code, first);
+        x64(code, 0x0f_0b);
+        patch_relative(code, trap);
+        return;
+    }
+    assert op.kind == 10;
+    let tail = branch_end(out, at, stop, op);
+    let report = tagged || tail < stop;
+    machine_block(out, code, slots, f, at + 5, op.a, report);
+    let second = skip_else(code, first);
+    machine_block(out, code, slots, f, op.a, tail, report);
+    patch_relative(code, second);
+    if tail < stop {
+        let done = relative(code, 0x4d_85_db_0f_85);
+        machine_block(out, code, slots, f, tail, stop, tagged);
+        patch_relative(code, done);
+    }
+    return;
+}
