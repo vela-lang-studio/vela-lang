@@ -173,6 +173,44 @@ fn record_namespaces(session: &Session) {
         "fn main()->i64{return 42;}",
     );
     assert_eq!(run(session, &types_only, b"").stdout, b"42\n");
+
+    let signatures = packages(
+        "pub struct Word{n:u16} pub fn make()->Word{return Word{n:u16(42)};}",
+        "pub struct Envelope{code:base::Word,count:i64}
+         fn wrap(code:base::Word)->Envelope{return Envelope{code:code,count:0};}
+         pub fn make()->Envelope{return wrap(base::make());}",
+        "fn main()->i64{
+            let msg:calc::Envelope=calc::make();
+            assert mem::size_of(calc::Envelope)==16;
+            assert mem::align_of(calc::Envelope)==8;
+            assert mem::offset_of(calc::Envelope,count)==8;
+            assert mem::offset_of(calc::Envelope,code.n)==0;
+            return i64(msg.code.n)+msg.count;
+        }",
+    );
+    assert_eq!(run(session, &signatures, b"").stdout, b"42\n");
+
+    let constructors = packages(
+        "pub struct Code { n:u16, bytes:[u8;18] }",
+        "pub struct Packet { code:base::Code, count:i64 }
+         pub fn make(n:u8)->Packet ensures result.code.bytes[17]==n; {
+             let code:base::Code=base::Code{bytes:[n;18],n:u16(40)};
+             return Packet{code:code,count:0};
+         }
+         pub fn read(p:Packet)->i64 ensures result==i64(old(p.code.bytes[17])); {
+             return i64(p.code.bytes[17]);
+         }",
+        "fn mark(n:i64)->i64{io::write(65);return n;}
+         fn main()->i64{
+             let input:calc::Packet=calc::make(u8(io::read()));
+             let mut changed=calc::Packet{count:mark(input.count),code:input.code};
+             changed.code.bytes[17]=u8(2);
+             assert calc::read(input)==255;
+             assert mem::size_of(calc::Packet)==32;
+             return i64(changed.code.n)+calc::read(changed);
+         }",
+    );
+    assert_eq!(run(session, &constructors, &[255]).stdout, b"A42\n");
 }
 
 fn malformed_inputs(session: &Session) {

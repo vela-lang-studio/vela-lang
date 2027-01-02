@@ -473,6 +473,17 @@ fn vector_item(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     return item;
 }
 
+fn imported_record(s: &Vec<i64>, types: &Vec<i64>, name: i64, member: i64) -> i64 {
+    let owner = source_module(types, name);
+    check(owner >= 0, name, "not a direct dependency");
+    let module = imported_module(s, types, owner, name);
+    check(module > 0, name, "not a direct dependency");
+    let ty = find_record(s, types, module, member);
+    check(ty != 0, name, "unknown struct");
+    check(vec::get(types, ty + 3) == 1, name, "private struct");
+    return ty;
+}
+
 fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if eat(s, state, "[") {
         let element = integer_type(s, cursor(state));
@@ -508,15 +519,22 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
         }
         return ty;
     }
-    if eat(s, state, "str") {
-        return 3;
+    let pos = cursor(state);
+    let integer = integer_type(s, pos);
+    if integer != 0 {
+        step(s, state);
+        return integer;
     }
-    if eat(s, state, "bool") {
-        return 2;
+    if letter(byte(s, pos)) && matches(s, skip(s, end(s, pos)), "::") {
+        let name = ident(s, state);
+        expect(s, state, "::");
+        let member = ident(s, state);
+        return imported_record(s, types, name, member);
     }
-    let mut ty = integer_type(s, cursor(state));
-    if ty == 0 { ty = record_type(s, types, cursor(state)); }
-    check(ty != 0, cursor(state), "expected type");
+    if eat(s, state, "str") { return 3; }
+    if eat(s, state, "bool") { return 2; }
+    let ty = record_type(s, types, pos);
+    check(ty != 0, pos, "expected type");
     step(s, state);
     return ty;
 }
@@ -1933,6 +1951,10 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     if ty != 0 { return evaluated(construct(out, s, functions, state, name, ty)); }
     if eat(s, state, "::") {
         let member = ident(s, state);
+        if matches(s, cursor(state), "{") {
+            let imported = imported_record(s, functions, name, member);
+            return evaluated(construct(out, s, functions, state, name, imported));
+        }
         expect(s, state, "(");
         return evaluated(call(out, s, functions, state, name, member));
     }
