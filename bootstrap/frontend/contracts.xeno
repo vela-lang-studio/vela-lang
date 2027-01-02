@@ -3,16 +3,16 @@ fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     vec::set(state, 3, mode);
     let condition = value(out, s, functions, state);
     let pos = vec::get(state, 4);
-    check(type_of(condition) == 2, pos, "expected boolean");
+    source_check(s, type_of(condition) == 2, pos, "expected boolean");
     if emitting(mode) { emit_predicate(out, condition, pos, kind); }
     expect(s, state, ";");
     vec::set(state, 3, 0);
     return;
 }
 
-fn require_bound(ty: i64, pos: i64) {
-    check(is_integer(ty), pos, "expected integer");
-    require_kind(ty, 14, pos);
+fn require_bound(s: &Vec<i64>, ty: i64, pos: i64) {
+    source_check(s, is_integer(ty), pos, "expected integer");
+    require_kind(s, ty, 14, pos);
     return;
 }
 
@@ -26,18 +26,18 @@ fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &
     while eat(s, state, "modifies") {
         let name = ident(s, state);
         let param = local(s, state, name);
-        check(param >= 0, name, "unknown local");
-        check(is_exclusive(vec::get(state, param + 1)), name, "modifies needs an exclusive vector parameter or slice");
+        source_check(s, param >= 0, name, "unknown local");
+        source_check(s, is_exclusive(vec::get(state, param + 1)), name, "modifies needs an exclusive vector parameter or slice");
         let index = (param - locals_start(state)) / local_size();
         while vec::len(&seen) <= index { vec::push(&mut seen, 0); }
-        check(vec::get(&seen, index) == 0, name, "duplicate modifies range for parameter");
+        source_check(s, vec::get(&seen, index) == 0, name, "duplicate modifies range for parameter");
         vec::set(&mut seen, index, 1);
         expect(s, state, "[");
         let first = value(out, s, functions, state);
-        require_bound(type_of(first), vec::get(state, 4));
+        require_bound(s, type_of(first), vec::get(state, 4));
         expect(s, state, "..");
         let stop = value(out, s, functions, state);
-        require_bound(type_of(stop), vec::get(state, 4));
+        require_bound(s, type_of(stop), vec::get(state, 4));
         expect(s, state, "]");
         if record { emit_write_range(out, index, first, stop, name); }
         expect(s, state, ";");
@@ -55,7 +55,7 @@ fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         if start >= 0 { vec::set(state, 3, 1); } else { vec::set(state, 3, -3); }
         let rank = value(out, s, functions, state);
         let pos = vec::get(state, 4);
-        require_bound(type_of(rank), pos);
+        require_bound(s, type_of(rank), pos);
         if start >= 0 { emit_measure(out, start, rank, pos); }
         expect(s, state, ";");
         vec::set(state, 1, temporary);
@@ -71,7 +71,7 @@ fn loop_test(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "decreases") &&
         !matches(s, cursor(state), "{") {
         let token = cursor(state);
-        check(byte(s, token) >= 0, token, "expected {");
+        source_check(s, byte(s, token) >= 0, token, "expected {");
         step(s, state);
         if matches(s, token, "::") {
             // A qualified constructor is unambiguous, even when its member
@@ -91,7 +91,7 @@ fn loop_test(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     let body = cursor(state);
     vec::set(state, 0, start);
     let condition = value(out, s, functions, state);
-    check(cursor(state) == stop, cursor(state), "invalid loop condition");
+    source_check(s, cursor(state) == stop, cursor(state), "invalid loop condition");
     vec::set(state, 0, body);
     return condition;
 }

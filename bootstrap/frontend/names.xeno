@@ -81,7 +81,7 @@ fn reserved_c_symbol(s: &Vec<i64>, p: i64) -> bool {
 
 fn ident(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     let pos = cursor(state);
-    check(letter(byte(s, pos)) && !reserved(s, pos), pos, "expected identifier");
+    source_check(s, letter(byte(s, pos)) && !reserved(s, pos), pos, "expected identifier");
     step(s, state);
     return pos;
 }

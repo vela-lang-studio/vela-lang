@@ -66,7 +66,7 @@ fn imported(needed: &Vec<i64>, module: i64) -> bool {
 fn function_stop(s: &Vec<i64>, functions: &Vec<i64>, f: i64) -> i64 {
     let next = next_function(functions, f);
     if next < vec::len(functions) { return vec::get(functions, next); }
-    return vec::len(s);
+    return source_length(s);
 }
 
 // Keep all application functions. Follow library calls once per body,
@@ -115,7 +115,8 @@ fn type_table() -> Vec<i64> {
 fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
     let first = vec::len(types);
     vec::set(types, 0, first);
-    vec::set(types, 1, vec::len(s));
+    let size = source_length(s);
+    vec::set(types, 1, size);
     vec::set(types, 2, first);
     let mut functions = vec::new();
     vec::push(&mut functions, 1);
@@ -124,7 +125,7 @@ fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
     let count = vec::get(types, 3);
     if count == 0 {
         declarations(s, types, &mut functions, &mut names, 0, 0);
-        references(&s, 0, skip(&s, 0), vec::len(&s), &mut needed, types);
+        references(&s, 0, skip(&s, 0), size, &mut needed, types);
     }
     let mut package = 0;
     while package < count {
@@ -132,12 +133,17 @@ fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
         let start = vec::get(types, module);
         // A library may consist entirely of record declarations.
         let token = skip(s, start);
-        check(byte(s, token) >= 0 || module == application(types), start, "expected a function");
+        source_check(&s, byte(&s, token) >= 0 || module == application(types), start, "expected a function");
         declarations(s, types, &mut functions, &mut names, token, module);
-        references(&s, 0, token, vec::len(&s), &mut needed, types);
+        references(&s, 0, token, size, &mut needed, types);
         package = package + 1;
     }
-    let mut base = vec::len(s) + 1;
+    // Standard modules start after the user EOF, independent of file names.
+    let mut files = vec::new();
+    if vec::len(&needed) != 0 {
+        while vec::len(s) > size { vec::push(&mut files, vec::pop(s)); }
+    }
+    let mut base = size + 1;
     let mut module = 1;
     while module <= library_count() {
         let source = library_source(module);
@@ -154,6 +160,7 @@ fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
         base = base + text::len(source) + 1;
         module = module + 1;
     }
+    while vec::len(&files) != 0 { vec::push(s, vec::pop(&mut files)); }
     link_libraries(s, &functions, &names, needed, types);
     return;
 }

@@ -6,7 +6,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     }
     if eat(s, state, "if") {
         let condition = value(out, s, functions, state);
-        check(type_of(condition) == 2, vec::get(state, 4), "expected boolean");
+        source_check(s, type_of(condition) == 2, vec::get(state, 4), "expected boolean");
         let mut done = begin_if(out, condition);
         let before = path(state);
         let yes = block(out, s, functions, state, ret);
@@ -27,7 +27,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let head = begin_loop(out);
         let outer = start_loop_inputs(state);
         let condition = loop_test(out, s, functions, state);
-        check(type_of(condition) == 2, vec::get(state, 4), "expected boolean");
+        source_check(s, type_of(condition) == 2, vec::get(state, 4), "expected boolean");
         let done = emit_loop_test(out, condition);
         let exit = path(state);
         let complete = block(out, s, functions, state, ret);
@@ -50,7 +50,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     if eat(s, state, "let") {
         let mutable = eat(s, state, "mut");
         let name = ident(s, state);
-        check(local(s, state, name) < 0, name, "duplicate local");
+        source_check(s, local(s, state, name) < 0, name, "duplicate local");
         let mut ty = 0;
         if eat(s, state, ":") {
             ty = parse_type(s, functions, state);
@@ -58,8 +58,8 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         expect(s, state, "=");
         let id = value(out, s, functions, state);
         let initial = vec::get(state, 4);
-        check(id != 0, initial, "cannot bind empty value");
-        check(!is_vector_borrow(type_of(id)) && !is_slice(type_of(id)), initial, "cannot store a borrow");
+        source_check(s, id != 0, initial, "cannot bind empty value");
+        source_check(s, !is_vector_borrow(type_of(id)) && !is_slice(type_of(id)), initial, "cannot store a borrow");
         if ty != 0 { require_type(s, functions, type_of(id), ty, initial, "binding type mismatch"); }
         let i = vec::len(state);
         bind(s, functions, state, name, type_of(id), mutable);
@@ -71,7 +71,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     if letter(byte(s, pos)) && (matches(s, next, "=") || matches(s, next, ".") || matches(s, next, "[")) {
         let name = ident(s, state);
         let i = local(s, state, name);
-        check(i >= 0, name, "unknown local");
+        source_check(s, i >= 0, name, "unknown local");
         let mut target = vec::get(state, i + 1);
         let mut fields = vec::new();
         if eat(s, state, ".") {
@@ -89,7 +89,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let mut index = 0;
         if eat(s, state, "[") {
             if is_slice(target) {
-                check(is_exclusive(target), bracket, "cannot write to a shared slice");
+                source_check(s, is_exclusive(target), bracket, "cannot write to a shared slice");
                 emit_local(out, state, i, guard);
             }
             vec::set(state, 2, 128);
@@ -99,10 +99,10 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         }
         expect(s, state, "=");
         let id = value(out, s, functions, state);
-        check(vec::get(state, i + 2) == 1 || index != 0 && is_slice(type_of(guard)), name, "immutable local");
+        source_check(s, vec::get(state, i + 2) == 1 || index != 0 && is_slice(type_of(guard)), name, "immutable local");
         expect(s, state, ";");
         if index != 0 {
-            require_kind(type_of(id), target, vec::get(state, 4));
+            require_kind(s, type_of(id), target, vec::get(state, 4));
         } else {
             require_type(s, functions, type_of(id), target, vec::get(state, 4), "assignment type mismatch");
         }
@@ -121,11 +121,11 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     }
     if letter(byte(s, pos)) && (matches(s, next, "(") || matches(s, next, "::")) {
         let id = value(out, s, functions, state);
-        check(id == 0, pos, "unused value");
+        source_check(s, id == 0, pos, "unused value");
         expect(s, state, ";");
         return false;
     }
-    error(pos, "expected explicit return or statement", "");
+    source_error(s, pos, "expected explicit return or statement", "");
     return false;
 }
 
@@ -135,7 +135,7 @@ fn block(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec
     let base = vec::len(state);
     let mut complete = false;
     while !eat(s, state, "}") {
-        check(!complete, cursor(state), "unreachable statement");
+        source_check(s, !complete, cursor(state), "unreachable statement");
         complete = statement(out, s, functions, state, ret);
     }
     if !complete {

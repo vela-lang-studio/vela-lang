@@ -64,7 +64,8 @@ fn pkg_test_prefix(root: &Vec<i64>, library: bool) -> Vec<i64> {
     let mut lock = pkg_values();
     pkg_lock(&original, &mut lock, &mut nodes, &mut edges);
     let mut offsets = vec::new();
-    let sources = pkg_sources(root, library, false, &lock, &nodes, &edges, &mut offsets);
+    let mut files = vec::new();
+    let sources = pkg_sources(root, library, false, &lock, &nodes, &edges, &mut offsets, &mut files);
     let mut plan = vec::new();
     while vec::len(&plan) < 5 { vec::push(&mut plan, 0); }
     let last = pkg_count(&nodes) - 1;

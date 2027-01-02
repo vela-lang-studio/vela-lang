@@ -30,13 +30,13 @@ fn record_use_error(state: &mut Vec<i64>, pos: i64, kind: i64) {
     return;
 }
 
-fn check_uses(state: &Vec<i64>) {
+fn check_uses(s: &Vec<i64>, state: &Vec<i64>) {
     let issue = vec::get(state, 8);
     if issue >= 0 {
         let pos = issue / 4;
-        check((issue & 3) != 2, pos, "vector may have moved on a previous iteration");
-        check((issue & 3) != 1, pos, "use of moved vector");
-        error(pos, "conflicting borrow", "");
+        source_check(s, (issue & 3) != 2, pos, "vector may have moved on a previous iteration");
+        source_check(s, (issue & 3) != 1, pos, "use of moved vector");
+        source_error(s, pos, "conflicting borrow", "");
     }
     return;
 }
@@ -47,9 +47,9 @@ fn value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec
 }
 
 fn array_index(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, ty: i64, base: i64, pos: i64) -> i64 {
-    check(is_indexed(ty), pos, "expected a fixed array or slice before indexing");
+    source_check(s, is_indexed(ty), pos, "expected a fixed array or slice before indexing");
     let index = expression(out, s, functions, state, 1);
-    require_kind(type_of(index), 14, vec::get(state, 4));
+    require_kind(s, type_of(index), 14, vec::get(state, 4));
     expect(s, state, "]");
     if emitting(vec::get(state, 3)) { emit_bounds(out, ty, base, index, pos); }
     return index;
@@ -69,7 +69,7 @@ fn expression(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
 fn parse_operand(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, min: i64) -> Operand {
     let emit = emitting(vec::get(state, 3));
     let remaining = vec::get(state, 2);
-    check(remaining > 0, cursor(state), "expression complexity limit exceeded");
+    source_check(s, remaining > 0, cursor(state), "expression complexity limit exceeded");
     vec::set(state, 2, remaining - 1);
     let mut root = cursor(state);
     let first = primary(out, s, functions, state);
@@ -139,25 +139,25 @@ fn parse_operand(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: 
     while level >= min {
         step(s, state);
         if level <= 2 {
-            check(type_of(left) == 2, root, "expected boolean");
+            source_check(s, type_of(left) == 2, root, "expected boolean");
             let mut skip_right = 0;
             if emit { skip_right = begin_short(out, left, level); }
             let right = expression(out, s, functions, state, level + 1);
-            check(type_of(right) == 2, vec::get(state, 4), "expected boolean");
+            source_check(s, type_of(right) == 2, vec::get(state, 4), "expected boolean");
             if emit { end_short(out, skip_right, left, right); }
         } else {
             if emit { save_operand(out); }
             let right = expression(out, s, functions, state, level + 1);
             let mut kind = type_of(left);
             if level <= 4 {
-                check(is_integer(kind) || level == 3 && kind == 2, root, "invalid comparison");
-                check(kind == type_of(right), vec::get(state, 4), "invalid comparison");
+                source_check(s, is_integer(kind) || level == 3 && kind == 2, root, "invalid comparison");
+                source_check(s, kind == type_of(right), vec::get(state, 4), "invalid comparison");
                 kind = 2;
             } else {
                 let mut expected = kind;
                 if level == 8 { expected = 14; }
-                check(is_integer(kind), root, "expected integer operands");
-                check(expected == type_of(right), vec::get(state, 4), "expected integer operands");
+                source_check(s, is_integer(kind), root, "expected integer operands");
+                source_check(s, expected == type_of(right), vec::get(state, 4), "expected integer operands");
             }
             let id = fresh(state, kind);
             if emit { emit_operator(out, s, pos, left, right, id); }
