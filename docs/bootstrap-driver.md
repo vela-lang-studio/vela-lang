@@ -2,6 +2,8 @@
 
 [原生前端](../bootstrap/frontend)、[项目管理](../bootstrap/project)、[x86-64](../bootstrap/backends/x86_64)、[C 头文件](../bootstrap/backends/header)和[命令入口](../bootstrap/cli)一起组成 Xeno 编写的文件驱动。它可以重建自身，[初始化项目、编辑依赖和更新锁](bootstrap-edits.md)，检查应用和库，生成独立应用、目标文件、头文件、静态库和共享库。构建一个项目无需重新启动 Rust 种子。从分目录源码重新组装各代编译器见[自举打包](bootstrap-pack.md)。
 
+最小驱动和完整工具都支持 [`bootstrap --rebuild -o 新目录`](bootstrap-rebuild.md)，从检出的源码生成三代项目、目标文件和程序，自动核对后保留顶层可执行文件。
+
 ## 工具版本
 
 `xeno --version` 和 `xeno -V` 在种子、文件驱动和[完整自举工具链](bootstrap-toolchain.md)上输出相同的一行，例如 `xeno 0.1.0`。版本查询不接收位置参数。自举的两个入口和 `bootstrap` 生成的编译器各包共用 [`driver_version`](../bootstrap/cli/driver.xeno)。重建测试会逐包与种子的 Cargo 版本核对。更新工具版本时同步修改这两处。
@@ -62,6 +64,7 @@ done
 
 ## 支持范围
 
+- `check`、直接原生构建和构建会话的前端错误可以[定位到原始文件、行和列](bootstrap-diagnostics.md)，包括锁定的路径依赖。流式入口继续报告原始字节位置。
 - `build` 默认写入[项目根目录或当前目录下的 `.xeno`](bootstrap-output.md)，成功后可再次构建。显式 `-o FILE` 要求新名称。普通应用先生成可重定位对象，再在内存中[链接](bootstrap-linker.md)。`build --emit static` 归档库对象，`build --emit shared` 只公开源码对象自身的可见函数。[`--emit obj`](bootstrap-object.md) 写可重定位对象，[`--emit header`](bootstrap-libraries.md) 从同一套已检查的签名生成 C11 声明。含 C 导入的对象需要 `--allow-ffi`。C 函数仍属于外部信任边界。
 - `link --emit exe|static|shared -o FILE [--] INPUTS...` 独立链接或归档已有文件。共享链接按 ELF 可见性导出函数。`build` 的可执行程序和共享库可配合 `--allow-ffi` 重复指定 `--link FILE`。外部输入须是支持范围内的对象、归档或共享库。自举链接器不编译 C 文件，不自动加入 libc。`--emit static` 只接受对象。
 - `check` 检查函数体，不要求库提供 C 导出。`check` 和 `build` 接受源码、项目目录或 `Xeno.toml`。双入口默认选应用，`--lib` 选择根库。项目使用[库或应用帧](bootstrap-modules.md)区分根入口。只有无参数的标准输入模式接受已组装的帧。

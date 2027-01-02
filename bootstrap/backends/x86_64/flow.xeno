@@ -10,6 +10,14 @@ fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
 }
 
 fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 {
+    let end = vec::len(out);
+    // A short-circuit join keeps the left id, so a skipped right comparison cannot supply flags.
+    if last_operand(out, condition, end) == -2 {
+        // Replace the six-byte setcc / movzx pair with the inverse Jcc rel32.
+        let op = vec::get(out, end - 5) ^ 0x11;
+        vec::set(out, end - 5, op);
+        return end - 4;
+    }
     machine(out, "4885c0");
     return branch(out, 0x84);
 }

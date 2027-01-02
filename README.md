@@ -19,28 +19,28 @@ fn main() -> i64 {
 
 ## Roadmap
 
-**2027-01-02 · 0.1.0 开发中 · Linux x86-64**。七包编译器已能脱离 Rust 连续重建自身。当前重点是补齐日用工具链、扩大机器码证明覆盖面和缩短编辑后的构建时间。
+**2027-01-02 · 0.1.0 开发中 · Linux x86-64**。七包编译器已能脱离 Rust 连续重建自身。当前重点是补齐项目兼容性、扩大机器码证明覆盖面和缩短优化构建时间。
 
 | 里程碑 | 进度 | 主线已通过的验收 |
 | --- | --- | --- |
 | 系统语言内核与标准库 | 已可用 | [显式 `return` 和分号](docs/language.md)、定宽整数、结构体、数组、切片、向量及[核心库](docs/standard-library.md) |
-| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。尚未覆盖 Rust 同等级的全部安全保证 |
+| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。[局部规则的五条定理](docs/bootstrap-borrow-safety.md)已重放，整体安全性仍待验证 |
 | 原生构建与 C ABI | 已可用 | [双向调用](docs/bootstrap-cabi.md)、独立编译与[链接](docs/bootstrap-linker.md)、静态库、共享库和[无宿主对象](docs/bootstrap-cc.md#无宿主目标文件) |
 | 解释执行、JIT 与 Wasm | 已可用 | [非 JIT 解释器](docs/bootstrap-interpreter.md)、[V8 JIT](docs/bootstrap-jit.md) 和 [Wasm 输出](docs/bootstrap-wasm.md)已通过跨实现对照。三引擎均可测试含 C 导出的库，宿主接口覆盖范围不同 |
-| 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)和[会话内按包复用](docs/bootstrap-session.md) |
-| 完整自举 | 推进中 | [连续三代重建](docs/bootstrap-toolchain.md)逐字节一致，已通过[搬迁后的四包验收](docs/bootstrap-readiness.md)和[解释运行编译器](docs/bootstrap-compact-vm.md)。仍有种子命令差异 |
+| 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)、[会话内按包复用](docs/bootstrap-session.md)和[源文件定位](docs/bootstrap-diagnostics.md) |
+| 完整自举 | 推进中 | [一条命令重建三代](docs/bootstrap-rebuild.md)，七包源码、锁、目标文件和程序逐字节一致，已通过[搬迁后的四包验收](docs/bootstrap-readiness.md)和[解释运行编译器](docs/bootstrap-compact-vm.md)。仍有种子命令差异 |
 | Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。16 个示例共核对 6,235 字节。[链接器复验构建](docs/bootstrap-verified-core.md)另核对 897 个字节，尚无整库或全工具链证明 |
-| 编译速度与原生性能 | 推进中 | [开发构建对照 rustc](docs/selfhost-performance.md)和[原生运行测量](docs/bootstrap-division.md)可复现。优化构建仍未达到五倍速度参考线 |
+| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-codegen.md#编译与链接成本)实测比 rustc 快 7.48 至 17.19 倍。[优化构建](docs/selfhost-performance.md)仍未达到五倍参考线，部分[运行负载](docs/bootstrap-codegen.md#用户程序运行)有差距 |
 | 编译器分包与扩展 | 已分包 | [前端、各后端与验证器](docs/compiler-packages.md)分目录维护。为交叉编译预留目标与 ABI 接口，本阶段不提供跨平台编译 |
 
-**下一步**
+**近期进展与下一步**
 
-- [x] [自举编译器按包复用已检查的函数](docs/bootstrap-session.md)。七包连续五次构建总耗时减少 29.9% 至 39.2%，产物与完整编译逐次一致。
-- [x] [自举链接器调用受证的范围检查](docs/bootstrap-verified-core.md)。复验构建已核对调用位置、最终指令和两代重建结果。
-- [x] [三种项目测试模式均可调用库里的 C 导出定义](docs/bootstrap-project-tests.md#测试库里的-c-导出)，继续拒绝 C 导入。
-- [ ] 证明两种前端对借用冲突的判断一致，并交叉检查移动与重新赋值。
-- [ ] 用一条自举命令重新组装、编译并链接三代工具链，自动对照各代源码和产物。
-- [ ] 在不放宽越界检查的情况下，减少开发后端向量访问开销，对照运行时间、自举耗时和程序大小。
+- [x] [缩短向量访问和标量操作](docs/bootstrap-codegen.md)。15 项开发版运行耗时中位数下降 4.8% 至 47.4%，越界检查保留。
+- [x] [`bootstrap --rebuild`](docs/bootstrap-rebuild.md) 在空工具搜索路径下完成三代独立链接，并对照第四代默认构建。
+- [x] [多包源文件定位](docs/bootstrap-diagnostics.md)覆盖自举 `check`、直接原生构建和会话。错误指向本轮读取的文件、行和列。
+- [ ] 在自举验证失败时列出结构体和定长数组的候选反例值，保持求解时限和复询检查。
+- [ ] 缩短解释器处理大块字节输入的时间，复查堆预算和原有失败语义。
+- [ ] 让自举工具识别清单和锁中的字符串转义，保留编辑时未修改的原文。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 
@@ -107,6 +107,13 @@ scripts/bootstrap-toolchain.sh -o "$d/xeno"
 "$d/xeno" run examples/offline --locked
 "$d/xeno" run examples/offline --locked --jit
 "$d/xeno" verify examples/verified/packed_frame.xeno --total
+```
+
+已有自举工具后，在源码根目录执行 [`bootstrap --rebuild`](docs/bootstrap-rebuild.md) 即可重建。该命令的 `-o` 接受新目录。每代都生成独立的对象并显式链接，对照通过后才创建顶层 `xeno`。
+
+```sh
+"$d/xeno" bootstrap --rebuild -o "$d/rebuilt"
+"$d/rebuilt/xeno" run examples/offline --locked
 ```
 
 该工具链的 [`test` 命令](docs/bootstrap-project-tests.md)能对同一份项目快照做验证、解释执行、JIT 或原生测试。
