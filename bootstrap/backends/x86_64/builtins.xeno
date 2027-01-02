@@ -104,10 +104,7 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
     return 0;
 }
 
-fn vector_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
-    // The last argument is still in rax.
-    let push = vec::pop(out);
-    assert push == 0x50;
+fn runtime_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
     let n = vec::len(args);
     let end = vec::len(out);
     if n <= 2 && vec::get(out, 11) == vec::get(args, 0) {
@@ -149,12 +146,17 @@ fn vector_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
 }
 
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    if vec::len(args) > 0 {
+        // All builtin arguments are words. The last one is still in rax.
+        let push = vec::pop(out);
+        assert push == 0x50;
+    }
     if matches(s, name, "vec") {
         if vec::len(args) == 0 {
             machine(out, "31c0"); // xor eax, eax
             return;
         }
-        vector_arguments(out, args);
+        runtime_arguments(out, args);
         vector_access(out, s, member, element_type(type_of(vec::get(args, 0))), name);
         return;
     }
@@ -165,9 +167,8 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if vec::get(out, 4) == 2 && state { vec::set(out, 5, 1); }
         let target = host_handler(s, name, member);
         if vec::len(args) > 0 {
-            if vec::len(args) == 3 { vec::push(out, 0x5a); }
-            if vec::len(args) >= 2 { vec::push(out, 0x5e); }
-            machine(out, "5fb9"); // pop rdi / mov ecx, pos
+            runtime_arguments(out, args);
+            vec::push(out, 0xb9); // mov ecx, pos
             source_position(out, name);
         }
         runtime_branch(out, 0xe8, target);
@@ -177,7 +178,6 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         stream(out, rt_read_byte(), name);
         return;
     }
-    vec::push(out, 0x58); // pop rax
     if matches(s, name, "text") {
         if matches(s, member, "len") {
             machine(out, "488b00"); // mov rax, [rax]

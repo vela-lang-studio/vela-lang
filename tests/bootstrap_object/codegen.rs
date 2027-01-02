@@ -288,6 +288,33 @@ fn narrow_vector_reads_extend_the_loaded_value_in_one_instruction() {
 }
 
 #[test]
+fn text_and_io_keep_the_last_argument_in_the_accumulator() {
+    let session = Session::bootstrap();
+    let source = r#"
+        fn output(s:str)->i64 {
+            io::write(text::byte(s,0));
+            io::print(s);
+            io::println(text::len(s));
+            return text::byte(s,text::len(s)-1);
+        }
+        pub extern "C" fn display()->i64 {return output("hi");}
+    "#;
+    let object = session.client(source, "int main(void) {return display()!=105;}");
+    let output = session.invoke("program", b"");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"hhi2\n");
+    let basic = session.object(
+        r#"fn output(s:str)->i64 {return 105;} pub extern "C" fn display()->i64 {return output("hi");}"#,
+        "control.o",
+    );
+    // Each byte lookup still saves the string while evaluating the index.
+    assert_eq!(
+        count_ops(&object, &["push"]),
+        count_ops(&basic, &["push"]) + 2
+    );
+}
+
+#[test]
 fn frame_offsets_on_both_sides_of_the_signed_byte_limit_stay_distinct() {
     let session = Session::bootstrap();
     let parameters = (0..15).map(|i| format!("p{i}:i64,")).collect::<String>();
