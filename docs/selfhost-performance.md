@@ -2,6 +2,8 @@
 
 在 [`4d74961`](https://github.com/vela-lang-studio/vela-lang/commit/4d749614c2c48b5cc32e7060edd87790eb1096d8) 上，**编译器自身的优化方式**显著影响用户程序的编译时间。以 4,096 个函数为例，直接自举的编译器开发构建耗时 1,323.55 毫秒，超过 rustc 的 1,020.90 毫秒。让 Xeno 用 Clang 优化自身，再做相同的开发构建，耗时 140.76 毫秒。两次生成的用户程序 SHA-256 一致。下面区分构建编译器、编译用户程序和运行用户程序。
 
+后续[缩短商余的优化构建时间](bootstrap-release-cost.md)沿用相同的标量函数生成器，给出包含链接的对照和小项目回退。本文保留原始基点的数据。
+
 ## 测量对象
 
 [自举工具链项目](bootstrap-toolchain.md)含七个包。三份自举编译器使用同一份源码。表中简称是[原始记录](../benchmarks/results/selfhost-cold.json)里的字段。

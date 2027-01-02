@@ -2,7 +2,9 @@
 
 对应[核心诉求](requirements.md) V02、V09、V10、V13 至 V18。七包工具链的链接器在读取目标文件、归档、节和装载段时，通过 [`link_region`](../bootstrap/linker/bytes.xeno) 检查输入范围。[链接后函数复验](bootstrap-linked-function.md)也依赖这个操作。其相对终点由同一个 [`link_region_end`](../bootstrap/linker/region.xeno) 计算。
 
-普通构建继续将它作为私有 Xeno 函数编译。下述复验构建用受证 AMD64 对象提供该函数，让重建出的编译器实际调用它。**只有复验构建中这一个函数的指令经过手证**。普通构建的机器码和链接器的其他部分仍需独立验证。
+普通构建继续将它作为私有 Xeno 函数编译。下述复验构建用受证 AMD64 对象提供该函数，让重建出的编译器实际调用它。**默认复验范围是这一个函数的指令**。普通构建的机器码和链接器的其他部分仍需独立验证。
+
+使用脚本的 `--address` 选项还可以[同时复验 BSS 基址换算](bootstrap-verified-address.md)。用 `--loan` 可[复验借用判定](bootstrap-verified-loan.md)，两个选项可组合。下文描述默认模式。
 
 ## 复现
 

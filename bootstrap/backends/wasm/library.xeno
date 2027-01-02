@@ -6,6 +6,12 @@ pub fn for_execution(input: Vec<i64>, info: &mut Vec<i64>) -> Vec<i64> {
     return wasm_program(input, info, false);
 }
 
+// Like for_execution, with the image written to the empty output vector
+// and the checked source returned for a host to locate runtime faults.
+pub fn prepare_execution(input: Vec<i64>, info: &mut Vec<i64>, image: &mut Vec<i64>) -> Vec<i64> {
+    return wasm_compile(input, info, false, image);
+}
+
 pub fn for_test(input: Vec<i64>, info: &mut Vec<i64>) -> Vec<i64> {
     return wasm_program(input, info, true);
 }

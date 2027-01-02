@@ -10,8 +10,10 @@ elf64/reader.xeno
 elf64/symbols.xeno
 elf64/artifacts.xeno
 elf64/function.xeno
+elf64/calls.xeno
 elf64/program.xeno
 elf64/layout.xeno
+elf64/address.xeno
 elf64/relocations.xeno
 elf64/dependencies.xeno
 elf64/hosted.xeno
@@ -21,4 +23,5 @@ elf64/retained.xeno
 linux_x86_64/entry.xeno
 linux_x86_64/loader.xeno
 linux_x86_64/relocations.xeno
+linux_x86_64/calls.xeno
 image.xeno

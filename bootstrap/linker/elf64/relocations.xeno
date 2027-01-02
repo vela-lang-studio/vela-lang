@@ -1,8 +1,3 @@
-fn link_address(address: i64, bss: i64) -> i64 {
-    if address < 0 { return bss - address - 1; }
-    return address;
-}
-
 fn link_operand(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, globals: &Vec<i64>, base: i64, index: i64, kind: i64) -> i64 {
     link_check(index < (elf.symbols.end - elf.symbols.start) / 24, "invalid relocation symbol index");
     let symbol = link_symbol_at(data, elf, elf.symbols.start + index * 24);

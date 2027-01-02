@@ -2,8 +2,10 @@
 // stream and exclude its own argument prefix.
 fn interpret_source(input: Vec<i64>, skip_args: i64) {
     check(skip_args >= 0 && skip_args <= env::count(), 0, "invalid argument offset");
-    let image = compile_image(input);
-    vm_execute(&image, skip_args, true);
+    let mut functions = type_table();
+    let source = declared_source(input, &mut functions);
+    let image = compile_functions(&source, &functions, true);
+    vm_execute_source(&image, skip_args, true, &source);
     return;
 }
 

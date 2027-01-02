@@ -20,7 +20,7 @@ fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entr
     }
     pkg_check(options.emit != emit_release() || !host_suffix(entry, pkg_entry_source(true)),
         "release executable requires an application");
-    if options.verified != 0 { driver_verify_source(&input, options, entry); }
+    if options.verified != 0 { driver_verify_source(&input, options, entry, files); }
     let mut slot = cache_lookup(&input, lock, entry, options);
     let cached = cache_read(&mut slot);
     if vec::len(&cached) != 0 {
@@ -73,11 +73,16 @@ fn driver_interpret(stop: i64, skip: i64) {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, stop);
     let mut entry = vec::new();
-    let input = driver_source(options, false, &mut entry);
+    let mut files = vec::new();
+    let mut input = driver_source(options, &mut entry, &mut files);
+    if host_suffix(&entry, pkg_entry_source(true)) {
+        pkg_fail_at("run requires an application with main, found library ", &entry, pkg_all(&entry));
+    }
     if options.engine == engine_jit() {
         pkg_check(skip == env::count(), "JIT does not support program arguments");
-        driver_jit(input, options);
+        driver_jit(input, options, &files);
     } else {
+        attach_files(&mut input, &files);
         interpreter::run(input, skip);
     }
     return;
@@ -86,6 +91,13 @@ fn driver_interpret(stop: i64, skip: i64) {
 fn main() {
     if env::count() != 0 {
         let command = driver_arg(0);
+        if driver_is(&command, "bootstrap") && env::count() >= 2 {
+            let mode = driver_arg(1);
+            if driver_is(&mode, "--replay-core") {
+                driver_replay_core();
+                return;
+            }
+        }
         if driver_is(&command, "test") {
             driver_test();
             return;
@@ -99,6 +111,7 @@ fn main() {
             return;
         }
         if driver_is(&command, "--help") || driver_is(&command, "-h") {
+            io::println("xeno bootstrap --replay-core [--lean PATH] -o NEW_DIRECTORY");
             io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm|c [-o FILE]");
             io::println("xeno build [input] [--lib] --emit freestanding [--cc PATH] [-o FILE]");
             io::println("xeno build [input] --release [--cc PATH] [--allow-ffi --link FILE ...] [-o FILE]");

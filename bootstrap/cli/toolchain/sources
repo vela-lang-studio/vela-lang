@@ -8,6 +8,8 @@ linux_cc.xeno
 linux_cc_dynamic.xeno
 release.xeno
 evidence.xeno
+replay/evidence.xeno
 test_native.xeno
 test.xeno
 report.xeno
+replay/project.xeno

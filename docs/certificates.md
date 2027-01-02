@@ -59,6 +59,8 @@ xeno verify "$src" --object "$out/successor.o" --linked "$out/caller" --proof "$
 
 ## 证明怎样绑定实际产物
 
+两端生成的 Lean 源文件用 `instructionBytes[…]` 表达 `text`。数字构造器只接受 0 至 255，生成原序的 `List Nat`，解码器仍独立检查范围。旧版自包含的证书使用普通列表，重放它时按文件中自带的模型判断。两版的指令和定理相同时，文件文本仍有区别。见[语句上限实测与复现](lean-replay-cost.md)。
+
 1. [前端与证书入口](../src/backends/certified_amd64/mod.rs)先检查 Xeno 源码。由有类型的 IR 分别生成 Lean 的 `subject` 和 [AMD64 字节序列](../src/backends/certified_amd64/amd64.rs)。
 2. [目标文件写入器](../src/backends/certified_amd64/elf.rs)生成一个全局函数、一个无重定位的 `.text` 和空的 `.note.GNU-stack`，遵循 ELF [节表](https://gabi.xinuos.com/elf/03-sheader.html)和[符号表](https://gabi.xinuos.com/elf/05-symtab.html)格式。非装载节 `.xeno.source` 保存原始源码的 SHA-256，注释变更也会使原件过期。核验时重新生成规范布局，逐字节比较整个输入对象，包括 ELF 头和符号信息，再从传入对象中读取函数字节。摘要只用于标识来源，不证明作者身份。
 3. [Lean 模型](../proof/Compiler.lean)独立地将 `subject` 降为指令列表，先检查 `text` 的每项均为 0 到 255 的自然数，再按小端格式解码。每个解码分支都要给出所消耗字节数等于指令宽度的证明，`skipping` 再证明前向跳转跨越整段代码时寄存器与栈不变。证明 `decode text = some (compile subject)` 必须由内核归约通过。错误寄存器、错误立即数或不支持的编码都会使核验失败。

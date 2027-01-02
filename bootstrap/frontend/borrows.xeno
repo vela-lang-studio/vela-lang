@@ -3,8 +3,11 @@
 fn access(state: &mut Vec<i64>, i: i64, pos: i64, exclusive: bool, hold: i64) {
     if collecting(vec::get(state, 3)) { return; }
     let loan = vec::get(state, i + 4);
-    if loan < 0 || loan != 0 && exclusive { record_use_error(state, pos, 0); }
-    if hold != 0 && loan == 0 {
+    let mut request = 0;
+    if exclusive { request = 1; }
+    let action = loan_action(loan, request, hold);
+    if action == -1 { record_use_error(state, pos, 0); }
+    if action == 1 {
         let previous = vec::get(state, 6);
         vec::set(state, i + 6, previous);
         vec::set(state, 6, i);

@@ -1,0 +1,258 @@
+use super::{Path, copy_project, fs, run, tools};
+
+#[test]
+fn run_reports_the_checked_file_without_changing_the_byte_diagnostic() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let name = "路径\\\t test.xeno";
+    let source = "fn main()->i64{\r\n\tlet text=\"层🌱\"; return absent;\r\n}";
+    fs::write(root.join(name), source).unwrap();
+    let pos = source.find("absent").unwrap();
+    let out = run(root, &tool, &["run", name]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!("\n#error byte {pos} unknown local\n").as_bytes()
+    );
+    assert!(
+        out.stderr
+            .starts_with("路径\\x5c\\x09 test.xeno:2:24\n".as_bytes()),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn run_locates_the_failed_dependency_before_execution() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    let dependency = "pub fn twice()->i64 {\r\n  return absent;\r\n}";
+    fs::write(app.join("scale/src/lib.xeno"), dependency).unwrap();
+    let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
+    let pos = units.len() + 1 + dependency.find("absent").unwrap();
+    let out = run(
+        root,
+        &tool,
+        &["run", "app/Xeno.toml", "--locked", "--offline"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!("\n#error byte {pos} unknown local\n").as_bytes()
+    );
+    assert!(
+        out.stderr.starts_with(b"app/scale/src/lib.xeno:2:10\n"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+}
+
+#[test]
+fn verify_locates_the_same_obligation_after_solver_side_effects() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let source = "fn main(){\r\n let xs=vec::new();\r\n let x=vec::get(&xs,0);\r\n return;}";
+    fs::write(root.join("wrong.xeno"), source).unwrap();
+    let solver = root.join("change-source");
+    fs::write(
+        &solver,
+        format!(
+            "#!/bin/sh\nprintf replaced > wrong.xeno\nexec '{}' \"$@\"\n",
+            super::executable("z3").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&solver, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = run(
+        root,
+        &tool,
+        &[
+            "verify",
+            "wrong.xeno",
+            "--total",
+            "--solver",
+            solver.to_str().unwrap(),
+            "--emit-smt",
+            "wrong.smt2",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"\n#error byte 40 vector index obligation counterexample in main() [index=0, length=0]\n"
+    );
+    assert_eq!(fs::read(root.join("wrong.xeno")).unwrap(), b"replaced");
+    assert!(!root.join("wrong.smt2").exists());
+    assert!(out.stderr.starts_with(b"wrong.xeno:3:8\n"), "{out:?}");
+}
+
+#[test]
+fn verify_and_verified_build_report_the_locked_dependency_at_the_failed_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    let dependency = app.join("scale/src/lib.xeno");
+    let source = fs::read_to_string(&dependency)
+        .unwrap()
+        .replace("== 28", "== 27");
+    fs::write(dependency, &source).unwrap();
+    let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
+    let pos = units.len() + 1 + source.find("== 27").unwrap();
+    let solver = super::executable("z3");
+    for args in [
+        &["verify", "app/Xeno.toml"][..],
+        &["build", "app", "--verified", "-o", "bad"],
+        &["build", "app", "--total", "-o", "bad"],
+    ] {
+        let flags = [
+            "--locked",
+            "--offline",
+            "--solver",
+            solver.to_str().unwrap(),
+        ];
+        let out = run(root, &tool, &[args, &flags].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {pos} postcondition obligation counterexample in twice()\n")
+                .as_bytes()
+        );
+        assert!(
+            out.stderr.starts_with(b"app/scale/src/lib.xeno:2:20\n"),
+            "{out:?}"
+        );
+        assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+        assert!(!root.join("bad").exists());
+    }
+}
+
+#[test]
+fn unknown_identifies_the_first_unresolved_goal_but_a_missing_solver_has_no_source_blame() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    fs::write(
+        root.join("test.xeno"),
+        "fn main(){\n    assert true; return;\n}",
+    )
+    .unwrap();
+    let solver = root.join("solver");
+    let args = ["verify", "test.xeno", "--solver", solver.to_str().unwrap()];
+    let missing = run(root, &tool, &args);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(!missing.stderr.starts_with(b"test.xeno:"));
+    fs::write(&solver, "#!/bin/sh\nprintf 'sat\\nunknown\\n'\n").unwrap();
+    fs::set_permissions(&solver, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = run(root, &tool, &args);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, b"\n#error byte 22 solver returned unknown\n");
+    assert!(out.stderr.starts_with(b"test.xeno:2:12\n"), "{out:?}");
+}
+
+#[test]
+fn both_engines_locate_runtime_faults_in_the_compiled_snapshot_and_preserve_guest_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let source = "fn main(){\r\n io::println(\"ok\");\r\n assert false;\r\n return;}";
+    fs::write(root.join("trap.xeno"), source).unwrap();
+    let interpreted = run(root, &tool, &["run", "trap.xeno"]);
+    assert_eq!(interpreted.status.code(), Some(1), "{interpreted:?}");
+    assert!(
+        interpreted.stderr.starts_with(b"trap.xeno:3:9\n"),
+        "{interpreted:?}"
+    );
+    let node = root.join("run-node");
+    fs::write(
+        &node,
+        format!(
+            "#!/bin/sh\nprintf replaced > trap.xeno\nexec '{}' \"$@\"\n",
+            super::executable("node").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = run(
+        root,
+        &tool,
+        &[
+            "run",
+            "trap.xeno",
+            "--jit",
+            "--node",
+            node.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let pos = source.find("false").unwrap();
+    assert_eq!(
+        out.stdout,
+        format!("ok\n\n#error byte {pos} assertion failed\n").as_bytes()
+    );
+    assert_eq!(interpreted.stdout, out.stdout);
+    assert_eq!(fs::read(root.join("trap.xeno")).unwrap(), b"replaced");
+    assert!(out.stderr.starts_with(b"trap.xeno:3:9\n"), "{out:?}");
+}
+
+#[test]
+fn runtime_traps_name_the_dependency_and_host_errors_do_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    let body = "pub fn twice()->i64 {\r\n   assert false;\r\n   return 28;\r\n}";
+    fs::write(app.join("scale/src/lib.xeno"), body).unwrap();
+    let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
+    let pos = units.len() + 1 + body.find("false").unwrap();
+    let invoke = |node: &Path| {
+        run(
+            root,
+            &tool,
+            &[
+                "run",
+                "app",
+                "--locked",
+                "--jit",
+                "--node",
+                node.to_str().unwrap(),
+            ],
+        )
+    };
+    let out = invoke(&super::executable("node"));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!("\n#error byte {pos} assertion failed\n").as_bytes()
+    );
+    assert!(
+        out.stderr.starts_with(b"app/scale/src/lib.xeno:2:11\n"),
+        "{out:?}"
+    );
+    let interpreted = run(root, &tool, &["run", "app", "--locked"]);
+    assert_eq!(interpreted.status.code(), Some(1), "{interpreted:?}");
+    assert_eq!(interpreted.stdout, out.stdout);
+    assert!(
+        interpreted
+            .stderr
+            .starts_with(b"app/scale/src/lib.xeno:2:11\n"),
+        "{interpreted:?}"
+    );
+    let missing = invoke(&root.join("no-node"));
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.starts_with(b"#error JIT "), "{missing:?}");
+    assert!(!String::from_utf8_lossy(&missing.stderr).contains(".xeno:"));
+    assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+}
