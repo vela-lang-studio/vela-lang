@@ -10,6 +10,18 @@ use std::os::unix::{
 };
 use std::process::Command;
 
+pub(super) fn variable(args: &[Value]) -> bool {
+    let name: Vec<_> = args[0].elements().iter().map(|&b| b as u8).collect();
+    if name.is_empty() || name.contains(&0) || name.contains(&b'=') {
+        return false;
+    }
+    let Some(value) = std::env::var_os(OsStr::from_bytes(&name)) else {
+        return false;
+    };
+    *args[1].vector().borrow_mut() = value.as_bytes().iter().copied().map(i64::from).collect();
+    true
+}
+
 pub(super) fn write_stderr(arg: &Value) -> bool {
     let bytes = arg.elements().iter().map(|&n| n as u8).collect::<Vec<_>>();
     let mut pending = bytes.as_slice();

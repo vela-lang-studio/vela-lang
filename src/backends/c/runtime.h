@@ -389,6 +389,26 @@ static inline xeno_rt_vec xeno_rt_arg(int64_t i, size_t offset) {
     while (*p) xeno_rt_vec_push_u8(&result, *p++, offset);
     return result;
 }
+
+static inline _Bool xeno_rt_env_var(const xeno_rt_vec *name, xeno_rt_vec *out, size_t pos) {
+    if (name->len == 0) return 0;
+    const unsigned char *bytes = name->data;
+    for (size_t i = 0; i < name->len; ++i) {
+        if (!bytes[i] || bytes[i] == '=') return 0;
+    }
+    char *key = malloc(name->len + 1);
+    if (!key) return 0;
+    for (size_t i = 0; i < name->len; ++i) key[i] = (char)bytes[i];
+    key[name->len] = 0;
+    const unsigned char *value = (const unsigned char *)getenv(key);
+    free(key);
+    if (!value) return 0;
+    xeno_rt_vec result = {0};
+    while (*value) xeno_rt_vec_push_u8(&result, *value++, pos);
+    xeno_rt_drop(out);
+    *out = result;
+    return 1;
+}
 #endif
 
 static inline int64_t xeno_rt_signed_shl(int64_t value, uint64_t count, unsigned width) {

@@ -433,6 +433,7 @@ pub enum HostOp {
     ProcessRun(ProcessMode),
     ArgCount,
     Arg,
+    EnvVar,
     File(FileOp),
 }
 

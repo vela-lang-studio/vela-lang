@@ -452,6 +452,7 @@ impl Emitter<'_> {
             }
             Builtin::Host(HostOp::ArgCount) => "xeno_rt_arg_count",
             Builtin::Host(HostOp::Arg) => "xeno_rt_arg",
+            Builtin::Host(HostOp::EnvVar) => "xeno_rt_env_var",
             Builtin::Read => "xeno_rt_read",
             Builtin::Write => "xeno_rt_write",
             Builtin::Print | Builtin::Println => {

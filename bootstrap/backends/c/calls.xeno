@@ -72,6 +72,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if matches(s, name, "fs") { c_text(out, "fs_"); }
         if matches(s, name, "process") { c_text(out, "process_"); }
         if matches(s, name, "env") && matches(s, member, "count") { c_text(out, "arg_"); }
+        if matches(s, name, "env") && matches(s, member, "var") { c_text(out, "env_"); }
         // Only builtin names checked by the front end reach this branch.
         c_name(out, s, member);
         if matches(s, name, "vec") {
