@@ -1,5 +1,5 @@
-use super::{Proof, State};
-use crate::ir::{Expr, Op, Ty};
+use super::{Proof, State, calls::Change};
+use crate::ir::{Block, Expr, Kind, Op, Stmt, Ty};
 
 pub(super) fn literal(ty: Ty, value: i64) -> String {
     let word = (value as u64) & (u64::MAX >> (64 - ty.bits()));
@@ -13,6 +13,17 @@ fn extend(ty: Ty, value: &str, width: u32) -> String {
         "zero_extend"
     };
     format!("((_ {kind} {}) {value})", width - ty.bits())
+}
+
+fn signed_locals(expr: &Expr, wanted: Op) -> Option<(usize, usize)> {
+    if let Kind::Binary(op, lhs, rhs) = &expr.kind
+        && *op == wanted
+        && expr.ty.signed()
+        && let (Kind::Local(a), Kind::Local(b)) = (&lhs.kind, &rhs.kind)
+    {
+        return Some((*a, *b));
+    }
+    None
 }
 
 impl Proof<'_> {
@@ -58,21 +69,55 @@ impl Proof<'_> {
         self.bind(expr.ty, format!("(bvneg {a})"))
     }
 
-    fn signed_remainder(&mut self, state: &State, expr: &Expr, a: &str, b: &str) -> String {
-        let zero = literal(expr.ty, 0);
+    // Consider x % y == stable (in either order) when the body subtracts
+    // y from x. Keep repeated or unrelated remainders in their original form.
+    pub(super) fn conserved_remainders(
+        &mut self,
+        state: &State,
+        body: &Block,
+        invariants: &[Expr],
+        writes: &[Option<Change>],
+    ) {
+        for invariant in invariants {
+            let Kind::Binary(Op::Eq, lhs, rhs) = &invariant.kind else {
+                continue;
+            };
+            for (term, other) in [(lhs, rhs), (rhs, lhs)] {
+                let Some((x, y)) = signed_locals(term, Op::Rem) else {
+                    continue;
+                };
+                if writes[x].is_none() || writes[y].is_some() {
+                    continue;
+                }
+                let mut stable = true;
+                other.walk(&mut |e| {
+                    if let Kind::Local(id) | Kind::Borrow(id) = e.kind {
+                        stable &= writes[id].is_none();
+                    }
+                });
+                if stable
+                    && body.stmts.iter().any(|s| {
+                        let Stmt::Assign(id, value) = s else {
+                            return false;
+                        };
+                        *id == x && signed_locals(value, Op::Sub) == Some((x, y))
+                    })
+                {
+                    self.dividends.insert(term.pos, state.locals[x].clone());
+                }
+            }
+        }
+    }
+
+    fn signed_remainder(ty: Ty, x: &str, a: &str, b: &str) -> String {
+        let zero = literal(ty, 0);
         let small = format!("(and (bvsge {a} {zero}) (bvslt {a} {b}))");
         let direct = format!("(ite {small} {a} (bvsrem {a} {b}))");
-        // Match the same operation at the arbitrary loop head and the back edge.
-        // A different dividend still requires an explicit equality in the SMT term.
-        if state.assume_defined {
-            self.dividends.insert(expr.pos, a.to_owned());
-        } else if let Some(x) = self.dividends.remove(&expr.pos)
-            && x != a
-        {
-            let step = format!("(and (= {a} (bvsub {x} {b})) (bvsge {x} {b}) (bvsgt {b} {zero}))");
-            return format!("(ite {step} (bvsrem {x} {b}) {direct})");
+        if x == a {
+            return direct;
         }
-        direct
+        let step = format!("(and (= {a} (bvsub {x} {b})) (bvsge {x} {b}) (bvsgt {b} {zero}))");
+        format!("(ite {step} (bvsrem {x} {b}) {direct})")
     }
 
     pub(super) fn binary(
@@ -122,8 +167,11 @@ impl Proof<'_> {
         // The zero and overflow obligations below apply even to equal operands.
         let value = if matches!(op, Div | Rem) && a == b {
             literal(ty, i64::from(op == Div))
-        } else if op == Rem && ty.signed() {
-            let term = self.signed_remainder(state, expr, a, b);
+        } else if op == Rem
+            && ty.signed()
+            && let Some(x) = self.dividends.get(&expr.pos)
+        {
+            let term = Self::signed_remainder(ty, x, a, b);
             self.bind(ty, term)
         } else {
             self.bind(expr.ty, format!("({operation} {a} {rhs})"))

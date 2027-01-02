@@ -326,7 +326,7 @@ impl<'a> Proof<'a> {
                         self.measure(state, expr)?;
                     }
                     // An arbitrary iteration may start with any values for the written locals.
-                    self.freshen_writes(state, test, body)?;
+                    self.freshen_writes(state, test, body, invariants)?;
                     self.invariants(state, invariants, None)?;
                     let rank = if let Some(expr) = measure {
                         // Definedness and nonnegativity hold initially and on every back edge.
@@ -386,6 +386,7 @@ impl<'a> Proof<'a> {
         state: &mut State,
         test: &Expr,
         body: &Block,
+        invariants: &[Expr],
     ) -> Result<(), Diagnostic> {
         let functions = &self.program.functions;
         let f = &functions[self.current];
@@ -397,13 +398,14 @@ impl<'a> Proof<'a> {
         };
         calls::expression(functions, test, &mut record)?;
         calls::block(functions, body, &mut record)?;
-        for (id, change) in changes.into_iter().enumerate() {
+        for (id, change) in changes.iter().copied().enumerate() {
             if let Some(change) = change
                 && !state.locals[id].is_empty()
             {
                 self.freshen(state, id, f.locals[id].ty, change);
             }
         }
+        self.conserved_remainders(state, body, invariants, &changes);
         Ok(())
     }
 

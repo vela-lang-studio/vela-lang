@@ -64,7 +64,7 @@ fn signed_remainder(smt: &mut Vec<i64>, a: i64, b: i64, zero: i64, head: i64) ->
     let small = binary(smt, 2, "and", nonnegative, less);
     let raw = binary(smt, ty, "bvsrem", a, b);
     let direct = merge_value(smt, small, a, raw);
-    if head == 0 || head == a { return direct; }
+    if head == a { return direct; }
     let diff = binary(smt, ty, "bvsub", head, b);
     let same = binary(smt, 2, "=", a, diff);
     let positive = binary(smt, 2, "bvsgt", b, zero);
@@ -82,9 +82,8 @@ fn signed_remainder(smt: &mut Vec<i64>, a: i64, b: i64, zero: i64, head: i64) ->
     return merge_value(smt, step, original, direct);
 }
 
-fn division(smt: &mut Vec<i64>, state: &mut Vec<i64>, mode: i64,
-    op: ProofStep, a: i64, b: i64, dividends: &mut Vec<i64>) -> i64 {
-    let assume = mode == 4;
+fn division(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool,
+    op: ProofStep, a: i64, b: i64, dividends: &Vec<i64>) -> i64 {
     let ty = type_of(op.id);
     let zero = constant(smt, ty, 0);
     let nonzero = binary(smt, 2, "distinct", b, zero);
@@ -98,10 +97,11 @@ fn division(smt: &mut Vec<i64>, state: &mut Vec<i64>, mode: i64,
         let fits = binary(smt, 2, "or", x, y);
         arithmetic(smt, state, assume, fits, op.pos, "integer overflow");
         if quotient { return binary(smt, ty, "bvsdiv", a, b); }
-        let mut head = 0;
-        if assume { remember(dividends, op.id, a); }
-        if mode == 5 { head = temporary(dividends, op.id); }
-        return signed_remainder(smt, a, b, zero, head);
+        let slot = op.id >> 32;
+        if slot < vec::len(dividends) && vec::get(dividends, slot) != 0 {
+            return signed_remainder(smt, a, b, zero, temporary(dividends, op.id));
+        }
+        return binary(smt, ty, "bvsrem", a, b);
     }
     if quotient { return binary(smt, ty, "bvudiv", a, b); }
     return binary(smt, ty, "bvurem", a, b);
@@ -139,9 +139,8 @@ fn add_fits(smt: &mut Vec<i64>, a: i64, b: i64, value_id: i64, subtract: bool) -
     return fits;
 }
 
-fn operation(smt: &mut Vec<i64>, state: &mut Vec<i64>, mode: i64,
-    op: ProofStep, a: i64, b: i64, dividends: &mut Vec<i64>) -> i64 {
-    let assume = mode == 4;
+fn operation(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool,
+    op: ProofStep, a: i64, b: i64, dividends: &Vec<i64>) -> i64 {
     let signed = is_signed(type_of(a));
     if op.kind == token_kind("!") || op.kind == token_kind("~") { return negate(smt, b); }
     if op.kind == token_kind("!=") { return binary(smt, 2, "distinct", a, b); }
@@ -177,7 +176,7 @@ fn operation(smt: &mut Vec<i64>, state: &mut Vec<i64>, mode: i64,
         return binary(smt, ty, "bvlshr", a, count);
     }
     if op.kind == token_kind("/") || op.kind == token_kind("%") {
-        return division(smt, state, mode, op, a, b, dividends);
+        return division(smt, state, assume, op, a, b, dividends);
     }
     let mut left = a;
     if a == -1 {

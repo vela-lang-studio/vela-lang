@@ -35,6 +35,86 @@ fn stopping_before_an_equal_batch_refutes_the_strict_bound() {
 }
 
 #[test]
+fn equal_assignments_preserve_the_same_remainder() {
+    let work = verifier("verify");
+    for (guard, body, queries) in [
+        ("count>0", "a=x; b=x;", 17),
+        ("count>0", "if x>y { a=x; b=x; } else { a=y; b=y; }", 17),
+        ("count>0 && a>=y", "a=a-y; b=a;", 18),
+    ] {
+        let source = format!(
+            r#"pub extern "C" fn reset(x:i64, y:i64) requires x>=0; requires y>0; {{
+            let mut a=x;
+            let mut b=x;
+            let mut count=1;
+            while {guard}
+                invariant count>=0;
+                invariant a%y==b%y;
+                decreases count;
+            {{
+                {body}
+                count=count-1;
+            }}
+            return;
+        }}"#
+        );
+        let seed = xeno::compile(&source).unwrap().verify_total().unwrap();
+        assert_eq!(seed.obligations, queries);
+        let hosted = total(work.path(), &source);
+        assert!(
+            hosted.status.success() && hosted.stderr.is_empty(),
+            "{hosted:?}"
+        );
+    }
+}
+
+#[test]
+fn two_occurrences_of_a_changing_dividend_keep_equivalent_terms() {
+    let work = verifier("verify");
+    for rhs in ["(a+0)%y", "a%(y+0)"] {
+        let source = format!(
+            r#"pub extern "C" fn descend(x:i64,y:i64) requires x>=0; requires y>0; {{
+            let mut a=x;
+            while a>=y
+                invariant a>=0;
+                invariant a%y=={rhs};
+                decreases a;
+            {{
+                a=a-y;
+                assert a%y==(a+0)%y;
+            }}
+            assert a%y=={rhs};
+            return;
+        }}"#
+        );
+        let out = total(work.path(), &source);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        xeno::compile(&source).unwrap().verify_total().unwrap();
+    }
+}
+
+#[test]
+fn changing_only_the_sign_of_a_constant_divisor_preserves_the_remainder() {
+    let work = verifier("verify");
+    let source = r#"pub extern "C" fn check(x:i64) {
+        let t0=x%11 == x%(-11);
+        let t1=x%13 == x%(-13);
+        let t2=x%15 == x%(-15);
+        let t3=x%17 == x%(-17);
+        let t4=x%19 == x%(-19);
+        let t5=x%21 == x%(-21);
+        assert t0 && t1 && t2 && t3 && t4 && t5;
+        return;
+    }"#;
+    let hosted = total(work.path(), source);
+    assert!(
+        hosted.status.success() && hosted.stderr.is_empty(),
+        "{hosted:?}"
+    );
+    xeno::compile(source).unwrap().verify_total().unwrap();
+}
+
+#[test]
 fn signed_remainders_keep_the_sign_and_the_original_traps() {
     let work = verifier("verify");
     let dir = work.path();
@@ -125,6 +205,33 @@ fn loop_arithmetic_uses_the_same_remainder_for_equal_dividends() {
     let out = total(work.path(), source);
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     xeno::compile(source).unwrap().verify_total().unwrap();
+}
+
+#[test]
+fn matching_a_subtraction_never_assumes_the_guard_or_the_final_value() {
+    let work = verifier("verify");
+    for (x, y, next, extra) in [(-1, -3, 2, ""), (2, 3, -1, ""), (14, 11, 4, "a=a+i8(1);")] {
+        let source = format!(
+            r#"pub extern "C" fn check(n:i8, y:i8)
+            requires n==i8({x}); requires y==i8({y});
+        {{
+            let mut a=n;
+            while a==n
+                invariant a==n || a==i8({next});
+                invariant n%y==a%y;
+                decreases i64(a)+128;
+            {{
+                a=a-y;
+                {extra}
+            }}
+            return;
+        }}"#
+        );
+        let expected = "loop invariant preservation obligation counterexample";
+        let error = xeno::compile(&source).unwrap().verify_total().unwrap_err();
+        assert!(error.message.contains(expected), "{source}: {error:?}");
+        refused(total(work.path(), &source), expected);
+    }
 }
 
 #[test]

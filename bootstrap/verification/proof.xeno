@@ -26,15 +26,15 @@ fn temporary(temps: &Vec<i64>, id: i64) -> i64 {
 // The state holds the current path, return value and local bindings.
 fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     f: ProofFunction, start: i64, stop: i64, mode: i64) {
-    let mut empty = vec::new();
-    prove_with_dividends(out, smt, state, f, start, stop, mode, &mut empty);
+    let empty = vec::new();
+    prove_with_dividends(out, smt, state, f, start, stop, mode, &empty);
     return;
 }
 
 // A loop owns the head operands for its invariant and measure. Inner loops
 // cannot overwrite the operands needed again at the outer back edge.
 fn prove_with_dividends(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
-    f: ProofFunction, start: i64, stop: i64, mode: i64, dividends: &mut Vec<i64>) {
+    f: ProofFunction, start: i64, stop: i64, mode: i64, dividends: &Vec<i64>) {
     let mut temps = vec::new();
     let mut skipped = vec::new();
     let mut i = start;
@@ -117,7 +117,7 @@ fn prove_with_dividends(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>
         if op.kind == 30 || op.kind == 31 { prove_window(smt, state, &mut temps, op, mode == 4); }
         if op.kind >= 0x10000 { prove_record(out, smt, state, &mut temps, i, op); }
         if op.kind >= 32 && op.kind < 0x10000 {
-            let id = operation(smt, state, mode, op, temporary(&temps, op.a),
+            let id = operation(smt, state, mode == 4, op, temporary(&temps, op.a),
                 temporary(&temps, op.b), dividends);
             remember(&mut temps, op.id, id);
         }

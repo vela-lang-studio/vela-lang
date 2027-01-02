@@ -22,7 +22,7 @@ fn restricted_parameter(out: &Vec<i64>, target: i64, param: i64) -> bool {
 }
 
 // Include the guard, nested loops and both arms, even if one returns.
-fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, start: i64, stop: i64) {
+fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, start: i64, stop: i64) -> Vec<i64> {
     let mut effects = vec::new();
     while vec::len(&effects) < vec::len(state) { vec::push(&mut effects, 0); }
     let mut i = start;
@@ -52,15 +52,79 @@ fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, star
         if change != 0 { freshen_slot(smt, state, i, change == 1); }
         i = i + 3;
     }
-    return;
+    return effects;
+}
+
+// Match two local loads feeding one binary operation. The typed temporary
+// IDs must match even when neighboring instructions have a similar shape.
+fn local_operation(out: &Vec<i64>, i: i64, stop: i64, kind: i64) -> bool {
+    if i + 15 > stop { return false; }
+    let left = proof_step(out, i);
+    let right = proof_step(out, i + 5);
+    let op = proof_step(out, i + 10);
+    return left.kind == 2 && right.kind == 2 && op.kind == kind
+        && op.a == left.id && op.b == right.id && is_signed(type_of(op.id));
+}
+
+fn subtracts_from(out: &Vec<i64>, start: i64, stop: i64, x: i64, y: i64) -> bool {
+    let mut i = start;
+    while i + 20 <= stop {
+        let op = proof_step(out, i);
+        if op.kind == 2 && op.a == x && local_operation(out, i, stop, token_kind("-"))
+            && proof_step(out, i + 5).a == y {
+            let store = proof_step(out, i + 15);
+            if store.kind == 6 && store.a == x && store.id == proof_step(out, i + 10).id {
+                return true;
+            }
+        }
+        i = after_step(i, op);
+        if op.kind == 10 || op.kind == 13 { i = op.b; }
+    }
+    return false;
+}
+
+// Only one load in the equality may depend on a loop write. It must be
+// the dividend of x % y, leaving the divisor and the other side stable.
+fn conserved_remainders(out: &Vec<i64>, state: &Vec<i64>, effects: &Vec<i64>,
+    start: i64, loop_op: ProofStep) -> Vec<i64> {
+    let mut dividends = vec::new();
+    let mut reads = 0;
+    let mut slot = 0;
+    let mut rem = 0;
+    let mut equality = 0;
+    let mut i = start;
+    while i < loop_op.id {
+        let op = proof_step(out, i);
+        if op.kind == 2 && vec::get(effects, proof_slot(op.a)) != 0 {
+            reads = reads + 1;
+            if local_operation(out, i, loop_op.id, token_kind("%"))
+                && subtracts_from(out, loop_op.a, loop_op.b, op.a, proof_step(out, i + 5).a) {
+                slot = proof_slot(op.a);
+                rem = proof_step(out, i + 10).id;
+            }
+        }
+        if op.kind == token_kind("==") && rem != 0 && (op.a == rem || op.b == rem) {
+            equality = op.id;
+        }
+        if op.kind == 4 {
+            if reads == 1 && equality == op.id && rem != 0 {
+                remember(&mut dividends, rem, vec::get(state, slot));
+            }
+            reads = 0;
+            rem = 0;
+            equality = 0;
+        }
+        i = after_step(i, op);
+    }
+    return dividends;
 }
 
 fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: ProofFunction,
     start: i64, op: ProofStep) {
     prove_steps(out, smt, state, f, start, op.id, 3);
-    freshen_writes(out, smt, state, op.id, op.b);
-    let mut dividends = vec::new();
-    prove_with_dividends(out, smt, state, f, start, op.id, 4, &mut dividends);
+    let effects = freshen_writes(out, smt, state, op.id, op.b);
+    let dividends = conserved_remainders(out, state, &effects, start, op);
+    prove_with_dividends(out, smt, state, f, start, op.id, 4, &dividends);
     let before = vec::get(state, 1);
     prove_steps(out, smt, state, f, op.id, op.a, 0);
     let test = vec::get(state, 1);
@@ -69,7 +133,7 @@ fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: Proof
     let mut body = copy_state(state);
     vec::set(&mut body, 0, binary(smt, 2, "and", path_id, test));
     prove_steps(out, smt, &mut body, f, op.a, op.b, 0);
-    prove_with_dividends(out, smt, &mut body, f, start, op.id, 5, &mut dividends);
+    prove_with_dividends(out, smt, &mut body, f, start, op.id, 5, &dividends);
     if total_proof(out) {
         let smaller = binary(smt, 2, "bvslt", vec::get(&body, 1), before);
         query(smt, vec::get(&body, 0), smaller, op.pos, "loop decrease", false);
