@@ -1,5 +1,5 @@
 fn ra_statement(s: &Vec<i64>, op: ra_word, next: ra_word, pos: i64,
-    symbols: &mut Vec<i64>, image: &mut Vec<i64>) -> i64 {
+    symbols: &mut Vec<i64>, image: &mut Vec<i64>, sites: &mut Vec<i64>) -> i64 {
     if ra_is(s, op, ".global") {
         ra_symbol(s, symbols, next, -1, 1, pos);
         return next.end;
@@ -17,7 +17,13 @@ fn ra_statement(s: &Vec<i64>, op: ra_word, next: ra_word, pos: i64,
         if ra_is(s, op, ".asciz") { vec::push(image, 0); }
         return stop;
     }
-    return ra_instruction(image, s, symbols, op, next, pos);
+    let jump = ra_jump(s, op);
+    if jump >= 0 && ra_gpr(s, next) < 0 {
+        let label = ra_reference(s, symbols, next, pos);
+        ra_branch(image, sites, label, jump, pos);
+        return next.end;
+    }
+    return ra_instruction(image, s, symbols, sites, op, next, pos);
 }
 
 fn ra_header(s: &Vec<i64>, origins: &Vec<i64>, p: i64, word: str) -> i64 {
@@ -40,6 +46,7 @@ fn asm_runtime(source: &Vec<i64>, object: bool, exports: &mut Vec<i64>) -> Vec<i
     let s = ra_select(source, object, &mut origins);
     let mut image = vec::new();
     let mut symbols = vec::new();
+    let mut sites = vec::new();
     let start = ra_header(&s, &origins, 0, ".intel_syntax");
     let mut p = ra_header(&s, &origins, start, ".text");
     while p < vec::len(&s) {
@@ -52,13 +59,14 @@ fn asm_runtime(source: &Vec<i64>, object: bool, exports: &mut Vec<i64>) -> Vec<i
                 ra_symbol(&s, &mut symbols, op, vec::len(&image), 0, pos);
                 p = next.end;
             } else {
-                let end = ra_statement(&s, op, next, pos, &mut symbols, &mut image);
+                let end = ra_statement(&s, op, next, pos, &mut symbols, &mut image, &mut sites);
                 let last = ra_token(&s, end);
                 ra_check(ra_eol(&s, last), pos, "trailing operands");
                 p = last.end;
             }
         }
     }
+    let linked = ra_layout(&image, &mut symbols, &mut sites);
     ra_exports(&s, &origins, &symbols, exports);
-    return image;
+    return linked;
 }

@@ -152,6 +152,16 @@ fn ra_binary(out: &mut Vec<i64>, s: &Vec<i64>, op: ra_word, a: ra_operand, b: ra
     if b.kind == 2 {
         ra_check(a.width > 0, pos, "missing memory width");
         if ra_is(s, op, "mov") { ra_move_number(out, a, b.value, pos); return; }
+        if ra_is(s, op, "test") {
+            if a.kind == 1 && a.reg == 0 {
+                ra_prefix(out, a.width, 0, 0, 0, false);
+                vec::push(out, 0xa8 + ra_wide(a.width));
+            } else {
+                ra_rm(out, a.width, 0xf6 + ra_wide(a.width), -1, a);
+            }
+            ra_immediate(out, b.value, a.width, pos);
+            return;
+        }
         if ra_is(s, op, "shr") {
             let mut base = 0xc0;
             if b.value == 1 { base = 0xd0; }
@@ -196,7 +206,7 @@ fn ra_binary(out: &mut Vec<i64>, s: &Vec<i64>, op: ra_word, a: ra_operand, b: ra
     return;
 }
 
-fn ra_instruction(out: &mut Vec<i64>, s: &Vec<i64>, symbols: &Vec<i64>, op: ra_word, next: ra_word, pos: i64) -> i64 {
+fn ra_instruction(out: &mut Vec<i64>, s: &Vec<i64>, symbols: &mut Vec<i64>, sites: &mut Vec<i64>, op: ra_word, next: ra_word, pos: i64) -> i64 {
     if ra_is(s, op, "ret") { vec::push(out, 0xc3); return op.end; }
     if ra_is(s, op, "syscall") { vec::push(out, 15); vec::push(out, 5); return op.end; }
     if ra_is(s, op, "ud2") { vec::push(out, 15); vec::push(out, 11); return op.end; }
@@ -216,7 +226,22 @@ fn ra_instruction(out: &mut Vec<i64>, s: &Vec<i64>, symbols: &Vec<i64>, op: ra_w
     let a = ra_arg(s, symbols, next, pos);
     let comma = ra_token(s, a.end);
     if ra_is(s, comma, ",") {
-        let b = ra_arg(s, symbols, ra_token(s, comma.end), pos);
+        let first = ra_token(s, comma.end);
+        let following = ra_token(s, first.end);
+        if ra_is(s, first, "[") && ra_is(s, following, "rip") {
+            ra_check(ra_is(s, op, "lea") && a.kind == 1 && a.width == 8, pos, "expected RIP-relative lea");
+            return ra_rip(out, s, symbols, sites, a.reg, following, pos);
+        }
+        if ra_is(s, following, "-") && ra_is(s, op, "mov") {
+            ra_check(a.kind == 1 && a.width == 4, pos, "expected 32-bit label difference");
+            let right = ra_token(s, following.end);
+            let plus = ra_reference(s, symbols, first, pos);
+            let minus = ra_reference(s, symbols, right, pos);
+            ra_move_number(out, a, 0, pos);
+            ra_fix(sites, vec::len(out) - 4, 4, plus, pos, minus, 0);
+            return right.end;
+        }
+        let b = ra_arg(s, symbols, first, pos);
         ra_check(b.kind != 0, pos, "missing second operand");
         ra_binary(out, s, op, a, b, pos);
         return b.end;

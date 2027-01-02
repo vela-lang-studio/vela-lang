@@ -287,3 +287,85 @@ fn stack_constants_and_inline_messages_come_from_the_selected_assembly() {
     compare(&compiler, &code, false);
     compare(&compiler, &code.replace('\n', "\r\n"), true);
 }
+
+#[test]
+fn branch_distances_include_later_widenings_and_global_calls() {
+    let compiler = Assembler::new();
+    for n in [
+        0, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 500,
+    ] {
+        let code = format!(
+            "{START}
+            .global before
+            before:
+                jmp .Lmiddle
+                je end
+                {}
+            .Lmiddle:
+                jne before
+                call before
+                jae .Lmiddle
+                jmp end
+                call end
+            .global end
+            end:
+                ret\n",
+            "ret\n".repeat(n)
+        );
+        compare(&compiler, &code, true);
+    }
+}
+
+#[test]
+fn rip_relative_data_and_label_distances_follow_final_instruction_offsets() {
+    let source = format!(
+        r#"{START}
+        .global entry
+        entry:
+            lea r8,[rip+.Lmsg]
+            mov edx,.Lend-.Lmsg
+            jmp .Lend
+        .Lmsg:
+            .ascii "{}"
+        .Lend:
+            lea rsi,[rip + .Lmsg + 1]
+            mov ecx,.Lend-entry
+            ret
+    "#,
+        "x".repeat(256)
+    );
+    compare(&Assembler::new(), &source, true);
+}
+
+#[test]
+fn each_runtime_message_expands_its_source_and_private_labels() {
+    let source = format!(
+        r#"{START}
+        .macro trap export, details
+        .global \export
+        \export:
+            lea rsi,[rip + .Ldata\@]
+            mov edx,.Lafter\@ - .Ldata\@
+            jmp .Lcommon
+        .Ldata\@:
+            .ascii "error: \details\n"
+        .Lafter\@:
+        .endm
+        trap first,"small"
+        trap longer, "many bytes in a diagnostic"
+        trap _hidden,"not exported"
+        .Lcommon:
+            ret
+        "#
+    );
+    compare(&Assembler::new(), &source, true);
+}
+
+#[test]
+fn both_runtime_variants_match_the_linked_text_and_every_public_symbol() {
+    let compiler = Assembler::new();
+    let source = include_str!("../src/backends/x86_64/runtime.S");
+    for object in [false, true] {
+        compare(&compiler, source, object);
+    }
+}
