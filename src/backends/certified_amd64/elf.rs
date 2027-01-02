@@ -1,7 +1,8 @@
 //! A single self-contained ELF64 relocatable object with no relocations.
+use crate::target::linux_x86_64::{ELF_HEADER, ElfKind, write_header};
 use sha2::{Digest, Sha256};
 
-pub(super) const TEXT: usize = 64;
+pub(super) const TEXT: usize = ELF_HEADER;
 
 fn put32(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -13,10 +14,7 @@ fn put64(bytes: &mut [u8], offset: usize, value: usize) {
 
 pub(super) fn object(source: &str, name: &str, code: &[u8]) -> Vec<u8> {
     let mut obj = vec![0; TEXT];
-    obj[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-    obj[16..20].copy_from_slice(&[1, 0, 62, 0]); // ET_REL, EM_X86_64
-    put32(&mut obj, 20, 1);
-    obj[52] = 64;
+    write_header(&mut obj, ElfKind::Relocatable);
     obj[58] = 64;
     obj[60] = 6;
     obj[62] = 3;
