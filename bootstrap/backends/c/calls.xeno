@@ -36,6 +36,9 @@ fn write_arguments(args: &Vec<i64>) {
 }
 
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    if matches(s, name, "env") || matches(s, name, "fs") {
+        check(vec::get(out, 0) >= 0, name, "host operations require an executable");
+    }
     declare(id);
     if matches(s, name, "vec") && matches(s, member, "new") {
         io::println("(xeno_rt_vec){0};");
