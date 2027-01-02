@@ -35,10 +35,13 @@ fn c_bare_entry() -> i64 { return -2; }
 fn c_is_bare(out: &Vec<i64>) -> bool { return vec::get(out, 0) == c_bare_entry(); }
 
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    // Entry, start of C bytes, then the set of declared sequence types.
+    // Entry, start of C bytes, aggregate copy flag, then declared sequences.
     if vec::len(out) == 0 { vec::push(out, entry); }
     else { assert vec::len(out) == 1 && c_is_bare(out); }
-    vec::push(out, 2);
+    vec::push(out, 3);
+    let mut copy = 0;
+    if vec::get(functions, 2) < vec::get(functions, 0) { copy = 1; }
+    vec::push(out, copy);
     let mut prefix = vec::new();
     c_declarations(&mut prefix, out, s, functions);
     let mut i = 0;

@@ -1,6 +1,7 @@
 // A shape used only inside function bodies has no file-scope declaration.
 // Its anonymous values cross storage boundaries only through byte copies.
 fn write_storage(out: &mut Vec<i64>, ty: i64) {
+    c_note_array(out, ty);
     if is_indexed(ty) && !declared_sequence(out, ty) {
         c_text(out, "struct");
         sequence_body(out, ty);

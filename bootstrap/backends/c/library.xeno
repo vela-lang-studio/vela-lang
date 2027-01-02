@@ -121,7 +121,9 @@ fn c_render(out: &Vec<i64>, embed: bool) -> Vec<u8> {
         if word < 0 {
             if embed {
                 c_append_source(&mut bytes, c_header_source(word));
-                if word == c_runtime_tag() && c_is_bare(out) { c_append_source(&mut bytes, c_copy_source()); }
+                if word == c_runtime_tag() && c_is_bare(out) && vec::get(out, 2) != 0 {
+                    c_append_source(&mut bytes, c_copy_source());
+                }
             } else {
                 c_append_source(&mut bytes, c_include(word));
             }
