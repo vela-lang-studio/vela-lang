@@ -4,27 +4,27 @@ fn driver_prove(input: &Vec<i64>, options: driver_options) {
     let total = options.total != 0;
     let script = verify::generate(input, total);
     let query = host_bytes(&script, 0);
-    let mut command = vec::new();
-    if options.solver < 0 {
-        pkg_text(&mut command, "/usr/bin/env\0z3\0");
-    } else {
-        let solver = driver_arg(options.solver);
-        pkg_append(&mut command, &solver, pkg_all(&solver));
-        vec::push(&mut command, 0);
+    let responses = driver_solver(options.solver, &query);
+    let report = verify::inspect(input, total, &responses);
+    if pkg_prefix(&report, 0, "(") {
+        let followup = host_bytes(&report, 0);
+        let replay = driver_solver(options.solver, &followup);
+        verify::diagnose(input, total, &responses, &replay);
+        assert false;
     }
-    pkg_text(&mut command, "-in\0-smt2\0-t:5000\0-T:30\0");
-    let argv = host_bytes(&command, 0);
-    let mut responses = vec::new(u8);
-    let status = process::run_quiet(&argv, &query, &mut responses);
-    pkg_check(status == 0, "solver execution failed");
-    let report = verify::replay(input, total, &responses);
+    pkg_check(pkg_prefix(&report, 0, "checked "), "missing verification summary");
     if options.smt >= 0 {
         let path = env::arg(options.smt);
         pkg_check(fs::create(&path, &query, false), "cannot create SMT output");
     }
+    driver_print(&report);
+    return;
+}
+
+fn driver_print(report: &Vec<i64>) {
     let mut i = 0;
-    while i < vec::len(&report) {
-        io::write(vec::get(&report, i));
+    while i < vec::len(report) {
+        io::write(vec::get(report, i));
         i = i + 1;
     }
     return;
@@ -34,6 +34,11 @@ fn driver_verify() {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, env::count());
     let input = driver_source(options, false);
-    driver_prove(&input, options);
+    if driver_certified(options) {
+        let object = driver_evidence_file(options.evidence.object);
+        driver_certify(&input, &object, options);
+    } else {
+        driver_prove(&input, options);
+    }
     return;
 }

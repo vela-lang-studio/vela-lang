@@ -1,0 +1,40 @@
+// Host utilities belong here, independently of the target object format.
+// Neither paths nor proof text are ever interpreted by a shell.
+fn driver_lean(index: i64, theorem: &Vec<u8>) -> Vec<u8> {
+    let mut command = vec::new();
+    pkg_text(&mut command, "/usr/bin/env\0-C\0/\0-u\0LEAN_PATH\0-u\0LEAN_SRC_PATH\0--\0");
+    pkg_text(&mut command, "/usr/bin/timeout\0-k\0");
+    pkg_text(&mut command, "1s\0");
+    pkg_text(&mut command, "30s\0/usr/bin/prlimit\0--fsize=65536:65536\0--\0");
+    if index < 0 {
+        pkg_text(&mut command, "lean\0");
+    } else {
+        let lean = driver_arg(index);
+        pkg_append(&mut command, &lean, pkg_all(&lean));
+        vec::push(&mut command, 0);
+    }
+    pkg_text(&mut command, "-DwarningAsError=true\0--stdin\0");
+    let argv = host_bytes(&command, 0);
+    let mut report = vec::new(u8);
+    let status = process::run_quiet(&argv, theorem, &mut report);
+    pkg_check(status != 124, "Lean timeout");
+    pkg_check(status == 0, "Lean certificate rejected");
+    return report;
+}
+
+fn driver_solver(index: i64, query: &Vec<u8>) -> Vec<u8> {
+    let mut command = vec::new();
+    if index < 0 {
+        pkg_text(&mut command, "/usr/bin/env\0z3\0");
+    } else {
+        let solver = driver_arg(index);
+        pkg_append(&mut command, &solver, pkg_all(&solver));
+        vec::push(&mut command, 0);
+    }
+    pkg_text(&mut command, "-in\0-smt2\0-t:5000\0-T:30\0");
+    let argv = host_bytes(&command, 0);
+    let mut responses = vec::new(u8);
+    let status = process::run_quiet(&argv, query, &mut responses);
+    pkg_check(status == 0, "solver execution failed");
+    return responses;
+}

@@ -1,12 +1,7 @@
 fn driver_root(path: &Vec<i64>, manifest: bool) -> Vec<i64> {
+    if manifest { return host_parent(path); }
     let mut root = vec::new();
-    if manifest {
-        let name = host_filename(path);
-        if name.start == 0 { vec::push(&mut root, 46); }
-        pkg_append(&mut root, path, pkg_span { start: 0, end: name.start });
-    } else {
-        pkg_append(&mut root, path, pkg_all(path));
-    }
+    pkg_append(&mut root, path, pkg_all(path));
     return root;
 }
 

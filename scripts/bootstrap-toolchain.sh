@@ -19,6 +19,7 @@ trap 'rm -r -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 node=$(command -v node)
 solver=$(command -v z3)
+lean=$(command -v lean)
 if [ -n "${XENO:-}" ]; then
     cp -- "$(command -v "$XENO")" "$work/seed"
 else
@@ -64,6 +65,12 @@ xeno build "$work/demo" --locked --emit wasm -o "$work/demo.wasm"
 test "$(isolated "$node" --liftoff-only scripts/wasm.cjs "$work/demo.wasm")" = 42
 xeno verify examples/verified/write_range.xeno --total --solver "$solver" --emit-smt "$work/proof.smt2"
 test -s "$work/proof.smt2"
+xeno build proof/examples/successor.xeno --emit certified-obj --proof proof/examples/successor.lean \
+    --lean "$lean" --emit-lean "$work/hand.lean" -o "$work/checked.o"
+xeno verify proof/examples/successor.xeno --object "$work/checked.o" --solver "$solver" \
+    --lean "$lean" --emit-lean "$work/auto.lean"
+grep -q 'Certified subject text' "$work/hand.lean"
+grep -q 'Preserves subject text' "$work/auto.lean"
 printf '%s\n' 'fn main()->i64 ensures result == 0; {return 42;}' > "$work/wrong.xeno"
 if xeno build "$work/wrong.xeno" --verified --solver "$solver" -o "$work/bad" > "$work/rejected" 2>&1; then
     echo "false contract was accepted" >&2

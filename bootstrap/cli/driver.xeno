@@ -35,6 +35,7 @@ fn driver_source(options: driver_options, graph: bool) -> Vec<i64> {
         pkg_check(!pkg_prefix(&source, 0, "#!"), "expected a source file");
         return source;
     }
+    pkg_check(!driver_certified(options), "certified objects require one Xeno source file");
     if !manifest {
         let listing = project_list(&path);
         if host_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
