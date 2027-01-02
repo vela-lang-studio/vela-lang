@@ -39,32 +39,19 @@ fn edit_newline(manifest: &Vec<i64>) -> str {
     return "\n";
 }
 
-fn edit_quoted(out: &mut Vec<i64>, data: &Vec<i64>, value: pkg_span) {
-    pkg_check(pkg_utf8(data), "invalid UTF-8 in dependency");
-    vec::push(out, 34);
-    let mut i = value.start;
-    while i < value.end {
-        let b = vec::get(data, i);
-        pkg_check(b >= 32 && b != 127 && b != 34 && b != 92, "unsupported character in dependency");
-        vec::push(out, b);
-        i = i + 1;
-    }
-    vec::push(out, 34);
-    return;
-}
-
 fn edit_spec(out: &mut Vec<i64>, path: &Vec<i64>, requirement: &Vec<i64>) {
+    pkg_check(pkg_utf8(path) && pkg_utf8(requirement), "invalid UTF-8 in dependency");
     if vec::len(path) != 0 {
         let mut root = vec::new();
         pkg_text(&mut root, ".");
         let origin = pkg_path(&root, pkg_all(&root), path, pkg_all(path));
         pkg_text(out, "{ path = ");
-        edit_quoted(out, &origin, pkg_span { start: text::len("path:"), end: vec::len(&origin) });
+        pkg_write_string(out, &origin, pkg_span { start: text::len("path:"), end: vec::len(&origin) });
         if vec::len(requirement) != 0 { pkg_text(out, ", version = "); }
     }
     if vec::len(path) == 0 || vec::len(requirement) != 0 {
         let valid = pkg_matches(requirement, pkg_all(requirement), requirement, pkg_no_version());
-        edit_quoted(out, requirement, pkg_all(requirement));
+        pkg_write_string(out, requirement, pkg_all(requirement));
     }
     if vec::len(path) != 0 { pkg_text(out, " }"); }
     return;
@@ -74,8 +61,9 @@ fn edit_locate(manifest: &Vec<i64>, name: &Vec<i64>, items: &mut Vec<i64>) -> pk
     pkg_check(pkg_name(name, pkg_all(name)), "invalid package name");
     pkg_check(pkg_utf8(manifest), "invalid UTF-8 in manifest");
     let mut requests = vec::new();
-    let identity = pkg_scan_manifest(manifest, &mut requests, name, items);
-    let order = lock_order(manifest, &requests);
+    let mut values = pkg_values();
+    let identity = pkg_scan_manifest(manifest, &mut values, &mut requests, name, items);
+    let order = lock_order(&values, &requests);
     return identity.dependencies;
 }
 
@@ -138,8 +126,12 @@ fn edit_notes(out: &mut Vec<i64>, manifest: &Vec<i64>, start: i64, stop: i64) {
             pkg_append(out, manifest, pkg_span { start: comment, end: i });
             pkg_text(out, newline);
         } else {
-            if pkg_quote(b) { i = pkg_string(manifest, i).end; }
-            i = i + 1;
+            if pkg_quote(b) {
+                let mut ignored = vec::new();
+                i = pkg_quoted(manifest, i, &mut ignored).after;
+            } else {
+                i = i + 1;
+            }
         }
     }
     if edit_last(manifest) != 10 && edit_last(out) == 10 {
@@ -209,10 +201,10 @@ fn project_previous(root: &Vec<i64>) -> Vec<i64> {
 
 // Existing comments and formatting survive a no-op resolution. Edge IDs
 // are comparable because both graphs have the same canonical visit order.
-fn edit_unchanged(previous: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, next: &Vec<i64>) -> bool {
+fn edit_unchanged(previous: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, original: &Vec<i64>) -> bool {
     let mut packages = vec::new();
     let mut direct = vec::new();
-    pkg_lock(next, &mut packages, &mut direct);
+    let next = pkg_lock(original, &mut packages, &mut direct);
     if pkg_count(nodes) != pkg_count(&packages) || !pkg_same(edges, pkg_all(edges), &direct, pkg_all(&direct)) {
         return false;
     }
@@ -220,9 +212,9 @@ fn edit_unchanged(previous: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, next:
     while i < pkg_count(nodes) {
         let a = pkg_at(nodes, i);
         let b = pkg_at(&packages, i);
-        if a.edges.end != b.edges.end || !pkg_same(previous, a.name, next, b.name)
-            || !pkg_same(previous, a.version, next, b.version) || !pkg_same(previous, a.origin, next, b.origin)
-            || !pkg_same(previous, a.checksum, next, b.checksum) { return false; }
+        if a.edges.end != b.edges.end || !pkg_same(previous, a.name, &next, b.name)
+            || !pkg_same(previous, a.version, &next, b.version) || !pkg_same(previous, a.origin, &next, b.origin)
+            || !pkg_same(previous, a.checksum, &next, b.checksum) { return false; }
         i = i + 1;
     }
     return true;
@@ -232,9 +224,10 @@ fn project_plan(root: &Vec<i64>, manifest: &Vec<i64>, previous: &Vec<i64>, updat
     let mut nodes = vec::new();
     let mut edges = vec::new();
     let mut pins = vec::new();
+    let mut lock = vec::new();
     if vec::len(previous) != 1 || pkg_byte(previous, 0) != -1 {
         pkg_check(pkg_utf8(previous), "invalid UTF-8 in lock");
-        pkg_lock(previous, &mut nodes, &mut edges);
+        lock = pkg_lock(previous, &mut nodes, &mut edges);
         let mut i = 0;
         while !update && i < pkg_count(&nodes) {
             let node = pkg_at(&nodes, i);
@@ -243,9 +236,9 @@ fn project_plan(root: &Vec<i64>, manifest: &Vec<i64>, previous: &Vec<i64>, updat
         }
     }
     pkg_check(pkg_utf8(manifest), "invalid UTF-8 in manifest");
-    let next = lock_resolve(root, manifest, lock_library(root, false), previous, &pins);
+    let next = lock_resolve(root, manifest, lock_library(root, false), &lock, &pins);
     if pkg_count(&nodes) == 0 || pkg_same(previous, pkg_all(previous), &next, pkg_all(&next)) { return next; }
-    if edit_unchanged(previous, &nodes, &edges, &next) {
+    if edit_unchanged(&lock, &nodes, &edges, &next) {
         let mut preserved = vec::new();
         pkg_append(&mut preserved, previous, pkg_all(previous));
         return preserved;

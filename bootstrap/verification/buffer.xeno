@@ -40,9 +40,9 @@ fn smt_number(smt: &mut Vec<i64>, n: i64) {
 fn total_proof(out: &Vec<i64>) -> bool { return vec::get(out, 4) != 0; }
 
 fn solver_program(source: &Vec<i64>, functions: &mut Vec<i64>, total: bool) -> Vec<i64> {
-    // Check library bodies without imposing native object export rules.
-    // Applications keep the regular entry requirement.
-    if vec::get(functions, 7) != 0 { vec::set(functions, 6, 2); }
+    // Check every body without requiring an executable or C export.
+    // The frontend still enforces project application and library entries.
+    vec::set(functions, 6, 2);
     let mut initial = vec::new();
     if total { vec::push(&mut initial, 1); }
     return compile_functions_with(source, functions, true, initial);
