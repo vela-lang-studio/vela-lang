@@ -1,0 +1,65 @@
+// Recycle complete blocks in power-of-two size classes. Each free list
+// stores indices into this vector. Zero denotes an empty list or a moved
+// owner. A block has a class word followed by its payload.
+fn vm_heap() -> Vec<i64> {
+    let mut heap = vec::new();
+    vec::push(&mut heap, 4194304);
+    while vec::len(&heap) < 21 { vec::push(&mut heap, 0); }
+    return heap;
+}
+
+// Instructions such as a whole-array copy have variable cost. Charge
+// words or bytes before looping, independently of the instruction limit.
+fn vm_work(heap: &mut Vec<i64>, count: i64, pos: i64) {
+    let remaining = vec::get(heap, 0);
+    check(count <= remaining, pos, "interpreter work limit exceeded");
+    vec::set(heap, 0, remaining - count);
+    return;
+}
+
+fn vm_alloc(heap: &mut Vec<i64>, count: i64, pos: i64) -> i64 {
+    let mut size = 1;
+    let mut class = 1;
+    while size < count {
+        size = size * 2;
+        class = class + 1;
+    }
+    check(class <= 20, pos, "interpreter heap limit exceeded");
+    let mut block = vec::get(heap, class);
+    if block == 0 {
+        block = vec::len(heap) + 1;
+        check(block + size <= 524288, pos, "interpreter heap limit exceeded");
+        vec::push(heap, class);
+        while vec::len(heap) < block + size { vec::push(heap, 0); }
+    } else {
+        let next = vec::get(heap, block);
+        vec::set(heap, class, next);
+    }
+    return block;
+}
+
+fn vm_capacity(heap: &Vec<i64>, block: i64) -> i64 {
+    if block == 0 { return 0; }
+    return 1 << (vec::get(heap, block - 1) - 1);
+}
+
+fn vm_free(heap: &mut Vec<i64>, block: i64) {
+    if block != 0 {
+        let class = vec::get(heap, block - 1);
+        let next = vec::get(heap, class);
+        vec::set(heap, block, next);
+        vec::set(heap, class, block);
+    }
+    return;
+}
+
+fn vm_copy(heap: &mut Vec<i64>, destination: i64, source: i64, count: i64, pos: i64) {
+    vm_work(heap, count, pos);
+    let mut i = 0;
+    while i < count {
+        let value = vec::get(heap, source + i);
+        vec::set(heap, destination + i, value);
+        i = i + 1;
+    }
+    return;
+}

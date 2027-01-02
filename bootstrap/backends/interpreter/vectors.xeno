@@ -1,0 +1,84 @@
+fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) {
+    vm_emit(out, 16, vec::get(state, i), 0, vm_local(state, i), 0);
+    return;
+}
+
+// Borrows keep the same two-word descriptor as the unique owner, even if
+// growth moves the elements. The data block's class determines capacity.
+fn vm_new_vector(heap: &mut Vec<i64>, pos: i64) -> i64 {
+    let v = vm_alloc(heap, 2, pos);
+    vec::set(heap, v, 0);
+    vec::set(heap, v + 1, 0);
+    return v;
+}
+
+fn vm_drop_vector(heap: &mut Vec<i64>, v: i64) {
+    if v != 0 {
+        let data = vec::get(heap, v);
+        vm_free(heap, data);
+        vm_free(heap, v);
+    }
+    return;
+}
+
+fn vm_push(heap: &mut Vec<i64>, v: i64, item: i64, pos: i64) {
+    let mut data = vec::get(heap, v);
+    let len = vec::get(heap, v + 1);
+    if len == vm_capacity(heap, data) {
+        let more = vm_alloc(heap, len + 1, pos);
+        vm_copy(heap, more, data, len, pos);
+        vm_free(heap, data);
+        vec::set(heap, v, more);
+        data = more;
+    }
+    vec::set(heap, data + len, item);
+    vec::set(heap, v + 1, len + 1);
+    return;
+}
+
+fn vm_vector(heap: &mut Vec<i64>, kind: i64, v: i64, arg: i64, item: i64, pos: i64) -> i64 {
+    if kind == 7 { return vm_new_vector(heap, pos); }
+    let data = vec::get(heap, v);
+    let len = vec::get(heap, v + 1);
+    if kind == 8 { return len; }
+    if kind == 9 {
+        vm_push(heap, v, arg, pos);
+        return 0;
+    }
+    if kind == 10 {
+        check(len != 0, pos, "cannot pop an empty vector");
+        vec::set(heap, v + 1, len - 1);
+        return vec::get(heap, data + len - 1);
+    }
+    check(arg >= 0 && arg < len, pos, "vector index out of bounds");
+    if kind == 11 { return vec::get(heap, data + arg); }
+    assert kind == 12;
+    vec::set(heap, data + arg, item);
+    return 0;
+}
+
+// Byte vectors cross the host boundary by value. Keep ownership and
+// allocation policy local to the interpreter's vector storage.
+fn vm_to_bytes(heap: &mut Vec<i64>, v: i64, pos: i64) -> Vec<u8> {
+    let mut buffer = vec::new(u8);
+    let data = vec::get(heap, v);
+    let len = vec::get(heap, v + 1);
+    vm_work(heap, len, pos);
+    let mut i = 0;
+    while i < len {
+        vec::push(&mut buffer, u8(vec::get(heap, data + i)));
+        i = i + 1;
+    }
+    return buffer;
+}
+
+fn vm_from_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>, pos: i64) {
+    vm_work(heap, vec::len(bytes), pos);
+    vec::set(heap, v + 1, 0);
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        vm_push(heap, v, i64(vec::get(bytes, i)), pos);
+        i = i + 1;
+    }
+    return;
+}

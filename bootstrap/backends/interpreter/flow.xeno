@@ -1,0 +1,65 @@
+// Jumps store their destination in the last operand. Short-circuiting
+// leaves the left temporary alone when the right operand is not needed.
+fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 {
+    let site = vec::len(out);
+    vm_emit(out, 7, -1, 0, condition, 0);
+    return site;
+}
+
+fn end_if(out: &mut Vec<i64>, site: i64) {
+    let destination = vec::len(out);
+    vec::set(out, site + 4, destination);
+    return;
+}
+
+fn begin_else(out: &mut Vec<i64>, site: i64) -> i64 {
+    let jump = vec::len(out);
+    vm_emit(out, 9, -1, 0, 0, 0);
+    end_if(out, site);
+    return jump;
+}
+
+fn begin_short(out: &mut Vec<i64>, left: i64, level: i64) -> i64 {
+    if level == 2 { return begin_if(out, left); }
+    let site = vec::len(out);
+    vm_emit(out, 8, -1, 0, left, 0);
+    return site;
+}
+
+fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
+    vm_emit(out, 10, -1, left, right, 0);
+    end_if(out, site);
+    return;
+}
+
+fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    return vec::len(out);
+}
+
+fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 {
+    return begin_if(out, condition);
+}
+
+fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
+    vm_emit(out, 9, -1, 0, 0, head);
+    end_if(out, done);
+    return;
+}
+
+fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    vm_emit(out, 6, -1, id, 0, 0);
+    return;
+}
+
+fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
+    vm_emit(out, 12, pos, 0, condition, kind);
+    return;
+}
+
+fn vm_failure(kind: i64) -> str {
+    if kind == 0 { return "assertion failed"; }
+    if kind == 1 { return "precondition failed"; }
+    if kind == 2 { return "postcondition failed"; }
+    assert kind == 3;
+    return "loop invariant failed";
+}

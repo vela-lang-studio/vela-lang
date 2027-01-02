@@ -1,0 +1,148 @@
+fn publish_image(out: &Vec<i64>) {
+    vm_execute(out, 0);
+    return;
+}
+
+fn vm_execute(out: &Vec<i64>, skip_args: i64) {
+    let mut host = vm_host_state(skip_args);
+    let mut f = vec::get(out, 1);
+    let mut pc = vec::get(out, f + 1);
+    let mut values = vec::new();
+    let mut calls = vec::new();
+    let mut heap = vm_heap();
+    let mut base = 0;
+    let mut temps = vm_enter(out, &mut values, &mut heap, f, vec::get(out, f));
+    let mut steps = 0;
+    while true {
+        let ins = vm_instruction(out, pc);
+        let op = ins.op;
+        let pos = ins.pos;
+        let id = ins.id;
+        let a = ins.a;
+        let b = ins.b;
+        check(steps < 1000000, pos, "interpreter instruction limit exceeded");
+        steps = steps + 1;
+        pc = pc + 5;
+        if op == 1 { vec::set(&mut values, vm_slot(temps, id), a); }
+        if op == 2 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            vm_store(&mut values, &mut heap, base, value, type_of(a), pos);
+        }
+        if op == 3 { pc = vec::get(out, f + 2); }
+        if op == 4 {
+            let value = vec::get(&values, base);
+            if vec::len(&calls) == 0 {
+                vm_host_close(&host);
+                if a == 14 { vm_output_number(value, true); }
+                return;
+            }
+            let frame = base;
+            let destination = vec::pop(&mut calls);
+            pc = vec::pop(&mut calls);
+            base = vec::pop(&mut calls);
+            f = vec::pop(&mut calls);
+            temps = vm_register(base, vec::get(out, f + 3));
+            if destination != 0 {
+                vm_store(&mut values, &mut heap, vm_slot(temps, destination), value, a, pos);
+            }
+            vm_leave(&mut values, &mut heap, frame);
+        }
+        if op == 5 {
+            let value = vec::get(&values, vm_slot(temps, b));
+            vm_store(&mut values, &mut heap, vm_register(base, a), value, type_of(b), pos);
+        }
+        if op == 6 {
+            let source = vm_register(base, a);
+            let value = vec::get(&values, source);
+            vm_store(&mut values, &mut heap, vm_slot(temps, id), value, type_of(id), pos);
+            if is_owner(type_of(id)) { vec::set(&mut values, source, 0); }
+        }
+        if op == 7 || op == 8 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            if value == op - 7 { pc = b; }
+        }
+        if op == 9 { pc = b; }
+        if op == 10 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            vec::set(&mut values, vm_slot(temps, id), value);
+        }
+        if op == 11 {
+            // Save caller state explicitly. Guest recursion never consumes
+            // the interpreter's own call stack.
+            check(vec::len(&calls) < 4 * 191, pos, "interpreter stack limit exceeded");
+            vec::push(&mut calls, f);
+            vec::push(&mut calls, base);
+            vec::push(&mut calls, pc + b);
+            vec::push(&mut calls, id);
+            base = vec::len(&values);
+            f = a;
+            let next = vm_enter(out, &mut values, &mut heap, f, pos);
+            let mut i = 0;
+            while i < b {
+                let argument = vec::get(out, pc + i);
+                let value = vec::get(&values, vm_slot(temps, argument));
+                vm_store(&mut values, &mut heap, vm_register(base, 1 + i), value, type_of(argument), pos);
+                i = i + 1;
+            }
+            temps = next;
+            pc = vec::get(out, f + 1);
+        }
+        if op == 12 {
+            check(vec::get(&values, vm_slot(temps, a)) != 0, pos, vm_failure(b));
+        }
+        if op == 13 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            vec::set(&mut values, vm_slot(temps, id), vm_cast(value, type_of(a), type_of(id), pos));
+        }
+        if op == 14 {
+            vec::set(&mut values, vm_slot(temps, id), pc);
+            pc = pc + a;
+        }
+        if op == 15 {
+            let value = vm_builtin(out, &values, &mut heap, temps, pc, ins, &mut host);
+            if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
+            pc = pc + b;
+        }
+        if op == 16 {
+            let source = vm_register(base, a);
+            vm_drop_vector(&mut heap, vec::get(&values, source));
+            vec::set(&mut values, source, 0);
+        }
+        if op >= 17 && op <= 21 {
+            pc = pc + vm_sequence(out, &mut values, &mut heap, base, temps, pc, ins);
+        }
+        if op == 22 {
+            let range = vm_borrow(&values, &heap, base, a, b);
+            vec::set(&mut values, vm_slot(temps, id), range);
+        }
+        if op == 23 {
+            let range = vm_window(&values, temps, id, a, b, pos);
+            vec::set(&mut values, vm_slot(temps, id), range);
+        }
+        if op == 24 {
+            check((vec::get(&values, vm_slot(temps, id)) >> 32) <= a, pos, "slice out of bounds");
+        }
+        if op == 25 {
+            let data = vm_storage(&mut values, &mut heap, vm_slot(temps, id), a, pos);
+        }
+        if op == 26 {
+            let address = vm_start(vec::get(&values, vm_slot(temps, id))) + a;
+            vm_write_field(&mut heap, address, vec::get(&values, vm_slot(temps, b)), type_of(b), pos);
+        }
+        if op == 27 {
+            vm_read_field(&mut values, &mut heap, temps, id, a, b, pos);
+        }
+        if op < 0 {
+            let mut left = 0;
+            let mut ty = type_of(b);
+            if a != -1 {
+                left = vec::get(&values, vm_slot(temps, a));
+                ty = type_of(a);
+            }
+            let right = vec::get(&values, vm_slot(temps, b));
+            let value = vm_binary(-op, left, right, ty, pos);
+            vec::set(&mut values, vm_slot(temps, id), value);
+        }
+    }
+    return;
+}
