@@ -126,11 +126,11 @@ fn running_a_library_reports_the_project_entry_before_selecting_an_engine() {
             "#error project run requires an application with main, found library my-lib/src/lib.xeno\n"
         );
     }
-    fs::write(&lock, b"broken\n").unwrap();
+    fs::write(&lock, b"format = 2\n").unwrap();
     let bad_lock = run(dir, &compiler, &["run", "my-lib", "--locked"]);
     assert_eq!(bad_lock.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&bad_lock.stdout).contains("TOML"));
-    assert_eq!(fs::read(&lock).unwrap(), b"broken\n");
+    assert_eq!(bad_lock.stdout, b"#error project unsupported lock format\n");
+    assert_eq!(fs::read(&lock).unwrap(), b"format = 2\n");
     fs::write(&lock, &before).unwrap();
 
     let main = "fn main()->i64{return 42;}";
