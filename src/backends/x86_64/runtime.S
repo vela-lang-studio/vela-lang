@@ -40,7 +40,8 @@ print_i64:
     ret
 
 # Linux write may complete only part of a request or be interrupted.
-.Lwrite:
+.Lwrite_all:
+    xor eax, eax
     test rdx, rdx
     jz .Lwritten
 .Lmore:
@@ -49,13 +50,22 @@ print_i64:
     cmp rax, -4
     je .Lmore
     test rax, rax
-    jle .Lwrite_failed
+    js .Lwritten
+    jz .Lwrite_io_error
     add rsi, rax
     sub rdx, rax
     jnz .Lmore
 .Lwritten:
     ret
-.Lwrite_failed:
+.Lwrite_io_error:
+    mov rax, -5             # EIO for an incomplete write with no progress
+    ret
+
+# Console output traps at the source position kept in r10.
+.Lwrite:
+    call .Lwrite_all
+    test rax, rax
+    jns .Lwritten
     cmp edi, 2
     je .Lfailed
     mov rdi, r10
@@ -388,6 +398,88 @@ failure slice_bounds, "slice out of bounds"
     add rsp, 24
     ret
 
+# Read from r13 into an initially empty byte-vector slot rdi.
+# ebx != 0 selects directory names. Return EOF (0) or negative errno.
+# The caller owns both slot and fd, and passes the source position in r15.
+.Lread_into:
+    push r14
+    mov r14, rdi
+.Lread_grow:
+    mov rdi, r14
+    mov rcx, r15
+    call vec_grow
+.Lread_more:
+    mov rsi, [r14]
+    mov rdx, [rsi + 8]
+    mov rax, [rsi]
+    sub rdx, 16
+    sub rdx, rax
+    jz .Lread_grow
+    lea rsi, [rsi + rax + 16]
+    mov rdi, r13
+    test ebx, ebx
+    jnz .Lread_names
+    xor eax, eax            # read
+    syscall
+    cmp rax, -4
+    je .Lread_more
+    test rax, rax
+    jle .Lread_return_status
+    mov rsi, [r14]
+    add [rsi], rax
+    jmp .Lread_more
+# Compact Linux dirent64 records into the same buffer. Each name retains
+# its NUL terminator, so raw filenames can never overlap the next entry.
+.Lread_names:
+    cmp rdx, 512
+    jb .Lread_grow
+    mov eax, 217            # getdents64
+    syscall
+    cmp rax, -4
+    je .Lread_more
+    test rax, rax
+    jle .Lread_return_status
+    mov rdi, rsi
+    lea rdx, [rsi + rax]
+.Lnext_name:
+    lea r8, [rsi + 24]
+    cmp r8, rdx
+    ja .Lread_bad_dirent
+    movzx ecx, word ptr [rsi + 16]
+    cmp ecx, 24
+    jb .Lread_bad_dirent
+    lea r8, [rsi + rcx]
+    cmp r8, rdx
+    ja .Lread_bad_dirent
+    add rsi, 19
+    cmp word ptr [rsi], 0x002e
+    je .Lskip_name
+    cmp word ptr [rsi], 0x2e2e
+    jne .Lcopy_name
+    cmp byte ptr [rsi + 2], 0
+    je .Lskip_name
+.Lcopy_name:
+    cmp rsi, r8
+    jae .Lread_bad_dirent
+    lodsb
+    stosb
+    test al, al
+    jnz .Lcopy_name
+.Lskip_name:
+    mov rsi, r8
+    cmp rsi, rdx
+    jb .Lnext_name
+    mov rax, [r14]
+    sub rdi, rax
+    sub rdi, 16
+    mov [rax], rdi
+    jmp .Lread_more
+.Lread_bad_dirent:
+    mov rax, -5
+.Lread_return_status:
+    pop r14
+    ret
+
 # Read into a temporary mapping. Only replace the caller's owner on success.
 # rdi = path slot, rsi = output slot, rcx = source position.
 .global fs_read
@@ -419,7 +511,7 @@ fs_list:
     js .Lread_failed
     mov r13, rax
     test ebx, ebx
-    jnz .Lread_grow
+    jnz .Lread_contents
     sub rsp, 144            # x86-64 struct stat
     mov rdi, r13
     mov rsi, rsp
@@ -432,80 +524,11 @@ fs_list:
     and edx, 0xf000
     cmp edx, 0x8000         # S_IFREG
     jne .Lread_abort
-.Lread_grow:
+.Lread_contents:
     mov rdi, rsp
-    mov rcx, r15
-    call vec_grow
-.Lread_more:
-    mov rsi, [rsp]
-    mov rdx, [rsi + 8]
-    mov rax, [rsi]
-    sub rdx, 16
-    sub rdx, rax
-    jz .Lread_grow
-    lea rsi, [rsi + rax + 16]
-    mov rdi, r13
-    test ebx, ebx
-    jnz .Lread_names
-    xor eax, eax            # read
-    syscall
-    cmp rax, -4
-    je .Lread_more
+    call .Lread_into
     test rax, rax
     js .Lread_abort
-    jz .Lread_done
-    mov rsi, [rsp]
-    add [rsi], rax
-    jmp .Lread_more
-# Compact Linux dirent64 records into the same buffer. Each name retains
-# its NUL terminator, so raw filenames can never overlap the next entry.
-.Lread_names:
-    cmp rdx, 512
-    jb .Lread_grow
-    mov eax, 217            # getdents64
-    syscall
-    cmp rax, -4
-    je .Lread_more
-    test rax, rax
-    js .Lread_abort
-    jz .Lread_done
-    mov rdi, rsi
-    lea rdx, [rsi + rax]
-.Lnext_name:
-    lea r8, [rsi + 24]
-    cmp r8, rdx
-    ja .Lread_abort
-    movzx ecx, word ptr [rsi + 16]
-    cmp ecx, 24
-    jb .Lread_abort
-    lea r8, [rsi + rcx]
-    cmp r8, rdx
-    ja .Lread_abort
-    add rsi, 19
-    cmp word ptr [rsi], 0x002e
-    je .Lskip_name
-    cmp word ptr [rsi], 0x2e2e
-    jne .Lcopy_name
-    cmp byte ptr [rsi + 2], 0
-    je .Lskip_name
-.Lcopy_name:
-    cmp rsi, r8
-    jae .Lread_abort
-    lodsb
-    stosb
-    test al, al
-    jnz .Lcopy_name
-.Lskip_name:
-    mov rsi, r8
-    cmp rsi, rdx
-    jb .Lnext_name
-    mov rax, [rsp]
-    sub rdi, rax
-    sub rdi, 16
-    mov [rax], rdi
-    jmp .Lread_more
-
-.Lread_done:
     mov rdi, r13
     mov eax, 3
     syscall
@@ -747,18 +770,9 @@ fs_create:
     mov rdi, rax
     mov rdx, [r15]
     lea rsi, [r15 + 16]
-.Lstage_write:
-    test rdx, rdx
-    jz .Lstage_written
-    mov eax, 1
-    syscall
-    cmp rax, -4
-    je .Lstage_write
+    call .Lwrite_all
     test rax, rax
-    jle .Lstage_abort
-    add rsi, rax
-    sub rdx, rax
-    jmp .Lstage_write
+    jns .Lstage_written
 .Lstage_abort:
     mov eax, 3
     syscall
@@ -1099,7 +1113,7 @@ process_run:
     mov rdi, rax
     mov rdx, [r15]
     lea rsi, [r15 + 16]
-    call .Lpr_send
+    call .Lwrite_all
     test rax, rax
     js .Lpr_failed
     call .Lpr_rewind
@@ -1171,30 +1185,14 @@ process_run:
     call .Lpr_rewind
     test rax, rax
     js .Lpr_failed
-.Lpr_grow:
+    mov r15, [rsp + .Lpr_pos]
     lea rdi, [rsp + .Lpr_bytes]
-    mov rcx, [rsp + .Lpr_pos]
-    call vec_grow
-.Lpr_read:
-    mov rsi, [rsp + .Lpr_bytes]
-    mov rdx, [rsi + 8]
-    mov rax, [rsi]
-    sub rdx, 16
-    sub rdx, rax
-    jz .Lpr_grow
-    lea rsi, [rsi + rax + 16]
-    mov rdi, r13
-    xor eax, eax
-    syscall
-    cmp rax, -4
-    je .Lpr_read
+    push rbx                # exit status
+    xor ebx, ebx
+    call .Lread_into
+    pop rbx
     test rax, rax
     js .Lpr_failed
-    jz .Lpr_commit
-    mov rsi, [rsp + .Lpr_bytes]
-    add [rsi], rax
-    jmp .Lpr_read
-.Lpr_commit:
     mov rax, [rsp + .Lpr_bytes]
     xchg [r14], rax
     mov [rsp + .Lpr_bytes], rax
@@ -1256,7 +1254,7 @@ process_run:
     mov edi, [rsp + .Lpr_pipe + 4]
     lea rsi, [rsp + .Lpr_error]
     mov edx, 8
-    call .Lpr_send
+    call .Lwrite_all
     mov edi, 127
     mov eax, 60
     syscall
@@ -1271,25 +1269,6 @@ process_run:
     xor edx, edx
 .Lpr_duplicate:
     syscall
-    ret
-.Lpr_send:
-    xor eax, eax
-    test rdx, rdx
-    jz .Lpr_return
-.Lpr_write:
-    mov eax, 1
-    syscall
-    cmp rax, -4
-    je .Lpr_write
-    test rax, rax
-    js .Lpr_return
-    jz .Lpr_io_error
-    add rsi, rax
-    sub rdx, rax
-    jnz .Lpr_write
-    ret
-.Lpr_io_error:
-    mov rax, -5
     ret
 .Lpr_memfd:
     lea rdi, [rip + .Lpr_name]
