@@ -46,11 +46,11 @@ fn vm_vector(program: &Vec<i64>, heap: &mut Vec<i64>, kind: i64, v: i64, arg: i6
         return 0;
     }
     if kind == 10 {
-        source_check(program, len != 0, pos, "cannot pop an empty vector");
+        if len == 0 { source_error(program, pos, "cannot pop an empty vector", ""); }
         vec::set(heap, v + 1, len - 1);
         return vec::get(heap, data + len - 1);
     }
-    source_check(program, arg >= 0 && arg < len, pos, "vector index out of bounds");
+    if arg < 0 || arg >= len { source_error(program, pos, "vector index out of bounds", ""); }
     if kind == 11 { return vec::get(heap, data + arg); }
     assert kind == 12;
     vec::set(heap, data + arg, item);

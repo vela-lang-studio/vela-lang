@@ -257,6 +257,15 @@ fn runtime_traps_name_the_dependency_and_host_errors_do_not() {
     assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
 }
 
+fn interpreter_fault(out: std::process::Output, at: &str, stdout: &str) {
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, stdout.as_bytes(), "{out:?}");
+    assert!(
+        out.stderr.starts_with(format!("{at}\n").as_bytes()),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn interpreter_reports_the_exact_arithmetic_operator_after_guest_output() {
     let temp = tempfile::tempdir().unwrap();
@@ -274,16 +283,10 @@ fn interpreter_reports_the_exact_arithmetic_operator_after_guest_output() {
             format!("fn main() {{\r\n io::print(\"🌱\"); let x = {expr};\r\n return;\r\n}}");
         fs::write(root.join("出错.xeno"), source).unwrap();
         let out = run(root, &tool, &["run", "出错.xeno"]);
-        assert_eq!(out.status.code(), Some(1), "{expr} {out:?}");
-        assert_eq!(
-            out.stdout,
-            format!("🌱\n#error byte {byte} {message}\n").as_bytes(),
-            "{expr}"
-        );
-        assert!(
-            out.stderr
-                .starts_with(format!("出错.xeno:2:{column}\n").as_bytes()),
-            "{expr} {out:?}"
+        interpreter_fault(
+            out,
+            &format!("出错.xeno:2:{column}"),
+            &format!("🌱\n#error byte {byte} {message}\n"),
         );
     }
 }
@@ -328,19 +331,13 @@ fn interpreter_bounds_checks_keep_the_locked_snapshot_after_the_program_replaces
             &tool,
             &["run", "app/Xeno.toml", "--locked", "--offline", "--", name],
         );
-        assert_eq!(out.status.code(), Some(1), "{statement} {out:?}");
         assert!(fs::read(root.join(name)).unwrap().is_empty());
         assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
         let byte = units.len() + 1 + prefix.len() + column - 1;
-        assert_eq!(
-            out.stdout,
-            format!("\n#error byte {byte} {message}\n").as_bytes(),
-            "{statement}"
-        );
-        assert!(
-            out.stderr
-                .starts_with(format!("{name}:4:{column}\n").as_bytes()),
-            "{statement} {out:?}"
+        interpreter_fault(
+            out,
+            &format!("{name}:4:{column}"),
+            &format!("\n#error byte {byte} {message}\n"),
         );
     }
 }
@@ -366,15 +363,10 @@ fn interpreter_identifies_the_unsupported_import_or_missing_entry_in_an_abi_decl
     ] {
         fs::write(root.join("abi.xeno"), source).unwrap();
         let out = run(root, &tool, &["run", "abi.xeno"]);
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        assert_eq!(
-            out.stdout,
-            format!("\n#error byte {byte} {reason}\n").as_bytes()
-        );
-        assert!(
-            out.stderr
-                .starts_with(format!("abi.xeno:{at}\n").as_bytes()),
-            "{out:?}"
+        interpreter_fault(
+            out,
+            &format!("abi.xeno:{at}"),
+            &format!("\n#error byte {byte} {reason}\n"),
         );
     }
 }
@@ -387,15 +379,10 @@ fn interpreter_limits_identify_the_rejected_instruction_or_call_site() {
     let check = |source: &str, at: usize, location: &str, output: &str, limit: &str| {
         fs::write(root.join("limits.xeno"), source).unwrap();
         let out = run(root, &tool, &["run", "limits.xeno"]);
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        assert_eq!(
-            out.stdout,
-            format!("{output}\n#error byte {at} interpreter {limit} limit exceeded\n").as_bytes()
-        );
-        assert!(
-            out.stderr
-                .starts_with(format!("limits.xeno:{location}\n").as_bytes()),
-            "{out:?}"
+        interpreter_fault(
+            out,
+            &format!("limits.xeno:{location}"),
+            &format!("{output}\n#error byte {at} interpreter {limit} limit exceeded\n"),
         );
     };
     for (count, limit) in [(0, "stack"), (800, "memory")] {
