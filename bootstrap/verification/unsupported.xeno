@@ -10,15 +10,8 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
 }
 fn reserve_result(out: &mut Vec<i64>, count: i64) { unsupported(out); return; }
 fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64) { unsupported(out); return; }
-fn begin_short(out: &mut Vec<i64>, left: i64, level: i64) -> i64 { unsupported(out); return 0; }
-fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) { unsupported(out); return; }
 fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) { unsupported(out); return; }
-fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) { unsupported(out); return; }
-fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) { unsupported(out); return; }
 fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) { unsupported(out); return; }
-fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 { unsupported(out); return 0; }
-fn begin_else(out: &mut Vec<i64>, site: i64) -> i64 { unsupported(out); return 0; }
-fn end_if(out: &mut Vec<i64>, site: i64) { unsupported(out); return; }
 fn begin_loop(out: &mut Vec<i64>) -> i64 { unsupported(out); return 0; }
 fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 { unsupported(out); return 0; }
 fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) { unsupported(out); return; }

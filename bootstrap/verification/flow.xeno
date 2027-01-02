@@ -1,0 +1,47 @@
+fn copy_state(state: &Vec<i64>) -> Vec<i64> {
+    let mut copy = vec::new();
+    let mut i = 0;
+    while i < vec::len(state) {
+        vec::push(&mut copy, vec::get(state, i));
+        i = i + 1;
+    }
+    return copy;
+}
+
+fn merge_value(smt: &mut Vec<i64>, test: i64, left: i64, right: i64) -> i64 {
+    if left == right { return left; }
+    assert type_of(left) == type_of(right);
+    let id = define(smt, type_of(left));
+    smt_text("(ite ");
+    term(test);
+    smt_text(" ");
+    term(left);
+    smt_text(" ");
+    term(right);
+    smt_line("))");
+    return id;
+}
+
+fn prove_if(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: ProofFunction,
+    start: i64, op: ProofStep, test: i64) {
+    let path_id = vec::get(state, 0);
+    let mut yes = copy_state(state);
+    vec::set(&mut yes, 0, binary(smt, 2, "and", path_id, test));
+    prove_steps(out, smt, &mut yes, f, start, op.a, 0);
+    let count = vec::len(state);
+    let no = negate(smt, test);
+    vec::set(state, 0, binary(smt, 2, "and", path_id, no));
+    prove_steps(out, smt, state, f, op.a, op.b, 0);
+    while vec::len(state) > count { let discarded = vec::pop(state); }
+    // The two arms can reuse the same slot for unrelated block-local types.
+    // Merge only variables that already existed before the branch.
+    let mut i = 2;
+    while i < count {
+        let id = merge_value(smt, test, vec::get(&yes, i), vec::get(state, i));
+        vec::set(state, i, id);
+        i = i + 1;
+    }
+    let continuation = binary(smt, 2, "or", vec::get(&yes, 0), vec::get(state, 0));
+    vec::set(state, 0, continuation);
+    return;
+}

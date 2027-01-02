@@ -1,0 +1,163 @@
+fn extend(id: i64, bits: i64) {
+    let ty = type_of(id);
+    if is_signed(ty) { smt_text("((_ sign_extend "); } else { smt_text("((_ zero_extend "); }
+    smt_number(bits - width(ty));
+    smt_text(") ");
+    term(id);
+    smt_text(")");
+    return;
+}
+
+fn resize(smt: &mut Vec<i64>, src: i64, ty: i64) -> i64 {
+    let from = type_of(src);
+    if ty == from { return src; }
+    let target = define(smt, ty);
+    if width(from) > width(ty) {
+        smt_text("((_ extract ");
+        smt_number(width(ty) - 1);
+        smt_text(" 0) ");
+        term(src);
+        smt_text(")");
+    } else {
+        extend(src, width(ty));
+    }
+    smt_line(")");
+    return target;
+}
+
+fn conversion(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, src: i64) -> i64 {
+    let from = type_of(src);
+    let ty = type_of(op.id);
+    let converted = resize(smt, src, ty);
+    if width(ty) > width(from) && (is_signed(ty) || !is_signed(from)) || from == ty {
+        return converted;
+    }
+    // The extra bit distinguishes a negative i64 from a u64 with identical bits.
+    let fits = define(smt, 2);
+    smt_text("(= ");
+    extend(src, 65);
+    smt_text(" ");
+    extend(converted, 65);
+    smt_line("))");
+    query(smt, path_id, fits, op.pos, "integer overflow", false);
+    return converted;
+}
+
+fn division(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) -> i64 {
+    let ty = type_of(op.id);
+    let zero = constant(smt, ty, 0);
+    let nonzero = binary(smt, 2, "distinct", b, zero);
+    query(smt, path_id, nonzero, op.pos, "division by zero", false);
+    let quotient = op.kind == token_kind("/");
+    if is_signed(ty) {
+        let min = constant(smt, ty, 1 << (width(ty) - 1));
+        let neg_one = constant(smt, ty, -1);
+        let x = binary(smt, 2, "distinct", a, min);
+        let y = binary(smt, 2, "distinct", b, neg_one);
+        let fits = binary(smt, 2, "or", x, y);
+        query(smt, path_id, fits, op.pos, "integer overflow", false);
+        if quotient { return binary(smt, ty, "bvsdiv", a, b); }
+        return binary(smt, ty, "bvsrem", a, b);
+    }
+    if quotient { return binary(smt, ty, "bvudiv", a, b); }
+    return binary(smt, ty, "bvurem", a, b);
+}
+
+fn sign_bit(id: i64) {
+    let bit = width(type_of(id)) - 1;
+    smt_text("((_ extract ");
+    smt_number(bit);
+    smt_text(" ");
+    smt_number(bit);
+    smt_text(") ");
+    term(id);
+    smt_text(")");
+    return;
+}
+
+// Avoid asking the solver to recompute a long sum at a second width.
+// A sign change is safe only for unlike addends or like subtraction operands.
+fn add_fits(smt: &mut Vec<i64>, a: i64, b: i64, value_id: i64, subtract: bool) -> i64 {
+    if !is_signed(type_of(a)) {
+        if subtract { return binary(smt, 2, "bvuge", a, b); }
+        return binary(smt, 2, "bvuge", value_id, a);
+    }
+    let fits = define(smt, 2);
+    if subtract { smt_text("(or (= "); } else { smt_text("(or (distinct "); }
+    sign_bit(a);
+    smt_text(" ");
+    sign_bit(b);
+    smt_text(") (= ");
+    sign_bit(a);
+    smt_text(" ");
+    sign_bit(value_id);
+    smt_line(")))");
+    return fits;
+}
+
+fn operation(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) -> i64 {
+    let signed = is_signed(type_of(a));
+    if op.kind == token_kind("!") || op.kind == token_kind("~") { return negate(smt, b); }
+    if op.kind == token_kind("!=") { return binary(smt, 2, "distinct", a, b); }
+    if op.kind == token_kind(">=") {
+        if signed { return binary(smt, 2, "bvsge", a, b); }
+        return binary(smt, 2, "bvuge", a, b);
+    }
+    if op.kind == token_kind("==") { return binary(smt, 2, "=", a, b); }
+    if op.kind == token_kind("<") {
+        if signed { return binary(smt, 2, "bvslt", a, b); }
+        return binary(smt, 2, "bvult", a, b);
+    }
+    if op.kind == token_kind(">") {
+        if signed { return binary(smt, 2, "bvsgt", a, b); }
+        return binary(smt, 2, "bvugt", a, b);
+    }
+    if op.kind == token_kind("<=") {
+        if signed { return binary(smt, 2, "bvsle", a, b); }
+        return binary(smt, 2, "bvule", a, b);
+    }
+    let ty = type_of(op.id);
+    if op.kind == token_kind("&") { return binary(smt, ty, "bvand", a, b); }
+    if op.kind == token_kind("|") { return binary(smt, ty, "bvor", a, b); }
+    if op.kind == token_kind("^") { return binary(smt, ty, "bvxor", a, b); }
+    if op.kind == token_kind("<<") || op.kind == token_kind(">>") {
+        // The count is an i64. Check all 64 bits before truncating for the SMT shift.
+        let limit = constant(smt, 14, width(ty));
+        let safe = binary(smt, 2, "bvult", b, limit);
+        query(smt, path_id, safe, op.pos, "shift count out of range", false);
+        let count = resize(smt, b, ty);
+        if op.kind == token_kind("<<") { return binary(smt, ty, "bvshl", a, count); }
+        if signed { return binary(smt, ty, "bvashr", a, count); }
+        return binary(smt, ty, "bvlshr", a, count);
+    }
+    if op.kind == token_kind("/") || op.kind == token_kind("%") {
+        return division(smt, path_id, op, a, b);
+    }
+    let mut left = a;
+    if a == -1 {
+        assert op.kind == token_kind("-");
+        left = constant(smt, ty, 0);
+    }
+    if op.kind == token_kind("*") {
+        let bits = 2 * width(ty);
+        let product = binary(smt, ty, "bvmul", a, b);
+        let fits = define(smt, 2);
+        smt_text("(= ");
+        extend(product, bits);
+        smt_text(" (bvmul ");
+        extend(a, bits);
+        smt_text(" ");
+        extend(b, bits);
+        smt_line(")))");
+        query(smt, path_id, fits, op.pos, "integer overflow", false);
+        return product;
+    }
+    let subtract = op.kind == token_kind("-");
+    assert subtract || op.kind == token_kind("+");
+    let mut name = "bvadd";
+    if subtract { name = "bvsub"; }
+    let value_id = binary(smt, ty, name, left, b);
+    let fits = add_fits(smt, left, b, value_id, subtract);
+    query(smt, path_id, fits, op.pos, "integer overflow", false);
+    return value_id;
+}
