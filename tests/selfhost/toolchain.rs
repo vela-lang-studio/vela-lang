@@ -588,5 +588,8 @@ mod optimized;
 #[path = "toolchain/release_order.rs"]
 mod release_order;
 
+#[path = "toolchain/rebuild.rs"]
+mod rebuild;
+
 #[path = "toolchain/borrow.rs"]
 mod borrow;

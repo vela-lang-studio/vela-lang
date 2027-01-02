@@ -2,6 +2,8 @@
 
 [原生前端](../bootstrap/frontend)、[项目管理](../bootstrap/project)、[x86-64](../bootstrap/backends/x86_64)、[C 头文件](../bootstrap/backends/header)和[命令入口](../bootstrap/cli)一起组成 Xeno 编写的文件驱动。它可以重建自身，[初始化项目、编辑依赖和更新锁](bootstrap-edits.md)，检查应用和库，生成独立应用、目标文件、头文件、静态库和共享库。构建一个项目无需重新启动 Rust 种子。从分目录源码重新组装各代编译器见[自举打包](bootstrap-pack.md)。
 
+最小驱动和完整工具都支持 [`bootstrap --rebuild -o 新目录`](bootstrap-rebuild.md)，从检出的源码生成三代项目、目标文件和程序，自动核对后保留顶层可执行文件。
+
 ## 工具版本
 
 `xeno --version` 和 `xeno -V` 在种子、文件驱动和[完整自举工具链](bootstrap-toolchain.md)上输出相同的一行，例如 `xeno 0.1.0`。版本查询不接收位置参数。自举的两个入口和 `bootstrap` 生成的编译器各包共用 [`driver_version`](../bootstrap/cli/driver.xeno)。重建测试会逐包与种子的 Cargo 版本核对。更新工具版本时同步修改这两处。

@@ -4,6 +4,8 @@
 
 [日用验收](bootstrap-readiness.md)将编译器单独移出源码目录后，验证建包、升级、交付和拒绝路径。[解释七包工具](bootstrap-compact-vm.md)在没有外部工具搜索路径的环境下，用解释运行的编译器再构建一个程序。
 
+安装完成后可用 [`bootstrap --rebuild -o 新目录`](bootstrap-rebuild.md) 从当前检出的源码执行三代重建。以下脚本还负责首次冷启动和跨执行后端复验。
+
 ## 构建和复验
 
 在 Linux x86-64 仓库根目录运行。首次启动使用 Rust 种子、Python 3 和 GNU binutils。复验使用 Node.js 24.20.0、Z3、Lean 4.19.0、GNU `env` 与 `timeout`、util-linux `prlimit` 和支持[独占新建](host.md)的临时目录。已有种子可用 `XENO` 指定，否则脚本从锁定的 Cargo 依赖构建。`-o` 可省略，指定时须使用不存在的文件名。
