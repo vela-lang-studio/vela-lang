@@ -21,7 +21,7 @@ test "$("$work/answer")" = 42
 带上已有的 Rust 种子会增加一次独立复核。它只参与检查，不参与此重建路径。
 
 ```sh
-scripts/bootstrap-verified-core.py "$X" --seed target/release/xeno -o "$work/checked"
+scripts/bootstrap-verified-core.py "$X" --seed "${CARGO_TARGET_DIR:-target}/release/xeno" -o "$work/checked"
 cmp "$work/checked/Plain.lean" "$work/checked/Seed.lean"
 ```
 
@@ -81,3 +81,7 @@ RUST_TEST_THREADS=1 LEAN_NUM_THREADS=1 cargo test --offline --locked \
 本轮 `improve-codebase-architecture` 复查将相对范围算术与原有诊断、结构体和基址计算分开。普通实现和受证实现共用一份函数体和契约。复验构建只在临时项目替换定义，默认打包器、外部调用限制、Lean 模型和公理检查均未修改。复查时将第二代重建从复用受证对象改为重新生成并重放手证，另将反汇编工具的输出语言固定为 C。
 
 可信假设沿用[机器码证书](certificates.md)和[链接后函数复验](bootstrap-linked-function.md)。运行脚本需要可信的源码、工具路径、输入快照和私有工作目录。独立的调用位置核对依赖 objdump 和脚本，运行测试只覆盖执行过的路径。数学定理不包含链接器构造基址和总长度、将相对位置转换为绝对位置、外部调用适配器、ELF 读取器、整个编译器、加载后的内存或物理硬件。两代产物一致仍可能保留共同错误。
+
+### 接入连续构建后的复验
+
+在 `cac0f54` 上从已有工具启动，先用种子复核，再以含受证函数的工具启动第二次独立复验。两轮重建的 `Region.lean`、`RegionSpec.lean`、普通工具与复验工具分别相同。两次附加定理重放都只报告三个标准公理。`0x197f89` 的直接调用到达 `0x197fc0`，函数长度 897 字节。普通程序 1,675,264 字节，复验程序 1,675,784 字节，SHA-256 分别为 `3fa8cd5614044b4be594156a6520e99c5828a534d66d15352d7306d6c812e4c8` 和 `18e60999dc0b0e1a5a15c61c4cea581b143872bcbf97879f8684b9170cf2f4ec`。普通程序的[构建会话](bootstrap-session.md)第二轮复用了 2,390 个函数，最终字节与从旧工具升级、从种子启动和两条 C 重建结果相同。
