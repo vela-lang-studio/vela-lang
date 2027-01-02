@@ -1,0 +1,142 @@
+// The frontend still has to check every body. Delay SMT output until it succeeds.
+// Each function records its name position, result, arity, end of preconditions,
+// body, postconditions and end, followed by parameter types and typed steps.
+struct ProofFunction {
+    pos: i64, ret: i64, params: i64, start: i64,
+    captures: i64, body: i64, post: i64, stop: i64
+}
+
+fn proof_function(out: &Vec<i64>, f: i64) -> ProofFunction {
+    return ProofFunction {
+        pos: vec::get(out, f), ret: vec::get(out, f + 1), params: vec::get(out, f + 2),
+        start: f + 7 + vec::get(out, f + 2), captures: vec::get(out, f + 3),
+        body: vec::get(out, f + 4), post: vec::get(out, f + 5), stop: vec::get(out, f + 6)
+    };
+}
+
+fn c_linkage() -> bool { return true; }
+
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    vec::push(out, 0);
+    let mut entry_pos = -1;
+    if entry >= 0 { entry_pos = vec::get(functions, entry); }
+    vec::push(out, entry_pos);
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        check(abi(functions, f) != 1, vec::get(functions, f), "unsupported C import in verification");
+        f = next_function(functions, f);
+    }
+    return;
+}
+
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
+    let at = vec::len(out);
+    vec::set(out, 0, at);
+    let pos = vec::get(functions, f);
+    let ret = vec::get(functions, f + 1);
+    check(ret == 0 || ret == 2 || ret == 14, pos, "unsupported result type in verification");
+    vec::push(out, pos);
+    vec::push(out, ret);
+    vec::push(out, params);
+    vec::push(out, at + 7 + params);
+    vec::push(out, 0);
+    vec::push(out, 0);
+    vec::push(out, 0);
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        check(ty == 2 || ty == 14, vec::get(functions, i), "unsupported parameter type in verification");
+        vec::push(out, ty);
+        i = i + 2;
+    }
+    return;
+}
+
+fn begin_block(out: &mut Vec<i64>) {
+    let i = vec::get(out, 0) + 4;
+    let at = vec::len(out);
+    if vec::get(out, i) == 0 { vec::set(out, i, at); }
+    return;
+}
+
+fn begin_postconditions(out: &mut Vec<i64>) {
+    let i = vec::get(out, 0) + 5;
+    let at = vec::len(out);
+    vec::set(out, i, at);
+    return;
+}
+
+fn end_function(out: &mut Vec<i64>, ret: i64) {
+    let i = vec::get(out, 0) + 6;
+    let at = vec::len(out);
+    vec::set(out, i, at);
+    return;
+}
+
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) { return; }
+fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) { return; }
+fn save_operand(out: &mut Vec<i64>) { return; }
+
+// Steps 1..6 encode literals, locals, result, predicates, returns and writes.
+// Operators use their source token bytes. The type is carried by each temporary.
+struct ProofStep { kind: i64, pos: i64, id: i64, a: i64, b: i64 }
+
+fn proof_step(out: &Vec<i64>, i: i64) -> ProofStep {
+    return ProofStep { kind: vec::get(out, i), pos: vec::get(out, i + 1),
+        id: vec::get(out, i + 2), a: vec::get(out, i + 3), b: vec::get(out, i + 4) };
+}
+
+fn record_step(out: &mut Vec<i64>, kind: i64, pos: i64, id: i64, a: i64, b: i64) {
+    vec::push(out, kind);
+    vec::push(out, pos);
+    vec::push(out, id);
+    vec::push(out, a);
+    vec::push(out, b);
+    return;
+}
+
+fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
+    if type_of(id) != 14 && type_of(id) != 2 { unsupported(out); }
+    record_step(out, 1, 0, id, n, 0);
+    return;
+}
+
+fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
+    record_step(out, 2, vec::get(state, i), id, (i - locals_start(state)) / local_size(), 0);
+    return;
+}
+
+fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    record_step(out, 3, 0, id, 0, 0);
+    return;
+}
+
+fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
+    check(kind >= 0 && kind <= 2, pos, "unsupported predicate in verification");
+    record_step(out, 4, pos, condition, kind, 0);
+    if kind == 1 {
+        let i = vec::get(out, 0) + 3;
+        let at = vec::len(out);
+        vec::set(out, i, at);
+    }
+    return;
+}
+
+fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    record_step(out, 5, 0, id, 0, 0);
+    return;
+}
+
+fn emit_return(out: &mut Vec<i64>) { return; }
+
+fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
+    check(matches(s, pos, "==") || matches(s, pos, "+") || matches(s, pos, "<") || matches(s, pos, ">"),
+        pos, "unsupported operator in verification");
+    record_step(out, byte(s, pos), pos, id, a, b);
+    return;
+}
+
+fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
+    record_step(out, 6, vec::get(state, i), id, (i - locals_start(state)) / local_size(), 0);
+    return;
+}

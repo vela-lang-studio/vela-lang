@@ -18,6 +18,7 @@ cli = argparse.ArgumentParser(description=__doc__)
 target = cli.add_mutually_exclusive_group()
 target.add_argument("--driver", action="store_true", help="pack the self-hosted offline project driver")
 target.add_argument("--c", action="store_true", help="pack the C emitter without assembling runtime code")
+target.add_argument("--verify", action="store_true", help="pack the SMT verifier without a code emitter")
 args = cli.parse_args()
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 root = Path(__file__).resolve().parents[1]
@@ -31,7 +32,7 @@ def package(directory):
 
 backend = "c" if args.c else "x86_64"
 print(package(bootstrap))
-print(package(bootstrap / "backends" / backend))
+print(package(bootstrap / "verification" if args.verify else bootstrap / "backends" / backend))
 if args.driver:
     print(package(bootstrap / "project"))
     print((bootstrap / "project/checksum.xeno").read_text(encoding="utf-8"))
@@ -49,7 +50,7 @@ for part in ("name", "source"):
         text = name.encode() if part == "name" else (root / f"std/{name}.xeno").read_bytes()
         print(f"    if id == {index} {{ return {xeno_string(text)}; }}")
     print('    return "";\n}')
-if args.c:
+if args.c or args.verify:
     sys.exit(0)
 
 with TemporaryDirectory() as work:
