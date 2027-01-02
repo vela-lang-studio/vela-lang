@@ -160,13 +160,19 @@ fn unknown_identifies_the_first_unresolved_goal_but_a_missing_solver_has_no_sour
 }
 
 #[test]
-fn jit_locates_runtime_faults_in_the_compiled_snapshot_and_preserves_guest_output() {
+fn both_engines_locate_runtime_faults_in_the_compiled_snapshot_and_preserve_guest_output() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let tool = tools(root);
     let source = "fn main(){\r\n io::println(\"ok\");\r\n assert false;\r\n return;}";
     fs::write(root.join("trap.xeno"), source).unwrap();
+    let interpreted = run(root, &tool, &["run", "trap.xeno"]);
+    assert_eq!(interpreted.status.code(), Some(1), "{interpreted:?}");
+    assert!(
+        interpreted.stderr.starts_with(b"trap.xeno:3:9\n"),
+        "{interpreted:?}"
+    );
     let node = root.join("run-node");
     fs::write(
         &node,
@@ -194,12 +200,13 @@ fn jit_locates_runtime_faults_in_the_compiled_snapshot_and_preserves_guest_outpu
         out.stdout,
         format!("ok\n\n#error byte {pos} assertion failed\n").as_bytes()
     );
+    assert_eq!(interpreted.stdout, out.stdout);
     assert_eq!(fs::read(root.join("trap.xeno")).unwrap(), b"replaced");
     assert!(out.stderr.starts_with(b"trap.xeno:3:9\n"), "{out:?}");
 }
 
 #[test]
-fn jit_distinguishes_a_dependency_trap_from_a_host_error() {
+fn runtime_traps_name_the_dependency_and_host_errors_do_not() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let tool = tools(root);
@@ -233,6 +240,15 @@ fn jit_distinguishes_a_dependency_trap_from_a_host_error() {
     assert!(
         out.stderr.starts_with(b"app/scale/src/lib.xeno:2:11\n"),
         "{out:?}"
+    );
+    let interpreted = run(root, &tool, &["run", "app", "--locked"]);
+    assert_eq!(interpreted.status.code(), Some(1), "{interpreted:?}");
+    assert_eq!(interpreted.stdout, out.stdout);
+    assert!(
+        interpreted
+            .stderr
+            .starts_with(b"app/scale/src/lib.xeno:2:11\n"),
+        "{interpreted:?}"
     );
     let missing = invoke(&root.join("no-node"));
     assert_eq!(missing.status.code(), Some(1), "{missing:?}");
