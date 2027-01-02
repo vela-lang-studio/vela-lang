@@ -1,0 +1,9 @@
+sources
+backends/x86_64/sources
+backends/header/sources
+project/sources
+project/checksum.xeno
+project/lock.xeno
+host/files.xeno
+pack/sources
+cli/sources

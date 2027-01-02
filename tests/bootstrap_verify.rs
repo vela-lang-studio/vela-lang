@@ -62,6 +62,10 @@ fn replay(dir: &Path, script: &str) -> String {
 fn self_hosted_verification_is_replayed_by_z3() {
     let work = verifier();
     let dir = work.path();
+    recursive_termination(dir);
+    loop_termination(dir);
+    defined_invariants(dir);
+    loop_invariants(dir);
     checked_successor(dir);
     counterexample(dir);
     inconclusive_replies(dir);
@@ -446,4 +450,145 @@ fn function_contracts(dir: &Path) {
     ] {
         refused(solve(dir, source), "unsupported recursion in verification");
     }
+}
+
+fn loop_invariants(dir: &Path) {
+    for source in [
+        include_str!("../examples/count.xeno"),
+        include_str!("../proof/examples/advance_by.xeno"),
+        include_str!("../proof/examples/quota_grant.xeno"),
+        "fn main()->i64 ensures result == 42; {
+            let mut x=0;
+            while x < 42 invariant x >= 0 && x <= 42; {
+                if x == 4 {return 42;}
+                let mut y=0;
+                while y < 2 invariant y >= 0 && y <= 2; {y = y + 1;}
+                assert y == 2;
+                x = x + 1;
+            }
+            return x;
+        }",
+    ] {
+        checked(dir, source);
+    }
+    let count = include_str!("../examples/count.xeno");
+    refused(
+        solve(dir, &count.replace("i = 0", "i = -1")),
+        "loop invariant initialization obligation counterexample",
+    );
+    refused(
+        solve(dir, &count.replace("i = i + 1", "i = i - 1")),
+        "loop invariant preservation obligation counterexample",
+    );
+    // A single concrete iteration from zero would miss this failure.
+    let later =
+        "fn main(){let mut i=0;while i<10 invariant i>=0 && i<=10; {assert i<5; i=i+1;} return;}";
+    refused(solve(dir, later), "assertion obligation counterexample");
+}
+
+fn defined_invariants(dir: &Path) {
+    let source = "fn main(){ let mut x=1;
+        while false invariant 1/x == 1; {x=0;} return; }";
+    checked(dir, source);
+    let pos = source.find('/').unwrap();
+    for wrong in [
+        source.replace("x=1", "x=0"),
+        source.replace("false", "true "),
+    ] {
+        refused(
+            solve(dir, &wrong),
+            &format!("byte {pos} division by zero obligation counterexample"),
+        );
+    }
+}
+
+fn total(dir: &Path, source: &str) -> Output {
+    fs::write(dir.join("input.xeno"), source).unwrap();
+    Command::new("bootstrap/verification/check.sh")
+        .arg(dir.join("verify"))
+        .arg("--total")
+        .stdin(fs::File::open(dir.join("input.xeno")).unwrap())
+        .output()
+        .unwrap()
+}
+
+fn loop_termination(dir: &Path) {
+    let nested = "fn main(){
+        let mut x=2;
+        while x>0 invariant x>=0; decreases x; {
+            let mut y=2;
+            while y>0 invariant y>=0; decreases y; { y=y-1; }
+            x=x-1;
+        }
+        return;
+    }";
+    let out = total(dir, nested);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    for stalled in [nested.replace("x=x-1;", ""), nested.replace("y=y-1;", "")] {
+        refused(
+            total(dir, &stalled),
+            "loop decrease obligation counterexample",
+        );
+    }
+    for source in [
+        include_str!("../proof/examples/advance_by.xeno"),
+        include_str!("../proof/examples/quota_grant.xeno"),
+    ] {
+        let out = total(dir, source);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("total correctness"));
+    }
+    for (source, reason) in [
+        (
+            "fn main(){while false {} return;}",
+            "missing loop decreases",
+        ),
+        (
+            "fn main(){while true decreases 1; {} return;}",
+            "loop decrease obligation counterexample",
+        ),
+        (
+            "fn main(){while false decreases -1; {} return;}",
+            "negative measure obligation counterexample",
+        ),
+        (
+            "fn main() decreases 1/0; {return;}",
+            "division by zero obligation counterexample",
+        ),
+        (
+            "fn main(){let mut i=0; while i==0 decreases 1-i; {i=2;} return;}",
+            "negative measure obligation counterexample",
+        ),
+    ] {
+        checked(dir, source);
+        refused(total(dir, source), reason);
+    }
+}
+
+fn recursive_termination(dir: &Path) {
+    let leaves = include_str!("../examples/verified/termination.xeno");
+    let mutual = "fn main()->i64 ensures result == 0; {return left(20);}
+        fn left(n:i64)->i64 requires n>=0; ensures result==0;
+            decreases n; {if n==0{return 0;} return right(0,n-1);}
+        fn right(base:i64, distance:i64)->i64 requires distance>=0; ensures result==0;
+            decreases distance; {if distance==0{return 0;} return left(distance-1);}";
+    for source in [leaves, mutual] {
+        let out = total(dir, source);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    }
+    for bad in [
+        leaves.replace("leaves(left)", "leaves(n)"),
+        leaves.replace("leaves(n - left)", "leaves(n)"),
+        mutual.replace("right(0,n-1)", "right(0,n)"),
+        mutual.replace("left(distance-1)", "left(distance)"),
+    ] {
+        refused(
+            total(dir, &bad),
+            "recursive call decrease obligation counterexample",
+        );
+    }
+    refused(
+        total(dir, &mutual.replace("decreases distance;", "")),
+        "missing decreases clause",
+    );
 }

@@ -1,0 +1,45 @@
+// Only this command deliberately creates a new .xeno source file.
+fn driver_pack() {
+    let mut target = -1;
+    let mut output = -1;
+    let mut i = 1;
+    while i < env::count() {
+        let arg = driver_arg(i);
+        if driver_is(&arg, "-o") {
+            i = i + 1;
+            pkg_check(output < 0 && i < env::count(), "expected one compiler source output");
+            let path = driver_arg(i);
+            pkg_check(pkg_byte(&path, 0) != 45 && host_suffix(&path, ".xeno"),
+                "pack requires -o FILE.xeno");
+            output = i;
+        } else {
+            pkg_check(target < 0, "choose one compiler target");
+            target = i;
+        }
+        i = i + 1;
+    }
+    pkg_check(output >= 0, "pack requires -o FILE.xeno");
+    let source = driver_compiler(target);
+    let path = env::arg(output);
+    let bytes = host_bytes(&source, 0);
+    pkg_check(fs::create(&path, &bytes, false), "cannot create compiler source");
+    return;
+}
+
+fn driver_compiler(target: i64) -> Vec<i64> {
+    let mut name = vec::new();
+    if target < 0 {
+        pkg_text(&mut name, "native");
+    } else {
+        let flag = driver_arg(target);
+        pkg_check(pkg_prefix(&flag, 0, "--") && vec::len(&flag) > 2, "expected a compiler target");
+        let mut i = 2;
+        while i < vec::len(&flag) {
+            let b = vec::get(&flag, i);
+            pkg_check(b >= 97 && b <= 122 || i > 2 && (b == 95 || pkg_digit(b)), "invalid compiler target");
+            vec::push(&mut name, b);
+            i = i + 1;
+        }
+    }
+    return pack_sources(&name);
+}

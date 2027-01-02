@@ -4,7 +4,7 @@
 
 ## 复验
 
-在 Linux x86-64 上从仓库根目录运行。需要种子编译器、Python 3、GNU binutils 和 Z3。若已保留二代编译器，可直接打包并编译验证器。
+在 Linux x86-64 上从仓库根目录运行。需要种子编译器、Python 3、GNU binutils 和 Z3。若已保留带命令行的二代编译器，可[直接打包并编译验证器](bootstrap-pack.md)，无需 Python 和 GNU binutils。
 
 ```sh
 set -eu
@@ -17,6 +17,7 @@ scripts/bootstrap-native-source.py --verify > "$work/verify.xeno"
 PATH=/nonexistent "$work/stage2" < "$work/verify.xeno" > "$work/verify"
 chmod +x "$work/verify"
 bootstrap/verification/check.sh "$work/verify" < proof/examples/successor.xeno
+bootstrap/verification/check.sh "$work/verify" --total < examples/verified/termination.xeno
 ```
 
 [进程脚本](../bootstrap/verification/check.sh)把输入只保存一次。它用这份快照先生成 SMT，再运行 Z3，成功退出且错误流为空后用同一快照和响应文件重放。求解器每个查询的预算为 5 秒，整个进程的预算为 30 秒。只有脚本成功才表示本次外部求解及检查均通过。
@@ -29,7 +30,7 @@ z3 -t:5000 -T:30 "$work/goals.smt2" > "$work/answers"
 "$work/verify" --check "$work/answers" < proof/examples/successor.xeno
 ```
 
-独立使用 `--check` 只比较响应序列，无法鉴别响应文件的来源或时效。不要从已有文件推断新程序通过了验证。
+要同时验证终止性，可在生成与检查命令上都加 `--total`，检查时写成 `--total --check FILE`。独立使用 `--check` 只比较响应序列，无法鉴别响应文件的来源或时效。不要从已有文件推断新程序通过了验证。
 
 ## 语义和证据
 
@@ -37,7 +38,7 @@ z3 -t:5000 -T:30 "$work/goals.smt2" > "$work/answers"
 - 一般函数的前置条件逐条安全求值并成为假设，合取必须有解。`main` 还须从无条件入口满足前置。先捕获入口值，再对任意候选返回值检查后置的安全性，最后证明函数体的实际结果满足后置。断言先证明再用于后续推理。逻辑短路只在确实会求值的路径检查右侧，每个提前返回都独立检查后置。分支汇合只保留仍可继续的路径，用 `ite` 合并进入分支前已存在的局部变量。
 - [定宽整数](../bootstrap/verification/scalar.xeno)遵循受检临时值的位宽和符号。加减按符号变化或无符号进借位判断溢出，乘法检查双倍位宽的精确积。除余排除零除和有符号最小值遇到负一。移位先检查完整的 64 位计数，再按操作数宽度编码。转换用 65 位比较源值与目标值，区分符号不同但比特相同的整数。
 - [加一](../proof/examples/successor.xeno)实测返回 `sat`、`unsat`、`unsat`。第一条表示输入存在，后两条排除溢出与违反后置的输入。去掉上界会在加号处报告溢出反例。另有[交换局部变量](../proof/examples/swap.xeno)的验证。Z3 遇到极小资源预算返回 `unknown` 时，验证器单独报告。显式 `timeout`、缺失、多余或畸形响应都失败。仅返回 `unknown` 时不猜测原因。
-- 目前只证明部分正确性。函数级 `decreases` 由前端检查类型，不产生终止证明。循环、递归、C 导入、运行时聚合值、借用和 I/O 会被拒绝。尚未从模型提取反例参数。验证依赖前端、步骤与源码对应关系、SMT 编码、Z3、响应检查和进程脚本，未证明资源可用性、验证器本身和目标机器码。普通构建没有自动启用此验证器。
+- 默认验证部分正确性，允许没有度量的循环、拒绝递归，仅对 `decreases` 做前端检查。`--total` 增加终止义务，允许直接递归和互递归。C 导入、运行时聚合值、借用和 I/O 会被拒绝。尚未从模型提取反例参数。验证依赖前端、步骤与源码对应关系、SMT 编码、Z3、响应检查和进程脚本，未证明资源可用性、验证器本身和目标机器码。普通构建没有自动启用此验证器。
 
 [独立测试](../tests/bootstrap_verify.rs)可用 `cargo test --locked --test bootstrap_verify` 运行。实测第二、第三代编译器在无命令搜索路径的环境下分别生成逐字节相同的验证器，均通过加一函数。原有自举与分包测试同时通过。
 
@@ -53,8 +54,18 @@ z3 -t:5000 -T:30 "$work/goals.smt2" > "$work/answers"
 
 ### 调用与标准库
 
-[调用验证](../bootstrap/verification/calls.xeno)按前端的临时值顺序绑定实参，再证明每条调用前置，捕获 `old`，最后为返回值引入独立的新符号并假设后置。没有公开后置时，调用者只能依赖返回类型。调用图先用显式栈排除递归，未选中的分支也参加检查。
+[调用验证](../bootstrap/verification/calls.xeno)按前端的临时值顺序绑定实参，再证明每条调用前置，捕获 `old`，最后为返回值引入独立的新符号并假设后置。没有公开后置时，调用者只能依赖返回类型。调用图按所有函数体构建，未选中的分支也参加递归分组。
 
 [区间限制](../examples/verified/clamp.xeno)、[字节替换](../examples/verified/bitfield.xeno)和[跨标准库调用](../examples/verified/alignment.xeno)分别通过 21、27、68 条查询。四个本地辅助函数示例也已通过，含[定宽调用](../proof/examples/wide_echo.xeno)、[直接返回](../proof/examples/tail_room.xeno)、[调用后继续](../proof/examples/remaining.xeno)和[保留局部](../proof/examples/framed_size.xeno)。这里验证它们的源级契约。
 
 架构复查发现原调用回调只有目标编号，导致所有错误都指向同一条前置。前端现在传入调用表达式的位置，原来的 C 和直接原生发射器仍生成原有调用。把最后一次调用改成 `clamp(42, 100, 0)` 时，测试要求报错位置恰好是这次调用的首字节。
+
+### 循环与递归
+
+[循环](../bootstrap/verification/loops.xeno)先在入口证明不变式，再把循环体可能改写的外部局部变量换成任意同类型值，保留其余绑定。在满足不变式的任意循环头检查条件，进入循环体的路径在每条能回到循环头的边上都须重新证明不变式。条件不成立的路径进入后续语句，提前返回的路径检查函数后置。`--total` 还要求每个循环给出 `decreases`。在入口和每次回到循环头时检查度量可求值且非负，回到循环头时必须比本轮开始时严格小。最后一次条件测试也受非负约束。
+
+[递归](../bootstrap/verification/calls.xeno)以显式栈实现 Tarjan 算法。总正确性要求同一强连通分量内有调用关系的每个函数提供度量。函数入口先证明度量可求值且非负。在同分量调用处，用本次实参计算目标度量，证明它严格小于调用者入口度量，之后才使用目标函数的后置。调用者所在路径包含短路求值条件。
+
+[终止示例](../examples/verified/termination.xeno)的 28 条义务全部通过。以 `--total` 重放十六个手写机器码证书示例的源程序，其中十五个通过。[批量取余](../proof/examples/batch_remainder.xeno)的余数不变式在本机上述预算下收到 `unknown`，验证器报错且不给出结论。这次源级重放没有使用手写证明。
+
+架构复查发现两个容易遗漏的边界。仅检查深度优先遍历发现的回边会漏掉同一分量内的其他调用，当前先完整分组再检查每条内边。度量如果沿用普通表达式发射，会让未执行的证明条件影响程序运行。前端现在始终检查度量的语法和类型，只有请求总正确性的证明层记录表达式，直接原生与 C 后端仍擦除度量。自举和分包回归覆盖运行时擦除与跨代固定点，另有[自举验证测试](../tests/bootstrap_verify.rs)覆盖停滞的内外层循环、遗漏度量和互递归参数顺序。

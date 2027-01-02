@@ -1,3 +1,15 @@
+// At an arbitrary loop head, definedness is part of the induction hypothesis.
+// Both the initial state and every back edge must establish it.
+fn arithmetic(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, goal: i64, pos: i64, reason: str) {
+    let path_id = vec::get(state, 0);
+    if assume {
+        vec::set(state, 0, binary(smt, 2, "and", path_id, goal));
+    } else {
+        query(smt, path_id, goal, pos, reason, false);
+    }
+    return;
+}
+
 fn extend(id: i64, bits: i64) {
     let ty = type_of(id);
     if is_signed(ty) { smt_text("((_ sign_extend "); } else { smt_text("((_ zero_extend "); }
@@ -25,7 +37,7 @@ fn resize(smt: &mut Vec<i64>, src: i64, ty: i64) -> i64 {
     return target;
 }
 
-fn conversion(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, src: i64) -> i64 {
+fn conversion(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, op: ProofStep, src: i64) -> i64 {
     let from = type_of(src);
     let ty = type_of(op.id);
     let converted = resize(smt, src, ty);
@@ -39,15 +51,15 @@ fn conversion(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, src: i64) -> i64 
     smt_text(" ");
     extend(converted, 65);
     smt_line("))");
-    query(smt, path_id, fits, op.pos, "integer overflow", false);
+    arithmetic(smt, state, assume, fits, op.pos, "integer overflow");
     return converted;
 }
 
-fn division(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) -> i64 {
+fn division(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, op: ProofStep, a: i64, b: i64) -> i64 {
     let ty = type_of(op.id);
     let zero = constant(smt, ty, 0);
     let nonzero = binary(smt, 2, "distinct", b, zero);
-    query(smt, path_id, nonzero, op.pos, "division by zero", false);
+    arithmetic(smt, state, assume, nonzero, op.pos, "division by zero");
     let quotient = op.kind == token_kind("/");
     if is_signed(ty) {
         let min = constant(smt, ty, 1 << (width(ty) - 1));
@@ -55,7 +67,7 @@ fn division(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) -> 
         let x = binary(smt, 2, "distinct", a, min);
         let y = binary(smt, 2, "distinct", b, neg_one);
         let fits = binary(smt, 2, "or", x, y);
-        query(smt, path_id, fits, op.pos, "integer overflow", false);
+        arithmetic(smt, state, assume, fits, op.pos, "integer overflow");
         if quotient { return binary(smt, ty, "bvsdiv", a, b); }
         return binary(smt, ty, "bvsrem", a, b);
     }
@@ -95,7 +107,7 @@ fn add_fits(smt: &mut Vec<i64>, a: i64, b: i64, value_id: i64, subtract: bool) -
     return fits;
 }
 
-fn operation(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) -> i64 {
+fn operation(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, op: ProofStep, a: i64, b: i64) -> i64 {
     let signed = is_signed(type_of(a));
     if op.kind == token_kind("!") || op.kind == token_kind("~") { return negate(smt, b); }
     if op.kind == token_kind("!=") { return binary(smt, 2, "distinct", a, b); }
@@ -124,14 +136,14 @@ fn operation(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) ->
         // The count is an i64. Check all 64 bits before truncating for the SMT shift.
         let limit = constant(smt, 14, width(ty));
         let safe = binary(smt, 2, "bvult", b, limit);
-        query(smt, path_id, safe, op.pos, "shift count out of range", false);
+        arithmetic(smt, state, assume, safe, op.pos, "shift count out of range");
         let count = resize(smt, b, ty);
         if op.kind == token_kind("<<") { return binary(smt, ty, "bvshl", a, count); }
         if signed { return binary(smt, ty, "bvashr", a, count); }
         return binary(smt, ty, "bvlshr", a, count);
     }
     if op.kind == token_kind("/") || op.kind == token_kind("%") {
-        return division(smt, path_id, op, a, b);
+        return division(smt, state, assume, op, a, b);
     }
     let mut left = a;
     if a == -1 {
@@ -149,7 +161,7 @@ fn operation(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) ->
         smt_text(" ");
         extend(b, bits);
         smt_line(")))");
-        query(smt, path_id, fits, op.pos, "integer overflow", false);
+        arithmetic(smt, state, assume, fits, op.pos, "integer overflow");
         return product;
     }
     let subtract = op.kind == token_kind("-");
@@ -158,6 +170,6 @@ fn operation(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) ->
     if subtract { name = "bvsub"; }
     let value_id = binary(smt, ty, name, left, b);
     let fits = add_fits(smt, left, b, value_id, subtract);
-    query(smt, path_id, fits, op.pos, "integer overflow", false);
+    arithmetic(smt, state, assume, fits, op.pos, "integer overflow");
     return value_id;
 }
