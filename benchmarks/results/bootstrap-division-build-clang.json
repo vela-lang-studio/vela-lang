@@ -1,0 +1,42 @@
+{
+  "commit": "cc2fcf33b17fae1897277be8a0573f86a44de2d5",
+  "bootstrap_tree": "a031ffdce2669caf7ffcf584357f414b98b20754",
+  "hosts": {
+    "before": "92c2f954c6e94c6b8132fee255cad09c931c4bfb3067c4974876cff3573e3d39",
+    "after": "2cca185ef211ea056017d0641ba29c808a3a320dd5445e648709a7d37df75d05"
+  },
+  "system": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+  "cpu": "Intel(R) Core(TM) i5-14490F",
+  "affinity": [6],
+  "load_start": [26.7568359375, 27.94482421875, 26.99169921875],
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
+  "seeds": [17, 59],
+  "samples": 2,
+  "warmups": 0,
+  "release_cc": "clang",
+  "rebuild": {
+    "before": {
+      "cpu_ms": [33127.412000000004, 35990.798000000024],
+      "sha256": "3a3b24bfc0f9dcd22dbff4885efc9034a076233deb522cc70152db8934b2e27a",
+      "bytes": 1642672,
+      "build_ms": [33353.059895, 36541.4169],
+      "median_ms": {
+        "cpu": 34559.10500000001,
+        "build": 34947.2383975
+      }
+    },
+    "after": {
+      "cpu_ms": [34326.06599999999, 35347.769999999975],
+      "sha256": "57836adf1938339e3794b44e496da0d1d304de3e6362c3d9d013ea3fb039b1ee",
+      "bytes": 1646768,
+      "build_ms": [34689.942665, 35530.018037],
+      "median_ms": {
+        "cpu": 34836.91799999998,
+        "build": 35109.980351000006
+      }
+    }
+  },
+  "load_end": [27.04052734375, 27.4541015625, 26.93408203125]
+}
