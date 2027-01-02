@@ -91,20 +91,24 @@ fn optimized_vector_growth_requests_element_bytes_and_releases_the_last_buffer()
         pub extern "C" fn v_{ty}(n:i64)->{ty} {{
             let mut v=vec::new({ty});
             let mut i=0;
-            while i<n {{ vec::push(&mut v,{ty}({value})); i=i+1; }}
+            while i<n {{ vec::push(&mut v,{ty}(i & 127)); i=i+1; }}
+            vec::push(&mut v,{ty}({value}));
             let t=vec::pop(&mut v);
-            assert vec::get(&v,0)==t;
-            vec::set(&mut v,0,{ty}(0));
-            assert vec::get(&v,1)==t && vec::get(&v,0)=={ty}(0);
+            while i>0 {{
+                i=i-1;
+                assert vec::get(&v,i)=={ty}(i & 127);
+            }}
+            vec::set(&mut v,0,t);
+            assert vec::get(&v,1)=={ty}(1) && vec::get(&v,0)==t;
             return t;
         }}"#
         ));
         let expected = if ty == "u64" { "UINT64_MAX" } else { value };
         checks.push_str(&format!(
             r#"
-            peak=0;
-            if (v_{ty}(1025) != {expected} || !released || peak!=2048*{width}) {{
-                fprintf(stderr,"{ty} peak=%zu released=%d\n",peak,released); return 1;
+            peak=0; moves=0;
+            if (v_{ty}(1025) != {expected} || !released || peak!=2048*{width} || moves<2) {{
+                fprintf(stderr,"{ty} peak=%zu released=%d moves=%d\n",peak,released,moves); return 1;
             }}"#
         ));
     }
@@ -115,13 +119,22 @@ fn optimized_vector_growth_requests_element_bytes_and_releases_the_last_buffer()
     let probe = format!(
         r#"
         #include <stdlib.h>
+        #include <string.h>
         static size_t peak;
         static void *last;
-        static int released;
+        static int released, moves;
         static void *measured_realloc(void *old,size_t n) {{
-            if (n>peak) peak=n;
+            if (old!=last || n<=peak) abort();
+            void *next=malloc(n);
+            if (!next) abort();
+            if (old) {{
+                memcpy(next, old, peak);
+                free(old);
+                ++moves;
+            }}
+            peak=n;
             released=0;
-            return last=realloc(old,n);
+            return last=next;
         }}
         static void measured_free(void *p) {{
             if (p && p==last) {{ released=1; last=NULL; }}
@@ -208,9 +221,15 @@ fn every_element_width_survives_growth_indexed_updates_and_reverse_iteration() {
             let k={ty}({value});
             let ans=test(&mut v,k);
             let mut i=0;
-            while i<8195 {{ vec::push(&mut v,k); i=i+1; }}
-            while vec::len(&v)>0 {{ assert vec::pop(&mut v)==k; }}
-            assert vec::len(&v)==0;
+            while i<8195 {{ vec::push(&mut v,{ty}(i & 127)); i=i+1; }}
+            let mut moved=vec::new({ty});
+            vec::push(&mut moved,k);
+            moved=v;
+            while vec::len(&moved)>0 {{
+                i=i-1;
+                assert vec::pop(&mut moved)=={ty}(i & 127);
+            }}
+            assert i==0;
             return ans;
         }}"
         );
