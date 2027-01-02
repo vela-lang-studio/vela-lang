@@ -24,14 +24,9 @@ fn vm_drop_vector(heap: &mut Vec<i64>, v: i64) {
 fn vm_push(heap: &mut Vec<i64>, v: i64, item: i64, pos: i64) {
     let mut data = vec::get(heap, v);
     let len = vec::get(heap, v + 1);
-    if data == 0 || len == (1 << vec::get(heap, data - 1)) {
+    if len == vm_capacity(heap, data) {
         let more = vm_alloc(heap, len + 1, pos);
-        let mut i = 0;
-        while i < len {
-            let value = vec::get(heap, data + i);
-            vec::set(heap, more + i, value);
-            i = i + 1;
-        }
+        vm_copy(heap, more, data, len, pos);
         vm_free(heap, data);
         vec::set(heap, v, more);
         data = more;
@@ -64,10 +59,11 @@ fn vm_vector(heap: &mut Vec<i64>, kind: i64, v: i64, arg: i64, item: i64, pos: i
 
 // Byte vectors cross the host boundary by value. Keep ownership and
 // allocation policy local to the interpreter's vector storage.
-fn vm_to_bytes(heap: &Vec<i64>, v: i64) -> Vec<u8> {
+fn vm_to_bytes(heap: &mut Vec<i64>, v: i64, pos: i64) -> Vec<u8> {
     let mut buffer = vec::new(u8);
     let data = vec::get(heap, v);
     let len = vec::get(heap, v + 1);
+    vm_work(heap, len, pos);
     let mut i = 0;
     while i < len {
         vec::push(&mut buffer, u8(vec::get(heap, data + i)));
@@ -77,6 +73,7 @@ fn vm_to_bytes(heap: &Vec<i64>, v: i64) -> Vec<u8> {
 }
 
 fn vm_from_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>, pos: i64) {
+    vm_work(heap, vec::len(bytes), pos);
     vec::set(heap, v + 1, 0);
     let mut i = 0;
     while i < vec::len(bytes) {

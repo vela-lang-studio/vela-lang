@@ -76,6 +76,7 @@ fn vm_builtin(out: &Vec<i64>, values: &Vec<i64>, heap: &mut Vec<i64>, temps: i64
         check(second >= 0 && second < len, pos, "text index out of bounds");
         return vec::get(out, arg + second);
     }
+    vm_work(heap, len, pos);
     let mut i = 0;
     while i < len {
         vm_output_byte(vec::get(out, arg + i));

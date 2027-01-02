@@ -33,6 +33,36 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
 }
 
 #[test]
+fn c_imports_and_entryless_exports_are_rejected_before_guest_output() {
+    let vm = interpreter();
+    seed_failure(
+        &vm,
+        r#"extern "C" fn external(x:i64)->i64;fn main(){io::print(99);return;}"#,
+    );
+    seed_failure(&vm, r#"pub extern "C" fn answer()->i64{return 42;}"#);
+    let source = r#"pub extern "C" fn answer()->i64{return 42;} fn main()->i64{return answer();}"#;
+    same(&vm, source);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn bulk_operations_cannot_hide_unbounded_work_behind_one_instruction() {
+    let source = "fn main() {
+        let mut i=0;
+        while i<128 {let a=[u8(0);65536];i=i+1;}
+        return;
+    }";
+    let out = native_run::execute(&interpreter(), true, source.as_bytes());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let output = String::from_utf8(out.stdout).unwrap();
+    let at = source.find("a=[").unwrap();
+    assert_eq!(
+        output,
+        format!("\n#error byte {at} interpreter work limit exceeded\n")
+    );
+}
+
+#[test]
 fn records_preserve_layout_nested_copies_and_field_evaluation_order() {
     let vm = interpreter();
     stream_input(include_str!("../examples/record_io.xeno"), &[2, 39]);

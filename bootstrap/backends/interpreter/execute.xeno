@@ -5,7 +5,7 @@ fn publish_image(out: &Vec<i64>) {
     let mut calls = vec::new();
     let mut heap = vm_heap();
     let mut base = 0;
-    let mut temps = vm_enter(out, &mut values, f, vec::get(out, f));
+    let mut temps = vm_enter(out, &mut values, &mut heap, f, vec::get(out, f));
     let mut steps = 0;
     while true {
         let op = vec::get(out, pc);
@@ -68,7 +68,7 @@ fn publish_image(out: &Vec<i64>) {
             vec::push(&mut calls, id);
             base = vec::len(&values);
             f = a;
-            let next = vm_enter(out, &mut values, f, pos);
+            let next = vm_enter(out, &mut values, &mut heap, f, pos);
             let mut i = 0;
             while i < b {
                 let argument = vec::get(out, pc + i);
@@ -119,7 +119,7 @@ fn publish_image(out: &Vec<i64>) {
         }
         if op == 26 {
             let address = vm_start(vec::get(&values, vm_slot(temps, id))) + a;
-            vm_write_field(&mut heap, address, vec::get(&values, vm_slot(temps, b)), type_of(b));
+            vm_write_field(&mut heap, address, vec::get(&values, vm_slot(temps, b)), type_of(b), pos);
         }
         if op == 27 {
             vm_read_field(&mut values, &mut heap, temps, id, a, b, pos);

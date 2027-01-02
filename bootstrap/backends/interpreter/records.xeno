@@ -20,9 +20,9 @@ fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>
     return;
 }
 
-fn vm_write_field(heap: &mut Vec<i64>, address: i64, item: i64, ty: i64) {
+fn vm_write_field(heap: &mut Vec<i64>, address: i64, item: i64, ty: i64, pos: i64) {
     if is_array(ty) || is_record(ty) {
-        vm_copy(heap, address, vm_start(item), item >> 32);
+        vm_copy(heap, address, vm_start(item), item >> 32, pos);
     } else {
         vec::set(heap, address, item);
     }

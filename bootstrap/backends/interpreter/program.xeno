@@ -9,7 +9,12 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
         check(abi(functions, f) != 1, vec::get(functions, f), "interpreter cannot execute programs with C imports");
         f = next_function(functions, f);
     }
-    check(entry >= 0, 0, "missing main");
+    if entry < 0 {
+        let root = application(functions);
+        let mut start = 0;
+        if root != 0 { start = vec::get(functions, root); }
+        error(start, "missing main function", "");
+    }
     check(vec::len(functions) <= 1048576, 0, "interpreter program limit exceeded");
     while vec::len(out) < vec::len(functions) { vec::push(out, 0); }
     vec::set(out, 1, entry);

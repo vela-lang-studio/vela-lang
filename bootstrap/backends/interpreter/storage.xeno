@@ -10,7 +10,7 @@ fn vm_range(start: i64, count: i64) -> i64 {
 
 fn vm_storage(values: &mut Vec<i64>, heap: &mut Vec<i64>, slot: i64, count: i64, pos: i64) -> i64 {
     let mut block = vec::get(values, slot + 1);
-    if block == 0 || count > (1 << vec::get(heap, block - 1)) {
+    if count > vm_capacity(heap, block) {
         vm_free(heap, block);
         block = vm_alloc(heap, count, pos);
         vec::set(values, slot + 1, block);
@@ -19,7 +19,8 @@ fn vm_storage(values: &mut Vec<i64>, heap: &mut Vec<i64>, slot: i64, count: i64,
     return block;
 }
 
-fn vm_copy(heap: &mut Vec<i64>, destination: i64, source: i64, count: i64) {
+fn vm_copy(heap: &mut Vec<i64>, destination: i64, source: i64, count: i64, pos: i64) {
+    vm_work(heap, count, pos);
     let mut i = 0;
     while i < count {
         let value = vec::get(heap, source + i);
@@ -97,6 +98,7 @@ fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base:
     let a = vec::get(out, pc + 3);
     let b = vec::get(out, pc + 4);
     if op == 17 {
+        vm_work(heap, b, pos);
         let data = vm_storage(values, heap, slot, b, pos);
         let mut i = 0;
         while i < b {
@@ -125,6 +127,6 @@ fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base:
     }
     let address = vm_project(values, base, a) + index;
     if op == 20 { vec::set(values, slot, vec::get(heap, address)); }
-    else { vm_write_field(heap, address, vec::get(values, slot), type_of(vec::get(out, pc + 2))); }
+    else { vm_write_field(heap, address, vec::get(values, slot), type_of(vec::get(out, pc + 2)), pos); }
     return 0;
 }

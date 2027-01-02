@@ -28,13 +28,13 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         vm_from_bytes(heap, arg, &data, pos);
         return 1;
     }
-    let path = vm_to_bytes(heap, arg);
+    let path = vm_to_bytes(heap, arg, pos);
     if kind == 16 {
         if fs::mkdir(&path) { return 1; }
         return 0;
     }
     if kind == 19 {
-        let input = vm_to_bytes(heap, second);
+        let input = vm_to_bytes(heap, second, pos);
         if fs::create(&path, &input, third != 0) { return 1; }
         return 0;
     }
