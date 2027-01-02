@@ -142,6 +142,7 @@ fn execute(source: &[i64], input: &[i64], output: &Value, mode: ProcessMode) -> 
         stdin.write_all(&input)?;
         stdin.rewind()?;
     }
+    drop(input);
     let mut stdout = anonymous_file()?;
     command.stdin(stdin).stdout(stdout.try_clone()?);
     let stderr = (mode == ProcessMode::Quiet)

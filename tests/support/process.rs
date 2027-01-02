@@ -166,6 +166,18 @@ pub fn check_files(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             fs::write(dir.join("data"), payload).unwrap();
             assert_eq!(ok(&mut run), expected, "{run:?}, {args:?}");
         }
+        // The names and the pointer array together exceed a single page.
+        let mut cmd = b"/bin/cat\0".to_vec();
+        let mut payload = Vec::new();
+        let mut expected = b"0\n".to_vec();
+        for byte in 0..100 {
+            cmd.push(0);
+            payload.extend(files(&[&[byte]]));
+            expected.push(byte);
+        }
+        fs::write(dir.join("cmd"), cmd).unwrap();
+        fs::write(dir.join("data"), payload).unwrap();
+        assert_eq!(ok(&mut run), expected);
     }
 }
 
@@ -274,14 +286,22 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         int main(int argc, char **argv) {
             if (argc==1) {
                 if (strcmp(argv[0],"xeno-test")) return 10;
-            } else if (argc!=6 || strcmp(argv[0],"./child") || argv[1][0] ||
+            } else if (argc!=6 || strcmp(argv[0],"./child") ||
                 strcmp(argv[2],"a * $HOME") || strcmp(argv[3],"\xff") ||
-                strcmp(argv[4],"def") || argv[5][0]) return 10;
+                strcmp(argv[4],"def") || !!argv[1][0]!=!!argv[5][0]) return 10;
             if (!getenv("XENO_PROBE") || strcmp(getenv("XENO_PROBE"),"from parent")) return 11;
             for (int i=3; i<15; ++i) if (fcntl(i,F_GETFD)!=-1) return 12;
             if (fcntl(15,F_GETFD)<0) return 13;
             unsigned char byte=0;
-            if (read(0,&byte,1)!=1 || byte!=255 || read(0,&byte,1)!=0) return 14;
+            if (argc==6 && argv[1][0]) {
+                if (read(0,&byte,1)!=0) return 17;
+                for (int i=1; i<=5; i+=4) {
+                    int fd=open(argv[i],O_RDWR);
+                    if (fd<0 || read(fd,&byte,1)!=1 || byte!=i || read(fd,&byte,1)!=0) return 18;
+                    if (write(fd,"!",1)!=-1 || lseek(fd,0,SEEK_SET)!=0 || write(fd,"!",1)!=-1) return 19;
+                    close(fd);
+                }
+            } else if (read(0,&byte,1)!=1 || byte!=255 || read(0,&byte,1)!=0) return 14;
             if (write(1,&byte,1)!=1) return 15;
             write(2,"X",1);
             raise(SIGPIPE);
@@ -301,6 +321,13 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             assert fs::read(&image_path,&mut image);
             let mut data=vec::new(u8);
             vec::push(&mut data,u8(255));
+            let mut files=vec::new(u8);
+            vec::push(&mut files,u8(1));
+            while vec::len(&files)<8 {vec::push(&mut files,u8(0));}
+            vec::push(&mut files,u8(1));
+            vec::push(&mut files,u8(1));
+            while vec::len(&files)<17 {vec::push(&mut files,u8(0));}
+            vec::push(&mut files,u8(5));
             let mut output=vec::new(u8);
             if env::count()==5 {
                 assert fs::lock(&here,false);
@@ -317,6 +344,7 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 assert process::run(&command,&data,&mut output)== -24;
                 assert process::run_quiet(&command,&data,&mut output)== -24;
                 assert process::run_image(&image,&data,&mut output)== -24;
+                assert process::run_files(&command,&files,&mut output)== -24;
                 assert vec::pop(&mut output)==u8(42);
                 assert fs::lock(&here,false);
                 assert fs::read(&path,&mut command);
@@ -336,6 +364,9 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 assert process::run_image(&image,&data,&mut output)==269;
                 assert vec::len(&output)==1;
                 assert vec::pop(&mut output)==u8(255);
+                assert process::run_files(&command,&files,&mut output)==269;
+                assert vec::len(&output)==1;
+                assert vec::pop(&mut output)==u8(5);
                 if i%2==0 { assert fs::unlock(); }
                 i=i+1;
             }
@@ -362,7 +393,7 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             let output = child::output(&mut launch);
             assert!(output.status.success(), "{launch:?} -> {output:?}");
             assert!(output.stdout.is_empty());
-            let expected = if mask < 4 { 24 } else { 0 };
+            let expected = if mask < 4 { 36 } else { 0 };
             assert_eq!(output.stderr, vec![b'X'; expected], "{launch:?}");
         }
     }
