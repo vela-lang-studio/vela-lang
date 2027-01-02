@@ -96,11 +96,17 @@ fn pkg_join(dir: &Vec<i64>, name: str) -> Vec<i64> {
 
 fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
     let path = pkg_join(dir, name);
-    let data = project_read(&path);
+    return pkg_read_file(&path);
+}
+
+fn pkg_read_file(path: &Vec<i64>) -> Vec<i64> {
+    let data = project_read(path);
     if vec::len(&data) == 1 && pkg_byte(&data, 0) == -1 {
-        pkg_fail_at("cannot read ", &path, pkg_all(&path));
+        pkg_fail_at("cannot read ", path, pkg_all(path));
     }
-    pkg_check(pkg_utf8(&data), "invalid UTF-8 in project file");
+    if !pkg_utf8(&data) {
+        pkg_fail_at("invalid UTF-8 in project file ", path, pkg_all(path));
+    }
     return data;
 }
 

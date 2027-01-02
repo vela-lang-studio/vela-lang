@@ -1,0 +1,55 @@
+fn pkg_test_order(entries: &Vec<i64>) -> Vec<i64> {
+    let mut names = vec::new();
+    let mut i = 0;
+    while i < vec::len(entries) {
+        let name = lock_next(entries, i);
+        let suffix = name.end - text::len(".xeno");
+        if suffix > i && pkg_prefix(entries, suffix, ".xeno") {
+            let mut j = vec::len(&names);
+            pkg_save_span(&mut names, name);
+            while j > 0 && pkg_lex(entries, pkg_load_span(&names, j - 2), entries, name) > 0 {
+                let previous = pkg_load_span(&names, j - 2);
+                vec::set(&mut names, j, previous.start);
+                vec::set(&mut names, j + 1, previous.end);
+                j = j - 2;
+            }
+            vec::set(&mut names, j, name.start);
+            vec::set(&mut names, j + 1, name.end);
+        }
+        i = name.end + 1;
+    }
+    return names;
+}
+
+fn project_test_count(plan: &Vec<i64>) -> i64 {
+    return vec::get(plan, 0);
+}
+
+fn project_test_path(plan: &Vec<i64>, index: i64) -> pkg_span {
+    assert index >= 0 && index < project_test_count(plan);
+    return pkg_load_span(plan, 1 + index * 3);
+}
+
+fn project_tests(root: &Vec<i64>) -> Vec<i64> {
+    let dir = pkg_join(root, "tests");
+    let entries = lock_optional_listing(root, &dir);
+    let names = pkg_test_order(&entries);
+    let count = vec::len(&names) / 2;
+    pkg_check(count > 0, "no tests found, expected tests/*.xeno");
+    let mut plan = vec::new();
+    vec::push(&mut plan, count);
+    while vec::len(&plan) < 1 + 3 * count { vec::push(&mut plan, 0); }
+    let mut i = 0;
+    while i < count {
+        let mut path = pkg_join(&dir, "");
+        pkg_append(&mut path, &entries, pkg_load_span(&names, i * 2));
+        let source = pkg_read_file(&path);
+        let name = lock_copy(&mut plan, &path, pkg_all(&path));
+        let body = lock_copy(&mut plan, &source, pkg_all(&source));
+        vec::set(&mut plan, 1 + i * 3, name.start);
+        vec::set(&mut plan, 2 + i * 3, body.start);
+        vec::set(&mut plan, 3 + i * 3, body.end);
+        i = i + 1;
+    }
+    return plan;
+}

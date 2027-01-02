@@ -174,17 +174,18 @@ fn lock_matches(data: &Vec<i64>, req: pkg_span, version: pkg_span) -> bool {
     return pkg_matches(data, req, data, parsed);
 }
 
-// An absent package can rule out an upstream version. An unreadable package
-// cannot, so require a complete listing of its parent to establish absence.
-fn lock_vendor_listing(root: &Vec<i64>, dir: &Vec<i64>, data: &Vec<i64>, name: pkg_span) -> Vec<i64> {
-    let versions = project_list(dir);
-    if vec::len(&versions) != 1 || pkg_byte(&versions, 0) != -1 { return versions; }
-    let parent = pkg_join(root, "vendor");
-    let entries = lock_listing(&parent);
+// Only a complete listing of the parent can establish absence.
+fn lock_optional_listing(parent: &Vec<i64>, dir: &Vec<i64>) -> Vec<i64> {
+    let listing = project_list(dir);
+    if vec::len(&listing) != 1 || pkg_byte(&listing, 0) != -1 { return listing; }
+    let entries = lock_listing(parent);
+    let mut start = vec::len(parent);
+    if pkg_byte(dir, start) == 47 { start = start + 1; }
+    let name = pkg_span { start: start, end: vec::len(dir) };
     let mut i = 0;
     while i < vec::len(&entries) {
         let entry = lock_next(&entries, i);
-        if pkg_same(&entries, entry, data, name) { pkg_fail_at("cannot list ", dir, pkg_all(dir)); }
+        if pkg_same(&entries, entry, dir, name) { pkg_fail_at("cannot list ", dir, pkg_all(dir)); }
         i = entry.end + 1;
     }
     return vec::new();
@@ -201,7 +202,8 @@ fn lock_versions(root: &Vec<i64>, data: &mut Vec<i64>, dirs: &mut Vec<i64>, name
     pkg_text(&mut origin, "vendor:");
     pkg_append(&mut origin, data, name);
     let dir = pkg_dir(root, &origin, pkg_all(&origin));
-    let versions = lock_vendor_listing(root, &dir, data, name);
+    let parent = pkg_join(root, "vendor");
+    let versions = lock_optional_listing(&parent, &dir);
     let mut j = 0;
     while j < vec::len(&versions) {
         let entry = lock_next(&versions, j);
