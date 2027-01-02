@@ -672,10 +672,7 @@ fn record_fields_follow_evaluation_order_and_updates_rebuild_only_the_selected_p
 #[test]
 fn shared_stream_entry_publishes_only_finalized_module_bytes() {
     let source = "fn main()->i64 {return helper(21);}fn helper(n:i64)->i64{return n*2;}";
-    let alternate = packed().replace(
-        include_str!("../bootstrap/backends/wasm/stream.xeno"),
-        include_str!("../bootstrap/cli/stream.xeno"),
-    );
+    let alternate = pack::with_entry(include_str!("../bootstrap/cli/stream.xeno"));
     let generic = xeno::compile(&alternate).unwrap();
     let mut bytes = Vec::new();
     let status = generic.run(&mut source.as_bytes(), &mut bytes);
