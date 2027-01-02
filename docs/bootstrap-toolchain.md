@@ -73,6 +73,8 @@ lean -DwarningAsError=true "$d/auto.lean"
 
 ## 检查与信任范围
 
+- [无宿主构建](bootstrap-cc.md#无宿主目标文件)用 `build --emit freestanding` 生成不依赖运行库的目标文件。`--cc` 指定绝对编译器路径。`--total` 会在启动编译器前完成源码验证。
+
 - `run` 默认使用受资源预算限制的[解释器](bootstrap-interpreter.md)。`--` 后的参数按原始字节传递。`--jit` 不接受程序参数，输入按批次收集。模块没有导入读取操作时，驱动不会等待标准输入结束。引擎不可用、启动异常、协议损坏或程序陷阱都以失败结束。
 - [`test`](bootstrap-project-tests.md) 收集并预检项目的所有测试，支持 `--native` 或 `--jit`、`--verified` 或 `--total`。按文件名顺序运行，进度和证明摘要写入标准错误。
 - `verify` 对整个输入生成查询。`--total` 额外检查终止性。`build --verified` 在编译同一份快照前进行部分正确性检查，`build --total` 要求总正确性。仅在工具退出码为零、标准错误为空且[响应重放](../bootstrap/verification/replay.xeno)通过后发布结果。`--emit-smt` 只保存成功核验的查询，不能将回放文件替换为任意用户输入。
