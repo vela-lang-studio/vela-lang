@@ -1,36 +1,69 @@
 // ET_DYN also covers PIE applications. Check the loadable program
 // headers before trusting section metadata about a dependency.
-fn link_dynamic_segment(data: &Vec<u8>, image: link_span) -> link_span {
-    let table = link_program_headers(data, image);
-    let mut segment = link_span { start: 0, end: 0 };
+fn link_dynamic_segment(data: &Vec<u8>, table: link_span, executable: bool) -> i64 {
+    let mut segment = 0;
     let mut p = table.start;
     while p < table.end {
         let kind = link_read(data, p, 4);
-        link_check(kind != 3, "expected a shared library without an interpreter");
+        link_check(executable || kind != 3, "expected a shared library without an interpreter");
         if kind == 2 {
             let n = link_read(data, p + 32, 8);
-            link_check(segment.end == 0 && n > 0, "invalid ELF dynamic segment");
-            segment = link_region(image, link_read(data, p + 8, 8), n);
+            link_check(segment == 0 && n > 0, "invalid ELF dynamic segment");
+            segment = p;
         }
         p = p + 56;
     }
-    link_check(segment.end != 0, "missing ELF dynamic segment");
+    link_check(segment != 0, "missing ELF dynamic segment");
     return segment;
 }
 
-fn link_dependency_table(data: &Vec<u8>, elf: link_elf) -> link_span {
-    let segment = link_dynamic_segment(data, elf.image);
+// The loader follows virtual addresses. A section offset is trustworthy
+// only if PT_LOAD maps that same range of file bytes at the given address.
+fn link_dynamic_mapping(data: &Vec<u8>, elf: link_elf, section: i64) {
+    let table = link_program_headers(data, elf.image);
+    let bytes = link_contents(data, elf.image, section);
+    let address = link_read(data, section + 16, 8);
+    let mut p = table.start;
+    while p < table.end {
+        if link_read(data, p, 4) == 1 {
+            let base = link_read(data, p + 16, 8);
+            let file = link_region(elf.image, link_read(data, p + 8, 8), link_read(data, p + 32, 8));
+            if base >= 0 && address >= base && bytes.start >= file.start && bytes.end <= file.end &&
+               address - base == bytes.start - file.start { return; }
+        }
+        p = p + 56;
+    }
+    link_check(false, "unmapped ELF dynamic section");
+    return;
+}
+
+fn link_dependency_table(data: &Vec<u8>, elf: link_elf, executable: bool) -> link_span {
+    let table = link_program_headers(data, elf.image);
+    let header = link_dynamic_segment(data, table, executable);
+    let segment = link_region(elf.image, link_read(data, header + 8, 8), link_read(data, header + 32, 8));
+    link_check(segment.start >= elf.image.start + 64 && (segment.end <= table.start || segment.start >= table.end),
+               "overlapping ELF dynamic table");
+    link_check(segment.end <= elf.sections.start || segment.start >= elf.sections.end, "overlapping ELF dynamic table");
     let mut saw_table = false;
     let mut p = elf.sections.start;
     while p < elf.sections.end {
-        if link_read(data, p + 4, 4) == 6 {
+        let kind = link_read(data, p + 4, 4);
+        if kind == 6 {
             let dynamic = link_contents(data, elf.image, p);
-            link_check(dynamic.start == segment.start && dynamic.end == segment.end, "invalid ELF dynamic segment");
+            link_check(dynamic.start == segment.start && dynamic.end == segment.end &&
+                       link_read(data, p + 16, 8) == link_read(data, header + 16, 8), "invalid ELF dynamic segment");
+            link_dynamic_mapping(data, elf, p);
             link_check(!saw_table && (dynamic.end - dynamic.start) % 16 == 0 &&
                        link_read(data, p + 56, 8) == 16, "invalid ELF dynamic table");
             link_check(link_read(data, p + 40, 4) == link_read(data, elf.symbol_table + 40, 4),
                        "invalid ELF dynamic string table");
             saw_table = true;
+        } else {
+            if kind != 8 {
+                let bytes = link_contents(data, elf.image, p);
+                link_check(bytes.start == bytes.end || segment.end <= bytes.start || segment.start >= bytes.end,
+                           "overlapping ELF dynamic table");
+            }
         }
         p = p + 64;
     }
@@ -38,12 +71,18 @@ fn link_dependency_table(data: &Vec<u8>, elf: link_elf) -> link_span {
     return segment;
 }
 
+struct link_dynamic_info { elf: link_elf, entries: link_span, needed: i64, soname: link_span }
+
 // The loader and our symbol lookup must agree on the tables' addresses.
-fn link_dependency_tags(data: &Vec<u8>, file: link_file, elf: link_elf) -> bool {
-    let dynamic = link_dependency_table(data, elf);
+fn link_dynamic_entries(data: &Vec<u8>, elf: link_elf, executable: bool) -> link_dynamic_info {
+    let dynamic = link_dependency_table(data, elf, executable);
     let names = link_section(elf.sections, link_read(data, elf.symbol_table + 40, 4));
-    let mut needed = false;
-    let mut named = false;
+    link_dynamic_mapping(data, elf, names);
+    link_dynamic_mapping(data, elf, elf.symbol_table);
+    let mut needed = 0;
+    let mut soname = link_span { start: 0, end: 0 };
+    let mut size = false;
+    let mut stride = false;
     let mut strings = false;
     let mut symbols = false;
     let mut hashed = false;
@@ -51,13 +90,18 @@ fn link_dependency_tags(data: &Vec<u8>, file: link_file, elf: link_elf) -> bool 
     while t < dynamic.end && link_read(data, t, 8) != 0 {
         let tag = link_read(data, t, 8);
         let value = link_read(data, t + 8, 8);
-        if tag == 0x6fff_fffb {
+        if !executable && tag == 0x6fff_fffb {
             link_check((value & 0x0800_0000) == 0, "expected a shared library, found PIE");
         }
         link_check(tag != 22 && (tag != 30 || (value & 4) == 0), "unsupported text relocations");
-        if tag == 1 {
+        if !executable && tag == 1 {
             link_library_name(data, link_string(data, elf.strings, value));
-            needed = true;
+            needed = needed + 1;
+        }
+        if tag == 14 {
+            link_check(!executable, "unexpected shared library SONAME");
+            link_check(soname.start == 0, "multiple SONAME tags");
+            soname = link_string(data, elf.strings, value);
         }
         if tag == 4 || tag == 0x6fff_fef5 { hashed = true; }
         if tag == 5 {
@@ -68,24 +112,25 @@ fn link_dependency_tags(data: &Vec<u8>, file: link_file, elf: link_elf) -> bool 
             link_check(!symbols && value == link_read(data, elf.symbol_table + 16, 8), "invalid ELF dynamic symbol table");
             symbols = true;
         }
-        if tag == 10 { link_check(value == elf.strings.end - elf.strings.start, "invalid ELF dynamic string size"); }
-        if tag == 11 { link_check(value == 24, "invalid ELF dynamic symbol size"); }
-        if tag == 14 {
-            link_check(!named, "multiple SONAME tags");
-            let soname = link_string(data, elf.strings, value);
-            link_check(link_equal(data, file.name, soname), "shared library name differs from SONAME");
-            named = true;
+        if tag == 10 {
+            link_check(!size && value == elf.strings.end - elf.strings.start, "invalid ELF dynamic string size");
+            size = true;
+        }
+        if tag == 11 {
+            link_check(!stride && value == 24, "invalid ELF dynamic symbol size");
+            stride = true;
         }
         t = t + 16;
     }
     link_check(t < dynamic.end, "unterminated ELF dynamic table");
-    link_check(strings && symbols && hashed, "incomplete ELF dynamic table");
-    return needed;
+    link_check(strings && symbols && hashed && size && stride, "incomplete ELF dynamic table");
+    return link_dynamic_info { elf: elf, entries: link_span { start: dynamic.start, end: t },
+                               needed: needed, soname: soname };
 }
 
 // Only explicit inputs can satisfy imports. Names in DT_NEEDED must
 // match the deployed files. This layer never opens a path on its own.
-fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, providers: &mut Vec<i64>) {
+fn link_read_library(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>) -> link_dynamic_info {
     link_library_name(data, file.name);
     let mut prior = 0;
     while prior < vec::len(libraries) {
@@ -96,14 +141,26 @@ fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, pr
     }
     let elf = link_read_elf(data, file.data, 3, 11);
     link_check(elf.symbols.end > elf.symbols.start, "missing ELF dynamic symbol table");
-    let needed = link_dependency_tags(data, file, elf);
+    let library = link_dynamic_entries(data, elf, false);
+    if library.soname.start != 0 {
+        link_check(link_equal(data, file.name, library.soname), "shared library name differs from SONAME");
+    }
+    vec::push(libraries, file.path.start);
+    vec::push(libraries, file.name.start);
+    vec::push(libraries, file.name.end);
+    return library;
+}
+
+fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, providers: &mut Vec<i64>) {
+    let library = link_read_library(data, file, libraries);
+    let elf = library.elf;
     let mut i = elf.symbols.start;
     while i < elf.symbols.end {
         let symbol = link_symbol_at(data, elf, i);
         let binding = symbol.binding;
         // Only function imports with an actual dependency are supported.
         // A strong untyped reference may be a deferred host callback.
-        if binding == 1 && symbol.section == 0 && (!needed || (symbol.info & 15) != 2) {
+        if binding == 1 && symbol.section == 0 && (library.needed == 0 || (symbol.info & 15) != 2) {
             link_reject_name(data, symbol.name, "undefined symbol");
         }
         if link_exported_function(symbol) {
@@ -111,9 +168,6 @@ fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, pr
         }
         i = i + 24;
     }
-    vec::push(libraries, file.path.start);
-    vec::push(libraries, file.name.start);
-    vec::push(libraries, file.name.end);
     return;
 }
 

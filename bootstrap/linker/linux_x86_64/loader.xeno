@@ -14,3 +14,8 @@ fn link_bind_import(out: &mut Vec<u8>, stub: i64, address: i64, index: i64) {
     link_put(out, 0, 8);
     return;
 }
+
+// The C driver may supply these direct dependencies without an input path.
+fn link_runtime_library(data: &Vec<u8>, name: link_span) -> bool {
+    return link_matches(data, name, "libc.so.6") || link_matches(data, name, "libgcc_s.so.1");
+}

@@ -20,7 +20,7 @@ fn link_symbol_at(data: &Vec<u8>, elf: link_elf, pos: i64) -> link_symbol {
     if (info & 15) == 2 && section > 0 && section < count {
         let p = link_section(elf.sections, section);
         let mut base = 0;
-        if link_read(data, elf.image.start + 16, 2) == 3 { base = link_read(data, p + 16, 8); }
+        if link_read(data, elf.image.start + 16, 2) != 1 { base = link_read(data, p + 16, 8); }
         link_check((link_read(data, p + 8, 8) & 6) == 6 && base >= 0 && value >= base &&
                    value - base < link_read(data, p + 32, 8), "invalid ELF function section");
     }
