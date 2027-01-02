@@ -1,3 +1,4 @@
+use crate::target::linux_x86_64::{ELF_HEADER, accepts_object};
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -17,12 +18,10 @@ fn check_members(objects: &[PathBuf]) -> io::Result<()> {
                 "duplicate archive member '{name}'"
             )));
         }
-        // A regular archive may contain arbitrary bytes. Require ELF64 LE, ET_REL, EM_X86_64.
-        let mut header = [0u8; 20];
+        let mut header = [0u8; ELF_HEADER];
         if path.extension().is_none_or(|s| s != "o")
             || fs::File::open(path)?.read_exact(&mut header).is_err()
-            || &header[..7] != b"\x7fELF\x02\x01\x01"
-            || header[16..] != [1, 0, 62, 0]
+            || !accepts_object(&header)
         {
             return Err(io::Error::other(format!(
                 "expected a relocatable x86-64 ELF .o file: {}",
