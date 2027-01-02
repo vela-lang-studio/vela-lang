@@ -14,6 +14,8 @@ mod buffer;
 mod certificate;
 #[path = "bootstrap_verify/ranges.rs"]
 mod ranges;
+#[path = "bootstrap_verify/remainder.rs"]
+mod remainder;
 #[path = "bootstrap_verify/sequences.rs"]
 mod sequences;
 #[path = "bootstrap_verify/witness.rs"]

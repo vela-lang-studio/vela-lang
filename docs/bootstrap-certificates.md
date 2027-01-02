@@ -59,7 +59,7 @@ bootstrap/verification/certificate/check.sh "$work/certificate" --auto "$auto/ve
 
 两条 `--auto` 命令都对同一快照执行[自举验证器](bootstrap-verification.md)的 `--total` 路径，并对实际对象按原有预算运行 Lean。自动路径的 `Preserves` 定理证明模型和指令间的语义保持，功能契约仍依赖 Z3。单独运行 `--translate` 只生成精化证明材料。手写路径的 `Certified` 定理还会链接用户提供的 `Meets` 证明。两者使用同一份受检程序结构和对象字节。
 
-自动构建重放十六个示例时，十五个成功，输出对象与独立种子对应产物逐字节相同。[批量取余](../proof/examples/batch_remainder.xeno)在余数不变式收到 `unknown`，构建失败且标准输出为空。改用上一节的手写证明可通过。加一、多个循环局部、窄返回和有前置语句的调用四例的自动 Lean 文件也分别与种子逐字节对照通过。
+早期自动构建重放十六个示例时，十五个成功，输出对象与独立种子对应产物逐字节相同。[批量取余](../proof/examples/batch_remainder.xeno)在余数不变式收到 `unknown`，构建失败且标准输出为空。改用上一节的手写证明可通过。加一、多个循环局部、窄返回和有前置语句的调用四例的自动 Lean 文件也分别与种子逐字节对照通过。
 
 架构复查发现进程成功退出不代表工具实际执行了检查。用空命令代替 SMT 验证器时，空脚本和空回复一度能通过。现在要求存在真实查询，按查询数核对最终摘要，且必须声明总正确性。Lean 重放也会拒绝空定理和空报告。此检查能发现误配置，无法认证工具身份。验证器、求解器与 Lean 可执行文件仍须来自受信环境。
 
@@ -114,3 +114,5 @@ bootstrap/verification/certificate/check.sh "$work/certificate" --auto "$auto/ve
 ### 统一的六包驱动
 
 对 `889302a` 的三代工具用 `build --emit certified-obj --proof` 和 `--emit-lean` 重放全部 16 组手证，对象与定理文件逐字节等于独立工具的既有结果。GCC 和 Clang 各自链接[真实 C 调用者](../proof/examples/linked.c)并运行通过。再用 `verify --object` 对同一批原始对象独立执行自动路径。15 组通过，`batch_remainder` 在 5 秒单次预算内未得到解。复询核对相同前缀后求解器明确返回超时，命令失败且未发布自动证明文件。工程组织和宿主适配的变化没有扩大模型范围。
+
+在 `8343a31` 上，[有符号余数的循环证明](remainder-proof.md)让同一份 `batch_remainder` 的 24 条义务通过。16 个自举自动对象均与手证对象一致，重放得到 28 份公理报告。`f2ef465` 合入七包工具链后再次对照两端的全部 64 份 SMT 文件、批量取余的两种 Lean 文件及 1,080 字节对象，均与此前相应结果一致。自动路径依然信任 Z3。
