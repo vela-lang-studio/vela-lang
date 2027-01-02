@@ -70,11 +70,11 @@ fn driver_build_path(name: &Vec<i64>, options: driver_options, entry: &Vec<i64>,
 // directory only after a complete artifact exists, and serialize rebuilds.
 fn driver_publish_build(path: &Vec<u8>, data: &Vec<u8>, options: driver_options) {
     let executable = artifact_executable(options.emit);
+    let text = host_values(path);
     if options.output >= 0 {
-        pkg_check(fs::create(path, data, executable), "cannot create output");
+        if !fs::create(path, data, executable) { pkg_fail_at("cannot create output ", &text, pkg_all(&text)); }
         return;
     }
-    let text = host_values(path);
     let mut dir = host_parent(&text);
     let slash = vec::pop(&mut dir);
     pkg_check(slash == 47 && pkg_is(&dir, host_filename(&dir), ".xeno"), "expected build directory");
@@ -83,6 +83,6 @@ fn driver_publish_build(path: &Vec<u8>, data: &Vec<u8>, options: driver_options)
     host_lock(&dir, false);
     let published = fs::publish(path, data, executable);
     host_unlock();
-    pkg_check(published, "cannot publish output");
+    if !published { pkg_fail_at("cannot publish output ", &text, pkg_all(&text)); }
     return;
 }

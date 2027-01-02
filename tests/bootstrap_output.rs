@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
     sync::OnceLock,
 };
@@ -14,67 +14,35 @@ fn ok(result: Output) -> Vec<u8> {
 
 // Exercise the packaged driver's source selection and public output API
 // independently of which formats are exposed by its command parser.
-fn probe() -> &'static Path {
-    static PROBE: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
-    &PROBE
-        .get_or_init(|| {
-            let d = tempfile::tempdir().unwrap();
-            let packed = ok(Command::new("scripts/bootstrap-native-source.py")
-                .arg("--driver")
-                .output()
-                .unwrap());
-            let source = String::from_utf8(packed).unwrap();
-            let entry = r#"fn main() {
-            let mut links = vec::new();
-            let mut options = driver_options_for(&mut links, 2);
-            let format = env::arg(2);
-            options.emit = i64(vec::get(&format, 0)) - 48;
-            let mut publish = false;
-            if env::count() > 3 {
-                let flag = driver_arg(3);
-                if driver_is(&flag, "--lib") { options.library = 1; }
-                if driver_is(&flag, "-o") { options.output = 4; }
-                if driver_is(&flag, "--link") { vec::push(&mut links, 4); }
-                if driver_is(&flag, "--proof") { options.evidence.proof = 4; }
-                publish = driver_is(&flag, "--publish");
-                if publish && env::count() > 4 { options.output = 4; }
-            }
-            let mut entry = vec::new();
-            let mut name = vec::new();
-            let input = driver_build_source(options, &mut entry, &mut name);
-            let path = driver_build_path(&name, options, &entry, &links);
-            if publish {
-                let mut data = vec::new(u8);
-                if artifact_executable(options.emit) {
-                    let image = compile_image(input);
-                    data = host_bytes(&image, image_start(&image));
-                } else {
-                    data = native_object(input, false, false, false);
-                }
-                driver_publish_build(&path, &data, options);
-            }
-            let mut i = 0;
-            while i < vec::len(&path) {
-                io::write(i64(vec::get(&path, i)));
-                i = i + 1;
-            }
-            return;
-        }"#;
-            let source = source.replace("fn main() {\n    driver_main();\n    return;\n}", entry);
-            fs::write(d.path().join("probe.xeno"), source).unwrap();
-            ok(Command::new(env!("CARGO_BIN_EXE_xeno"))
-                .current_dir(d.path())
-                .args(["build", "probe.xeno", "-o", "probe"])
-                .output()
-                .unwrap());
-            let path = d.path().join("probe");
-            (d, path)
-        })
-        .1
+fn probe() -> Command {
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    static IMAGE: OnceLock<fs::File> = OnceLock::new();
+    let image = IMAGE.get_or_init(|| {
+        let packed = ok(Command::new("scripts/bootstrap-native-source.py")
+            .arg("--driver")
+            .output()
+            .unwrap());
+        let source = String::from_utf8(packed).unwrap();
+        let native = include_str!("../bootstrap/cli/native.xeno");
+        let (functions, _) = native.split_once("fn main()").unwrap();
+        let probe = include_str!("bootstrap_output/probe.xeno");
+        assert!(source.contains(native));
+        let source = source.replace(native, &format!("{functions}{probe}"));
+        let bytes = xeno::compile(&source)
+            .unwrap_or_else(|e| panic!("{}", e.render("probe.xeno", &source)))
+            .emit_elf()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe");
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::File::open(path).unwrap()
+    });
+    Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()))
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(probe())
+    probe()
         .current_dir(dir)
         .env_clear()
         .env("PATH", "/nonexistent")
@@ -235,7 +203,7 @@ fn explicit_names_are_preserved_and_sensitive_destinations_rejected() {
         refused(run(dir, &[name, "0"]), "protected output path");
     }
     let invalid = std::ffi::OsStr::from_bytes(b"invalid\xff");
-    let result = Command::new(probe())
+    let result = probe()
         .current_dir(dir)
         .arg("check")
         .arg(invalid)
@@ -309,4 +277,93 @@ fn default_publication_replaces_whole_images_but_explicit_outputs_stay_exclusive
     assert_eq!(fs::metadata(&obj).unwrap().mode() & 0o777, 0o600);
     assert!(fs::read(obj).unwrap().starts_with(b"\x7fELF"));
     assert_eq!(fs::read_dir(dir.join(".xeno")).unwrap().count(), 2);
+}
+
+#[test]
+fn a_rejected_build_cannot_touch_an_alias_or_leave_a_partial_output() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    fs::write(dir.join("unit.xeno"), "fn main() { return; }").unwrap();
+    let sensitive = dir.join("keep");
+    fs::write(&sensitive, b"original").unwrap();
+    let out = dir.join(".xeno");
+    let image = out.join("unit");
+    let exe = ["unit.xeno", "0", "--publish"];
+    symlink(dir, &out).unwrap();
+    refused(run(dir, &exe), "cannot lock ");
+    assert!(!dir.join("unit").exists());
+    refused(
+        run(dir, &["unit.xeno", "0", "--publish", ".xeno/explicit"]),
+        "cannot create output",
+    );
+    assert!(!dir.join("explicit").exists());
+    fs::remove_file(&out).unwrap();
+    fs::create_dir(&out).unwrap();
+    symlink(&sensitive, &image).unwrap();
+    refused(run(dir, &exe), "cannot publish output");
+    assert!(image.is_symlink());
+    fs::remove_file(&image).unwrap();
+    fs::hard_link(&sensitive, &image).unwrap();
+    refused(run(dir, &exe), "cannot publish output");
+    assert_eq!(fs::read(&sensitive).unwrap(), b"original");
+    assert_eq!(fs::read(&image).unwrap(), b"original");
+    fs::remove_file(&image).unwrap();
+    fs::write(&image, b"read only").unwrap();
+    fs::set_permissions(&image, fs::Permissions::from_mode(0o444)).unwrap();
+    refused(run(dir, &exe), "cannot publish output");
+    assert_eq!(fs::read(&image).unwrap(), b"read only");
+    let long = "x".repeat(255);
+    fs::write(dir.join(&long), "fn main() { return; }").unwrap();
+    refused(
+        run(dir, &[&long, "1", "--publish"]),
+        &format!("cannot publish output ./.xeno/{long}.o"),
+    );
+    assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+}
+
+#[test]
+fn concurrent_rebuilds_publish_a_complete_image_without_truncating_the_previous_one() {
+    use std::process::Stdio;
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let product = dir.join(".xeno/answer");
+    fs::write(dir.join("bad.xeno"), "fn main() { return").unwrap();
+    refused(run(dir, &["bad.xeno", "0", "--publish"]), "#error byte ");
+    assert!(!dir.join(".xeno").exists());
+    let mut builds = Vec::new();
+    let mut expected = Vec::new();
+    for name in ["31", "42"] {
+        let file = format!("{name}/answer.xeno");
+        fs::create_dir(dir.join(name)).unwrap();
+        fs::write(
+            dir.join(&file),
+            format!("fn main()->i64 {{ return {name}; }}"),
+        )
+        .unwrap();
+        ok(run(
+            dir,
+            &[&file, "0", "--publish", &format!("expected-{name}")],
+        ));
+        expected.push(fs::read(dir.join(format!("expected-{name}"))).unwrap());
+        builds.push(file);
+    }
+    let start = |file: &str| {
+        probe()
+            .current_dir(dir)
+            .env_clear()
+            .args(["check", file, "0", "--publish"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    for _ in 0..3 {
+        let peers = [start(&builds[0]), start(&builds[1])];
+        for child in peers {
+            ok(child.wait_with_output().unwrap());
+        }
+        assert!(expected.contains(&fs::read(&product).unwrap()));
+        assert_eq!(fs::read_dir(dir.join(".xeno")).unwrap().count(), 1);
+    }
 }
