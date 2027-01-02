@@ -1,0 +1,121 @@
+// Arrays and slices are ranges of guest cells. Only a frame's own blocks
+// are released on return. No host pointers enter the value representation.
+fn vm_start(value: i64) -> i64 {
+    return value & 0xffff_ffff;
+}
+
+fn vm_range(start: i64, count: i64) -> i64 {
+    return start | (count << 32);
+}
+
+fn vm_storage(values: &mut Vec<i64>, heap: &mut Vec<i64>, slot: i64, count: i64, pos: i64) -> i64 {
+    let mut block = vec::get(values, slot + 1);
+    if count > vm_capacity(heap, block) {
+        vm_free(heap, block);
+        block = vm_alloc(heap, count, pos);
+        vec::set(values, slot + 1, block);
+    }
+    vec::set(values, slot, vm_range(block, count));
+    return block;
+}
+
+fn reserve_result(out: &mut Vec<i64>, count: i64) { return; }
+
+fn append_item(out: &mut Vec<i64>, items: &mut Vec<i64>, item: i64, index: i64) {
+    vec::push(items, item);
+    return;
+}
+
+fn emit_list(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, items: &Vec<i64>) {
+    let pos = vm_pos(out);
+    vm_emit(out, 17, pos, id, 0, vec::len(items));
+    vm_append(out, items, pos);
+    return;
+}
+
+fn emit_repeat(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, item: i64) {
+    vm_emit(out, 17, -1, id, item, array_count(type_of(id)));
+    return;
+}
+
+fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) {
+    let mut count = array_count(ty);
+    if is_slice(ty) { count = -base; }
+    vm_emit(out, 18, pos, 0, index, count);
+    return;
+}
+
+fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, id: i64) {
+    let ty = type_of(base);
+    if is_array(ty) { emit_constant(out, id, array_count(ty)); }
+    else { vm_emit(out, 19, -1, id, base, 0); }
+    return;
+}
+
+fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i64) {
+    vm_emit(out, 19, -1, id, base, index);
+    return;
+}
+
+// The compiler checks the projection against the declared layout. Encode
+// the root binding and its offset together for local reads and writes.
+fn vm_projection(state: &Vec<i64>, i: i64, fields: &Vec<i64>) -> i64 {
+    let mut offset = 0;
+    if vec::len(fields) > 0 { offset = vec::get(fields, 0); }
+    return vm_local(state, i) | (offset << 32);
+}
+
+fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, index: i64, id: i64) {
+    vm_emit(out, 20, vec::get(state, binding), id, vm_projection(state, binding, fields), index);
+    return;
+}
+
+fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) {
+    vm_emit(out, 21, vec::get(state, i), id, vm_projection(state, i, fields), index);
+    return;
+}
+
+fn vm_project(values: &Vec<i64>, base: i64, projection: i64) -> i64 {
+    let root = vec::get(values, vm_register(base, vm_start(projection)));
+    return vm_start(root) + (projection >> 32);
+}
+
+fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base: i64, temps: i64, pc: i64, ins: VmInstruction) -> i64 {
+    let op = ins.op;
+    let pos = ins.pos;
+    let slot = vm_slot(temps, ins.id);
+    let a = ins.a;
+    let b = ins.b;
+    if op == 17 {
+        vm_work(heap, b, pos);
+        let data = vm_storage(values, heap, slot, b, pos);
+        let mut i = 0;
+        while i < b {
+            let mut item = a;
+            if item == 0 { item = vec::get(out, pc + i); }
+            vec::set(heap, data + i, vec::get(values, vm_slot(temps, item)));
+            i = i + 1;
+        }
+        if a == 0 { return b; }
+        return 0;
+    }
+    if op == 18 {
+        let index = vec::get(values, vm_slot(temps, a));
+        let mut count = b;
+        if b < 0 { count = vec::get(values, vm_slot(temps, -b)) >> 32; }
+        check(index >= 0 && index < count, pos, "array index out of bounds");
+        return 0;
+    }
+    let mut index = 0;
+    if b != 0 { index = vec::get(values, vm_slot(temps, b)); }
+    if op == 19 {
+        let range = vec::get(values, vm_slot(temps, a));
+        if b == 0 { vec::set(values, slot, range >> 32); }
+        else { vec::set(values, slot, vec::get(heap, vm_start(range) + index)); }
+        return 0;
+    }
+    let address = vm_project(values, base, a) + index;
+    if op == 20 { vec::set(values, slot, vec::get(heap, address)); }
+    else { vm_write_field(heap, address, vec::get(values, slot), type_of(ins.id), pos); }
+    return 0;
+}

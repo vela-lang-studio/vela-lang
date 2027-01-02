@@ -1,0 +1,4 @@
+fn main() {
+    interpret_source(read_source(), 0);
+    return;
+}
