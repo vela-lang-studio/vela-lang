@@ -155,3 +155,39 @@ fn archive_selection_observes_the_host_startup_objects() {
         success(run(dir, &dir.join("reference"), &[]))
     );
 }
+
+#[test]
+fn a_shortage_of_handles_is_reported_separately_from_a_linker_exit() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = tools(dir);
+    let cc = executable(&std::env::var("CC").unwrap_or_else(|_| "cc".into()));
+    archive(dir, &cc, "first.a", &["long c_entry(void){return 42;}"]);
+    fs::write(dir.join("end.c"), "static int local;").unwrap();
+    success(
+        Command::new(&cc)
+            .current_dir(dir)
+            .args(["-c", "end.c", "-o", "local.o"])
+            .output()
+            .unwrap(),
+    );
+    success(release(dir, &driver, &cc, &["first.a", "end.c"]));
+    let mut limited = Command::new("prlimit");
+    limited
+        .current_dir(dir)
+        .args(["--nofile=20:20", "--"])
+        .arg(driver)
+        .args(["build", "app.xeno", "--release", "--cc"])
+        .arg(&cc)
+        .args(["--allow-ffi", "--link", "first.a"]);
+    for _ in 0..24 {
+        limited.args(["--link", "local.o"]);
+    }
+    let result = limited.args(["--link", "end.c"]).output().unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stdout).contains("C linker failed (host errno 24"),
+        "{result:?}"
+    );
+    assert_eq!(success(run(dir, &dir.join(".xeno/app"), &[])), b"42\n");
+}

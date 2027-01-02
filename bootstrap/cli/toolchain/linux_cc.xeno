@@ -38,6 +38,15 @@ fn driver_cc_run(command: &mut Vec<u8>, input: &Vec<u8>, failure: str, files: bo
     let mut status = 0;
     if files { status = process::run_files(command, input, &mut output); }
     else { status = process::run(command, input, &mut output); }
+    if status < 0 {
+        io::print("#error link ");
+        io::print(failure);
+        io::print(" (host errno ");
+        io::print(-status);
+        if status == -24 { io::print(", too many open files"); }
+        io::println(")");
+        assert false;
+    }
     link_check(status == 0, failure);
     return output;
 }
