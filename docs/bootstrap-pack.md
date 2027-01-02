@@ -10,7 +10,7 @@
 scripts/bootstrap-driver.sh
 ```
 
-[脚本](../scripts/bootstrap-driver.sh)移除种子副本后，清空各代编译进程的环境，指定不存在的命令搜索路径。它从第一代开始重新打包并重建三次，核对每代源码和二至四代驱动，遍历目标清单，分别构建流式原生编译器、C11 发射器、[标量验证器](bootstrap-verification.md)和[证书工具](bootstrap-certificates.md)。宿主负责启动进程、对照参考输入、比较结果和求解。脚本用新生成的锁构建[离线示例](../examples/offline)，再验证终止性示例。
+[脚本](../scripts/bootstrap-driver.sh)移除种子副本后，清空各代编译进程的环境，指定不存在的命令搜索路径。它从第一代开始重新打包并重建三次，核对每代源码和二至四代驱动，遍历目标清单，分别构建流式原生编译器、C11 发射器、[独立解释器](bootstrap-interpreter.md)、[标量验证器](bootstrap-verification.md)和[证书工具](bootstrap-certificates.md)。宿主负责启动进程、对照参考输入、比较结果和求解。脚本用新生成的锁构建[离线示例](../examples/offline)，再验证终止性示例。
 
 已有第二代驱动时，可以单独执行以下步骤。`DRIVER` 指向该驱动，`-o` 必须指定不存在的文件。
 
