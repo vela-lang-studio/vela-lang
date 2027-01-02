@@ -41,6 +41,7 @@ fn compile_helper(dir: &Path, name: &str, source: &str) {
 }
 
 pub fn check_stderr(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    use std::os::unix::process::ExitStatusExt;
     let temp = tempfile::tempdir().unwrap();
     let source = r#"
         fn main()->i64 {
@@ -61,8 +62,7 @@ pub fn check_stderr(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         let out = child::output(&mut run);
         assert!(out.status.success(), "{run:?}: {out:?}");
         assert_eq!(out.stdout, b"!42\n");
-        assert_eq!(out.stderr.len(), 65538);
-        assert!(out.stderr.chunks_exact(2).all(|pair| pair == [0, 255]));
+        assert!(out.stderr == [0, 255].repeat(32769));
         for broken in [
             fs::File::open("/dev/null").unwrap(),
             fs::OpenOptions::new()
@@ -74,16 +74,34 @@ pub fn check_stderr(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             assert!(out.status.success(), "{run:?}: {out:?}");
             assert_eq!(out.stdout, b"!-1\n", "{run:?}");
         }
+        let launch = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.current_dir(temp.path())
+                .args(["-c", script, "stdio"])
+                .arg(run.get_program())
+                .args(run.get_args());
+            cmd
+        };
+        let interpreter = run.get_program() == env!("CARGO_BIN_EXE_xeno");
         // Rust startup may reopen a missing descriptor on /dev/null.
-        if run.get_program() != env!("CARGO_BIN_EXE_xeno") {
-            let closed = child::output(
-                Command::new("sh")
-                    .args(["-c", "exec 2>&-; exec \"$@\"", "closed"])
-                    .arg(run.get_program())
-                    .args(run.get_args()),
-            );
+        if !interpreter {
+            let closed = child::output(&mut launch("exec 2>&-; exec \"$@\""));
             assert!(closed.status.success(), "{run:?}: {closed:?}");
             assert_eq!(closed.stdout, b"!-1\n");
+        }
+        for (policy, ignore) in [
+            ("trap - PIPE; exec \"$@\"", false),
+            ("trap '' PIPE; exec \"$@\"", true),
+        ] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let out = launch(policy).stderr(writer).output().unwrap();
+            if ignore || interpreter {
+                assert!(out.status.success(), "{run:?}: {out:?}");
+                assert_eq!(out.stdout, b"!-1\n");
+            } else {
+                assert_eq!(out.status.signal(), Some(13), "{run:?}: {out:?}");
+            }
         }
     }
 }

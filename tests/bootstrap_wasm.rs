@@ -349,6 +349,10 @@ fn project_exports_follow_the_selected_root_and_host_operations_fail_before_publ
             "fn main()->i64{let image=vec::new(u8);let mut out=vec::new(u8);return process::run_image(&image,&image,&mut out);}",
             "host operations",
         ),
+        (
+            "fn main(){let a=vec::new(u8);assert process::write_stderr(&a);return;}",
+            "host operations",
+        ),
         (r#"pub extern "C" fn f()->i64{return 42;}"#, "C ABI"),
     ] {
         let err = compile(&generator, source).unwrap_err();
