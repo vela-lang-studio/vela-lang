@@ -234,3 +234,54 @@ fn a_later_constraint_can_reselect_a_shared_vendor_release_without_reopening_the
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
 }
+
+#[test]
+fn a_missing_transitive_release_skips_an_unrelated_broken_alternative() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    fs::write(
+        root.join("Xeno.toml"),
+        "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\nalpha='1'",
+    )
+    .unwrap();
+    package(
+        root,
+        "vendor/alpha/1.9.0",
+        "alpha",
+        "1.9.0",
+        "middle='1'\nz_missing='1'",
+    );
+    package(root, "vendor/alpha/1.0.0", "alpha", "1.0.0", "");
+    package(root, "vendor/middle/1.9.0", "middle", "1.9.0", "");
+    fs::create_dir(root.join("vendor/middle/1.0.0")).unwrap();
+    let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
+    for name in ["alpha", "middle"] {
+        fixture::read(
+            &mut input,
+            &format!("./vendor/{name}"),
+            b"1.0.0\x001.9.0\x00",
+        );
+        vendor(&mut input, root, name, "1.9.0");
+    }
+    let mut absent = input.clone();
+    fixture::send(&mut absent, b"./vendor/z_missing");
+    absent.extend(u16::MAX.to_le_bytes());
+    let mut inaccessible = absent.clone();
+    fixture::read(&mut inaccessible, "./vendor", b"alpha\0middle\0z_missing\0");
+    assert!(
+        run_app("project_lock", inaccessible)
+            .unwrap_err()
+            .contains("cannot list ./vendor/z_missing")
+    );
+    fixture::read(&mut absent, "./vendor", b"alpha\0middle\0");
+    vendor(&mut absent, root, "alpha", "1.0.0");
+    let recovered = run_app("project_lock", absent).unwrap();
+    fs::create_dir(root.join("vendor/z_missing")).unwrap();
+    fixture::read(&mut input, "./vendor/z_missing", b"");
+    vendor(&mut input, root, "alpha", "1.0.0");
+    let lock = run_app("project_lock", input).unwrap();
+    assert_eq!(lock, recovered);
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
+}
