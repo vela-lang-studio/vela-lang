@@ -32,7 +32,10 @@ pub(super) fn image(out: &Value) -> bool {
 
 pub(super) fn write_stderr(arg: &Value) -> bool {
     let bytes = arg.elements().iter().map(|&n| n as u8).collect::<Vec<_>>();
-    let mut pending = bytes.as_slice();
+    write_errors(&bytes)
+}
+
+pub(super) fn write_errors(mut pending: &[u8]) -> bool {
     // std::io::Stderr reports success on EBADF.
     let stderr = io::stderr();
     while !pending.is_empty() {

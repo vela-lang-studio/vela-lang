@@ -156,6 +156,19 @@ write_byte:
     add rsp, 8
     ret
 
+# A diagnostic byte reports write failure to its caller.
+.global write_error_byte
+write_error_byte:
+    push rax
+    mov edi, 2
+    mov rsi, rsp
+    mov edx, 1
+    call .Lwrite_all
+    add rsp, 8
+    shr rax, 63
+    xor eax, 1
+    ret
+
 .global print_text
 print_text:
     lea rsi, [rax + 8]

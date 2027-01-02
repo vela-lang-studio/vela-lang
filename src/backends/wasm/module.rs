@@ -40,6 +40,7 @@ struct Usage {
     host: Option<usize>,
     read: bool,
     write: bool,
+    write_err: bool,
     decimal: bool,
     arrays: bool,
     slices: bool,
@@ -107,6 +108,7 @@ impl Usage {
                 }
                 Kind::Builtin(Builtin::Read, _) => self.read = true,
                 Kind::Builtin(Builtin::Write, _) => self.write = true,
+                Kind::Builtin(Builtin::WriteErr, _) => self.write_err = true,
                 Kind::Builtin(Builtin::Print | Builtin::Println, args) => {
                     self.write = true;
                     self.decimal |= args[0].ty == Ty::I64;
@@ -177,6 +179,12 @@ impl Program {
             types.ty().function([I32], []);
         }
 
+        let write_err_id = imports.len();
+        if used.write_err {
+            imports.import("xeno", "write_err", wasm::EntityType::Function(types.len()));
+            types.ty().function([I32], [I32]);
+        }
+
         let decimal_id = imports.len() + self.functions.len() as u32;
         for (id, f) in self.functions.iter().enumerate() {
             if f.params > 1_000 {
@@ -217,6 +225,7 @@ impl Program {
                 vector_temp: temp + 3 + u32::from(result_local.is_some()),
                 first_function: imports.len(),
                 write_id,
+                write_err_id,
                 decimal_id,
                 errors: &mut errors,
                 strings: &mut strings,
