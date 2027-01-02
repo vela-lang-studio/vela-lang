@@ -31,5 +31,5 @@ bootstrap/verification/check.sh "$work/check" --total < examples/verified/termin
 
 - `pack` 默认目标为 `native`。`--driver`、`--c`、`--verify` 等选项对应 `bootstrap/targets/` 内同名清单。目标名由小写字母开头，可含小写字母、数字与下划线。目标按行列出相对 `bootstrap/` 的 `.xeno` 文件或 `sources`。后者只列相对于自身目录的源码，禁止再嵌套清单。清单接受 LF、CRLF 或省略最后一个换行，禁止空行和路径回退。
 - [打包器](../bootstrap/pack/modules.xeno)逐字节保留 UTF-8 源码，为每个文件追加一个 LF。它按[标准库清单](../bootstrap/libraries)生成名称和正文查找表。[字符串编码](../bootstrap/pack/libraries.xeno)对双引号、反斜线、制表、回车、换行和零字节转义。[模型清单](../bootstrap/models)按行指定目标、函数名和仓库相对路径。[模型打包](../bootstrap/pack/proofs.xeno)只为 `certificate` 装入五份 Lean 模型，只为 `verify` 装入 UTF-8 约束。实际验证仍要独立运行 Lean。
-- `native` 和 `driver` 需要[固定运行时](../src/backends/x86_64/runtime.S)。首次[宿主打包](../scripts/bootstrap-native-source.py)汇编、链接、提取指令和符号偏移。后续 Xeno [比对汇编源码摘要](../bootstrap/pack/runtime.xeno)后复用同一镜像。改动汇编须重新生成首代。摘要检查仅能发现源码漂移，初始工具链和运行时字节仍在可信基内。固定点也不能证明编译器正确。
-- [分包测试](../tests/packaging.rs)核对清单覆盖和重复选择。[跨代测试](../tests/selfhost.rs)改变标准库字节、增加临时目标、使汇编过期并注入非法路径与分隔符。Xeno 输出必须与独立宿主参考相同，失败时不得留下输出或改写已有文件。
+- `native` 和 `driver` 需要[固定运行时](../src/backends/x86_64/runtime.S)。首次[宿主打包](../scripts/bootstrap-native-source.py)汇编、链接、提取指令和符号偏移。后续 Xeno [打包运行时](../bootstrap/pack/runtime.xeno)时使用[自有汇编器](runtime-assembler.md)，重新读取实际汇编源码并计算镜像和入口。改动支持的指令后可由现有驱动继续重建。首次启动工具、汇编器与运行时仍在可信基内，固定点不能证明编译器正确。
+- [分包测试](../tests/packaging.rs)核对清单覆盖和重复选择。[跨代测试](../tests/selfhost.rs)改变标准库字节、增加临时目标、修改运行时并移动后续入口并注入非法路径与分隔符。Xeno 输出必须与独立宿主参考相同，失败时不得留下输出或改写已有文件。

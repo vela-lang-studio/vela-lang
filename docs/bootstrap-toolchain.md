@@ -1,6 +1,6 @@
 # 以多包项目重建 Xeno 工具链
 
-这是[系统语言自举](requirements.md)的集成入口。最小的[项目驱动](bootstrap-driver.md)负责初次组装。它使用与普通用户项目相同的清单、依赖解析、锁、可见性检查、对象生成和链接器构建统一的 `xeno`。新工具也能再次组装并编译整个项目。各代之间不运行 Rust、Cargo、Python、汇编器或宿主链接器。
+这是[系统语言自举](requirements.md)的集成入口。最小的[项目驱动](bootstrap-driver.md)负责初次组装。它使用与普通用户项目相同的清单、依赖解析、锁、可见性检查、对象生成和链接器构建统一的 `xeno`。新工具也能再次组装并编译整个项目。各代之间由 Xeno [汇编运行时](runtime-assembler.md)并链接，不调用 Rust、Cargo、Python、外部汇编器或宿主链接器。
 
 ## 构建和复验
 
