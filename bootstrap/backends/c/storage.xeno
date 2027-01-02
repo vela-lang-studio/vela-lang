@@ -1,152 +1,152 @@
 // A shape used only inside function bodies has no file-scope declaration.
 // Its anonymous values cross storage boundaries only through byte copies.
-fn write_storage(out: &Vec<i64>, ty: i64) {
+fn write_storage(out: &mut Vec<i64>, ty: i64) {
     if is_indexed(ty) && !declared_sequence(out, ty) {
-        io::print("struct");
-        sequence_body(ty);
+        c_text(out, "struct");
+        sequence_body(out, ty);
     } else {
-        write_type(ty);
+        write_type(out, ty);
     }
     return;
 }
 
-fn aggregate_temp(out: &Vec<i64>, id: i64) {
+fn aggregate_temp(out: &mut Vec<i64>, id: i64) {
     write_storage(out, type_of(id));
-    io::print(" ");
-    temp(id);
-    io::println(";");
+    c_text(out, " ");
+    temp(out, id);
+    c_text(out, ";\n");
     return;
 }
 
 fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) {
-    io::print("if((uint64_t)");
-    temp(index);
-    io::print(">=");
+    c_text(out, "if((uint64_t)");
+    temp(out, index);
+    c_text(out, ">=");
     if is_slice(ty) {
-        io::print("(uint64_t)");
-        temp(base);
-        io::print(".len");
+        c_text(out, "(uint64_t)");
+        temp(out, base);
+        c_text(out, ".len");
     } else {
-        io::print(array_count(ty));
+        c_number(out, array_count(ty));
     }
-    trap(pos, "array index out of bounds");
+    trap(out, pos, "array index out of bounds");
     return;
 }
 
 // A C array member already denotes its inline storage. A local or
 // temporary Xeno array has a wrapper so it can pass by value.
-fn subscript(index: i64, field: bool) {
-    if !field { io::print(".items"); }
-    io::print("[");
-    temp(index);
-    io::print("]");
+fn subscript(out: &mut Vec<i64>, index: i64, field: bool) {
+    if !field { c_text(out, ".items"); }
+    c_text(out, "[");
+    temp(out, index);
+    c_text(out, "]");
     return;
 }
 
 fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, index: i64, id: i64) {
-    declare(id);
-    io::print("x");
-    io::print(vec::get(state, binding));
-    write_path(fields);
-    subscript(index, vec::len(fields) != 0);
-    io::println(";");
+    declare(out, id);
+    c_text(out, "x");
+    c_number(out, vec::get(state, binding));
+    write_path(out, fields);
+    subscript(out, index, vec::len(fields) != 0);
+    c_text(out, ";\n");
     return;
 }
 
 fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i64) {
-    declare(id);
-    temp(base);
-    subscript(index, false);
-    io::println(";");
+    declare(out, id);
+    temp(out, base);
+    subscript(out, index, false);
+    c_text(out, ";\n");
     return;
 }
 
 fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
     aggregate_temp(out, id);
     let local_name = vec::get(state, binding);
-    temp(id);
-    io::print(".items=x");
-    io::print(local_name);
+    temp(out, id);
+    c_text(out, ".items=x");
+    c_number(out, local_name);
     if is_vector(ty) {
-        if is_owner(ty) { io::println(".data;"); } else { io::println("->data;"); }
-        temp(id);
-        io::print(".len=xeno_rt_vec_len(");
-        if is_owner(ty) { io::print("&"); }
-        io::print("x");
-        io::print(local_name);
-        io::println(");");
+        if is_owner(ty) { c_text(out, ".data;\n"); } else { c_text(out, "->data;\n"); }
+        temp(out, id);
+        c_text(out, ".len=xeno_rt_vec_len(");
+        if is_owner(ty) { c_text(out, "&"); }
+        c_text(out, "x");
+        c_number(out, local_name);
+        c_text(out, ");\n");
     } else {
-        write_path(fields);
-        if vec::len(fields) == 0 { io::print(".items"); }
-        io::println(";");
-        temp(id);
-        io::print(".len=");
-        io::print(array_count(ty));
-        io::println(";");
+        write_path(out, fields);
+        if vec::len(fields) == 0 { c_text(out, ".items"); }
+        c_text(out, ";\n");
+        temp(out, id);
+        c_text(out, ".len=");
+        c_number(out, array_count(ty));
+        c_text(out, ";\n");
     }
     return;
 }
 
-fn write_stop(id: i64, stop: i64) {
+fn write_stop(out: &mut Vec<i64>, id: i64, stop: i64) {
     if stop == 0 {
-        temp(id);
-        io::print(".len");
+        temp(out, id);
+        c_text(out, ".len");
     } else {
-        temp(stop);
+        temp(out, stop);
     }
     return;
 }
 
 fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
     if stop != 0 {
-        io::print("if((uint64_t)");
-        temp(stop);
-        io::print(">(uint64_t)");
-        temp(id);
-        io::print(".len");
-        trap(pos, "slice out of bounds");
+        c_text(out, "if((uint64_t)");
+        temp(out, stop);
+        c_text(out, ">(uint64_t)");
+        temp(out, id);
+        c_text(out, ".len");
+        trap(out, pos, "slice out of bounds");
     }
     if start != 0 {
-        io::print("if((uint64_t)");
-        temp(start);
-        io::print(">(uint64_t)");
-        write_stop(id, stop);
-        trap(pos, "slice out of bounds");
+        c_text(out, "if((uint64_t)");
+        temp(out, start);
+        c_text(out, ">(uint64_t)");
+        write_stop(out, id, stop);
+        trap(out, pos, "slice out of bounds");
         // A zero-length C buffer can have a null pointer. Do not even
         // add zero to it when forwarding an empty window.
-        io::print("if(");
-        temp(start);
-        io::print(")");
-        temp(id);
-        io::print(".items+=");
-        temp(start);
-        io::println(";");
+        c_text(out, "if(");
+        temp(out, start);
+        c_text(out, ")");
+        temp(out, id);
+        c_text(out, ".items+=");
+        temp(out, start);
+        c_text(out, ";\n");
     }
-    temp(id);
-    io::print(".len=");
-    write_stop(id, stop);
+    temp(out, id);
+    c_text(out, ".len=");
+    write_stop(out, id, stop);
     if start != 0 {
-        io::print("-");
-        temp(start);
+        c_text(out, "-");
+        temp(out, start);
     }
-    io::println(";");
+    c_text(out, ";\n");
     return;
 }
 
 fn emit_window_limit(out: &mut Vec<i64>, id: i64, count: i64, pos: i64) {
-    io::print("if((uint64_t)");
-    temp(id);
-    io::print(".len>");
-    io::print(count);
-    trap(pos, "slice out of bounds");
+    c_text(out, "if((uint64_t)");
+    temp(out, id);
+    c_text(out, ".len>");
+    c_number(out, count);
+    trap(out, pos, "slice out of bounds");
     return;
 }
 
 fn emit_length(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, id: i64) {
     if is_slice(type_of(base)) {
-        declare(id);
-        temp(base);
-        io::println(".len;");
+        declare(out, id);
+        temp(out, base);
+        c_text(out, ".len;\n");
     } else {
         emit_constant(out, id, array_count(type_of(base)));
     }
@@ -162,12 +162,12 @@ fn emit_list(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, items: &Vec<i64>) {
     aggregate_temp(out, id);
     let mut i = 0;
     while i < vec::len(items) {
-        temp(id);
-        io::print(".items[");
-        io::print(i);
-        io::print("]=");
-        temp(vec::get(items, i));
-        io::println(";");
+        temp(out, id);
+        c_text(out, ".items[");
+        c_number(out, i);
+        c_text(out, "]=");
+        temp(out, vec::get(items, i));
+        c_text(out, ";\n");
         i = i + 1;
     }
     return;
@@ -175,13 +175,13 @@ fn emit_list(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, items: &Vec<i64>) {
 
 fn emit_repeat(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, item: i64) {
     aggregate_temp(out, id);
-    io::print("for(size_t i=0;i<");
-    io::print(array_count(type_of(id)));
-    io::print(";++i)");
-    temp(id);
-    io::print(".items[i]=");
-    temp(item);
-    io::println(";");
+    c_text(out, "for(size_t i=0;i<");
+    c_number(out, array_count(type_of(id)));
+    c_text(out, ";++i)");
+    temp(out, id);
+    c_text(out, ".items[i]=");
+    temp(out, item);
+    c_text(out, ";\n");
     return;
 }
 
@@ -192,54 +192,54 @@ fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
 
 // Materialized temporaries never alias their source or destination. A byte
 // copy avoids expanding a nested struct into thousands of scalar assignments.
-fn start_load(out: &Vec<i64>, id: i64) {
+fn start_load(out: &mut Vec<i64>, id: i64) {
     if !is_aggregate(type_of(id)) {
-        declare(id);
+        declare(out, id);
     } else {
         aggregate_temp(out, id);
-        io::print("__builtin_memcpy(&");
-        temp(id);
-        io::print(",&");
+        c_text(out, "__builtin_memcpy(&");
+        temp(out, id);
+        c_text(out, ",&");
     }
     return;
 }
 
-fn finish_copy(id: i64) {
+fn finish_copy(out: &mut Vec<i64>, id: i64) {
     if is_aggregate(type_of(id)) {
-        io::print(",sizeof ");
-        temp(id);
-        io::print(")");
+        c_text(out, ",sizeof ");
+        temp(out, id);
+        c_text(out, ")");
     }
-    io::println(";");
+    c_text(out, ";\n");
     return;
 }
 
-fn start_store(id: i64) {
-    if is_aggregate(type_of(id)) { io::print("__builtin_memcpy(&"); }
+fn start_store(out: &mut Vec<i64>, id: i64) {
+    if is_aggregate(type_of(id)) { c_text(out, "__builtin_memcpy(&"); }
     return;
 }
 
-fn store_temp(id: i64) {
-    if is_aggregate(type_of(id)) { io::print(",&"); } else { io::print("="); }
-    temp(id);
-    finish_copy(id);
+fn store_temp(out: &mut Vec<i64>, id: i64) {
+    if is_aggregate(type_of(id)) { c_text(out, ",&"); } else { c_text(out, "="); }
+    temp(out, id);
+    finish_copy(out, id);
     return;
 }
 
 fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
-    start_store(item);
-    temp(id);
-    io::print(".");
-    c_member(field);
-    store_temp(item);
+    start_store(out, item);
+    temp(out, id);
+    c_text(out, ".");
+    c_member(out, field);
+    store_temp(out, item);
     return;
 }
 
-fn write_path(fields: &Vec<i64>) {
+fn write_path(out: &mut Vec<i64>, fields: &Vec<i64>) {
     let mut p = 2;
     while p < vec::len(fields) {
-        io::print(".");
-        c_member(vec::get(fields, p));
+        c_text(out, ".");
+        c_member(out, vec::get(fields, p));
         p = p + 1;
     }
     return;
@@ -247,9 +247,9 @@ fn write_path(fields: &Vec<i64>) {
 
 fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
     start_load(out, id);
-    temp(base);
-    write_path(fields);
-    finish_copy(id);
+    temp(out, base);
+    write_path(out, fields);
+    finish_copy(out, id);
     return;
 }
 
@@ -258,24 +258,24 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
     let ty = type_of(id);
     let original = vec::get(state, i + 1);
     if is_owner(ty) {
-        io::print("xeno_rt_take(");
+        c_text(out, "xeno_rt_take(");
     }
     if is_owner(original) {
-        io::print("&");
+        c_text(out, "&");
     }
-    io::print("x");
-    io::print(vec::get(state, i));
+    c_text(out, "x");
+    c_number(out, vec::get(state, i));
     if is_owner(ty) {
-        io::print(")");
+        c_text(out, ")");
     }
-    finish_copy(id);
+    finish_copy(out, id);
     return;
 }
 
 fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) {
     let name = vec::get(state, i);
-    io::print("xeno_rt_drop(&x");
-    io::print(name);
-    io::println(");");
+    c_text(out, "xeno_rt_drop(&x");
+    c_number(out, name);
+    c_text(out, ");\n");
     return;
 }

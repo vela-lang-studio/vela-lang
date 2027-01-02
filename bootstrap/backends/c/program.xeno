@@ -1,26 +1,26 @@
 fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
-    signature(functions, f);
-    io::println("{");
+    signature(out, functions, f);
+    c_text(out, "{\n");
     let ret = vec::get(functions, f + 1);
     if ret != 0 {
-        write_type(ret);
-        io::println(" returned;");
+        write_type(out, ret);
+        c_text(out, " returned;\n");
     }
     return;
 }
 
 fn begin_postconditions(out: &mut Vec<i64>) {
-    io::println("finish:;");
+    c_text(out, "finish:;\n");
     return;
 }
 
 fn end_function(out: &mut Vec<i64>, ret: i64) {
     if ret != 0 {
-        io::println("return returned;");
+        c_text(out, "return returned;\n");
     } else {
-        io::println("return;");
+        c_text(out, "return;\n");
     }
-    io::println("}");
+    c_text(out, "}\n");
     return;
 }
 
@@ -29,36 +29,48 @@ fn c_linkage() -> bool {
 }
 
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    // Slot zero keeps the executable entry. Sequence declarations follow.
+    // Entry, start of C bytes, then the set of declared sequence types.
     vec::push(out, entry);
+    vec::push(out, 2);
+    let mut prefix = vec::new();
+    c_declarations(&mut prefix, out, s, functions);
+    let mut i = 0;
+    while i < vec::len(&prefix) {
+        vec::push(out, vec::get(&prefix, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn c_declarations(out: &mut Vec<i64>, declared: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>) {
     let host = vec::get(functions, 5);
-    if (host & 1) != 0 { io::println("#define xeno_rt_files 1"); }
-    io::println("#include <runtime.h>");
-    if (host & 2) != 0 { io::println("#include <process.h>"); }
+    if (host & 1) != 0 { c_text(out, "#define xeno_rt_files 1\n"); }
+    c_text(out, "#include <runtime.h>\n");
+    if (host & 2) != 0 { c_text(out, "#include <process.h>\n"); }
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
-        write_record(out, s, functions, ty);
+        write_record(out, declared, s, functions, ty);
         ty = next_record(functions, ty);
     }
     let mut f = vec::get(functions, 0);
     let mut buffers = false;
     while f < vec::len(functions) {
-        declare_sequence(out, functions, vec::get(functions, f + 1));
+        declare_sequence(out, declared, functions, vec::get(functions, f + 1));
         let mut i = first_parameter(f);
         while i < next_function(functions, f) {
             let item = vec::get(functions, i + 1);
-            declare_sequence(out, functions, item);
+            declare_sequence(out, declared, functions, item);
             if !buffers && abi(functions, f) == 2 && is_slice(item) {
-                io::println("#include <buffers.h>");
+                c_text(out, "#include <buffers.h>\n");
                 buffers = true;
             }
             i = i + 2;
         }
         if abi(functions, f) != 0 {
-            c_wrapper(s, functions, f);
+            c_wrapper(out, s, functions, f);
         } else {
-            signature(functions, f);
-            io::println(";");
+            signature(out, functions, f);
+            c_text(out, ";\n");
         }
         f = next_function(functions, f);
     }
@@ -68,20 +80,23 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     if entry < 0 { return; }
     if (vec::get(functions, 5) & 2) != 0 {
-        io::print("int main(int argc,char **argv,char **envp){xeno_rt_environment=envp;");
+        c_text(out, "int main(int argc,char **argv,char **envp){xeno_rt_environment=envp;");
     } else {
-        io::print("int main(int argc,char **argv){");
+        c_text(out, "int main(int argc,char **argv){");
     }
-    io::print("xeno_rt_args(argc,argv);");
+    c_text(out, "xeno_rt_args(argc,argv);");
     if vec::get(functions, entry + 1) == 14 {
-        io::print("xeno_rt_print_i64(");
-        function_name(functions, entry);
-        io::println("(),1,0);");
+        c_text(out, "xeno_rt_print_i64(");
+        function_name(out, functions, entry);
+        c_text(out, "(),1,0);\n");
     } else {
-        function_name(functions, entry);
-        io::println("();");
+        function_name(out, functions, entry);
+        c_text(out, "();\n");
     }
-    io::println("if(fflush(stdout)==EOF)xeno_rt_fail(0,\"output error\");");
-    io::println("return 0;}");
+    c_text(out, "if(fflush(stdout)==EOF)xeno_rt_fail(0,\"output error\");\n");
+    c_text(out, "return 0;}\n");
     return;
 }
+
+// Streaming writes eagerly. The library takes the compiled artifact directly.
+fn publish_image(out: &Vec<i64>) { return; }
