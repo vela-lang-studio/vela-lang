@@ -579,6 +579,9 @@ mod defaults;
 #[path = "toolchain/cache.rs"]
 mod cache;
 
+#[path = "toolchain/session.rs"]
+mod session;
+
 #[path = "toolchain/optimized.rs"]
 mod optimized;
 
