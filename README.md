@@ -35,11 +35,11 @@ fn main() -> i64 {
 
 **近期进展与下一步**
 
-- [x] [自举复验命令](docs/bootstrap-replay-core.md)核对三个受证函数和八条定理报告，按包名和函数名检查每个调用方。
 - [x] [600 万次向量索引读写](docs/bootstrap-native-loads.md)从 13.34 降到 11.57 毫秒，仍需同轮优化 Rust 的 2.78 倍时间。
 - [x] [借用槽的登记与释放](docs/bootstrap-loan-chain.md)已接到判定证明。两次实跑记录的 117 项与 94 项观察值均与 Lean 模型一致。
+- [x] [解释器运行时错误](docs/bootstrap-diagnostics.md#解释器运行时错误的复查)可定位到源码行列，涵盖算术、下标、切片、参数和指令上限。
 - [ ] 证明借用调用中三参数转发与适配器的传参、返回和栈恢复。
-- [ ] 扩展解释器运行时错误定位，补齐验证和 Wasm 前端的源文件位置。
+- [ ] 补齐验证和 Wasm 前端的源文件位置，保留原有字节诊断。
 - [ ] 在不授予文件或进程权限的情况下，让两套编译器支持可移植的标准错误输出。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
