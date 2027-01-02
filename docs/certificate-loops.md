@@ -51,7 +51,7 @@ objdump --disassemble=batch_remainder "$out/batch.o"
 
 ## 机器怎样执行循环
 
-[AMD64 编码器](../src/certificate/amd64.rs)生成入口、循环、负位移回跳、出口。[Lean 循环模型](../proof/Loop.lean)从高层表达式独立计算候选边界。`Loop.decodeAt` 使用[指令解码器](../proof/Compiler.lean)消费三段指令，检查回跳的五个字节并拒绝未被覆盖的尾部或跨越边界的指令。各段内部仅允许向前跳转。设 `L` 为从循环头到回跳前的字节数，`D` 为 `E9` 后四个字节按小端读出的无符号整数。检查高位为一、每项都在字节范围内，且 `D + L + 5 = 2^32`。因此从回跳指令之后按有符号位移计算的目标正是循环头。
+[AMD64 编码器](../src/backends/certified_amd64/amd64.rs)生成入口、循环、负位移回跳、出口。[Lean 循环模型](../proof/Loop.lean)从高层表达式独立计算候选边界。`Loop.decodeAt` 使用[指令解码器](../proof/Compiler.lean)消费三段指令，检查回跳的五个字节并拒绝未被覆盖的尾部或跨越边界的指令。各段内部仅允许向前跳转。设 `L` 为从循环头到回跳前的字节数，`D` 为 `E9` 后四个字节按小端读出的无符号整数。检查高位为一、每项都在字节范围内，且 `D + L + 5 = 2^32`。因此从回跳指令之后按有符号位移计算的目标正是循环头。
 
 本例的实际偏移相对函数首字节。表中范围左闭右开。
 
@@ -70,7 +70,7 @@ objdump --disassemble=batch_remainder "$out/batch.o"
 
 | 路径 | 如何检查终止性 | 独立 Lean 重放的结论 |
 | --- | --- | --- |
-| 自动 | [验证器](../src/certificate.rs)调用 `Program::verify_total()`，由 Z3 检查初始度量和所有回边 | `Loop.Preserves` 包含实际解码等式、大小和栈上界、任意轮次的语义保持 |
+| 自动 | [验证器](../src/backends/certified_amd64/mod.rs)调用 `Program::verify_total()`，由 Z3 检查初始度量和所有回边 | `Loop.Preserves` 包含实际解码等式、大小和栈上界、任意轮次的语义保持 |
 | 手写 | 用户证明 `Loop.Meets`，由 `Loop.finishWithin` 归纳得到终止性 | `Loop.Certified` 还证明对任意满足前置的输入，机器有限步返回到原地址，恢复调用者栈并满足后置 |
 
 手写目标要求前置可满足且可安全求值，合法入口下任意候选返回值的后置检查都安全。初始值必须建立 `Loop.Visit`，即不变式全部成立，度量安全求值且其有符号值等于某个自然数。`Loop.Progress` 对任意满足这些条件的循环头要求守卫有定义，退出时产生满足契约的结果，回跳时重新建立 `Loop.Visit` 且自然数严格变小。对任意大于当前度量的观察次数归纳，得到初始度量为 `r` 时最多访问 `r + 1` 次循环头。最后一次计入退出检查。`Loop.link` 把这个保证与机器精化组合。

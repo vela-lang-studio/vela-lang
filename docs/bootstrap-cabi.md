@@ -1,6 +1,6 @@
 # 自举编译器的 C ABI 和共享库
 
-本文记录 `acc0f92` 相对 `cffaa61` 的改动，覆盖 V02、V05、V10、V13、V14 和 V15。自举编译器读取单文件或[多包源码流](bootstrap-modules.md)，向标准输出写入 C11 源代码。以下路径均以该提交为准。编译对象、解析外部符号、生成共享库和加载动态依赖仍由宿主工具链完成。
+本文记录 `acc0f92` 相对 `cffaa61` 的改动，覆盖 V02、V05、V10、V13、V14 和 V15。自举编译器读取单文件或[多包源码流](bootstrap-modules.md)，向标准输出写入 C11 源代码。当前复现命令按[分包](compiler-packages.md)后的目录书写。基线提交使用 `src/native`，现行目录为 `src/backends/c`。编译对象、解析外部符号、生成共享库和加载动态依赖仍由宿主工具链完成。
 
 ## 从源码到对象和共享库
 
@@ -13,17 +13,17 @@ cargo build --locked --bin xeno --target-dir "$d/seed"
 scripts/bootstrap-native-source.py --c > "$d/compiler.xeno"
 "$d/seed/debug/xeno" build "$d/compiler.xeno" --release -o "$d/stage1"
 PATH=/nonexistent "$d/stage1" < "$d/compiler.xeno" > "$d/stage2.c"
-gcc -std=c11 -O3 -Isrc/native -x c - -o "$d/xenoc-c" < "$d/stage2.c"
+gcc -std=c11 -O3 -Isrc/backends/c -x c - -o "$d/xenoc-c" < "$d/stage2.c"
 PATH=/nonexistent "$d/xenoc-c" < "$d/compiler.xeno" > "$d/stage3.c"
 cmp "$d/stage2.c" "$d/stage3.c"
 
 PATH=/nonexistent "$d/xenoc-c" < examples/ffi/use_host.xeno > "$d/use.c"
-gcc -std=c11 -O3 -Isrc/native -c "$d/use.c" -o "$d/use.o"
+gcc -std=c11 -O3 -Isrc/backends/c -c "$d/use.c" -o "$d/use.o"
 clang examples/ffi/host.c "$d/use.o" -o "$d/use"
 test "$("$d/use")" = 42
 
 PATH=/nonexistent "$d/xenoc-c" < examples/ffi/math.xeno > "$d/math.c"
-gcc -std=c11 -O3 -Isrc/native -fPIC -c "$d/math.c" -o "$d/math.o"
+gcc -std=c11 -O3 -Isrc/backends/c -fPIC -c "$d/math.c" -o "$d/math.o"
 gcc -shared -Wl,-z,defs "$d/math.o" -o "$d/libxeno_math.so"
 nm -D --defined-only "$d/libxeno_math.so"
 printf '#include <stdint.h>\nint64_t v_add(int64_t,int64_t);\n' > "$d/xeno_math.h"
@@ -37,13 +37,13 @@ test "$("$d/client")" = 42
 
 - `extern "C" fn` 导入以分号结尾。`pub extern "C" fn` 导出须有函数体和显式 `return`，可以带运行时契约。根包有 `main` 时生成应用。无 `main` 且根包有至少一个 C 导出时生成库。依赖中的导出无法代替根包入口。
 - 支持八种定宽整数、无值返回和按值公开结构体。嵌套结构体和内联整数数组按[平台布局](records.md)传递。禁止私有结构体、直接按值数组、布尔、文本、向量和借用返回穿过 C ABI。同名 C 符号或不同公开类型占用同一个 C 标签时，编译在后一个签名处失败。未暴露给 C 的同名类型仍可在不同包中共存。
-- `#[ptr_len]` 限用于 C 切片参数。只读与独占分别展开成 `const T *` 与 `T *`，后面紧跟 `size_t` 元素数。每段最多 65,536 字节。在任何用户契约之前，[运行时](../src/native/buffers.h)检查非空要求、长度、对齐、地址回绕和涉及独占参数的字节区间重叠。空缓冲区可为空指针，转发显式零偏移时跳过指针加法。内部调用仍传递已借用切片。
+- `#[ptr_len]` 限用于 C 切片参数。只读与独占分别展开成 `const T *` 与 `T *`，后面紧跟 `size_t` 元素数。每段最多 65,536 字节。在任何用户契约之前，[运行时](../src/backends/c/buffers.h)检查非空要求、长度、对齐、地址回绕和涉及独占参数的字节区间重叠。空缓冲区可为空指针，转发显式零偏移时跳过指针加法。内部调用仍传递已借用切片。
 - C 调用者和实现负责保证真实分配范围、内容有效、权限和生命周期。不得越界、私留指针或通过其他别名违反独占约束。外部函数、宿主 C 编译器、链接器和动态加载器均在可信基内。入口检查和运行时契约不构成形式化证明，`modifies` 仍仅检查声明。低层源码过滤器没有选择链接对象或授权外部代码的职责，集成驱动仍须管理这些输入。
 - 自举 C 路径尚未独立生成头文件。下方测试借用种子生成的头文件作为独立对照。直接 ELF 在首次 C 函数名处报告 `C ABI requires the C emitter and a linker`，退出 1，避免发布无法链接的 ELF。该节点未实现直接输出可重定位对象、独立链接器，也未支持向量切片。
 
 ## 架构复核与差分
 
-[共享前端](../bootstrap/xenoc.xeno)在签名处检查 C 声明和递归可见性。C 发射器用内部函数名调用 Xeno 函数，在导入和导出入口各自完成参数转换，避免合法的 C 符号与局部临时变量重名。直接 ELF 共用前端并明确拒绝该调用约定。运行时头从配置的 `-I` 目录加载，同目录项目头不再遮住运行时声明。
+[共享前端](../bootstrap/frontend)在签名处检查 C 声明和递归可见性。C 发射器用内部函数名调用 Xeno 函数，在导入和导出入口各自完成参数转换，避免合法的 C 符号与局部临时变量重名。直接生成独立 ELF 时共用前端并拒绝该调用约定。后续增加的[原生项目驱动](bootstrap-driver.md)支持 `--emit obj` 使用系统 ABI。运行时头从配置的 `-I` 目录加载，同目录项目头不再遮住运行时声明。
 
 初次交叉链接时，内部 `struct r16` 与客户端的 `struct Pair` 布局相同，程序能运行，但同一翻译单元内的声明发生冲突。现按记录表中唯一的类型和字段编号绑定公开名字，所有字段数组均以内联 C 数组存放。数组作为独立值时仍使用按值包装。C11 断言校验大小、对齐、偏移、字段数、符号位和数组长度。回归同时要求无外部头独立构建对象，以及预包含独立头文件后通过语法检查。三份大小和对齐都一致但字段有变的旧头文件会在编译期失败。
 
@@ -67,8 +67,8 @@ for name in records arrays header buffers wire; do
     "$d/seed/debug/xeno" build "examples/ffi/$name.xeno" --emit header -o "$d/$name.h"
     PATH=/nonexistent "$d/xenoc-c" < "examples/ffi/$name.xeno" > "$d/$name.c"
     for cc in gcc clang; do
-        "$cc" -std=c11 -Isrc/native -include "$d/$name.h" -fsyntax-only "$d/$name.c"
-        "$cc" -std=c11 -O3 -Isrc/native -fPIC -c "$d/$name.c" -o "$d/unit.o"
+        "$cc" -std=c11 -Isrc/backends/c -include "$d/$name.h" -fsyntax-only "$d/$name.c"
+        "$cc" -std=c11 -O3 -Isrc/backends/c -fPIC -c "$d/$name.c" -o "$d/unit.o"
         for client in gcc clang; do
             "$client" -std=c11 -O3 -I"$d" "examples/ffi/$name.c" "$d/unit.o" -o "$d/client"
             "$d/client"

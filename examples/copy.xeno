@@ -1,0 +1,9 @@
+fn main() -> i64 {
+    assert env::count() == 2;
+    let input = env::arg(0);
+    let output = env::arg(1);
+    let mut data = vec::new(u8);
+    assert fs::read(&input, &mut data);
+    assert fs::create(&output, &data, false);
+    return vec::len(&data);
+}

@@ -44,7 +44,7 @@ python3 scripts/check-certificates.py "$xeno"
 
 ## 字节与栈
 
-[发射器](../src/certificate/amd64.rs)把两函数放在同一个导出符号内，`remaining.o` 无重定位项。[脚本](../scripts/check-certificates.py)核对了 Lean、ELF 对象和 C 可执行文件中相同的 757 个指令字节。绑定与剩余块合占 29 字节。相对于[直接调用上界](certificate-calls.md)，有绑定时的代码长度上界再加 `6 + W + 28 × N`。`N` 是剩余语句块的节点数，`6` 对应保存返回值、压栈和弹栈，`W` 是接收窄整数时的扩展指令字节数。64 位返回值的 `W = 0`，`remaining` 的整段机器码上界仍为 2028 字节。
+[发射器](../src/backends/certified_amd64/amd64.rs)把两函数放在同一个导出符号内，`remaining.o` 无重定位项。[脚本](../scripts/check-certificates.py)核对了 Lean、ELF 对象和 C 可执行文件中相同的 757 个指令字节。绑定与剩余块合占 29 字节。相对于[直接调用上界](certificate-calls.md)，有绑定时的代码长度上界再加 `6 + W + 28 × N`。`N` 是剩余语句块的节点数，`6` 对应保存返回值、压栈和弹栈，`W` 是接收窄整数时的扩展指令字节数。64 位返回值的 `W = 0`，`remaining` 的整段机器码上界仍为 2028 字节。
 
 栈深度上界仍取入口、辅助函数和返回段三者的最大值。返回段计入丢弃填充、绑定、剩余语句和入口后置检查。对每个可执行前缀，单段保守地计入所有压栈，包括未选分支。
 

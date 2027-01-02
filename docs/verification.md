@@ -4,6 +4,8 @@
 
 [项目测试](project-tests.md)可在首个测试执行前验证全部入口。单个函数还可以使用[机器码证书](certificates.md)和[手写定宽证明](certificate-widths.md)检查特定 AMD64 对象的精化结论。
 
+[自举验证器](bootstrap-verification.md)是独立的标量子集，目前由 Xeno 直接生成和复核 SMT 查询。[受证对象](certificates.md)另由 Lean 将已建模的函数与实际 AMD64 字节相联系。归档后可提取成员重放，普通静态链接、共享库重定位和动态加载后的整体行为仍属于受信任边界。
+
 ## 运行与重放
 
 把 `z3` 放入 `PATH`。证据文件需要使用新路径，避免覆盖已有文件。以下示例使用 [clamp.xeno](../examples/verified/clamp.xeno)，它把一个数限制在给定的闭区间内。

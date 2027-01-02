@@ -20,6 +20,10 @@
 
 `T` 在表中代表 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64` 或 `u64`。源码写具体类型名。例如 `let mut bytes = vec::new(u8);` 创建一个 `Vec<u8>`，追加一个字节写作 `vec::push(&mut bytes, u8(42));`。构造时确定的类型随所有权移动和调用借用传递。省略类型一律使用 `i64`。参见[整数向量](typed-vectors.md)和[完整示例](../examples/verified/owned_bytes.xeno)。
 
+## 程序参数与本地文件
+
+[`env` 和 `fs`](host.md)使用 `Vec<u8>` 保留原始字节。`env::count()` 和 `env::arg(i)` 忽略程序名。`fs::read` 和 `fs::list` 只在成功后更新缓冲区。`fs::create` 独占创建文件。Linux x86-64 应用可从解释器、直接 ELF、优化原生路径和[两种自举编译器](bootstrap-driver.md)使用。契约与可移植的 Wasm 子集不包含宿主文件状态。
+
 ## 数值与对齐
 
 [数值库](../std/math.xeno)和[内存对齐](../std/mem.xeno)用 Xeno 编写，参数和返回值均为 `i64`。在单文件和项目中直接使用模块名。无需额外依赖或宿主库。完整用例见[对齐一个数据区](../examples/verified/alignment.xeno)。

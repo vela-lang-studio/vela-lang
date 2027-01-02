@@ -91,4 +91,4 @@ cargo test --offline --locked --test project_tests --test project --test project
 
 按 improve-codebase-architecture 复查后，[项目模块](../src/project/test.rs)负责选择测试可见的库和解释源码偏移。Rust 调用者可用 `Entry::PreferLibrary.resolve` 选择与命令行相同的入口，再用 `Project::tests` 读取测试快照。[测试命令](../src/cli/test.rs)把每个快照、受检程序和证明摘要保存在一起，复用 `verify` 的证明流程和 `run` 的解释器与 JIT。临时 ELF 的运行时字节偏移也交给同一个 `ProjectTest::render` 还原源码位置。
 
-独立复查发现，Wasm 正常返回后会清除故障位置。现在 [JIT](../src/wasm/jit.rs) 把入口偏移传给宿主打印返回值，显式 I/O 沿用指令位置。Linux 上把输出重定向到 `/dev/full`，三个引擎都把自动打印失败定位到测试的 `main`，把显式打印失败定位到 `io::println`。两个发射器共用的 [C ABI 检查](../src/ir.rs) 优先指出需要外部链接的导入，只有导出时才建议用解释器。跨平台路径分隔符只在测试断言中统一。
+独立复查发现，Wasm 正常返回后会清除故障位置。现在 [JIT](../src/backends/jit/mod.rs) 把入口偏移传给宿主打印返回值，显式 I/O 沿用指令位置。Linux 上把输出重定向到 `/dev/full`，三个引擎都把自动打印失败定位到测试的 `main`，把显式打印失败定位到 `io::println`。两个发射器共用的 [C ABI 检查](../src/ir/mod.rs) 优先指出需要外部链接的导入，只有导出时才建议用解释器。跨平台路径分隔符只在测试断言中统一。

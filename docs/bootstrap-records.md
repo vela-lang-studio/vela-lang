@@ -1,6 +1,6 @@
 # 自举编译器的按值结构体
 
-[共享前端](../bootstrap/xenoc.xeno)在单个 Xeno 源文件里检查[结构体](records.md)并计算字段布局。C 和[直接 ELF](../bootstrap/x86_64.xeno)都能编译未经修改的[报文](../examples/verified/packet.xeno)与[计数器](../examples/verified/counter.xeno)，两个程序均输出 `42`。
+[共享前端](../bootstrap/frontend)在单个 Xeno 源文件里检查[结构体](records.md)并计算字段布局。C 和[直接 ELF](../bootstrap/backends/x86_64)都能编译未经修改的[报文](../examples/verified/packet.xeno)与[计数器](../examples/verified/counter.xeno)，两个程序均输出 `42`。
 
 ## 语言边界
 

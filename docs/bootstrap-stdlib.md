@@ -4,7 +4,7 @@
 
 ## 从源码重建
 
-[打包脚本](../scripts/bootstrap-native-source.py)将[数值](../std/math.xeno)、[对齐](../std/mem.xeno)和[字节序](../std/bytes.xeno)三个文件的原始 UTF-8 字节编码为 Xeno 字符串。模块名、数量和原文随编译器一起重建。修改库时只编辑对应的 `std/*.xeno` 文件，然后重新打包。`bootstrap/xenoc.xeno` 是共享前端与 C 发射器的模板，准备完整的 C 发射器源码需要 `--c`。默认路径还会拼入[直接 ELF 发射器](../bootstrap/x86_64.xeno)和[固定运行时](bootstrap-native.md)。
+[打包脚本](../scripts/bootstrap-native-source.py)将[数值](../std/math.xeno)、[对齐](../std/mem.xeno)和[字节序](../std/bytes.xeno)三个文件的原始 UTF-8 字节编码为 Xeno 字符串。模块名、数量和原文随编译器一起重建。修改库时只编辑对应的 `std/*.xeno` 文件，然后重新打包。[公共清单](../bootstrap/sources)列出前端和共享类型。`--c` 选择 [C 发射器](../bootstrap/backends/c)。默认路径拼入[直接 ELF 发射器](../bootstrap/backends/x86_64)和[固定运行时](bootstrap-native.md)。
 
 从仓库根目录运行下面的命令即可用种子生成第一代，再用二代编译原样报文。拿到旧二代和完整的新源码时可以省去种子，按[旧二代升级](#旧二代升级)的步骤重建。
 
@@ -20,12 +20,12 @@ scripts/bootstrap-native-source.py --c > "$work/emit-c.xeno"
 PATH=/nonexistent "$work/native1" < "$work/native.xeno" > "$work/native2"
 chmod +x "$work/native2"
 PATH=/nonexistent "$work/emit-c1" < "$work/emit-c.xeno" > "$work/emit-c2.c"
-cc -std=c11 -O3 -Isrc/native "$work/emit-c2.c" -o "$work/emit-c2"
+cc -std=c11 -O3 -Isrc/backends/c "$work/emit-c2.c" -o "$work/emit-c2"
 src=examples/verified/packed_frame.xeno
 PATH=/nonexistent "$work/native2" < "$src" > "$work/native-app"
 chmod +x "$work/native-app"
 PATH=/nonexistent "$work/emit-c2" < "$src" > "$work/app.c"
-cc -std=c11 -O3 -Isrc/native "$work/app.c" -o "$work/c-app"
+cc -std=c11 -O3 -Isrc/backends/c "$work/app.c" -o "$work/c-app"
 PATH=/nonexistent "$work/native-app"
 PATH=/nonexistent "$work/c-app"
 ```
@@ -35,7 +35,7 @@ PATH=/nonexistent "$work/c-app"
 - 用户文件中的 `math::min` 和本地 `min` 可同时存在。库函数按所属模块查找未限定的名字，允许前向调用和私有递归助手。调用者只能访问公开函数。调用者的同名函数和结构体在库中不可见。
 - 词法扫描跳过字符串和注释，允许模块名、`::` 和成员之间出现 ASCII 空白或注释。`mem::size_of`、`mem::align_of` 和 `mem::offset_of` 是布局查询，单独使用它们时，自举前端不会装入对齐库。种子前端会在这些查询中装入 `mem`。普通库调用不能放入契约。
 - 每个文件独占一个结束位置。用户源码长度为 `n` 时，数值库起点为 `n + 1`，后续依次为对齐库、字节序库，按前一文件的起点加字节数再加一计算。跳过模块也保留其位置。用户程序中的名字和实参错误指向用户输入，库内前置条件失败指向对应的库源码。二代编译器报告绝对字节偏移。
-- [共享前端](../bootstrap/xenoc.xeno)保留全部用户函数，先读被引用模块的声明，再从限定调用出发追踪库内助手，每个可达函数只处理一次。按声明顺序生成选中的签名与函数体。选择阶段跳过函数契约，避免把入口观察 `old(...)` 当成同名助手。代码中的正常同名调用仍会解析。未选中的库函数体只做声明扫描。种子前端会检查已装入模块中的全部函数体。修改标准库后，要对各模块单独运行种子验证。
+- [共享前端](../bootstrap/frontend)保留全部用户函数，先读被引用模块的声明，再从限定调用出发追踪库内助手，每个可达函数只处理一次。按声明顺序生成选中的签名与函数体。选择阶段跳过函数契约，避免把入口观察 `old(...)` 当成同名助手。代码中的正常同名调用仍会解析。未选中的库函数体只做声明扫描。种子前端会检查已装入模块中的全部函数体。修改标准库后，要对各模块单独运行种子验证。
 
 ## 两条固定点与回归
 

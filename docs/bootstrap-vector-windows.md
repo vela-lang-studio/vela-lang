@@ -6,9 +6,9 @@
 
 沿用[向量切片规则](vector-windows.md)与[设计记录](adr/0010-vector-windows.md)。`&v` 仍借用整个向量，`&v[..]` 借用切片。`&mut v[lo..hi]` 允许写入指定区间。向量所有者与形参借用都能作为来源。临时切片可直接读取，如 `(&v[..]).len()` 与 `(&mut v[..])[0]`。借用无法存入局部变量或逃逸到返回值。
 
-[共享前端](../bootstrap/xenoc.xeno)沿用原有切片的 `view`。端点按源码顺序各求值一次，此时保护来源并允许共享观察。独占向量形参应显式使用 `vec::len(&v)` 观察端点。计算完成后，整个来源在调用或直接读取结束前按请求权限借出。即便区间看似不相交，也不能在同一调用中再独占同一向量。`read_owner` 统一普通借用、窗口和按值传递的移动检查。调用结束后可以继续增长或移动所有者。
+[共享前端](../bootstrap/frontend)沿用原有切片的 `view`。端点按源码顺序各求值一次，此时保护来源并允许共享观察。独占向量形参应显式使用 `vec::len(&v)` 观察端点。计算完成后，整个来源在调用或直接读取结束前按请求权限借出。即便区间看似不相交，也不能在同一调用中再独占同一向量。`read_owner` 统一普通借用、窗口和按值传递的移动检查。调用结束后可以继续增长或移动所有者。
 
-C 后端从运行时向量取数据指针和逻辑长度。[直接 ELF](../bootstrap/x86_64.xeno)从映射头读取长度，跳过 16 字节头部，不必复制向量。空映射的地址与长度均为零。两条路径从此都复用切片的地址与元素数表示。C 转发空窗口不对空指针做零偏移加法。
+C 后端从运行时向量取数据指针和逻辑长度。[直接 ELF](../bootstrap/backends/x86_64)从映射头读取长度，跳过 16 字节头部，不必复制向量。空映射的地址与长度均为零。两条路径从此都复用切片的地址与元素数表示。C 转发空窗口不对空指针做零偏移加法。
 
 复核发现，仅检查上界不超过向量长度会接受完整的 65,537 字节借用。现统一使用 `max_count` 为数组、窗口与 C 缓冲区计算每种整数的元素数上限。端点合法后再检查区间至多 65,536 字节，显式 `[..]` 也会检查。较大的向量可以按段处理。出错指向左方括号，早于下一实参的副作用。
 
@@ -37,7 +37,7 @@ PATH=/nonexistent "$d/xenoc-c" < examples/ffi/vector_window.xeno > "$d/window.c"
 sed 's/value += 257/++value/' examples/ffi/vector_window.c > "$d/full.c"
 for gen in gcc clang; do
     for opt in -O0 -O3; do
-        "$gen" -std=c11 "$opt" -Isrc/native -fPIC -c "$d/window.c" -o "$d/window.o"
+        "$gen" -std=c11 "$opt" -Isrc/backends/c -fPIC -c "$d/window.c" -o "$d/window.o"
         for caller in gcc clang; do
             "$caller" -std=c11 -O3 -pedantic-errors -Wall -Wextra -Werror -I"$d" \
                 "$d/full.c" "$d/window.o" -o "$d/client"

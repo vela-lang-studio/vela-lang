@@ -56,7 +56,7 @@ fn main() -> i64 {
 
 ## 执行与验证边界
 
-[共享 IR](../src/ir.rs)记录每个表达式的类型。解释器、开发 ELF 和 Wasm 用 64 位槽存整数，窄整数按类型做符号扩展或零扩展。Wasm 标量导出用 `i64` 传递所有整数，函数入口检查窄参数是否在对应值域内。JavaScript 调用者以 `BigInt` 传入位模式，用 `BigInt.asUintN(64, value)` 解释 `u64` 返回值。
+[共享 IR](../src/ir/mod.rs)记录每个表达式的类型。解释器、开发 ELF 和 Wasm 用 64 位槽存整数，窄整数按类型做符号扩展或零扩展。Wasm 标量导出用 `i64` 传递所有整数，函数入口检查窄参数是否在对应值域内。JavaScript 调用者以 `BigInt` 传入位模式，用 `BigInt.asUintN(64, value)` 解释 `u64` 返回值。
 
 [静态验证器](verification.md)按每种整数的实际位宽证明算术安全、转换和契约。`verify --total` 同时检查终止性，`decreases` 仍须写成 `i64`。[AMD64 标量证书](certificate-widths.md)允许零至六个整数参数和一个整数返回值，覆盖表中八种类型、[无符号运算](certificate-unsigned.md)与受检整数转换。即使入口只接收 `i64`，函数体和契约也可显式使用其他整数类型。证书仍拒绝函数级度量、聚合值与外部导入。种子编译器与 [C 和直接 ELF 自举编译器](bootstrap-widths.md)均支持全部八种整数类型。
 

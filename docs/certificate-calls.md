@@ -38,7 +38,7 @@ python3 scripts/check-certificates.py "$xeno"
 
 ## 从字节复核调用和返回
 
-[发射器](../src/certificate/amd64.rs) 把辅助函数置于入口的 `RET` 之后。两段合占一个 ELF 函数符号，不生成外部辅助函数符号或重定位项。Lean 按候选段长切分 `text`，要求每一段完整解码，所有字节、长度、寄存器和目标偏移都与独立生成的指令计划相符。它只接受建模的向前 `CALL rel32`。执行时使用实际解出的位移选取辅助函数的字节。
+[发射器](../src/backends/certified_amd64/amd64.rs) 把辅助函数置于入口的 `RET` 之后。两段合占一个 ELF 函数符号，不生成外部辅助函数符号或重定位项。Lean 按候选段长切分 `text`，要求每一段完整解码，所有字节、长度、寄存器和目标偏移都与独立生成的指令计划相符。它只接受建模的向前 `CALL rel32`。执行时使用实际解出的位移选取辅助函数的字节。
 
 1. 入口压入一字对齐填充和六个原参数寄存器。`prepareCorrect` 证明逐个计算和压入实参时保留先前的值，计算失败时不进入辅助函数。`pass` 证明逆序弹栈把结果放进 [AMD64 System V](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex) 的 `RDI, RSI, RDX, RCX, R8, R9`。
 2. 按 [AMD64 近调用规则](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24594.pdf#page=172) 解出 `E8` 后四个小端字节，要求有符号位移非负。机器模型将下一条指令地址压栈，从该地址加位移后的位置执行。复用[标量翻译定理](../proof/Compiler.lean)检查辅助函数的实际机器码，包含其前后条件、`RET` 和陷阱。
