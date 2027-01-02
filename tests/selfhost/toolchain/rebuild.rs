@@ -74,3 +74,34 @@ fn rebuild_rejects_incomplete_requests_or_inputs_without_publishing_a_compiler()
     );
     assert!(!dir.join("broken/xeno").exists());
 }
+
+#[test]
+fn a_generation_with_changed_library_source_cannot_publish_a_rebuild() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let driver = compile_driver(dir);
+    for folder in ["bootstrap", "std"] {
+        super::copy_project(Path::new(folder), &dir.join(folder));
+    }
+    super::super::copy_compiler_resources(dir);
+
+    // A deliberate blank line changes the last generation's library source
+    // without changing its public signatures or the dependency graph.
+    let path = dir.join("bootstrap/cli/bootstrap.xeno");
+    let source = fs::read_to_string(&path).unwrap();
+    let changed = source.replace(
+        "host_create(&file, &source);",
+        r#"if host_suffix(dir, "stage3/project/wasm") { vec::push(&mut source, 10); }
+           host_create(&file, &source);"#,
+    );
+    assert_ne!(source, changed);
+    fs::write(path, changed).unwrap();
+    let result = run(dir, &driver, &["bootstrap", "--rebuild", "-o", "out"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        result.stdout,
+        b"#error project bootstrap mismatch in out/stage3/project/wasm/src/lib.xeno\n"
+    );
+    assert!(dir.join("out/stage3/xeno").exists());
+    assert!(!dir.join("out/xeno").exists());
+}
