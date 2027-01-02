@@ -95,6 +95,72 @@ fn missing_extended_theorem_fails_before_publishing_the_project_binary() {
 }
 
 #[test]
+fn both_loan_proofs_must_return_complete_ordered_reports_before_publication() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lean = dir.join("incomplete");
+    for (case, defect, expected) in [
+        ("chain", "/Borrow.Chain.numberedRefines/d", "axiom"),
+        ("sites", "/Borrow.Adapter.linkedInputs/d", "axiom"),
+        (
+            "swapped",
+            r"/Borrow.Adapter.adapterCall/{N;s/^\(.*\)\n\(.*\)$/\2\n\1/;}",
+            "axiom",
+        ),
+        ("extra", "/Borrow.Chain.localBounds/p", "extra Lean output"),
+        (
+            "forbidden",
+            "/Borrow.Adapter.linkedAccess/s/propext/sorryAx/",
+            "unapproved Lean axiom",
+        ),
+    ] {
+        let script = format!(
+            r#"#!/bin/sh
+/usr/bin/sed -n "s/^#print axioms \\(.*\\)$/'\\1' depends on axioms: [propext]/p" | /usr/bin/sed '{defect}'
+"#
+        );
+        fs::write(&lean, script).unwrap();
+        fs::set_permissions(&lean, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = dir.join(case);
+        let result = run(
+            checkout,
+            &compiler,
+            &[
+                "bootstrap",
+                "--replay-core",
+                "--lean",
+                lean.to_str().unwrap(),
+                "-o",
+                root.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(result.status.code(), Some(1), "{case}: {result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains(expected),
+            "{case}: {result:?}"
+        );
+        for item in [
+            "xeno",
+            "xeno.o",
+            "region.o",
+            "loan.o",
+            "address.o",
+            "RegionSpec.lean",
+            "AddressSpec.lean",
+            "LoanSpec.lean",
+            "LoanImage.lean",
+            "LoanChainSpec.lean",
+            "LoanAdapterSpec.lean",
+        ] {
+            assert!(!root.join(item).exists(), "{case} must not publish {item}");
+        }
+    }
+}
+
+#[test]
 fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -134,10 +200,24 @@ fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
         "RegionSpec.lean",
         "AddressSpec.lean",
         "LoanSpec.lean",
+        "LoanChainSpec.lean",
+        "LoanAdapterSpec.lean",
         "project/Xeno.lock",
     ] {
         assert!(root.join(name).is_file(), "{name}");
     }
+    let independent = success(
+        std::process::Command::new("scripts/bootstrap-loan-adapter.py")
+            .arg(&root)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap(),
+    );
+    let evidence = fs::read(root.join("LoanImage.lean")).unwrap();
+    assert!(
+        evidence == independent,
+        "linked caller, adapter or callee input differs"
+    );
     let tool = root.join("xeno");
     let cmd = [
         "link",
@@ -252,4 +332,45 @@ fn the_linker_checks_signed_displacements_and_ignores_literal_call_bytes_indepen
             "{mode}"
         );
     }
+}
+
+#[test]
+fn a_complete_call_sequence_must_stay_inside_its_named_body() {
+    let driver = success(
+        std::process::Command::new("scripts/bootstrap-native-source.py")
+            .arg("--driver")
+            .output()
+            .unwrap(),
+    );
+    let driver = String::from_utf8(driver).unwrap();
+    let mut probe = driver.replacen("\nfn main() {", "\nfn original_main() {", 1);
+    probe.push_str(
+        r#"
+fn main() {
+    let mut labels=vec::new();
+    vec::push(&mut labels,3);
+    vec::push(&mut labels,10);
+    vec::push(&mut labels,97);
+    vec::push(&mut labels,0);
+    vec::push(&mut labels,67);
+    let mut calls=vec::new();
+    vec::push(&mut calls,54);
+    vec::push(&mut calls,90);
+    assert native_caller(&labels,&calls,"a",90,44,8)==10;
+    vec::set(&mut labels,1,11);
+    assert native_caller(&labels,&calls,"a",90,44,8)==-1;
+    assert native_caller(&labels,&calls,"a",90,0,0)==11;
+    vec::set(&mut labels,1,10);
+    vec::set(&mut labels,4,66);
+    assert native_caller(&labels,&calls,"a",90,44,8)==-1;
+    vec::set(&mut labels,4,100);
+    vec::push(&mut calls,85);
+    vec::push(&mut calls,90);
+    assert native_caller(&labels,&calls,"a",90,44,8)==-1;
+    return;
+}
+"#,
+    );
+    let program = xeno::compile(&probe).unwrap_or_else(|e| panic!("{}", e.render("probe", &probe)));
+    program.run(&mut &[][..], &mut Vec::new()).unwrap();
 }

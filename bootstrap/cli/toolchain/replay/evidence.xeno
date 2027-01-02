@@ -66,7 +66,7 @@ fn driver_replay_core() {
     let region_size = link_check_function(&ranges, &image);
     let address_size = link_check_function(&offsets, &image);
     let loan_size = link_check_function(&policy, &image);
-    replay_callers(&caller, &image, &calls, &labels);
+    let loan_image = replay_callers(&caller, &image, &calls, &labels);
     let region_spec = replay_check(&one, &ranges, "LinkRegion.lean", "LinkRegionSpec.lean",
         "Xeno.regionResult", "", false, lean);
     let address_spec = replay_check(&two, &offsets, "LinkAddress.lean", "LinkAddressSpec.lean",
@@ -74,9 +74,15 @@ fn driver_replay_core() {
     let loan_spec = replay_check(&three, &policy, "LoanAction.lean", "LoanActionSpec.lean",
         "Xeno.loanResult", "Borrow.loanDecision", true, lean);
 
+    let chain = replay_loan_proof(&loan_spec, &loan_image, true, lean);
+    let adapter = replay_loan_proof(&loan_spec, &loan_image, false, lean);
+
     replay_source(&root, "RegionSpec.lean", &region_spec);
     replay_source(&root, "AddressSpec.lean", &address_spec);
     replay_source(&root, "LoanSpec.lean", &loan_spec);
+    replay_source(&root, "LoanImage.lean", &loan_image);
+    replay_source(&root, "LoanChainSpec.lean", &chain);
+    replay_source(&root, "LoanAdapterSpec.lean", &adapter);
     replay_object(&root, "xeno.o", &caller);
     replay_object(&root, "region.o", &ranges);
     replay_object(&root, "address.o", &offsets);
@@ -122,21 +128,23 @@ fn replay_object(root: &Vec<i64>, file: str, object: &Vec<u8>) {
 
 // Each independent front end and both address users must reach the right
 // definition. A second call in another function cannot replace a lost one.
-fn replay_callers(caller: &Vec<u8>, image: &Vec<u8>, calls: &Vec<i64>, labels: &Vec<i64>) {
+fn replay_callers(caller: &Vec<u8>, image: &Vec<u8>, calls: &Vec<i64>, labels: &Vec<i64>) -> Vec<i64> {
     let code = link_replay_text(caller, image);
     let region = link_check_calls(caller, image, code, calls, "link_region_end", 3, 1, 0);
     let address = link_check_calls(caller, image, code, calls, "link_address", 2, 2, 0);
     let loan = link_check_calls(caller, image, code, calls, "loan_action", 3, 1, 6);
     let bad = "unexpected certified caller";
-    link_check(native_caller(labels, calls, "xeno::link_region", region.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "xeno::link_relocate_section", address.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "xeno::link_retain", address.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "loans::decide", loan.adapter) == loan.entry, bad);
-    link_check(native_caller(labels, calls, "xeno::access", loan.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "interpreter::access", loan.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "wasm::access", loan.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "verify::access", loan.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "certificate::access", loan.entry) >= 0, bad);
-    link_check(native_caller(labels, calls, "c::access", loan.entry) >= 0, bad);
-    return;
+    link_check(native_caller(labels, calls, "xeno::link_region", region.entry, 0, 0) >= 0, bad);
+    link_check(native_caller(labels, calls, "xeno::link_relocate_section", address.entry, 0, 0) >= 0, bad);
+    link_check(native_caller(labels, calls, "xeno::link_retain", address.entry, 0, 0) >= 0, bad);
+    link_check(native_caller(labels, calls, "loans::decide", loan.adapter, loan.before, loan.after) == loan.entry, bad);
+    let before = link_loan_before();
+    let after = link_loan_after();
+    link_check(native_caller(labels, calls, "xeno::access", loan.entry, before, after) >= 0, bad);
+    link_check(native_caller(labels, calls, "interpreter::access", loan.entry, before, after) >= 0, bad);
+    link_check(native_caller(labels, calls, "wasm::access", loan.entry, before, after) >= 0, bad);
+    link_check(native_caller(labels, calls, "verify::access", loan.entry, before, after) >= 0, bad);
+    link_check(native_caller(labels, calls, "certificate::access", loan.entry, before, after) >= 0, bad);
+    link_check(native_caller(labels, calls, "c::access", loan.entry, before, after) >= 0, bad);
+    return replay_loan_image(caller, image, code, calls, loan);
 }

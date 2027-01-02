@@ -1,0 +1,52 @@
+// Encode only bounded addresses and bytes, never strings from the image.
+fn replay_instructions(out: &mut Vec<i64>, image: &Vec<u8>, span: link_span) {
+    pkg_text(out, "[");
+    let mut i = span.start;
+    while i < span.end {
+        if i != span.start { pkg_text(out, ", "); }
+        pkg_number(out, link_byte(image, i));
+        i = i + 1;
+    }
+    pkg_text(out, "]");
+    return;
+}
+
+fn replay_loan_image(caller: &Vec<u8>, image: &Vec<u8>, code: link_call_text,
+                     calls: &Vec<i64>, path: link_call_path) -> Vec<i64> {
+    let body = link_call_symbol(image, code.linked, "loan_action");
+    let policy = link_function_bytes(image, code.linked, body);
+    let bridge = link_loan_code_at(code, path);
+    // The retained static image maps .text at its file offset.
+    link_check(policy.start == body.value, "unexpected loan address");
+    let mut out = vec::new();
+    pkg_text(&mut out, "namespace Borrow.Adapter\ndef linked : Image := ⟨");
+    pkg_number(&mut out, bridge.forward.start);
+    pkg_text(&mut out, ", ");
+    pkg_number(&mut out, bridge.adapter.start);
+    pkg_text(&mut out, ", ");
+    pkg_number(&mut out, body.value);
+    pkg_text(&mut out, ",\n  ");
+    replay_instructions(&mut out, image, bridge.forward);
+    pkg_text(&mut out, ",\n  ");
+    replay_instructions(&mut out, image, bridge.adapter);
+    pkg_text(&mut out, ",\n  ");
+    replay_instructions(&mut out, image, policy);
+    pkg_text(&mut out, "⟩\ndef sites : List Site := [\n");
+    let mut first = true;
+    let mut i = 0;
+    while i < vec::len(calls) {
+        if vec::get(calls, i + 1) == path.entry {
+            let site = link_loan_site(caller, image, code, vec::get(calls, i));
+            if !first { pkg_text(&mut out, ",\n"); }
+            first = false;
+            pkg_text(&mut out, "  ⟨");
+            pkg_number(&mut out, site.start);
+            pkg_text(&mut out, ", ");
+            replay_instructions(&mut out, image, site);
+            pkg_text(&mut out, "⟩");
+        }
+        i = i + 2;
+    }
+    pkg_text(&mut out, "]\nend Borrow.Adapter\n");
+    return out;
+}

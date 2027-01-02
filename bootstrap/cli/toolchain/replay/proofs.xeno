@@ -1,0 +1,74 @@
+// The expected theorem names are independent of the Lean source files
+// and observations. An empty name marks the end of the ordered sequence.
+fn replay_loan_name(index: i64, chain: bool) -> str {
+    if index == 0 { return "Xeno.object_correct"; }
+    if index == 1 { return "Xeno.loanResult"; }
+    if index == 2 { return "Borrow.loanDecision"; }
+    if chain {
+        if index == 3 { return "Borrow.Chain.accessRefines"; }
+        if index == 4 { return "Borrow.Chain.releaseRefines"; }
+        if index == 5 { return "Borrow.Chain.callRestores"; }
+        if index == 6 { return "Borrow.Chain.traceRefines"; }
+        if index == 7 { return "Borrow.Chain.numberedRefines"; }
+        if index == 8 { return "Borrow.Chain.sharedKeeps"; }
+        if index == 9 { return "Borrow.Chain.noWrap"; }
+        if index == 10 { return "Borrow.Chain.localBounds"; }
+        return "";
+    }
+    if index == 3 { return "Borrow.Adapter.linkedFits"; }
+    if index == 4 { return "Borrow.Adapter.forwardArguments"; }
+    if index == 5 { return "Borrow.Adapter.adapterArguments"; }
+    if index == 6 { return "Borrow.Adapter.returns"; }
+    if index == 7 { return "Borrow.Adapter.adapterCall"; }
+    if index == 8 { return "Borrow.Adapter.route"; }
+    if index == 9 { return "Borrow.Adapter.stackLimit"; }
+    if index == 10 { return "Borrow.Adapter.linkedCorrect"; }
+    if index == 11 { return "Borrow.Adapter.linkedDecision"; }
+    if index == 12 { return "Borrow.Adapter.linkedSites"; }
+    if index == 13 { return "Borrow.Adapter.siteArguments"; }
+    if index == 14 { return "Borrow.Adapter.siteCall"; }
+    if index == 15 { return "Borrow.Adapter.linkedAccess"; }
+    if index == 16 { return "Borrow.Adapter.linkedInputs"; }
+    return "";
+}
+
+fn replay_add_model(out: &mut Vec<i64>, file: str) {
+    let mut dir = vec::new();
+    pkg_text(&mut dir, "proof");
+    let body = pkg_file(&dir, file);
+    pkg_append(out, &body, pkg_all(&body));
+    return;
+}
+
+// Each supplement includes the same base theorem over the actual loan.o.
+// Neither run loads a precompiled theorem or relies on the other's output.
+fn replay_loan_proof(base: &Vec<i64>, fragment: &Vec<i64>, chain: bool, lean: i64) -> Vec<i64> {
+    let mut proof = vec::new();
+    pkg_append(&mut proof, base, pkg_all(base));
+    if chain {
+        replay_add_model(&mut proof, "LoanChain.lean");
+        let mut i = 3;
+        while text::len(replay_loan_name(i, true)) != 0 {
+            pkg_text(&mut proof, "#print axioms ");
+            pkg_text(&mut proof, replay_loan_name(i, true));
+            vec::push(&mut proof, 10);
+            i = i + 1;
+        }
+    } else {
+        replay_add_model(&mut proof, "LoanAdapter.lean");
+        replay_add_model(&mut proof, "LoanSites.lean");
+        pkg_append(&mut proof, fragment, pkg_all(fragment));
+        replay_add_model(&mut proof, "LoanAdapterSpec.lean");
+    }
+    let input = host_bytes(&proof, 0);
+    let report = driver_lean(lean, &input);
+    let lines = host_values(&report);
+    let mut index = 0;
+    let mut at = 0;
+    while text::len(replay_loan_name(index, chain)) != 0 {
+        at = certificate::next_report(&lines, at, replay_loan_name(index, chain));
+        index = index + 1;
+    }
+    pkg_check(at == vec::len(&lines), "extra Lean output");
+    return proof;
+}
