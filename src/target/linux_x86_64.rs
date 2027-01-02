@@ -31,3 +31,16 @@ pub(crate) fn accepts_object(header: &[u8; ELF_HEADER]) -> bool {
         && header[20..24] == VERSION.to_le_bytes()
         && header[52..54] == (ELF_HEADER as u16).to_le_bytes()
 }
+
+pub(crate) const CACHE_ID: &[u8] = b"linux-x86_64-sysv-elf64-le";
+
+pub(super) fn file_parts(kind: super::NativeTarget) -> (&'static str, &'static str) {
+    use super::NativeTarget::*;
+    match kind {
+        Executable => ("", ""),
+        Object | ApplicationObject => ("", ".o"),
+        Freestanding => ("", ".bare.o"),
+        Shared => ("lib", ".so"),
+        Static => ("lib", ".a"),
+    }
+}

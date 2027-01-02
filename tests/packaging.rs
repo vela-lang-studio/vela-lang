@@ -159,3 +159,22 @@ fn link_only(source: &str) {
         "{invalid:?}"
     );
 }
+
+#[test]
+fn output_names_follow_the_selected_format_even_when_the_stem_contains_a_dot() {
+    use xeno::{ArtifactFormat as Format, NativeTarget as Native};
+    for (format, expected) in [
+        (Format::Native(Native::Executable), "tool.test"),
+        (Format::Native(Native::Object), "tool.test.o"),
+        (Format::Native(Native::ApplicationObject), "tool.test.o"),
+        (Format::Native(Native::Freestanding), "tool.test.bare.o"),
+        (Format::Native(Native::Static), "libtool.test.a"),
+        (Format::Native(Native::Shared), "libtool.test.so"),
+        (Format::Wasm, "tool.test.wasm"),
+        (Format::C, "tool.test.c"),
+        (Format::Header { library: false }, "tool.test.h"),
+        (Format::Header { library: true }, "tool.test.xeno.h"),
+    ] {
+        assert_eq!(format.file_name("tool.test".as_ref()), expected);
+    }
+}

@@ -122,17 +122,14 @@ impl Project {
     ) -> Result<Artifact, String> {
         let app = self.app();
         validate_name(&app.name)?;
-        let extension = match target {
-            "wasm" => ".wasm",
-            "native" => std::env::consts::EXE_SUFFIX,
-            "object" => ".o",
-            _ => return Err(format!("unknown build target {target}")),
-        };
-        let filename = format!("{}{extension}", app.name);
+        let (format, platform) = crate::ArtifactFormat::cached(target)
+            .ok_or_else(|| format!("unknown build target {target}"))?;
+        let filename = format.file_name(app.name.as_ref());
         let key = digest([
             compiler_id()?.as_bytes(),
             self.root.as_os_str().as_encoded_bytes(),
             app.fingerprint.as_bytes(),
+            platform,
             target.as_bytes(),
             inputs,
         ]);

@@ -43,6 +43,7 @@ impl Project {
                 }
                 let key = digest([
                     compiler.as_bytes(),
+                    crate::target::linux_x86_64::CACHE_ID,
                     name.as_bytes(),
                     version.as_bytes(),
                     module.source.as_bytes(),
