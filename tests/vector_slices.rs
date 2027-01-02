@@ -28,6 +28,29 @@ fn main()->i64 {
 }";
 
 #[test]
+fn a_temporary_window_can_be_observed_without_a_slice_parameter() {
+    let src = "fn main()->i64 {
+        let mut v=vec::new(u8);
+        assert (&v[..]).len()==0;
+        vec::push(&mut v,u8(42));
+        assert (&mut v[..])[0]==u8(42);
+        return i64((&v[..])[0]);
+    }";
+    check(src, b"42\n");
+    compile(src).unwrap().verify_total().unwrap();
+    let negative = format!(
+        "fn pop(v:&mut Vec<u8>)->i64 {{let x=vec::pop(v);return 0;}} {}",
+        src.replace("(&v[..])[0]", "(&v[..])[pop(&mut v)]")
+    );
+    assert!(
+        compile(&negative)
+            .unwrap_err()
+            .message
+            .contains("conflicting borrow")
+    );
+}
+
+#[test]
 fn a_write_through_a_vector_window_survives_return_and_move() {
     check(EXCHANGE, b"42\n");
 }

@@ -55,3 +55,24 @@ fn the_installed_command_scaffolds_and_builds_a_project_using_the_advertised_nam
     assert!(project.join(".xeno/counter.wasm").is_file());
     assert_eq!(fs::read(project.join("Xeno.lock")).unwrap(), lock);
 }
+
+#[test]
+fn building_during_migration_preserves_legacy_sources_and_manifests() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("sample.xeno"), "fn main() {return;}").unwrap();
+    for name in ["Vela.lock", "Vela.toml", "module.vela"] {
+        let file = dir.path().join(name);
+        fs::write(&file, b"keep me").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .current_dir(dir.path())
+            .args(["build", "sample.xeno", "--emit", "wasm", "-o", name])
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("refusing to overwrite"),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(file).unwrap(), b"keep me");
+    }
+}

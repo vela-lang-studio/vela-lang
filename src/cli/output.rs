@@ -33,18 +33,27 @@ pub fn new_evidence(file: &Path, bytes: &[u8]) -> Result<fs::File, String> {
 }
 
 pub fn destination(input: &Input<'_>, output: &Path) -> Result<(), String> {
+    artifact(output)?;
+    if matches!(input, Input::File {path,..} if same_file(Path::new(path),output)?) {
+        return Err(format!("refusing to overwrite {}", output.display()));
+    }
+    Ok(())
+}
+
+pub fn artifact(output: &Path) -> Result<(), String> {
     if output
         .to_str()
         .is_some_and(|s| s.ends_with(std::path::is_separator))
         || matches!(
             output.file_name().and_then(|n| n.to_str()),
-            Some("Xeno.toml" | "Xeno.lock")
+            Some("Xeno.toml" | "Xeno.lock" | "Vela.toml" | "Vela.lock")
         )
-        || output.extension().is_some_and(|ext| ext == "xeno")
+        || output
+            .extension()
+            .is_some_and(|ext| ext == "xeno" || ext == "vela")
         || output
             .symlink_metadata()
             .is_ok_and(|m| !m.is_file() || output.extension().is_some_and(|ext| ext == "lean"))
-        || matches!(input, Input::File {path,..} if same_file(Path::new(path),output)?)
     {
         return Err(format!("refusing to overwrite {}", output.display()));
     }
