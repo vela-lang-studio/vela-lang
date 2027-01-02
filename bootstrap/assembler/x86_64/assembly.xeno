@@ -1,0 +1,64 @@
+fn ra_statement(s: &Vec<i64>, op: ra_word, next: ra_word, pos: i64,
+    symbols: &mut Vec<i64>, image: &mut Vec<i64>) -> i64 {
+    if ra_is(s, op, ".global") {
+        ra_symbol(s, symbols, next, -1, 1, pos);
+        return next.end;
+    }
+    if ra_is(s, op, ".equ") {
+        let comma = ra_token(s, next.end);
+        ra_expect(s, comma, ",", pos);
+        let term = ra_token(s, comma.end);
+        let value = ra_number(s, term, pos);
+        ra_symbol(s, symbols, next, value, 2, pos);
+        return term.end;
+    }
+    if ra_is(s, op, ".ascii") || ra_is(s, op, ".asciz") {
+        let stop = ra_ascii(image, s, next, pos);
+        if ra_is(s, op, ".asciz") { vec::push(image, 0); }
+        return stop;
+    }
+    return ra_instruction(image, s, symbols, op, next, pos);
+}
+
+fn ra_header(s: &Vec<i64>, origins: &Vec<i64>, p: i64, word: str) -> i64 {
+    let mut op = ra_token(s, p);
+    while op.start < vec::len(s) && ra_eol(s, op) { op = ra_token(s, op.end); }
+    let mut pos = 0;
+    if op.start < vec::len(s) { pos = vec::get(origins, op.start); }
+    ra_expect(s, op, word, pos);
+    let mut end = ra_token(s, op.end);
+    if ra_is(s, op, ".intel_syntax") {
+        ra_expect(s, end, "noprefix", pos);
+        end = ra_token(s, end.end);
+    }
+    ra_check(ra_eol(s, end), pos, "invalid assembly header");
+    return end.end;
+}
+
+fn asm_runtime(source: &Vec<i64>, object: bool, exports: &mut Vec<i64>) -> Vec<i64> {
+    let mut origins = vec::new();
+    let s = ra_select(source, object, &mut origins);
+    let mut image = vec::new();
+    let mut symbols = vec::new();
+    let start = ra_header(&s, &origins, 0, ".intel_syntax");
+    let mut p = ra_header(&s, &origins, start, ".text");
+    while p < vec::len(&s) {
+        let op = ra_token(&s, p);
+        p = op.end;
+        if !ra_eol(&s, op) {
+            let pos = vec::get(&origins, op.start);
+            let next = ra_token(&s, p);
+            if ra_is(&s, next, ":") {
+                ra_symbol(&s, &mut symbols, op, vec::len(&image), 0, pos);
+                p = next.end;
+            } else {
+                let end = ra_statement(&s, op, next, pos, &mut symbols, &mut image);
+                let last = ra_token(&s, end);
+                ra_check(ra_eol(&s, last), pos, "trailing operands");
+                p = last.end;
+            }
+        }
+    }
+    ra_exports(&s, &origins, &symbols, exports);
+    return image;
+}

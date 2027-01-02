@@ -46,20 +46,86 @@ fn ra_number(s: &Vec<i64>, word: ra_word, pos: i64) -> i64 {
     return n;
 }
 
-// kind 0 is absent, 1 register, 2 immediate.
-struct ra_operand { kind: i64, width: i64, reg: i64, value: i64, end: i64 }
+// kind 0 is absent, 1 register, 2 immediate, 3 memory.
+// For memory reg is the base, value the displacement and scale is log2.
+struct ra_operand {
+    kind: i64, width: i64, reg: i64, value: i64, end: i64,
+    index: i64, scale: i64
+}
 
-fn ra_arg(s: &Vec<i64>, word: ra_word, pos: i64) -> ra_operand {
-    if ra_eol(s, word) {
-        return ra_operand { kind: 0, width: 0, reg: -1, value: 0, end: word.end };
+fn ra_value(kind: i64, width: i64, reg: i64, value: i64, end: i64) -> ra_operand {
+    return ra_operand { kind: kind, width: width, reg: reg, value: value, end: end, index: -1, scale: 0 };
+}
+
+fn ra_scale(n: i64, pos: i64) -> i64 {
+    if n == 1 { return 0; }
+    if n == 2 { return 1; }
+    if n == 4 { return 2; }
+    ra_check(n == 8, pos, "invalid index scale");
+    return 3;
+}
+
+fn ra_address(s: &Vec<i64>, symbols: &Vec<i64>, first: ra_word, width: i64, pos: i64) -> ra_operand {
+    ra_expect(s, first, "[", pos);
+    let mut a = ra_value(3, width, -1, 0, first.end);
+    let mut sign = 1;
+    while true {
+        let term = ra_token(s, a.end);
+        let mut next = ra_token(s, term.end);
+        let reg = ra_gpr(s, term);
+        if ra_is(s, next, "*") {
+            let other = ra_token(s, next.end);
+            let mut n = reg;
+            let mut size = other;
+            if reg < 0 { n = ra_gpr(s, other); size = term; }
+            ra_check(sign == 1 && n >= 48 && n != 52 && a.index < 0, pos, "invalid index register");
+            a.index = n % 16;
+            a.scale = ra_scale(ra_number(s, size, pos), pos);
+            next = ra_token(s, other.end);
+        } else {
+            if reg >= 0 {
+                ra_check(reg >= 48 && sign == 1, pos, "invalid address register");
+                if a.reg < 0 { a.reg = reg % 16; }
+                else {
+                    ra_check(a.index < 0 && reg != 52, pos, "invalid index register");
+                    a.index = reg % 16;
+                }
+            } else {
+                a.value = a.value + sign * ra_constant(s, symbols, term, pos);
+                ra_check(a.value >= -2147483648 && a.value <= 2147483647, pos, "displacement out of range");
+            }
+        }
+        a.end = next.end;
+        if ra_is(s, next, "]") {
+            ra_check(a.reg >= 0 || a.index >= 0, pos, "expected address register");
+            return a;
+        }
+        sign = 1;
+        if ra_is(s, next, "-") { sign = -1; }
+        else { ra_expect(s, next, "+", pos); }
     }
+    return a;
+}
+
+fn ra_arg(s: &Vec<i64>, symbols: &Vec<i64>, word: ra_word, pos: i64) -> ra_operand {
+    if ra_eol(s, word) { return ra_value(0, 0, -1, 0, word.end); }
+    let size = ra_index(s, word, "byte word dword qword");
+    if size >= 0 {
+        let ptr = ra_token(s, word.end);
+        ra_expect(s, ptr, "ptr", pos);
+        return ra_address(s, symbols, ra_token(s, ptr.end), 1 << size, pos);
+    }
+    if ra_is(s, word, "[") { return ra_address(s, symbols, word, 0, pos); }
     let id = ra_gpr(s, word);
-    if id >= 0 {
-        return ra_operand { kind: 1, width: 1 << (id / 16), reg: id % 16, value: 0, end: word.end };
-    }
+    if id >= 0 { return ra_value(1, 1 << (id / 16), id % 16, 0, word.end); }
     if ra_is(s, word, "-") {
         let n = ra_token(s, word.end);
-        return ra_operand { kind: 2, width: 0, reg: -1, value: -ra_number(s, n, pos), end: n.end };
+        return ra_value(2, 0, -1, -ra_number(s, n, pos), n.end);
     }
-    return ra_operand { kind: 2, width: 0, reg: -1, value: ra_number(s, word, pos), end: word.end };
+    if ra_is(s, word, "'") {
+        let b = ra_byte(s, word.end);
+        ra_check(b >= 32 && b < 127 && ra_byte(s, word.end + 1) == 39, pos, "expected single ASCII byte");
+        return ra_value(2, 0, -1, b, word.end + 2);
+    }
+    return ra_value(2, 0, -1, ra_constant(s, symbols, word, pos), word.end);
 }

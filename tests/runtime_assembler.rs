@@ -215,3 +215,75 @@ fn register_widths_and_immediates_have_the_same_encoding_as_the_linked_reference
     );
     compare(&Assembler::new(), &code, true);
 }
+
+#[test]
+fn byte_vectors_stack_slots_and_scaled_indexes_match_the_reference() {
+    let code = format!(
+        "{START}
+        .global example
+        example:
+            lea rsi,[rsp+32]
+            lea rdx,[8*rcx + 16]
+            lea r12,[r9+r10*4 - 256]
+            mov rdx,[rsi + rdi*8 + 8]
+            mov [rsi+rax+16],r8b
+            mov r8b,[rsi]
+            movzx ecx,word ptr [rsi+16]
+            movzx r8d,byte ptr [r12+127]
+            mov dword ptr [rdi],0x6e65782e
+            mov word ptr [rdi+4],0x2d6f
+            mov byte ptr [rsi],10
+            add byte ptr [rsi],23
+            mov qword ptr [rsp + 128],-1
+            mov qword ptr [r13],0
+            mov rax,[rbp]
+            mov [r8 + r12*8 + 1000],r15
+            cmp byte ptr [r14 - 1],'/'
+            cmp word ptr [rsi],0x2e2e
+            cmp qword ptr [r12 + 16],0
+            cmp rax,[rsp + 4300]
+            inc qword ptr [rax]
+            dec qword ptr [r9]
+            add [rsi],rax
+            xchg [r14],rax
+            cmove rbx,[rsp + 48]
+            lodsb
+            stosb
+            repe cmpsb
+            repe cmpsq
+            cmpsd
+            ret
+    "
+    );
+    compare(&Assembler::new(), &code, false);
+}
+
+#[test]
+fn stack_constants_and_inline_messages_come_from_the_selected_assembly() {
+    let code = format!(
+        r#"{START}
+        .global tail
+        .equ .Lframe, 144
+        .equ .Lslot, 8
+        .global sample
+        sample:
+            sub rsp,.Lframe
+            mov rdi,[rsp + .Lslot + 4]
+            mov dword ptr [rsp + .Lslot],.Lframe
+            add rsp,.Lframe
+            ret
+        .ascii "a#b\n\t\"\\ 7" # comment
+        .ifdef XENO_BOOTSTRAP_OBJECT
+            .global object
+            object:
+                .asciz "非 ASCII"
+        .endif
+        .global zzz
+        zzz:
+        tail: ret
+    "#
+    );
+    let compiler = Assembler::new();
+    compare(&compiler, &code, false);
+    compare(&compiler, &code.replace('\n', "\r\n"), true);
+}
