@@ -704,6 +704,7 @@ impl<'a> Emitter<'a> {
                     self.source_position(pos);
                 }
                 self.runtime(match op {
+                    HostOp::ProcessRun => rt::PROCESS_RUN,
                     HostOp::ArgCount => rt::ARG_COUNT,
                     HostOp::Arg => rt::ARG,
                     HostOp::File(op) => match op {
