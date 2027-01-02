@@ -39,9 +39,7 @@ fn driver_verify() {
     let mut entry = vec::new();
     let input = driver_source(options, false, &mut entry);
     if driver_certified(options) {
-        let object = driver_evidence_file(options.evidence.object);
-        let theorem = driver_certify(&input, &object, options);
-        driver_publish_theorem(&theorem, options);
+        driver_verify_certified(&input, options);
     } else {
         driver_verify_source(&input, options, &entry);
     }

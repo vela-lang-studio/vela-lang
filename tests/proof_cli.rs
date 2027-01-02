@@ -1,4 +1,5 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -62,6 +63,109 @@ fn a_hand_proof_binds_a_c_callable_object_and_replays_independently() {
         .unwrap();
     assert!(link.status.success(), "{link:?}");
     assert!(Command::new(dir.join("call")).status().unwrap().success());
+    let out = xeno(
+        dir,
+        &[
+            "verify",
+            "inc.xeno",
+            "--object",
+            "inc.o",
+            "--linked",
+            "call",
+            "--proof",
+            "inc.lean",
+            "--emit-lean",
+            "Linked.lean",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("matched 121 linked function bytes"));
+    let mut image = fs::read(dir.join("call")).unwrap();
+    let digest = format!("linked image sha256 {:x}", Sha256::digest(&image));
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|line| line == digest)
+    );
+    assert!(
+        fs::read(dir.join("Linked.lean")).unwrap() == fs::read(dir.join("Evidence.lean")).unwrap()
+    );
+    let code = &object[64..64 + 121];
+    let offset = image.windows(code.len()).position(|b| b == code).unwrap();
+    image[offset + 60] ^= 1;
+    image.extend_from_slice(code);
+    fs::write(dir.join("changed"), &image).unwrap();
+    let out = xeno(
+        dir,
+        &[
+            "verify",
+            "inc.xeno",
+            "--object",
+            "inc.o",
+            "--linked",
+            "changed",
+            "--proof",
+            "inc.lean",
+            "--emit-lean",
+            "Unused.lean",
+        ],
+    );
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("function bytes differ"),
+        "{out:?}"
+    );
+    assert!(!dir.join("Unused.lean").exists());
+}
+
+#[test]
+fn linked_evidence_only_applies_to_one_object_and_one_linked_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    successor(dir);
+    for (args, expected) in [
+        (
+            &["verify", "inc.xeno", "--linked", "call"][..],
+            "--linked requires verify --object",
+        ),
+        (
+            &[
+                "verify", "inc.xeno", "--object", "inc.o", "--linked", "call", "--linked", "other",
+            ],
+            "unexpected evidence option",
+        ),
+        (
+            &[
+                "verify", "inc.xeno", "--object", "inc.o", "--linked", "call", "--total",
+            ],
+            "--object cannot be combined",
+        ),
+        (
+            &[
+                "build",
+                "inc.xeno",
+                "--emit",
+                "certified-obj",
+                "--linked",
+                "call",
+            ],
+            "--linked",
+        ),
+        (
+            &["verify", "inc.xeno", "--object", "inc.o", "--linked"],
+            "missing value",
+        ),
+    ] {
+        let out = xeno(dir, args);
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
+    }
 }
 
 #[test]

@@ -8,6 +8,7 @@ extract.xeno
 elf64/reader.xeno
 elf64/symbols.xeno
 elf64/artifacts.xeno
+elf64/function.xeno
 elf64/program.xeno
 elf64/layout.xeno
 elf64/relocations.xeno
