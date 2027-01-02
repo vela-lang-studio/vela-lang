@@ -1,3 +1,5 @@
+#[path = "support/child.rs"]
+mod child;
 use std::fs;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
@@ -89,11 +91,11 @@ impl Session {
     fn run(&self, binary: &str, input: &[u8]) -> Output {
         let path = self.work.path().join("input");
         fs::write(&path, input).unwrap();
-        Command::new(self.work.path().join(binary))
-            .env("PATH", "/nonexistent")
-            .stdin(Stdio::from(fs::File::open(path).unwrap()))
-            .output()
-            .unwrap()
+        child::output(
+            Command::new(self.work.path().join(binary))
+                .env("PATH", "/nonexistent")
+                .stdin(Stdio::from(fs::File::open(path).unwrap())),
+        )
     }
 
     fn compile_program(&self, source: &str) -> xeno::Program {

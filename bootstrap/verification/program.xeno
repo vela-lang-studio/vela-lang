@@ -3,14 +3,18 @@
 // body, postconditions and end, followed by parameter types and typed steps.
 struct ProofFunction {
     pos: i64, ret: i64, params: i64, start: i64,
-    captures: i64, body: i64, post: i64, stop: i64
+    captures: i64, measure: i64, rank: i64, body: i64, post: i64, stop: i64
 }
 
 fn proof_function(out: &Vec<i64>, f: i64) -> ProofFunction {
+    let body = vec::get(out, f + 4);
+    let captures = vec::get(out, f + 3);
+    let mut measure = body;
+    if body > captures && vec::get(out, body - 5) == 15 { measure = vec::get(out, body - 2); }
     return ProofFunction {
         pos: vec::get(out, f), ret: vec::get(out, f + 1), params: vec::get(out, f + 2),
-        start: f + 7 + vec::get(out, f + 2), captures: vec::get(out, f + 3),
-        body: vec::get(out, f + 4), post: vec::get(out, f + 5), stop: vec::get(out, f + 6)
+        start: f + 7 + vec::get(out, f + 2), captures: captures,
+        measure: measure, rank: 0, body: body, post: vec::get(out, f + 5), stop: vec::get(out, f + 6)
     };
 }
 
@@ -82,12 +86,18 @@ fn save_operand(out: &mut Vec<i64>) { return; }
 
 // Steps 1..6 encode literals, locals, result, predicates, returns and writes.
 // 7 is a cast, 8..9 a short circuit, 10 a branch, 11 a return and 12 a call.
+// 13 is a loop, 14 the end of its test, 15 a measure and 16 a recursive call.
 // Operators use their source token bytes. The type is carried by each temporary.
 struct ProofStep { kind: i64, pos: i64, id: i64, a: i64, b: i64 }
 
 fn proof_step(out: &Vec<i64>, i: i64) -> ProofStep {
     return ProofStep { kind: vec::get(out, i), pos: vec::get(out, i + 1),
         id: vec::get(out, i + 2), a: vec::get(out, i + 3), b: vec::get(out, i + 4) };
+}
+
+fn after_step(i: i64, op: ProofStep) -> i64 {
+    if op.kind == 12 || op.kind == 16 { return i + 5 + op.b; }
+    return i + 5;
 }
 
 fn record_step(out: &mut Vec<i64>, kind: i64, pos: i64, id: i64, a: i64, b: i64) {
@@ -116,7 +126,7 @@ fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
 }
 
 fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
-    check(kind >= 0 && kind <= 2, pos, "unsupported predicate in verification");
+    check(kind >= 0 && kind <= 3, pos, "unsupported predicate in verification");
     record_step(out, 4, pos, condition, kind, 0);
     if kind == 1 {
         let i = vec::get(out, 0) + 3;

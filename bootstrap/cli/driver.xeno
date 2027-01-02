@@ -1,10 +1,10 @@
 fn driver_artifact(input: Vec<i64>, options: driver_options) -> Vec<u8> {
     if options.emit == 2 {
         let header = compile_header(input);
-        return driver_bytes(&header, 0);
+        return host_bytes(&header, 0);
     }
     let image = compile_artifact(input, options.emit == 1, options.ffi != 0);
-    return driver_bytes(&image, image_start(&image));
+    return host_bytes(&image, image_start(&image));
 }
 
 fn driver_compile(input: Vec<i64>, options: driver_options) {
@@ -44,7 +44,12 @@ fn main() {
     if driver_is(&command, "--help") || driver_is(&command, "-h") {
         io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header] [--allow-ffi] -o FILE");
         io::println("xeno check [file.xeno | project] [--lib] [--locked] [--offline]");
+        io::println("xeno pack [--TARGET] -o FILE.xeno");
         io::println("xeno lock|tree [project] [--locked] [--offline]");
+        return;
+    }
+    if driver_is(&command, "pack") {
+        driver_pack();
         return;
     }
     let build = driver_is(&command, "build");
@@ -54,8 +59,8 @@ fn main() {
     let options = driver_options_for(build, !tree && !lock);
     let path = driver_arg(options.input);
     let source = project_read(&path);
-    let file = !driver_missing(&source);
-    let manifest = file && pkg_is(&path, driver_filename(&path), "Xeno.toml");
+    let file = !host_missing(&source);
+    let manifest = file && pkg_is(&path, host_filename(&path), "Xeno.toml");
     if file && !manifest {
         pkg_check(!tree && !lock && options.locked == 0 && options.library == 0, "expected a project directory or Xeno.toml");
         pkg_check(!pkg_prefix(&source, 0, "#!"), "expected a source file");
@@ -63,7 +68,7 @@ fn main() {
     } else {
         if !manifest {
             let listing = project_list(&path);
-            if driver_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
+            if host_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
         }
         let root = driver_root(&path, manifest);
         driver_project(&root, options, tree, lock);

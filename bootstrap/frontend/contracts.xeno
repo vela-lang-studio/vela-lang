@@ -49,9 +49,12 @@ fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     if eat(s, state, "decreases") {
         // Check the expression with the ordinary parser but never execute it.
         let temporary = vec::get(state, 1);
-        vec::set(state, 3, -3);
+        let start = begin_measure(out);
+        if start >= 0 { vec::set(state, 3, 1); } else { vec::set(state, 3, -3); }
         let rank = value(out, s, functions, state);
-        require_bound(type_of(rank), vec::get(state, 4));
+        let pos = vec::get(state, 4);
+        require_bound(type_of(rank), pos);
+        if start >= 0 { emit_measure(out, start, rank, pos); }
         expect(s, state, ";");
         vec::set(state, 1, temporary);
         vec::set(state, 3, 0);

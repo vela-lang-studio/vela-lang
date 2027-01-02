@@ -1,0 +1,74 @@
+fn pack_quoted(out: &mut Vec<i64>, data: &Vec<i64>, span: pkg_span) {
+    vec::push(out, 34);
+    let mut i = span.start;
+    while i < span.end {
+        let mut b = vec::get(data, i);
+        if b == 34 || b == 92 || b == 0 || b == 9 || b == 10 || b == 13 {
+            vec::push(out, 92);
+            if b == 0 { b = 48; }
+            if b == 9 { b = 116; }
+            if b == 10 { b = 110; }
+            if b == 13 { b = 114; }
+        }
+        vec::push(out, b);
+        i = i + 1;
+    }
+    vec::push(out, 34);
+    return;
+}
+
+fn pack_library(data: &Vec<i64>, name: pkg_span) -> Vec<i64> {
+    let mut path = vec::new();
+    pkg_text(&mut path, "std/");
+    pkg_append(&mut path, data, name);
+    pkg_text(&mut path, ".xeno");
+    return pack_read(&path);
+}
+
+fn pack_table(out: &mut Vec<i64>, names: &Vec<i64>, source: bool) {
+    pkg_text(out, "fn library_");
+    if source { pkg_text(out, "source"); } else { pkg_text(out, "name"); }
+    pkg_text(out, "(id: i64) -> str {\n");
+    let mut i = 0;
+    let mut index = 1;
+    while i < vec::len(names) {
+        let name = pack_line(names, i);
+        pkg_text(out, "    if id == ");
+        pkg_number(out, index);
+        pkg_text(out, " { return ");
+        if source {
+            let data = pack_library(names, name);
+            pack_quoted(out, &data, pkg_all(&data));
+        } else {
+            pack_quoted(out, names, name);
+        }
+        pkg_text(out, "; }\n");
+        i = pack_next(names, name);
+        index = index + 1;
+    }
+    pkg_text(out, "    return \"\";\n}\n");
+    return;
+}
+
+fn pack_libraries(out: &mut Vec<i64>, names: &Vec<i64>) {
+    let mut i = 0;
+    let mut count = 0;
+    while i < vec::len(names) {
+        let name = pack_line(names, i);
+        let mut at = i;
+        while at < name.end {
+            let b = vec::get(names, at);
+            pkg_check(pkg_letter(b) || at > i && pkg_digit(b), "invalid standard library name");
+            at = at + 1;
+        }
+        count = count + 1;
+        i = pack_next(names, name);
+    }
+    pkg_check(count > 0, "empty standard library list");
+    pkg_text(out, "fn library_count() -> i64 { return ");
+    pkg_number(out, count);
+    pkg_text(out, "; }\n");
+    pack_table(out, names, false);
+    pack_table(out, names, true);
+    return;
+}
