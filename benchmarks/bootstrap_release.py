@@ -15,7 +15,9 @@ import direct_vectors
 from selfhost_bench import digest, order
 
 
-def workload(name, root):
+def workload(name, root, before):
+    if name == "compiler":
+        return [before.parent / "project", "--locked", "--offline"], None, [42]
     if name == "offline":
         return ["examples/offline", "--locked", "--offline"], None, [42]
     if name == "window":
@@ -60,7 +62,7 @@ def replay(hosts, compilers, args, root):
 
 
 def measure(opts, hosts, name, root):
-    args, rust, answers = workload(name, root)
+    args, rust, answers = workload(name, root, hosts["before"])
     compilers = {cc: shutil.which(cc) for cc in ("gcc", "clang")}
     tools = {side + "_" + cc: (tool, path) for cc, path in compilers.items()
              for side, tool in hosts.items()}
@@ -87,8 +89,16 @@ def measure(opts, hosts, name, root):
                 if rust:
                     for seed, expected in zip(bench.SEEDS, answers, strict=True):
                         bench.execute(exe, seed, expected)
-                elif bench.run([exe])[1:] != (b"42\n", b""):
-                    raise ValueError(f"{key} {name} produced an incorrect result")
+                else:
+                    command = [exe]
+                    if name == "compiler":
+                        rebuilt = exe.with_name("rebuilt")
+                        bench.run([exe, "build", *args, "-o", rebuilt])
+                        if rebuilt.read_bytes() != (hosts["before"].parent / "xeno").read_bytes():
+                            raise ValueError(f"{key} failed to reproduce the input compiler")
+                        command += ["run", "examples/offline", "--locked", "--offline"]
+                    if bench.run(command)[1:] != (b"42\n", b""):
+                        raise ValueError(f"{key} {name} produced an incorrect result")
     return {"outputs": answers, "c": sources, "replay": stages, "results": bench.finish(rows)}
 
 
@@ -104,8 +114,8 @@ def main():
         parser.error("need nonnegative warmups, positive samples and distinct cases")
     for case in opts.cases:
         size = case.removeprefix("v")
-        if case not in ("window", "offline") and (not size.isdecimal() or int(size) <= 0):
-            parser.error("expected a function count, v<count>, offline or window")
+        if case not in ("window", "offline", "compiler") and (not size.isdecimal() or int(size) <= 0):
+            parser.error("expected a function count, v<count>, offline, window or compiler")
     os.environ.pop("XENO_CACHE_DIR", None)
     hosts = {"before": opts.before.resolve(), "after": opts.after.resolve()}
     hashes = {key: digest(tool) for key, tool in hosts.items()}
