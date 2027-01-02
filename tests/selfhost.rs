@@ -251,6 +251,26 @@ fn the_driver_builds_distinct_application_and_library_objects_for_the_linker() {
     success(run(
         &root,
         &driver,
+        &[
+            "build", "--locked", "--lib", "--emit", "header", "-o", "math.h",
+        ],
+    ));
+    success(
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .args([
+                "build", "--locked", "--lib", "--emit", "header", "-o", "seed.h",
+            ])
+            .current_dir(&root)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        fs::read(root.join("math.h")).unwrap(),
+        fs::read(root.join("seed.h")).unwrap()
+    );
+    success(run(
+        &root,
+        &driver,
         &["build", "--locked", "--lib", "--emit", "obj", "-o", "lib.o"],
     ));
     success(run(
@@ -279,7 +299,11 @@ fn the_driver_builds_distinct_application_and_library_objects_for_the_linker() {
         );
     }
     assert_eq!(success(run(&root, &root.join("demo"), &[])), b"42\n");
-    fs::write(root.join("client.c"),"#include <stdint.h>\nint64_t v_add(int64_t,int64_t);\nint main(void){return v_add(39,3)!=42;}\n").unwrap();
+    fs::write(
+        root.join("client.c"),
+        "#include \"math.h\"\nint main(void){return v_add(39,3)!=42;}\n",
+    )
+    .unwrap();
     for lib in ["libmath.a", "libmath.so"] {
         success(
             Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))

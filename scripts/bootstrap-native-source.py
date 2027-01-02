@@ -34,6 +34,7 @@ backend = "c" if args.c else "x86_64"
 print(package(bootstrap))
 print(package(bootstrap / "verification" if args.verify else bootstrap / "backends" / backend))
 if args.driver:
+    print(package(bootstrap / "backends/header"))
     print(package(bootstrap / "project"))
     print((bootstrap / "project/checksum.xeno").read_text(encoding="utf-8"))
     print((bootstrap / "project/lock.xeno").read_text(encoding="utf-8"))

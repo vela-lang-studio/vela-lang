@@ -63,8 +63,10 @@ fn driver_options_for(build: bool, compiler: bool) -> driver_options {
                 driver_output(&value);
                 options.output = i;
             } else {
-                pkg_check(options.emit == 0 && driver_is(&value, "obj"), "unsupported or duplicate --emit option");
-                options.emit = 1;
+                pkg_check(options.emit == 0, "duplicate --emit option");
+                if driver_is(&value, "obj") { options.emit = 1; }
+                if driver_is(&value, "header") { options.emit = 2; }
+                pkg_check(options.emit != 0, "unsupported --emit option");
             }
         } else {
             if pkg_byte(&arg, 0) == 45 {
