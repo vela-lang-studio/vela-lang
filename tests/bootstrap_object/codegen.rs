@@ -247,6 +247,47 @@ fn operations_use_a_resident_local_directly_as_the_right_operand() {
 }
 
 #[test]
+fn narrow_vector_reads_extend_the_loaded_value_in_one_instruction() {
+    let session = Session::bootstrap();
+    let mut source = String::new();
+    let mut client = String::from("int main(void) {");
+    for (ty, expected) in [
+        ("i8", -128i64),
+        ("u8", 255),
+        ("i16", -32768),
+        ("u16", 65535),
+        ("i32", -2147483648),
+        ("u32", 4294967295),
+    ] {
+        source.push_str(&format!(
+            r#"pub extern "C" fn read_{ty}(x:{ty})->i64 {{
+                let mut v=vec::new({ty});
+                vec::push(&mut v,x);
+                let a=vec::get(&v,0);
+                return i64(a)+i64(vec::pop(&mut v));
+            }}"#
+        ));
+        client.push_str(&format!(
+            "if (read_{ty}({expected}) != {}) return 1;",
+            expected * 2
+        ));
+    }
+    client.push_str("return 0;}");
+    let object = run(&session, &source, &client);
+    let reads = listing(&object);
+    for op in ["movsbq", "movzbl", "movswq", "movzwl", "movslq"] {
+        assert_eq!(
+            reads
+                .lines()
+                .filter(|line| { line.contains(op) && line.contains("0x10(%rax,%rsi,") })
+                .count(),
+            2,
+            "{op}"
+        );
+    }
+}
+
+#[test]
 fn frame_offsets_on_both_sides_of_the_signed_byte_limit_stay_distinct() {
     let session = Session::bootstrap();
     let parameters = (0..15).map(|i| format!("p{i}:i64,")).collect::<String>();
