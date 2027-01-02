@@ -38,3 +38,14 @@ fn link_valid_name(data: &Vec<u8>, name: link_span) -> bool {
     }
     return name.start < name.end;
 }
+
+fn link_library_name(data: &Vec<u8>, name: link_span) {
+    link_check(link_valid_name(data, name), "invalid shared library name");
+    let mut i = name.start;
+    while i < name.end {
+        let c = link_byte(data, i);
+        link_check(c != 36 && c != 58 && c != 47, "invalid shared library name");
+        i = i + 1;
+    }
+    return;
+}

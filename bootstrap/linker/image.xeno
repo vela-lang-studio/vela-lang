@@ -1,5 +1,4 @@
 fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
-    link_check(!shared, "shared library linking is not supported");
     let mut out = vec::new(u8);
     let mut placements = vec::new();
     vec::push(&mut placements, 0);
@@ -7,7 +6,8 @@ fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
     let mut units = vec::new();
     link_fill(&mut out, 512);
     let entry = vec::len(&out);
-    let site = link_start(&mut out);
+    let mut site = 0;
+    if !shared { site = link_start(&mut out); }
 
     let mut at = 0;
     while at < vec::len(inputs) {
@@ -16,6 +16,14 @@ fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
         at = file.data.end;
     }
     let target = link_main(inputs, &globals);
+    if shared {
+        link_check(target == 0, "a shared library cannot contain main");
+        let tables = link_tables(&mut out, inputs, &globals, output, vec::get(&placements, 0));
+        link_relocate(&mut out, inputs, &units, &placements, &globals, tables.bss.start);
+        link_shared_segments(&mut out, tables);
+        link_sections(&mut out, tables);
+        return out;
+    }
     link_check(target > 0, "missing main");
     link_bind_entry(&mut out, site, target);
 

@@ -43,7 +43,7 @@ fn link_definition(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, base: i
     return start + value;
 }
 
-// A global entry adds its address, size and ELF binding/type to the name.
+// A global entry adds its address, size and ELF info/visibility to the name.
 fn link_define(globals: &mut Vec<i64>, data: &Vec<u8>, name: link_span, address: i64, size: i64, info: i64) {
     let existing = link_find(globals, data, name);
     if existing == 0 {
@@ -52,8 +52,8 @@ fn link_define(globals: &mut Vec<i64>, data: &Vec<u8>, name: link_span, address:
         vec::push(globals, size);
         vec::push(globals, info);
     } else {
-        if info >> 4 == 2 { return; }
-        if vec::get(globals, existing + 5) >> 4 == 1 {
+        if (info & 255) >> 4 == 2 { return; }
+        if (vec::get(globals, existing + 5) & 255) >> 4 == 1 {
             link_reject_name(data, name, "duplicate strong definition");
         }
         vec::set(globals, existing + 3, address);
@@ -73,8 +73,8 @@ fn link_unit(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut Ve
     link_place(out, data, elf, placements);
     let mut i = elf.symbols.start;
     while i < elf.symbols.end {
-        let info = link_byte(data, i + 4);
-        let binding = info >> 4;
+        let info = link_read(data, i + 4, 2);
+        let binding = (info & 255) >> 4;
         if link_read(data, i + 6, 2) != 0 && binding != 0 {
             link_check(binding == 1 || binding == 2, "unsupported ELF symbol binding");
             let name = link_string(data, elf.strings, link_read(data, i, 4));
@@ -87,7 +87,7 @@ fn link_unit(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut Ve
 }
 
 fn link_main(data: &Vec<u8>, globals: &Vec<i64>) -> i64 {
-    let mut i = 257;
+    let mut i = link_first_name();
     while i < vec::len(globals) {
         let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
         if link_matches(data, name, "main") {

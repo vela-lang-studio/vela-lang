@@ -1,8 +1,12 @@
 // Names stay in the original input buffer. Each bucket points to a chain
 // of (previous, start, end) entries. Callers may append data to each entry.
+fn link_first_name() -> i64 {
+    return 257;
+}
+
 fn link_names() -> Vec<i64> {
     let mut heads = vec::new();
-    while vec::len(&heads) < 257 { vec::push(&mut heads, 0); }
+    while vec::len(&heads) < link_first_name() { vec::push(&mut heads, 0); }
     return heads;
 }
 
@@ -20,7 +24,7 @@ fn link_bucket(data: &Vec<u8>, name: link_span) -> i64 {
     let mut h = 0;
     let mut i = name.start;
     while i < name.end {
-        h = (h * 31 + link_byte(data, i)) % 257;
+        h = (h * 31 + link_byte(data, i)) % link_first_name();
         i = i + 1;
     }
     return h;

@@ -1,0 +1,125 @@
+struct link_dynamic_tables {
+    text: link_span,
+    symbols: link_span,
+    strings: link_span,
+    hash: link_span,
+    dynamic: link_span,
+    bss: link_span
+}
+
+fn link_string_add(out: &mut Vec<u8>, data: &Vec<u8>, name: link_span) -> i64 {
+    let start = vec::len(out);
+    link_copy(out, data, name);
+    vec::push(out, u8(0));
+    return start;
+}
+
+fn link_dynsym(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, names: &mut Vec<u8>) {
+    let mut i = link_first_name();
+    let first = vec::len(out);
+    link_fill(out, first + 24);
+    while i < vec::len(globals) {
+        let info = vec::get(globals, i + 5);
+        let visibility = (info >> 8) & 3;
+        if visibility == 0 || visibility == 3 {
+            let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
+            let value = vec::get(globals, i + 3);
+            link_check(value > 0 && (info & 15) == 2, "only function exports are supported");
+            let index = link_string_add(names, data, name);
+            link_put(out, index, 4);
+            link_put(out, info, 2);
+            link_put(out, 1, 2); // .text
+            link_put(out, value, 8);
+            link_put(out, vec::get(globals, i + 4), 8);
+        }
+        i = i + 6;
+    }
+    link_check(vec::len(out) > first + 24, "no exported symbols");
+    return;
+}
+
+// System V dynamic lookup uses 32-bit buckets followed by a chain for
+// every symbol. The links are symbol table indices, never file offsets.
+fn link_elf_hash(data: &Vec<u8>, at: i64) -> i64 {
+    let mut h = 0;
+    let mut i = at;
+    while link_byte(data, i) != 0 {
+        h = (h << 4) + link_byte(data, i);
+        h = (h ^ ((h & 0xf000_0000) >> 24)) & 0x0fff_ffff;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn link_hash_table(out: &mut Vec<u8>, symbols: link_span, strings: i64) {
+    let count = (symbols.end - symbols.start) / 24;
+    let buckets = count - 1;
+    link_put(out, buckets, 4);
+    link_put(out, count, 4);
+    let table = vec::len(out);
+    let chain = table + buckets * 4;
+    link_fill(out, chain + count * 4);
+    let mut i = 1;
+    while i < count {
+        let name = link_read(out, symbols.start + i * 24, 4);
+        let bucket = table + (link_elf_hash(out, strings + name) % buckets) * 4;
+        let head = link_read(out, bucket, 4);
+        link_set(out, chain + i * 4, head, 4);
+        link_set(out, bucket, i, 4);
+        i = i + 1;
+    }
+    return;
+}
+
+fn link_tag(out: &mut Vec<u8>, tag: i64, value: i64) {
+    link_put(out, tag, 8);
+    link_put(out, value, 8);
+    return;
+}
+
+fn link_tables(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>,
+               output: &Vec<u8>, memory: i64) -> link_dynamic_tables {
+    let soname = link_basename(output, link_span { start: 0, end: vec::len(output) });
+    link_library_name(output, soname);
+    let mut names = vec::new(u8);
+    vec::push(&mut names, u8(0));
+    let library = link_string_add(&mut names, output, soname);
+    let text = link_span { start: 512, end: vec::len(out) };
+    let first = link_align(text.end, 8);
+    link_fill(out, first);
+    link_dynsym(out, data, globals, &mut names);
+    let symbols = link_span { start: first, end: vec::len(out) };
+    let strings = link_span { start: symbols.end, end: symbols.end + vec::len(&names) };
+    link_copy(out, &names, link_span { start: 0, end: vec::len(&names) });
+    let buckets = link_align(strings.end, 4);
+    link_fill(out, buckets);
+    link_hash_table(out, symbols, strings.start);
+    let hash = link_span { start: buckets, end: vec::len(out) };
+
+    let writable = link_align(hash.end, 4096);
+    link_fill(out, writable);
+    link_tag(out, 4, hash.start); // DT_HASH
+    link_tag(out, 5, strings.start); // DT_STRTAB
+    link_tag(out, 6, symbols.start); // DT_SYMTAB
+    link_tag(out, 10, strings.end - strings.start); // DT_STRSZ
+    link_tag(out, 11, 24); // DT_SYMENT
+    link_tag(out, 14, library); // DT_SONAME
+    link_tag(out, 0, 0);
+    let dynamic = link_span { start: writable, end: vec::len(out) };
+    let bss = link_align(dynamic.end, 4096);
+    link_check(bss + memory <= 0x7fff_ffff, "linked program too large");
+    return link_dynamic_tables { text: text, symbols: symbols, strings: strings,
+        hash: hash, dynamic: dynamic, bss: link_span { start: bss, end: bss + memory } };
+}
+
+fn link_shared_segments(out: &mut Vec<u8>, tables: link_dynamic_tables) {
+    let rw = tables.dynamic.start;
+    let size = tables.dynamic.end - rw;
+    link_header(out, 0, 5);
+    link_segment(out, 0, 1, 5, 0, tables.hash.end, tables.hash.end, 4096); // PT_LOAD RX
+    link_segment(out, 1, 1, 6, rw, size, tables.bss.end - rw, 4096); // PT_LOAD RW
+    link_segment(out, 2, 2, 6, rw, size, size, 8); // PT_DYNAMIC
+    link_segment(out, 3, 0x6474e552, 4, rw, size, tables.bss.start - rw, 1); // PT_GNU_RELRO
+    link_segment(out, 4, 0x6474e551, 6, 0, 0, 0, 16); // PT_GNU_STACK
+    return;
+}
