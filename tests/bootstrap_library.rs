@@ -1,5 +1,9 @@
 use std::process::Command;
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "bootstrap_project/stages.rs"]
+mod stages;
+
 fn packed(c: bool) -> String {
     let mut command = Command::new("scripts/bootstrap-native-source.py");
     if c {
@@ -28,6 +32,14 @@ fn run(program: &xeno::Program, source: &str) -> Result<Vec<u8>, String> {
 
 fn library(source: &str) -> String {
     format!("#!xeno-library-v1\n1\ncalc {} 0\n{source}\n", source.len())
+}
+
+fn with_dependency(dep: &str, root: &str) -> String {
+    format!(
+        "#!xeno-library-v1\n2\ndep {} 0\n{dep}\ncalc {} 1 0\n{root}\n",
+        dep.len(),
+        root.len()
+    )
 }
 
 #[test]
@@ -100,11 +112,7 @@ fn producing_a_library_needs_an_object_target_and_exported_c_code_in_the_graph()
     );
     let dep = r#"pub extern "C" fn base() -> i64 { return 42; }"#;
     let root = "pub fn answer() -> i64 { return dep::base(); }";
-    let frame = format!(
-        "#!xeno-library-v1\n2\ndep {} 0\n{dep}\ncalc {} 1 0\n{root}\n",
-        dep.len(),
-        root.len()
-    );
+    let frame = with_dependency(dep, root);
     let out = String::from_utf8(run(&emitter, &frame).unwrap()).unwrap();
     assert!(out.contains("int64_t base(void)"), "{out}");
 }
@@ -195,4 +203,119 @@ extern "C" fn origin()->Path;
         let got = run(&emitter, &library(source)).unwrap();
         assert_eq!(String::from_utf8(got).unwrap(), expected);
     }
+}
+
+#[test]
+fn a_library_header_exposes_dependency_types_and_symbols_once() {
+    use std::fs;
+    use xeno::project::{self, LockMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let dep = r#"
+pub struct Sample { left:u8, right:u32 }
+pub extern "C" fn read_sample(s:Sample)->u32 {return s.right;}
+"#;
+    let root = r#"
+pub struct Hidden { a:u8 }
+pub extern "C" fn forward(s:dep::Sample)->u32 {return dep::read_sample(s);}
+"#;
+    project::init_library(dir, "calc").unwrap();
+    project::init_library(&dir.join("dep"), "dep").unwrap();
+    let manifest = dir.join("Xeno.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("{text}dep={{path='dep'}}\n")).unwrap();
+    fs::write(dir.join("src/lib.xeno"), root).unwrap();
+    fs::write(dir.join("dep/src/lib.xeno"), dep).unwrap();
+    let expected = project::resolve(&manifest, LockMode::Default)
+        .unwrap()
+        .compile()
+        .unwrap()
+        .c_header();
+    let frame = with_dependency(dep, root);
+    let emitter = compiler(&header_source());
+    assert_eq!(run(&emitter, &frame).unwrap(), expected.as_bytes());
+    let duplicate = with_dependency(dep, &root.replace("forward", "read_sample"));
+    let err = run(&emitter, &duplicate).unwrap_err();
+    assert!(
+        err.contains("duplicate C symbol") && !err.contains("#include"),
+        "{err}"
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn both_second_generations_emit_exact_headers_and_reject_invalid_bodies() {
+    let source = include_str!("../examples/ffi/arrays.xeno");
+    let expected = xeno::compile(source).unwrap().c_header();
+    let invalid = library("pub fn bad()->i64 {return false;}");
+    let compiler_source = header_source();
+    let diagnostic = run(&compiler(&compiler_source), &invalid).unwrap_err();
+    assert!(diagnostic.contains("expected i64") && !diagnostic.contains("#include"));
+    stages::generations(
+        &compiler_source,
+        &[
+            (library(source).as_bytes(), 0, expected.as_bytes()),
+            (invalid.as_bytes(), 1, diagnostic.as_bytes()),
+        ],
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn c_clients_use_the_generated_header_for_calls_in_both_directions() {
+    use std::fs;
+
+    let c_emitter = compiler(&packed(true));
+    let headers = compiler(&header_source());
+    for name in ["arrays", "buffers"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let frame = library(&fs::read_to_string(format!("examples/ffi/{name}.xeno")).unwrap());
+        let header = dir.join(format!("{name}.h"));
+        let body = dir.join("body.c");
+        let binary = dir.join("client");
+        fs::write(&header, run(&headers, &frame).unwrap()).unwrap();
+        fs::write(&body, run(&c_emitter, &frame).unwrap()).unwrap();
+
+        // The driver can include the header before its own definitions.
+        // A client can also include it explicitly in the same build.
+        let out = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(["-std=c11", "-Isrc/backends/c", "-iquote"])
+            .arg(dir)
+            .arg("-include")
+            .arg(&header)
+            .arg(body)
+            .arg(format!("examples/ffi/{name}.c"))
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        let out = Command::new(binary).output().unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_stale_array_extent_fails_even_when_padding_hides_the_layout_change() {
+    let source = include_str!("../examples/ffi/arrays.xeno");
+    let header = run(&compiler(&header_source()), &library(source)).unwrap();
+    let header = String::from_utf8(header).unwrap();
+    // Three bytes plus one byte of padding leave size and offsets unchanged.
+    let stale = header.replace("octets[4];", "octets[3];");
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("stale.c");
+    std::fs::write(&path, stale).unwrap();
+    let out = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+        .args(["-std=c11", "-fsyntax-only"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("struct Address.octets type"),
+        "{out:?}"
+    );
 }
