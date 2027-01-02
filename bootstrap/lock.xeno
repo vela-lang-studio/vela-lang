@@ -97,7 +97,10 @@ fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, entry: str,
         let mut location = request.path;
         let mut constraint = request.req;
         if location.start != 0 { location = lock_copy(data, &manifest, location); }
-        if constraint.start != 0 { constraint = lock_copy(data, &manifest, constraint); }
+        if constraint.start != 0 {
+            let valid = pkg_matches(&manifest, constraint, &manifest, pkg_no_version());
+            constraint = lock_copy(data, &manifest, constraint);
+        }
         pkg_save_span(requests, location);
         pkg_save_span(requests, constraint);
         i = i + 1;
@@ -224,7 +227,7 @@ fn lock_cached(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>,
 fn lock_choose(data: &Vec<i64>, req: pkg_span, listing: pkg_span, upper: pkg_span) -> pkg_span {
     let limit = pkg_try_version(data, upper, false);
     let mut best = pkg_span { start: 0, end: 0 };
-    let mut latest = pkg_try_version(data, best, false);
+    let mut latest = pkg_no_version();
     let mut i = listing.start;
     while i < listing.end {
         let entry = lock_next(data, i);

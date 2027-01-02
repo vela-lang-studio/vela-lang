@@ -36,7 +36,7 @@ fn self_hosted_c_links_with_host_code() {
     let generated = emit(&session, USE_HOST);
     invoke(
         compiler()
-            .arg("-Isrc/native")
+            .arg("-Isrc/backends/c")
             .arg(generated)
             .arg("examples/ffi/host.c")
             .arg("-o")
@@ -66,13 +66,13 @@ fn link_client(session: &Session, source: &str, client: &str) {
     .unwrap();
     invoke(
         compiler()
-            .args(["-Isrc/native", "-fsyntax-only", "-include"])
+            .args(["-Isrc/backends/c", "-fsyntax-only", "-include"])
             .arg(dir.join("api.h"))
             .arg(&generated),
     );
     invoke(
         compiler()
-            .args(["-Isrc/native", "-fPIC", "-c"])
+            .args(["-Isrc/backends/c", "-fPIC", "-c"])
             .arg(generated)
             .arg("-o")
             .arg(dir.join("unit.o")),
@@ -172,7 +172,7 @@ fn reject_stale_header(session: &Session) {
         let path = session.work.path().join("stale.h");
         fs::write(&path, xeno::compile(&stale).unwrap().c_header()).unwrap();
         let error = compiler()
-            .args(["-Isrc/native", "-fsyntax-only", "-include"])
+            .args(["-Isrc/backends/c", "-fsyntax-only", "-include"])
             .arg(path)
             .arg(&generated)
             .output()
@@ -471,7 +471,7 @@ fn shared_math(session: &Session) {
     .unwrap();
     invoke(
         compiler()
-            .args(["-Isrc/native", "-fPIC", "-c"])
+            .args(["-Isrc/backends/c", "-fPIC", "-c"])
             .arg(generated)
             .arg("-o")
             .arg(&object),
