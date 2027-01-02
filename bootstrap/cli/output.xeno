@@ -65,3 +65,24 @@ fn driver_build_path(name: &Vec<i64>, options: driver_options, entry: &Vec<i64>,
     }
     return path;
 }
+
+// The caller has already selected this path for linking. Create the
+// directory only after a complete artifact exists, and serialize rebuilds.
+fn driver_publish_build(path: &Vec<u8>, data: &Vec<u8>, options: driver_options) {
+    let executable = artifact_executable(options.emit);
+    if options.output >= 0 {
+        pkg_check(fs::create(path, data, executable), "cannot create output");
+        return;
+    }
+    let text = host_values(path);
+    let mut dir = host_parent(&text);
+    let slash = vec::pop(&mut dir);
+    pkg_check(slash == 47 && pkg_is(&dir, host_filename(&dir), ".xeno"), "expected build directory");
+    let root = host_bytes(&dir, 0);
+    let created = fs::mkdir(&root);
+    host_lock(&dir, false);
+    let published = fs::publish(path, data, executable);
+    host_unlock();
+    pkg_check(published, "cannot publish output");
+    return;
+}

@@ -29,17 +29,30 @@ fn probe() -> &'static Path {
             let mut options = driver_options_for(&mut links, 2);
             let format = env::arg(2);
             options.emit = i64(vec::get(&format, 0)) - 48;
+            let mut publish = false;
             if env::count() > 3 {
                 let flag = driver_arg(3);
                 if driver_is(&flag, "--lib") { options.library = 1; }
                 if driver_is(&flag, "-o") { options.output = 4; }
                 if driver_is(&flag, "--link") { vec::push(&mut links, 4); }
                 if driver_is(&flag, "--proof") { options.evidence.proof = 4; }
+                publish = driver_is(&flag, "--publish");
+                if publish && env::count() > 4 { options.output = 4; }
             }
             let mut entry = vec::new();
             let mut name = vec::new();
             let input = driver_build_source(options, &mut entry, &mut name);
             let path = driver_build_path(&name, options, &entry, &links);
+            if publish {
+                let mut data = vec::new(u8);
+                if artifact_executable(options.emit) {
+                    let image = compile_image(input);
+                    data = host_bytes(&image, image_start(&image));
+                } else {
+                    data = native_object(input, false, false, false);
+                }
+                driver_publish_build(&path, &data, options);
+            }
             let mut i = 0;
             while i < vec::len(&path) {
                 io::write(i64(vec::get(&path, i)));
@@ -260,4 +273,40 @@ fn normalized_input_aliases_cannot_become_default_outputs() {
         ok(run(dir, &["answer.xeno", "0", "--link", "./answer"])),
         b"./.xeno/answer"
     );
+}
+
+#[test]
+fn default_publication_replaces_whole_images_but_explicit_outputs_stay_exclusive() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let source = dir.join("unit.xeno");
+    let image = dir.join(".xeno/unit");
+    let exe = ["unit.xeno", "0", "--publish"];
+    let named = ["unit.xeno", "0", "--publish", "explicit"];
+    fs::write(&source, "fn main() -> i64 { return 31; }").unwrap();
+    ok(run(dir, &exe));
+    assert_eq!(ok(Command::new(&image).output().unwrap()), b"31\n");
+    ok(run(dir, &named));
+    let first = fs::File::open(&image).unwrap();
+    let old = fs::read(&image).unwrap();
+    fs::set_permissions(&image, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&source, "fn main() -> i64 { return 42; }").unwrap();
+    ok(run(dir, &exe));
+    assert_eq!(ok(Command::new(&image).output().unwrap()), b"42\n");
+    assert_ne!(
+        first.metadata().unwrap().ino(),
+        fs::metadata(&image).unwrap().ino()
+    );
+    let mut previous = Vec::new();
+    std::io::Read::read_to_end(&mut &first, &mut previous).unwrap();
+    assert_eq!(previous, old);
+    refused(run(dir, &named), "cannot create output");
+    assert_eq!(fs::read(dir.join("explicit")).unwrap(), old);
+    let obj = dir.join(".xeno/unit.o");
+    fs::copy(&image, &obj).unwrap();
+    ok(run(dir, &["unit.xeno", "1", "--publish"]));
+    assert_eq!(fs::metadata(&obj).unwrap().mode() & 0o777, 0o600);
+    assert!(fs::read(obj).unwrap().starts_with(b"\x7fELF"));
+    assert_eq!(fs::read_dir(dir.join(".xeno")).unwrap().count(), 2);
 }
