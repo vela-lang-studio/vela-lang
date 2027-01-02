@@ -1,0 +1,9 @@
+fn link_region_end(limit: i64, offset: i64, size: i64) -> i64
+    ensures result == -1 || (offset >= 0 && offset <= result && result <= limit && result - offset == size);
+    ensures result != -1 || offset < 0 || offset > limit || size < 0 || size > limit - offset;
+{
+    if offset >= 0 && offset <= limit && size >= 0 && size <= limit - offset {
+        return offset + size;
+    }
+    return -1;
+}
