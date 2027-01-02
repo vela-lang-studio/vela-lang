@@ -1,6 +1,6 @@
 // Solver generation and checking are independent of argument parsing. Both
 // passes receive bytes from the same snapshot, including all dependencies.
-fn driver_prove(input: &Vec<i64>, options: driver_options) {
+fn driver_prove(input: &Vec<i64>, options: driver_options) -> Vec<i64> {
     let total = options.total != 0;
     let script = verify::generate(input, total);
     let query = host_bytes(&script, 0);
@@ -16,6 +16,18 @@ fn driver_prove(input: &Vec<i64>, options: driver_options) {
     if options.smt >= 0 {
         let path = env::arg(options.smt);
         pkg_check(fs::create(&path, &query, false), "cannot create SMT output");
+    }
+    return report;
+}
+
+fn driver_verify_source(input: &Vec<i64>, options: driver_options, entry: &Vec<i64>) {
+    let mut report = driver_prove(input, options);
+    if vec::len(entry) > 0 {
+        let newline = vec::pop(&mut report);
+        assert newline == 10;
+        pkg_text(&mut report, " from ");
+        pkg_append(&mut report, entry, pkg_all(entry));
+        vec::push(&mut report, 10);
     }
     driver_print(&report);
     return;
@@ -33,12 +45,13 @@ fn driver_print(report: &Vec<i64>) {
 fn driver_verify() {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, env::count());
-    let input = driver_source(options, false);
+    let mut entry = vec::new();
+    let input = driver_source(options, false, &mut entry);
     if driver_certified(options) {
         let object = driver_evidence_file(options.evidence.object);
         driver_certify(&input, &object, options);
     } else {
-        driver_prove(&input, options);
+        driver_verify_source(&input, options, &entry);
     }
     return;
 }

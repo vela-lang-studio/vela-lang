@@ -7,17 +7,20 @@ use std::process::Command;
 // Reuse just the packaged proof library, leaving all CLI options and file
 // handling out of the caller. Ask for both modes within a single process.
 pub(super) fn compare(dir: &Path) {
-    let mut program = fs::read_to_string(dir.join("verify.xeno")).unwrap();
-    for file in include_str!("../../bootstrap/targets/verify")
-        .lines()
-        .filter(|name| name.ends_with(".xeno"))
-    {
-        let contents = fs::read_to_string(Path::new("bootstrap").join(file)).unwrap();
-        assert!(program.contains(&contents));
-        program = program.replacen(&contents, "", 1);
-    }
+    let driver = run(Command::new("scripts/bootstrap-native-source.py").arg("--driver"));
+    fs::write(dir.join("driver.xeno"), driver.stdout).unwrap();
+    let binary =
+        run(Command::new(dir.join("stage2"))
+            .stdin(fs::File::open(dir.join("driver.xeno")).unwrap()));
+    let exe = dir.join("driver");
+    fs::write(&exe, binary.stdout).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    run(Command::new(exe)
+        .env("PATH", "/nonexistent")
+        .args(["bootstrap", "-o"])
+        .arg(dir.join("tools")));
+    let program = fs::read_to_string(dir.join("tools/verify/src/lib.xeno")).unwrap();
     assert!(!program.contains("env::arg("));
-    program.push_str(include_str!("../../bootstrap/verification/library.xeno"));
     let caller = r#"
 fn show(bytes:Vec<i64>) {
     let mut i=0;

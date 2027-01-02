@@ -15,7 +15,8 @@ fn driver_certify(input: &Vec<i64>, object: &Vec<u8>, options: driver_options) {
     } else {
         let mut automatic = options;
         automatic.total = 1;
-        driver_prove(input, automatic);
+        let verified = driver_prove(input, automatic);
+        driver_print(&verified);
     }
     let term = certificate::reflect(input, object, &proof, evidence.proof < 0);
     let theorem = host_bytes(&term, 0);

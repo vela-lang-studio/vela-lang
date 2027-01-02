@@ -2,7 +2,7 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
     return driver_format(name, false);
 }
 
-fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>) -> Vec<u8> {
+fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>) -> Vec<u8> {
     pkg_check(options.verified == 0, "verification options require the full toolchain");
     return driver_native(input, options, links);
 }

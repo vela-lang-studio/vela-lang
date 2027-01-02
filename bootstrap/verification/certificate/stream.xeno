@@ -16,7 +16,7 @@ fn write_lean(data: Vec<i64>) {
 
 fn main() {
     let input = read_source();
-    if env::count() == 1 && option_is(0, "--object") {
+    if env::count() == 1 && option_is(env::arg(0), "--object") {
         let candidate = certificate_object(input);
         let mut i = 0;
         while i < vec::len(&candidate) {
@@ -27,11 +27,11 @@ fn main() {
     }
     check(env::count() == 2, 0, "expected --object, --translate OBJECT, OBJECT PROOF or --check REPORT");
     let data = certificate_file(1);
-    if option_is(0, "--check") {
+    if option_is(env::arg(0), "--check") {
         write_lean(certificate_report(input, &data));
         return;
     }
-    if option_is(0, "--translate") {
+    if option_is(env::arg(0), "--translate") {
         let empty = vec::new(u8);
         write_lean(certificate_theorem(input, &data, &empty, true));
         return;

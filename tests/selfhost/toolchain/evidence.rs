@@ -293,3 +293,84 @@ fn the_first_failed_obligation_reports_arguments_and_inconsistent_replay_fails_c
         fs::remove_file(dir.join("again")).unwrap();
     }
 }
+
+#[test]
+fn verification_summaries_name_the_selected_project_entry_for_both_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let z3 = executable("z3");
+    success(run(dir, &compiler, &["init", "--lib", "both"]));
+    let app = dir.join("both/src/main.xeno");
+    for (add_app, explicit_lib, expected) in [
+        (false, false, "lib.xeno"),
+        (true, false, "main.xeno"),
+        (true, true, "lib.xeno"),
+    ] {
+        if add_app {
+            fs::write(&app, "fn main()->i64 ensures result==42; {return 42;}").unwrap();
+        }
+        for mode in ["verify", "--verified", "--total"] {
+            let mut args = if mode == "verify" {
+                vec!["verify", "both"]
+            } else {
+                vec![
+                    "build",
+                    "both/Xeno.toml",
+                    mode,
+                    "--emit",
+                    "wasm",
+                    "-o",
+                    "out.wasm",
+                ]
+            };
+            if explicit_lib {
+                args.push("--lib");
+            }
+            args.extend(["--locked", "--solver", z3.to_str().unwrap()]);
+            let report = success(run(dir, &compiler, &args));
+            let report = String::from_utf8(report).unwrap();
+            assert!(
+                report
+                    .trim_end()
+                    .ends_with(&format!("from both/src/{expected}")),
+                "{args:?}: {report}"
+            );
+            if mode != "verify" {
+                fs::remove_file(dir.join("out.wasm")).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn assembled_verification_packages_can_be_used_without_host_file_or_argument_access() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    for package in ["verify", "certificate"] {
+        let path = format!("tools/{package}");
+        for (name, builder) in [
+            ("seed", Path::new(env!("CARGO_BIN_EXE_xeno"))),
+            ("stage", compiler.as_path()),
+        ] {
+            let output = format!("{name}.{package}.wasm");
+            success(run(
+                dir,
+                builder,
+                &["build", &path, "--lib", "--emit", "wasm", "-o", &output],
+            ));
+            success(
+                Command::new("node")
+                    .current_dir(dir)
+                    .args([
+                        "-e",
+                        "new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]))",
+                        &output,
+                    ])
+                    .output()
+                    .unwrap(),
+            );
+        }
+    }
+}

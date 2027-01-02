@@ -1,5 +1,4 @@
-fn option_is(index: i64, name: str) -> bool {
-    let arg = env::arg(index);
+fn option_is(arg: Vec<u8>, name: str) -> bool {
     if vec::len(&arg) != text::len(name) { return false; }
     let mut i = 0;
     while i < vec::len(&arg) {

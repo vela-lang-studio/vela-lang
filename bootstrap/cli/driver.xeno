@@ -13,19 +13,19 @@ fn driver_native(input: Vec<i64>, options: driver_options, links: &Vec<i64>) -> 
     return driver_link_bytes(inputs, links, options.output, options.emit, true);
 }
 
-fn driver_compile(input: Vec<i64>, options: driver_options, links: &Vec<i64>) {
+fn driver_compile(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>) {
     if options.output < 0 {
         check_source(input);
         return;
     }
-    let data = driver_artifact(input, options, links);
+    let data = driver_artifact(input, options, links, entry);
     driver_publish(options.output, &data, options.emit);
     return;
 }
 
 // File inputs are unframed. Only the project loader may supply an
 // assembled frame. Release the project lock before any program runs.
-fn driver_source(options: driver_options, graph: bool) -> Vec<i64> {
+fn driver_source(options: driver_options, graph: bool, entry: &mut Vec<i64>) -> Vec<i64> {
     let path = driver_arg(options.input);
     let source = project_read(&path);
     let file = !host_missing(&source);
@@ -45,7 +45,7 @@ fn driver_source(options: driver_options, graph: bool) -> Vec<i64> {
     driver_ensure_lock(&root, options.locked != 0);
     let mut input = vec::new();
     if graph { input = project_tree(&root); }
-    else { input = project_bundle_for(&root, options.library != 0); }
+    else { input = project_snapshot(&root, options.library != 0, entry); }
     host_unlock();
     return input;
 }
@@ -99,7 +99,8 @@ fn driver_main() {
     pkg_check(build || driver_is(&command, "check") || tree || lock, "unknown command");
     let mut links = vec::new();
     let options = driver_options_for(&mut links, env::count());
-    let input = driver_source(options, tree || lock);
+    let mut entry = vec::new();
+    let input = driver_source(options, tree || lock, &mut entry);
     if tree {
         let mut i = 0;
         while i < vec::len(&input) {
@@ -107,6 +108,6 @@ fn driver_main() {
             i = i + 1;
         }
     }
-    if !tree && !lock { driver_compile(input, options, &links); }
+    if !tree && !lock { driver_compile(input, options, &links, &entry); }
     return;
 }

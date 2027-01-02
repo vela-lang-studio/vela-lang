@@ -7,7 +7,7 @@ fn solver_file(index: i64) -> Vec<u8> {
 }
 
 fn main() {
-    let total = env::count() > 0 && option_is(0, "--total");
+    let total = env::count() > 0 && option_is(env::arg(0), "--total");
     let mut index = 0;
     if total { index = 1; }
     let input = read_source();
@@ -15,14 +15,14 @@ fn main() {
         publish_solver_bytes(solver_query(input, total));
         return;
     }
-    if env::count() == index + 3 && option_is(index, "--diagnose") {
+    if env::count() == index + 3 && option_is(env::arg(index), "--diagnose") {
         let data = solver_file(index + 1);
         let replay = solver_file(index + 2);
         solver_diagnose(input, total, &data, &replay);
         return;
     }
-    let inspect = option_is(index, "--inspect");
-    check(env::count() == index + 2 && (option_is(index, "--check") || inspect), 0, "expected --check FILE, --inspect FILE or --diagnose FILE REPLAY");
+    let inspect = option_is(env::arg(index), "--inspect");
+    check(env::count() == index + 2 && (option_is(env::arg(index), "--check") || inspect), 0, "expected --check FILE, --inspect FILE or --diagnose FILE REPLAY");
     let data = solver_file(index + 1);
     if inspect {
         publish_solver_bytes(solver_inspect(input, total, &data));
