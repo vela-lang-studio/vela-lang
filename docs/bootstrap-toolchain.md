@@ -74,6 +74,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 ## 检查与信任范围
 
 - `build` 省略 `-o` 时按[格式和入口](bootstrap-output.md)选择默认名称。项目放在根目录的 `.xeno`，单文件放在当前目录的 `.xeno`。再次成功构建时可原子替换该名称。独立 `link` 仍要求显式指定新名称。
+- [优化构建](bootstrap-cc.md#优化应用)使用 `build --release`，支持 `--cc`、[有序归档与 C 源](bootstrap-cc-order.md)和[共享库](bootstrap-cc-dynamic.md)。它会调用受信任的宿主 C 编译器和链接器。普通开发构建继续使用自举原生后端与链接器。
 - [无宿主构建](bootstrap-cc.md#无宿主目标文件)用 `build --emit freestanding` 生成不依赖运行库的目标文件。`--cc` 指定绝对编译器路径。`--total` 会在启动编译器前完成源码验证。
 
 - `run` 默认使用受资源预算限制的[解释器](bootstrap-interpreter.md)。`--` 后的参数按原始字节传递。`--jit` 不接受程序参数，输入按批次收集。模块没有导入读取操作时，驱动不会等待标准输入结束。引擎不可用、启动异常、协议损坏或程序陷阱都以失败结束。
@@ -113,3 +114,16 @@ for src in examples/verified/*.xeno; do
     for mode in vm jit native module; do cmp "$f.ref" "$f.$mode"; done
 done
 ```
+
+## 优化工具链的重建
+
+在仓库根目录将 `X` 设为已有自举编译器的绝对路径。[重建脚本](../scripts/bootstrap-release.sh)在临时目录重新组装七个包，禁用项目缓存并隔离工具搜索路径。先构建直接 ELF，由它生成第一代优化工具，再用第一代重新打包、构建和优化。脚本比较两份项目树、直接 ELF、C11 和同一款宿主编译器生成的两代优化工具，另用第一代解释离线示例。`-o` 可省略，提供时指定尚不存在的文件名。
+
+```sh
+set -eu
+d=$(mktemp -d)
+CC=clang scripts/bootstrap-release.sh "$X" -o "$d/clang"
+CC=gcc scripts/bootstrap-release.sh "$X" -o "$d/gcc"
+```
+
+在 `dd6194a` 上实测七包 Xeno 源码为 1,546,608 字节。从种子启动的三代、保留对象重链、再建一代、旧驱动升级和两款优化工具重建的直接 ELF 均为 1,683,456 字节，SHA-256 为 `896fc8339844acdc860dd7440c9a816b32f2bce44feef25615e6fcc5ef952cf7`。两条 C 路径的源码摘要前缀均为 `25d0a290382e`。GCC 15.2 优化工具为 1,489,576 字节，摘要前缀 `0aaa562f65e1`。Clang 21.1 优化工具为 1,642,672 字节，摘要前缀 `9ba2e970c2d6`。两组分别达到固定点。优化构建仍需可信的宿主 C 编译器和链接器。参见[自举编译及运行时测量](selfhost-performance.md)。
