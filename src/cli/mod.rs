@@ -21,7 +21,7 @@ const USAGE: &str = "usage: xeno init [dir] [--name NAME] [--lib]
        xeno run [input] [--jit] [-- ARG ...]
        xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
        xeno verify [input] [--lib] [--total] [--emit-smt FILE]
-       xeno verify FILE --object OBJ [--proof PROOF]
+       xeno verify FILE --object OBJ [--linked IMAGE] [--proof PROOF] [--emit-lean LEAN]
        xeno --version
 input: file.xeno, project directory, or Xeno.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
@@ -76,7 +76,9 @@ pub fn execute(args: &[String], program_args: &[&[u8]]) -> Result<(), String> {
             option if command == "test" && option.starts_with('-') => tests.option(option)?,
             "--jit" if command == "run" && !jit => jit = true,
             "--total" if command == "verify" && !total => total = true,
-            "--proof" if command == "verify" => evidence.option(flag, &mut flags)?,
+            "--proof" | "--linked" | "--emit-lean" if command == "verify" => {
+                evidence.option(flag, &mut flags)?
+            }
             "--object" if command == "verify" && object.is_none() => {
                 object = Some(value(flag, &mut flags)?)
             }

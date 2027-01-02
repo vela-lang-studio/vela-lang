@@ -48,6 +48,28 @@ fn driver_check_new(path: &Vec<i64>) {
     return;
 }
 
+fn driver_verify_certified(input: &Vec<i64>, options: driver_options) {
+    let evidence = options.evidence;
+    if evidence.theorem >= 0 {
+        let path = driver_arg(evidence.theorem);
+        driver_check_new(&path);
+    }
+    let object = driver_evidence_file(evidence.object);
+    let mut matched = 0;
+    if evidence.linked >= 0 {
+        let image = driver_evidence_file(evidence.linked);
+        matched = link_check_function(&object, &image);
+    }
+    let theorem = driver_certify(input, &object, options);
+    driver_publish_theorem(&theorem, options);
+    if evidence.linked >= 0 {
+        io::print("matched ");
+        io::print(matched);
+        io::println(" linked function bytes");
+    }
+    return;
+}
+
 fn driver_build_certified(input: &Vec<i64>, options: driver_options, path: &Vec<u8>) {
     if options.evidence.theorem >= 0 {
         let proof_path = driver_arg(options.evidence.theorem);

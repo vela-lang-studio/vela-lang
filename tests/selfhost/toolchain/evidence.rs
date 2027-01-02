@@ -63,6 +63,24 @@ fn issued_object_and_independent_lean_file_match_the_seed_and_can_be_rechecked()
     assert!(theorem.contains("Preserves"));
     assert_ne!(theorem, fs::read_to_string(dir.join("hand.lean")).unwrap());
 
+    success(
+        Command::new("cc")
+            .current_dir(dir)
+            .args(["-shared", "issued.o", "-o", "libinc.so"])
+            .output()
+            .unwrap(),
+    );
+    let linked = [
+        verify.as_slice(),
+        &hand,
+        &cert,
+        &["--linked", "libinc.so", "--emit-lean", "linked.lean"],
+    ]
+    .concat();
+    let report = success(run(dir, &compiler, &linked));
+    assert!(String::from_utf8_lossy(&report).contains("matched 121 linked function bytes"));
+    assert!(fs::read(dir.join("hand.lean")).unwrap() == fs::read(dir.join("linked.lean")).unwrap());
+
     let mut changed = fs::read(dir.join("issued.o")).unwrap();
     changed[64] ^= 1;
     fs::write(dir.join("tampered.o"), changed).unwrap();

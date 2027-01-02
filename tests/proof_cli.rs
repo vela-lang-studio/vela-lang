@@ -62,6 +62,26 @@ fn a_hand_proof_binds_a_c_callable_object_and_replays_independently() {
         .unwrap();
     assert!(link.status.success(), "{link:?}");
     assert!(Command::new(dir.join("call")).status().unwrap().success());
+    let out = xeno(
+        dir,
+        &[
+            "verify",
+            "inc.xeno",
+            "--object",
+            "inc.o",
+            "--linked",
+            "call",
+            "--proof",
+            "inc.lean",
+            "--emit-lean",
+            "Linked.lean",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("matched 121 linked function bytes"));
+    assert!(
+        fs::read(dir.join("Linked.lean")).unwrap() == fs::read(dir.join("Evidence.lean")).unwrap()
+    );
 }
 
 #[test]

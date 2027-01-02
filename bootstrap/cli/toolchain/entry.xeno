@@ -96,7 +96,7 @@ fn main() {
             io::println("xeno verify [file.xeno | project] [--lib] [--locked] [--total] [--solver PATH] [--emit-smt FILE]");
             io::println("xeno build [input] [--verified | --total] [--solver PATH] [-o FILE]");
             io::println("xeno build FILE --emit certified-obj [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean] [-o NEW.o]");
-            io::println("xeno verify FILE --object FILE.o [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean]");
+            io::println("xeno verify FILE --object FILE.o [--linked IMAGE] [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean]");
             io::println("xeno test [project] [--locked] [--offline] [--jit [--node PATH] | --native] [--verified | --total] [--solver PATH]");
             io::println("xeno run [file.xeno | project] [--locked] [--offline] [--jit [--node PATH] | -- ARGS...]");
         }

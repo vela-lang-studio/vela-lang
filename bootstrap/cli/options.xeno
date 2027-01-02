@@ -1,4 +1,4 @@
-struct evidence_options { object: i64, proof: i64, theorem: i64, lean: i64 }
+struct evidence_options { object: i64, linked: i64, proof: i64, theorem: i64, lean: i64 }
 
 // Input and output refer to argument indices. A negative input selects the
 // current project and a negative output selects the default build path.
@@ -133,7 +133,7 @@ fn driver_options_for(links: &mut Vec<i64>, stop: i64) -> driver_options {
     let mut options = driver_options {
         input: -1, output: -1, locked: 0, library: 0, emit: -1, ffi: 0,
         verified: 0, total: 0, solver: -1, smt: -1, engine: 0, node: -1, cc: -1,
-        evidence: evidence_options { object: -1, proof: -1, theorem: -1, lean: -1 }
+        evidence: evidence_options { object: -1, linked: -1, proof: -1, theorem: -1, lean: -1 }
     };
     let mut i = 1;
     while i < stop {
