@@ -1,9 +1,9 @@
 use super::{Project, build::compiler_id, digest};
 use crate::{
-    Diagnostic, Program,
+    Diagnostic,
     backends::Fragment,
     frontend,
-    ir::{Group, Record, Ty},
+    ir::{Group, LinkInput, Record, Ty},
 };
 use sha2::{Digest, Sha256};
 
@@ -53,24 +53,27 @@ impl Project {
                 (fragment.reused(), fragment)
             }),
         )
-        .and_then(|plan| plan.link_to(|program, groups| assemble(program, groups, allow_ffi)))
+        .and_then(|plan| {
+            let (input, groups) = plan.parts();
+            assemble(input, groups, allow_ffi)
+        })
         .map_err(|err| self.render(&err))
     }
 }
 
 fn assemble(
-    program: &Program,
-    groups: Vec<(Group, Fragment)>,
+    program: LinkInput<'_>,
+    groups: &[(Group, Fragment)],
     allow_ffi: bool,
 ) -> Result<DevelopmentElf, Diagnostic> {
-    if program.has_c_imports() && !allow_ffi {
+    if program.first_c_import().is_some() && !allow_ffi {
         return Err(Diagnostic::tool(
             "C imports and link inputs require --allow-ffi",
         ));
     }
     let mut checked_functions = 0;
     let mut reused_packages = 0;
-    for (group, fragment) in &groups {
+    for (group, fragment) in groups {
         if fragment.reused() {
             reused_packages += 1;
         } else {

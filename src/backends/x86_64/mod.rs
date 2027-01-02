@@ -17,13 +17,12 @@ use crate::{Diagnostic, Program, ir::*};
 
 impl Program {
     pub fn emit_elf(&self) -> Result<Vec<u8>, Diagnostic> {
-        self.link([])
+        self.link_input().link(&[])
     }
+}
 
-    pub(crate) fn link(
-        &self,
-        modules: impl IntoIterator<Item = (Group, Fragment)>,
-    ) -> Result<Vec<u8>, Diagnostic> {
+impl LinkInput<'_> {
+    pub(crate) fn link(self, modules: &[(Group, Fragment)]) -> Result<Vec<u8>, Diagnostic> {
         self.require_xeno_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
@@ -54,7 +53,7 @@ impl Program {
                 &self.functions[starts.len()..group.range.start],
                 &mut starts,
             )?;
-            fragment.emit(&mut code, &self.functions, &mut starts, &group)?;
+            fragment.emit(&mut code, self.functions, &mut starts, group)?;
         }
         code.functions(&self.functions[starts.len()..], &mut starts)?;
         for (site, id) in std::mem::take(&mut code.calls) {
@@ -70,7 +69,7 @@ impl Program {
 }
 
 struct Emitter<'a> {
-    program: &'a Program,
+    program: LinkInput<'a>,
     frame_size: u32,
     peak: u32,
     function: &'a Function,

@@ -7,12 +7,15 @@ mod wasm;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod x86_64;
 
-use crate::{Diagnostic, Program, ir::Abi};
+use crate::{
+    Diagnostic,
+    ir::{Abi, LinkInput},
+};
 pub use certified_amd64::{Certificate, certify, check_certificate};
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub(crate) use x86_64::Fragment;
 
-impl Program {
+impl LinkInput<'_> {
     fn require_xeno_abi(&self) -> Result<(), Diagnostic> {
         let Some(first) = self.functions.iter().find(|f| f.abi != Abi::Xeno) else {
             return Ok(());
