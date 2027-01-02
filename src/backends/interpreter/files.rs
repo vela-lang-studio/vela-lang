@@ -2,6 +2,7 @@
 mod publish;
 use super::{FileOp, Value};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+use std::os::unix::fs::MetadataExt;
 use std::{fs::File, io::Read};
 
 #[derive(Default)]
@@ -33,6 +34,13 @@ impl State {
                 return (first.st_dev == second.st_dev && first.st_ino == second.st_ino)
                     .then_some(());
             }
+            FileOp::PrivateDir => {
+                let path = path_bytes(&args[0].elements())?;
+                let dir = open(&path, OFlags::PATH | OFlags::DIRECTORY)?;
+                if !private(&dir.metadata().ok()?) {
+                    return None;
+                }
+            }
             FileOp::ReplaceFile => {
                 return publish::write(
                     &args[0].elements(),
@@ -49,12 +57,12 @@ impl State {
                 };
                 return publish::write(&args[0].elements(), &args[1].elements(), policy);
             }
-            FileOp::ReadFile | FileOp::ListDir => {
+            FileOp::ReadFile | FileOp::ReadPrivate | FileOp::ListDir => {
                 let path = args[0].elements();
                 let data = if op == FileOp::ListDir {
                     list(&path)?
                 } else {
-                    read(&path)?
+                    read(&path, op == FileOp::ReadPrivate)?
                 };
                 *args[1].vector().borrow_mut() = data;
             }
@@ -70,11 +78,18 @@ fn path_bytes(path: &[i64]) -> Option<Vec<u8>> {
     Some(path.iter().map(|&b| b as u8).collect())
 }
 
-fn open(path: &[u8], flags: OFlags) -> Option<File> {
+fn private(info: &std::fs::Metadata) -> bool {
+    info.uid() == rustix::process::geteuid().as_raw() && info.mode() & 0o022 == 0
+}
+
+fn open(path: &[u8], mut flags: OFlags) -> Option<File> {
+    if !flags.contains(OFlags::PATH) {
+        flags |= OFlags::NOCTTY | OFlags::NONBLOCK;
+    }
     let fd = openat2(
         CWD,
         path,
-        flags | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        flags | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
     )
@@ -90,9 +105,10 @@ fn cwd() -> Option<Vec<i64>> {
         .then(|| bytes.iter().copied().map(i64::from).collect())
 }
 
-fn read(path: &[i64]) -> Option<Vec<i64>> {
+fn read(path: &[i64], require_private: bool) -> Option<Vec<i64>> {
     let mut file = open(&path_bytes(path)?, OFlags::RDONLY)?;
-    if !file.metadata().ok()?.is_file() {
+    let info = file.metadata().ok()?;
+    if !info.is_file() || (require_private && (!private(&info) || info.nlink() != 1)) {
         return None;
     }
     let mut bytes = Vec::new();

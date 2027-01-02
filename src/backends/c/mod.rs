@@ -445,12 +445,14 @@ impl Emitter<'_> {
                 match op {
                     FileOp::CurrentDir => "xeno_rt_fs_cwd",
                     FileOp::CreateDir => "xeno_rt_fs_mkdir",
+                    FileOp::PrivateDir => "xeno_rt_fs_private_dir",
                     FileOp::ReplaceFile => "xeno_rt_fs_replace",
                     FileOp::CreateFile => "xeno_rt_fs_create",
                     FileOp::PublishFile => "xeno_rt_fs_publish",
                     FileOp::SameFile => "xeno_rt_fs_same_file",
                     FileOp::ListDir => "xeno_rt_fs_list",
                     FileOp::ReadFile => "xeno_rt_fs_read",
+                    FileOp::ReadPrivate => "xeno_rt_fs_read_private",
                     FileOp::Lock => "xeno_rt_fs_lock",
                     FileOp::Unlock => "xeno_rt_fs_unlock",
                 }

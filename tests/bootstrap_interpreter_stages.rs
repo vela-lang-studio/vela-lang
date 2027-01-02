@@ -33,8 +33,13 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     let bundle = fixture::run(&loader, &input).unwrap();
     assert_eq!(bundle, expected);
     let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        root.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let mut lock = with_path(root.path());
-    lock.push_str("assert fs::lock(&path,true);assert !fs::lock(&path,false);assert fs::unlock();assert !fs::unlock();assert fs::lock(&path,false);return 42;}");
+    lock.push_str("assert fs::private_dir(&path);assert fs::lock(&path,true);assert !fs::lock(&path,false);assert fs::unlock();assert !fs::unlock();assert fs::lock(&path,false);return 42;}");
     let mut cases: Vec<(&[u8], i32, &[u8])> = vec![
         (lock.as_bytes(), 0, b"42\n"),
         (br#"fn main()->i64 {
@@ -59,9 +64,10 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     ];
     let file = root.path().join("bytes");
     std::fs::write(&file, b"\xff").unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let mut replace = with_path(&file);
     replace.push_str(
-        "let mut old=vec::new(u8);vec::push(&mut old,u8(255));let next=vec::new(u8);
+        "let mut old=vec::new(u8);assert fs::read_private(&path,&mut old);assert vec::get(&old,0)==u8(255);let next=vec::new(u8);
         assert !fs::replace(&path,&next,&next);assert fs::replace(&path,&old,&next);
         assert !fs::replace(&path,&old,&next);assert fs::replace(&path,&next,&old);
         assert fs::publish(&path,&next,true);assert fs::publish(&path,&old,false);

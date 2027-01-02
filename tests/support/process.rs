@@ -9,6 +9,116 @@ pub fn ok(cmd: &mut Command) -> Vec<u8> {
     result.stdout
 }
 
+pub fn check_private_file(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("store")).unwrap();
+    symlink("store", root.join("alias")).unwrap();
+    symlink("store/data", root.join("link")).unwrap();
+    fs::write(root.join("store/data"), [255, 0, 42]).unwrap();
+    fs::write(root.join("empty"), []).unwrap();
+    fs::set_permissions(root.join("empty"), fs::Permissions::from_mode(0o600)).unwrap();
+    let source = r#"
+        fn main()->i64 {
+            let mut path=env::arg(0);
+            let mut out=vec::new(u8);
+            vec::push(&mut out,u8(7));
+            let accepted=fs::read_private(&path,&mut out);
+            if accepted {
+                if vec::len(&out)==0 { return 0; }
+                assert vec::len(&out)==3 && vec::get(&out,0)==u8(255);
+                assert vec::get(&out,1)==u8(0);
+                vec::push(&mut path,u8(0));
+                assert !fs::read_private(&path,&mut out);
+                return i64(vec::pop(&mut out));
+            }
+            assert vec::len(&out)==1 && vec::get(&out,0)==u8(7);
+            if fs::read(&path,&mut out) { return 1; }
+            return -1;
+        }"#;
+    for run in hosted(root, source) {
+        let check = |name: &str, expected: &[u8]| {
+            let mut cmd = Command::new(run.get_program());
+            cmd.args(run.get_args()).current_dir(root).arg(name);
+            assert_eq!(ok(&mut cmd), expected, "{name}");
+        };
+        let file = root.join("store/data");
+        for mode in [0o644, 0o660, 0o602, 0o400] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            check(
+                "store/data",
+                if mode & 0o022 == 0 { b"42\n" } else { b"1\n" },
+            );
+        }
+        check("empty", b"0\n");
+        for bad in [
+            "store",
+            "missing",
+            "alias/data",
+            "alias/../store/data",
+            "link",
+            "",
+        ] {
+            check(bad, b"-1\n");
+        }
+        let hard = root.join("hard");
+        fs::hard_link(&file, &hard).unwrap();
+        check("hard", b"1\n");
+        check("store/data", b"1\n");
+        fs::remove_file(hard).unwrap();
+        check("store/data", b"42\n");
+        if rustix::process::geteuid().as_raw() != 0 {
+            let foreign = fs::canonicalize("/usr/bin/true").unwrap();
+            check(foreign.to_str().unwrap(), b"1\n");
+        }
+    }
+}
+
+pub fn check_private_dir(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir_all(dir.join("real/sub")).unwrap();
+    fs::set_permissions(dir.join("real/sub"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.join("file"), b"").unwrap();
+    symlink("real", dir.join("alias")).unwrap();
+    let source = r#"
+        fn main()->i64 {
+            let mut path=env::arg(0);
+            let mut n=0;
+            if fs::private_dir(&path) { n=42; }
+            vec::push(&mut path,u8(0));
+            assert !fs::private_dir(&path);
+            return n;
+        }"#;
+    for run in hosted(dir, source) {
+        let check = |name: &str, expected: &[u8]| {
+            let mut cmd = Command::new(run.get_program());
+            cmd.args(run.get_args()).current_dir(dir).arg(name);
+            assert_eq!(ok(&mut cmd), expected, "{name}");
+        };
+        check("real/sub", b"42\n");
+        for name in [
+            "alias",
+            "alias/sub",
+            "alias/../real/sub",
+            "file",
+            "missing",
+            "",
+        ] {
+            check(name, b"0\n");
+        }
+        if rustix::process::geteuid().as_raw() != 0 {
+            check("/usr", b"0\n");
+        }
+        for mode in [0o770, 0o702, 0, 0o755] {
+            fs::set_permissions(dir.join("real/sub"), fs::Permissions::from_mode(mode)).unwrap();
+            check("real/sub", if mode & 0o022 == 0 { b"42\n" } else { b"0\n" });
+        }
+    }
+}
+
 pub fn check_self_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
     let temp = tempfile::tempdir().unwrap();
     let source = r#"
