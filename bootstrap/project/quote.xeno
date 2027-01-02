@@ -1,0 +1,73 @@
+// Match the seed's choice of TOML quotes. A multiline value with a line
+// feed gets a separate opening line so its first byte is never trimmed.
+fn pkg_open_string(out: &mut Vec<i64>, data: &Vec<i64>, span: pkg_span) -> str {
+    let mut double = false;
+    let mut single = false;
+    let mut triple_double = false;
+    let mut triple_single = false;
+    let mut backslash = false;
+    let mut control = false;
+    let mut newline = false;
+    let mut i = span.start;
+    while i < span.end {
+        let b = vec::get(data, i);
+        pkg_check(b != 0, "NUL in project string");
+        if b == 34 {
+            double = true;
+            if i + 2 < span.end && pkg_triple(data, i) { triple_double = true; }
+        }
+        if b == 39 {
+            single = true;
+            if i + 2 < span.end && pkg_triple(data, i) { triple_single = true; }
+        }
+        if b == 92 { backslash = true; }
+        if b == 10 { newline = true; }
+        if b < 32 && b != 9 && b != 10 || b == 127 { control = true; }
+        i = i + 1;
+    }
+    let mut quotes = "\"";
+    if !control && !triple_single && (backslash || triple_double || double && !single && !newline) {
+        quotes = "'";
+        if single || newline { quotes = "'''"; }
+    } else {
+        if newline || double && single && !control && !backslash && !triple_double { quotes = "\"\"\""; }
+    }
+    pkg_text(out, quotes);
+    if newline { vec::push(out, 10); }
+    return quotes;
+}
+
+fn pkg_control(out: &mut Vec<i64>, b: i64) {
+    if b == 8 { pkg_text(out, "\\b"); return; }
+    if b == 9 { pkg_text(out, "\\t"); return; }
+    if b == 12 { pkg_text(out, "\\f"); return; }
+    if b == 13 { pkg_text(out, "\\r"); return; }
+    let hex = "0123456789ABCDEF";
+    pkg_text(out, "\\u00");
+    vec::push(out, text::byte(hex, b / 16));
+    vec::push(out, text::byte(hex, b % 16));
+    return;
+}
+
+fn pkg_write_string(out: &mut Vec<i64>, data: &Vec<i64>, span: pkg_span) {
+    let quotes = pkg_open_string(out, data, span);
+    if text::byte(quotes, 0) == 39 {
+        pkg_append(out, data, span);
+    } else {
+        let mut i = span.start;
+        let mut run = 0;
+        while i < span.end {
+            let b = vec::get(data, i);
+            if b == 34 { run = run + 1; } else { run = 0; }
+            if b == 92 || b == 34 && (text::len(quotes) == 1 || run == 3) {
+                vec::push(out, 92);
+                run = 0;
+            }
+            if b < 32 && b != 10 || b == 127 { pkg_control(out, b); }
+            else { vec::push(out, b); }
+            i = i + 1;
+        }
+    }
+    pkg_text(out, quotes);
+    return;
+}

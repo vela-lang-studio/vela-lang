@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
-"""Rebuild Xeno with a certified range check and replay its linked instructions."""
+"""Rebuild Xeno with certified linker functions and replay their linked instructions."""
 
 import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "link_region_end"
+
+
+class Function(NamedTuple):
+    title: str
+    name: str
+    original: bytes
+    signature: bytes
+    sites: int
+    source: Path
+    proof: Path
+    spec: bytes
 
 
 def require(ok, message):
@@ -36,26 +48,62 @@ def text_section(path):
     return address, text, symbols, rows
 
 
-def check_call(caller, image):
+def direct_target(code, at, address):
+    require(0 <= at <= len(code) - 5 and code[at] == 0xe8, "missing direct call")
+    delta = int.from_bytes(code[at + 1:at + 5], "little", signed=True)
+    return address + at + 5 + delta
+
+
+def check_call(caller, image, name="link_region_end", count=1):
     start, code, local, rows = text_section(caller)
     [site] = [int(row[0], 16) for row in rows
-              if row[1:] == ["R_X86_64_PLT32", NAME + "-0x0000000000000004"]]
+              if row[1:] == ["R_X86_64_PLT32", name + "-0x0000000000000004"]]
     require(start == 0 and 0 < site <= len(code) - 4 and code[site - 1] == 0xe8,
             "expected a direct call relocation in the compiler object")
     address, text, linked, _ = text_section(image)
     # main is in the compiler's only executable input section.
     base = linked["main"][0] - local["main"][0]
     call = base + site - 1
-    at = call - address
-    target, size = linked[NAME]
-    require(0 <= at <= len(text) - 5 and text[at] == 0xe8,
-            "missing direct call in the linked compiler")
-    delta = int.from_bytes(text[at + 1:at + 5], "little", signed=True)
-    require(call + 5 + delta == target, "linked call misses the certified function")
-    return size, f"{NAME} call {call:#x} -> {target:#x}, {size} bytes"
+    target, size = linked[name]
+    require(direct_target(text, call - address, address) == target,
+            "linked call misses the certified function")
+    calls = [f"{name} call {call:#x} -> {target:#x}, {size} bytes"]
+
+    # Internal calls share an import adapter. Only its final call has a relocation.
+    adapter = code.rfind(bytes.fromhex("55 48 89 e5 48 83 e4 f0"), 0, site)
+    delta = base - address
+    require(adapter >= 0 and code[site + 4:site + 6] == b"\xc9\xc3" and
+            code[adapter:site] == text[delta + adapter:delta + site] and
+            text[delta + site + 4:delta + site + 6] == b"\xc9\xc3",
+            f"unexpected import adapter for {name}")
+    disassembly = subprocess.check_output(
+        ["objdump", "-dw", "--no-show-raw-insn", "-j", ".text", caller],
+        env={**os.environ, "LC_ALL": "C"}, text=True
+    )
+    sites = re.findall(rf"(?m)^\s*([0-9a-f]+):\s+callq?\s+{adapter:x}\b", disassembly)
+    require(len(sites) == len(set(sites)) == count, f"expected {count} calls to {name} adapter")
+    for item in sites:
+        at = int(item, 16)
+        require(direct_target(code, at, 0) == adapter and
+                direct_target(text, delta + at, address) == base + adapter,
+                f"call misses {name} adapter")
+        calls.append(f"{name} caller {base + at:#x} -> adapter {base + adapter:#x}")
+    return size, "\n".join(calls)
 
 
-def rebuild(driver, seed, work):
+def prepare(work, title, module, signature, sites):
+    original = (ROOT / "bootstrap/linker" / module).read_bytes()
+    require(original.splitlines()[0] == signature, f"unexpected signature in {module}")
+    name = signature.split(b"(")[0].split()[1].decode()
+    source = work / f"{title.lower()}.xeno"
+    source.write_bytes(b'pub extern "C" ' + original)
+    proof = work / f"Link{title}.lean"
+    proof.write_bytes((ROOT / "proof" / proof.name).read_bytes())
+    spec = (ROOT / "proof" / f"Link{title}Spec.lean").read_bytes()
+    return Function(title, name, original, signature, sites, source, proof, spec)
+
+
+def rebuild(driver, seed, work, address=False):
     lean = shutil.which("lean")
     require(lean, "missing Lean")
     lean = Path(lean).absolute()
@@ -68,15 +116,11 @@ def rebuild(driver, seed, work):
         require(result.returncode == 0, f"{tool} {args[0]} failed\n{result.stdout}")
         return result.stdout
 
-    original = (ROOT / "bootstrap/linker/region.xeno").read_bytes()
-    signature = original.splitlines()[0]
-    require(signature == b"fn link_region_end(limit: i64, offset: i64, size: i64) -> i64",
-            "unexpected range check signature")
-    source = work / "region.xeno"
-    source.write_bytes(b'pub extern "C" ' + original)
-    proof = work / "LinkRegion.lean"
-    proof.write_bytes((ROOT / "proof/LinkRegion.lean").read_bytes())
-    spec = (ROOT / "proof/LinkRegionSpec.lean").read_bytes()
+    functions = [prepare(work, "Region", "region.xeno",
+                         b"fn link_region_end(limit: i64, offset: i64, size: i64) -> i64", 1)]
+    if address:
+        functions.append(prepare(work, "Address", "elf64/address.xeno",
+                                 b"fn link_address(address: i64, bss: i64) -> i64", 2))
     project = work / "default"
     plain = work / "plain"
     run(driver, "bootstrap", "-o", project)
@@ -87,54 +131,66 @@ def rebuild(driver, seed, work):
         run(compiler, "bootstrap", "-o", project)
         entry = project / "src/main.xeno"
         assembled = entry.read_bytes()
-        require(assembled.count(original) == 1, "expected exactly one range check in the driver")
-        entry.write_bytes(assembled.replace(original, b'extern "C" ' + signature + b';\n'))
-        run(compiler, "build", source, "--emit", "certified-obj", "--proof", proof,
-            "--lean", lean, "--emit-lean", out / "Region.lean", "-o", out / "region.o")
+        objects = []
+        for f in functions:
+            require(assembled.count(f.original) == 1, f"expected one definition of {f.name}")
+            assembled = assembled.replace(f.original, b'extern "C" ' + f.signature + b';\n')
+            obj = out / f"{f.title.lower()}.o"
+            run(compiler, "build", f.source, "--emit", "certified-obj", "--proof", f.proof,
+                "--lean", lean, "--emit-lean", out / f"{f.title}.lean", "-o", obj)
+            objects.append(obj)
+        entry.write_bytes(assembled)
         run(compiler, "build", project, "--locked", "--offline", "--allow-ffi",
             "--emit", "obj", "-o", out / "xeno.o")
         run(compiler, "link", "--emit", "exe", "--keep-symbols",
-            out / "xeno.o", out / "region.o", "-o", out / "xeno")
+            out / "xeno.o", *objects, "-o", out / "xeno")
 
     stage(plain, work)
     caller, image = work / "xeno.o", work / "xeno"
-    obj, witness = work / "region.o", work / "Region.lean"
-    size, call = check_call(caller, image)
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
-    expected = {f"matched {size} linked function bytes", f"linked image sha256 {digest}"}
-    verify = ["verify", source, "--object", obj, "--linked", image, "--proof", proof]
     reports = []
-    for tool, label in [(plain, "Plain"), (seed, "Seed")]:
-        if tool is None:
-            continue
-        replay = work / (label + ".lean")
-        args = [*verify, "--emit-lean", replay]
-        if label == "Plain":
-            report = run(tool, *args, "--lean", lean)
-        else:
-            report = subprocess.check_output([tool, *args], cwd=ROOT,
-                                             env={**env, "PATH": str(lean.parent)}, text=True)
-        require(expected.issubset(report.splitlines()), f"missing linked evidence from {tool}")
-        require(replay.read_bytes() == witness.read_bytes(), f"proof differs for {tool}")
-        reports.append(f"{tool}\n{report}")
+    artifacts = ["xeno.o", "xeno"]
+    for f in functions:
+        obj, witness = work / f"{f.title.lower()}.o", work / f"{f.title}.lean"
+        artifacts.extend([obj.name, witness.name])
+        size, calls = check_call(caller, image, f.name, f.sites)
+        reports.append(calls + "\n")
+        expected = {f"matched {size} linked function bytes", f"linked image sha256 {digest}"}
+        verify = ["verify", f.source, "--object", obj, "--linked", image, "--proof", f.proof]
+        for tool, label in [(plain, "Plain"), (seed, "Seed")]:
+            if tool is None:
+                continue
+            replay = work / (("" if f.title == "Region" else f.title) + label + ".lean")
+            args = [*verify, "--emit-lean", replay]
+            if label == "Plain":
+                report = run(tool, *args, "--lean", lean)
+            else:
+                report = subprocess.check_output([tool, *args], cwd=ROOT,
+                                                 env={**env, "PATH": str(lean.parent)}, text=True)
+            require(expected.issubset(report.splitlines()), f"missing linked evidence from {tool}")
+            require(replay.read_bytes() == witness.read_bytes(), f"proof differs for {tool}")
+            reports.append(f"{tool}\n{report}")
 
     rebuilt = work / "rebuilt"
     rebuilt.mkdir(mode=0o700)
     stage(image, rebuilt)
-    for name in ("xeno.o", "region.o", "Region.lean", "xeno"):
+    for name in artifacts:
         require((work / name).read_bytes() == (rebuilt / name).read_bytes(),
                 f"rebuilt {name} differs")
-    (work / "RegionSpec.lean").write_bytes(witness.read_bytes() + spec)
-    print(call)
     print("".join(reports), end="")
     print("rebuilt compiler, objects and proof match")
-    print("RegionSpec.lean prepared for separate replay")
+    for f in functions:
+        spec = work / f"{f.title}Spec.lean"
+        spec.write_bytes((work / f"{f.title}.lean").read_bytes() + f.spec)
+        print(f"{spec.name} prepared for separate replay")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("driver", type=Path, help="existing Xeno bootstrap driver")
     parser.add_argument("--seed", type=Path, help="independent Rust seed for a second replay")
+    parser.add_argument("--address", action="store_true",
+                        help="also certify BSS address resolution and check both calls")
     parser.add_argument("-o", type=Path, required=True, help="new directory for retained evidence")
     args = parser.parse_args()
-    rebuild(args.driver.absolute(), args.seed and args.seed.absolute(), args.o.absolute())
+    rebuild(args.driver.absolute(), args.seed and args.seed.absolute(), args.o.absolute(), args.address)

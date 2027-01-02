@@ -107,7 +107,12 @@ fn a_matching_but_invalid_locked_version_is_rejected() {
 #[test]
 fn invalid_path_sources_are_rejected_before_any_manifest_is_opened() {
     let original = fs::read_to_string("examples/offline/Xeno.lock").unwrap();
-    for path in ["path:", "path:/tmp/scale"] {
+    for path in [
+        "path:",
+        "path:/tmp/scale",
+        r"path:\x2ftmp/scale",
+        r"path:\U0000002f",
+    ] {
         let mut input = Vec::new();
         send(&mut input, b".");
         let lock = original.replace("path:scale", path);
@@ -345,6 +350,16 @@ fn compare_requirements(versions: &[&str], requirements: &[&str]) {
 }
 
 #[test]
+fn tabs_in_decoded_requirements_cannot_act_as_version_separators() {
+    for req in [r"\t1", r"1,\t<2", r"\x091", "1, \t<2", r"*\u0009"] {
+        let decoded: toml::Table = format!("req=\"{req}\"").parse().unwrap();
+        assert!(semver::VersionReq::parse(decoded["req"].as_str().unwrap()).is_err());
+        let error = bundle(&constrained("1.0.0", req)).unwrap_err();
+        assert!(error.contains("version"), "{req:?}: {error}");
+    }
+}
+
+#[test]
 fn wildcard_and_partial_requirements_match_the_seed() {
     compare_requirements(
         &["0.0.1", "0.2.3", "1.0.0", "1.2.3", "1.3.0+meta", "2.0.0"],
@@ -439,6 +454,113 @@ fn file_reads_distinguish_missing_empty_and_invalid_utf8() {
             .unwrap_err()
             .contains("cannot read ./Xeno.lock")
     );
+}
+
+#[test]
+fn escaped_manifest_keys_and_values_select_the_same_seed_locked_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    project::init_library(&root.join("ÿ你🌟"), "units").unwrap();
+    let manifest = r#"["p\x61ckage"]
+"n\u0061me" = "a\x70p"
+version = "1\u002e0.0"
+["dependen\U00000063ies"]
+"u\x6eits"."pa\u0074h" = "\xFF\u4f60\U0001F31F"
+units.version = "\x5e0.1"
+"#;
+    let path = root.join("Xeno.toml");
+    fs::write(&path, manifest).unwrap();
+    project::resolve(&path, LockMode::Default).unwrap();
+    let files = file_sequence(
+        root,
+        &[
+            "Xeno.lock",
+            "Xeno.toml",
+            "src/main.xeno",
+            "ÿ你🌟/Xeno.toml",
+            "ÿ你🌟/src/lib.xeno",
+        ],
+    );
+    let frame = String::from_utf8(bundle(&files).unwrap()).unwrap();
+    assert!(frame.starts_with("#!xeno-project-v1\n2\nunits "));
+    assert!(frame.contains("\napp "));
+}
+
+#[test]
+fn escaped_lock_entries_are_validated_and_open_the_decoded_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    project::init_library(&root.join("units"), "units").unwrap();
+    let manifest = root.join("Xeno.toml");
+    project::edit_dependency(
+        &manifest,
+        "units",
+        project::DependencyEdit::Path {
+            dir: std::path::Path::new("units"),
+            version: None,
+        },
+    )
+    .unwrap();
+    let path = root.join("Xeno.lock");
+    let lock = fs::read_to_string(&path)
+        .unwrap()
+        .replace("format =", r#""fo\x72mat" ="#)
+        .replace("[[package]]", r#"[["pac\u006bage"]]"#)
+        .replace("name =", r#""\u006eame" ="#)
+        .replace("\"units\"", r#""un\x69ts""#)
+        .replace("path:units", r"path:\U00000075nits")
+        .replace("0.1.0", r"0.\x31.0");
+    fs::write(path, lock).unwrap();
+    project::resolve(&manifest, LockMode::Locked).unwrap();
+    let files = file_sequence(
+        root,
+        &[
+            "Xeno.lock",
+            "Xeno.toml",
+            "src/main.xeno",
+            "units/Xeno.toml",
+            "units/src/lib.xeno",
+        ],
+    );
+    let frame = String::from_utf8(bundle(&files).unwrap()).unwrap();
+    assert!(frame.starts_with("#!xeno-project-v1\n2\nunits "));
+    assert!(frame.contains("\napp "));
+}
+
+#[test]
+fn multiline_values_preserve_path_bytes_and_trim_only_continuations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    let path = root.join("Xeno.toml");
+    for (token, dir) in [
+        ("\"\"\"\r\none\\ \t\r\n  \r\n\ttwo\"\"\"", "onetwo"),
+        ("\"\"\"one\r\ntwo\"\"\"", "one\r\ntwo"),
+        ("\"\"\"one\"\"two\"\"\"\"\"", "one\"\"two\"\""),
+        ("'''\none\\\ntwo'''", "one\\\ntwo"),
+        ("'''one''two''''", "one''two'"),
+    ] {
+        project::init_library(&root.join(dir), "units").unwrap();
+        let text = format!(
+            "package.name=\"\"\"a\\\n pp\"\"\"\npackage.version='''\r\n0.1.0'''\ndependencies.units.path={token}\n"
+        );
+        fs::write(&path, text).unwrap();
+        project::resolve(&path, LockMode::Default).unwrap();
+        let files = file_sequence(
+            root,
+            &[
+                "Xeno.lock",
+                "Xeno.toml",
+                "src/main.xeno",
+                &format!("{dir}/Xeno.toml"),
+                &format!("{dir}/src/lib.xeno"),
+            ],
+        );
+        let frame = String::from_utf8(bundle(&files).unwrap()).unwrap();
+        assert!(frame.starts_with("#!xeno-project-v1\n2\nunits "), "{token}");
+    }
 }
 
 #[test]

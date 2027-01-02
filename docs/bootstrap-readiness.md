@@ -78,7 +78,7 @@ P="$d/project"
 ## 兼容性与下一步
 
 - `--help` 都可用。无参数时种子显示帮助，自举保留标准输入编译协议，空输入报错，输入 `fn main()->i64{return 42;}` 输出 ELF。基点三工具均不识别 `-V` 和 `--version`，后续 `4176110` 已加入支持。
-- 常规 `[package]` 表通过。顶层点键 `package.name`、`package.version` 或顶层内联 `package = { … }` 可由种子读取，早期自举工具拒绝。`6ac0eb1` 加入了[点键和内联表](bootstrap-project.md#点键和内联表)支持。仍拒绝转义与多行字符串。种子也不接受本次自举 `test --jit --node` 和 `verify --solver` 的路径参数。
+- 常规 `[package]` 表通过。顶层点键 `package.name`、`package.version` 或顶层内联 `package = { … }` 可由种子读取，早期自举工具拒绝。`6ac0eb1` 加入了[点键和内联表](bootstrap-project.md#点键和内联表)支持。`b4bdd04` 起，[转义键、转义值与多行字符串](bootstrap-strings.md)可由种子和自举工具交叉建锁、编辑并重建七包项目。种子也不接受本次自举 `test --jit --node` 和 `verify --solver` 的路径参数。
 - 两边都拒绝省略 `return`、省略分号、向量移动后复用、常量零取余与越界窄化。自举输出 `#error byte` 并在标准错误报告断言，种子报告文件、行列和上下文。从 `0e6b9eb` 起，自举的 [`check`、直接原生 `build` 和会话](bootstrap-diagnostics.md)能在标准错误先报告源文件和行列，保留原有标准输出协议。验证、运行和其他后端仍有仅按字节定位的情况。
 - 基点四包项目增加 C 导出后，只有解释器能运行库测试。`694300b` 起，[三种测试引擎](bootstrap-project-tests.md#测试库里的-c-导出)都能直接调用库中的 Xeno 定义。日用脚本在升级后新增 `bill::invoice()` 测试，直接自举、GCC 和 Clang 优化的工具各自通过 `--total` 并输出 45，原有九份产物的摘要在三套工具间逐项一致。测试仍拒绝任何 C 导入。
 

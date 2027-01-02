@@ -182,17 +182,24 @@ fn pkg_satisfies(a: pkg_version, b: pkg_version, op: i64, inclusive: bool, cmp: 
     return b.parts == 2 || b.minor != u64(0) || a.patch == b.patch;
 }
 
+// Inside a version requirement only ASCII space separates comparators.
+fn pkg_version_space(s: &Vec<i64>, at: i64, limit: i64) -> i64 {
+    let mut i = at;
+    while i < limit && vec::get(s, i) == 32 { i = i + 1; }
+    return i;
+}
+
 fn pkg_matches(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, actual: pkg_version) -> bool {
-    let mut i = pkg_space_in(s, req.start, req.end);
+    let mut i = pkg_version_space(s, req.start, req.end);
     if i < req.end && pkg_wildcard(pkg_byte(s, i)) {
-        pkg_check(pkg_space_in(s, i + 1, req.end) == req.end, "invalid version wildcard");
+        pkg_check(pkg_version_space(s, i + 1, req.end) == req.end, "invalid version wildcard");
         return actual.pre.start == actual.pre.end;
     }
     let mut count = 0;
     let mut allowed = actual.pre.start == actual.pre.end;
     let mut matches = true;
     while i < req.end {
-        i = pkg_space_in(s, i, req.end);
+        i = pkg_version_space(s, i, req.end);
         pkg_check(i < req.end, "missing version comparator");
         let mut op = vec::get(s, i);
         let mut inclusive = false;
@@ -202,7 +209,7 @@ fn pkg_matches(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, actual: pkg_version
                 inclusive = true;
                 i = i + 1;
             }
-            i = pkg_space_in(s, i, req.end);
+            i = pkg_version_space(s, i, req.end);
         } else {
             op = 0;
         }
@@ -220,7 +227,7 @@ fn pkg_matches(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, actual: pkg_version
             if !pkg_satisfies(actual, bound, op, inclusive, cmp) { matches = false; }
         }
         count = count + 1;
-        i = pkg_space_in(s, i, req.end);
+        i = pkg_version_space(s, i, req.end);
         if i == req.end { return allowed && matches; }
         pkg_check(count < 32 && vec::get(s, i) == 44, "invalid version requirement");
         i = i + 1;

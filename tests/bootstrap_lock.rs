@@ -85,6 +85,31 @@ fn dotted_dependencies_and_inline_requirements_lock_like_the_seed() {
 }
 
 #[test]
+fn a_missing_decoded_path_is_reported_on_one_line_with_control_bytes_escaped() {
+    let mut input = Vec::new();
+    fixture::send(&mut input, b".");
+    fixture::read(
+        &mut input,
+        "./Xeno.toml",
+        br#"package.name = "app"
+package.version = "0.1.0"
+dependencies.units.path = "a\\b\e\t\r\n\x7f\u4f60"
+"#,
+    );
+    fixture::read(&mut input, "./src/main.xeno", b"fn main() { return; }");
+    fixture::send(
+        &mut input,
+        "./a\\b\u{1b}\t\r\n\u{7f}你/Xeno.toml".as_bytes(),
+    );
+    input.extend(u16::MAX.to_le_bytes());
+    let error = run_app("project_lock", input).unwrap_err();
+    assert_eq!(
+        error,
+        "#error project cannot read ./a\\x5cb\\x1b\\x09\\x0d\\x0a\\x7f你/Xeno.toml\n"
+    );
+}
+
+#[test]
 fn a_shared_path_library_is_locked_once_before_both_requesters() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
