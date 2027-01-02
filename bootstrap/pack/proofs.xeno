@@ -1,0 +1,20 @@
+fn pack_model(out: &mut Vec<i64>, name: str, file: str) {
+    let mut path = vec::new();
+    pkg_text(&mut path, file);
+    let source = pack_read(&path);
+    pkg_text(out, "fn lean_");
+    pkg_text(out, name);
+    pkg_text(out, "() -> str { return ");
+    pack_quoted(out, &source, pkg_all(&source));
+    pkg_text(out, "; }\n");
+    return;
+}
+
+fn pack_models(out: &mut Vec<i64>) {
+    pack_model(out, "model", "proof/Compiler.lean");
+    pack_model(out, "loop", "proof/Loop.lean");
+    pack_model(out, "steps", "proof/Steps.lean");
+    pack_model(out, "prefix", "proof/Prefix.lean");
+    pack_model(out, "calls", "proof/Calls.lean");
+    return;
+}

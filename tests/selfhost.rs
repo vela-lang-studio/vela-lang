@@ -354,6 +354,16 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     let driver = compile_driver(dir);
     copy_project(Path::new("bootstrap"), &dir.join("bootstrap"));
     copy_project(Path::new("std"), &dir.join("std"));
+    let targets = dir.join("bootstrap/targets");
+    fs::copy(targets.join("c"), targets.join("custom")).unwrap();
+    let models = dir.join("proof");
+    fs::create_dir(&models).unwrap();
+    for name in ["Compiler", "Loop", "Steps", "Prefix", "Calls"] {
+        let model = format!("{name}.lean");
+        fs::copy(Path::new("proof").join(&model), models.join(model)).unwrap();
+    }
+    // Exercise embedding independently of the optional certificate emitter.
+    fs::write(targets.join("certificate"), "cli/stream.xeno\n").unwrap();
     let assembly = Path::new("src/backends/x86_64/runtime.S");
     fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
     fs::copy(assembly, dir.join(assembly)).unwrap();
@@ -379,11 +389,18 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     for (mode, name) in [
         ("", "elf.xeno"),
         ("--c", "c.xeno"),
+        ("--custom", "custom.xeno"),
+        ("--certificate", "models.xeno"),
         ("--verify", "verification.xeno"),
         ("--driver", "repacked.xeno"),
     ] {
         packed(mode, name);
     }
+    let embedded = fs::read_to_string(dir.join("models.xeno")).unwrap();
+    for part in ["model", "loop", "steps", "prefix", "calls"] {
+        assert!(embedded.contains(&format!("fn lean_{part}() -> str")));
+    }
+    assert!(fs::read(dir.join("c.xeno")).unwrap() == fs::read(dir.join("custom.xeno")).unwrap());
     success(run(
         dir,
         &driver,

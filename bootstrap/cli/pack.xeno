@@ -27,10 +27,19 @@ fn driver_pack() {
 }
 
 fn driver_compiler(target: i64) -> Vec<i64> {
-    if target < 0 { return pack_sources("native", true, false); }
-    let flag = driver_arg(target);
-    if driver_is(&flag, "--c") { return pack_sources("c", false, false); }
-    if driver_is(&flag, "--verify") { return pack_sources("verify", false, false); }
-    pkg_check(driver_is(&flag, "--driver"), "unknown compiler target");
-    return pack_sources("driver", true, true);
+    let mut name = vec::new();
+    if target < 0 {
+        pkg_text(&mut name, "native");
+    } else {
+        let flag = driver_arg(target);
+        pkg_check(pkg_prefix(&flag, 0, "--") && vec::len(&flag) > 2, "expected a compiler target");
+        let mut i = 2;
+        while i < vec::len(&flag) {
+            let b = vec::get(&flag, i);
+            pkg_check(b >= 97 && b <= 122 || i > 2 && (b == 95 || pkg_digit(b)), "invalid compiler target");
+            vec::push(&mut name, b);
+            i = i + 1;
+        }
+    }
+    return pack_sources(&name);
 }

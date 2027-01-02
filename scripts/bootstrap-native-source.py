@@ -71,23 +71,32 @@ def emit_runtime(root, driver):
         print(f'fn runtime_bindings() -> str {{ return {xeno_string(text.encode())}; }}')
 
 
+def emit_models(root):
+    for file in ("Compiler", "Loop", "Steps", "Prefix", "Calls"):
+        name = "model" if file == "Compiler" else file.lower()
+        data = (root / f"proof/{file}.lean").read_bytes()
+        print(f"fn lean_{name}() -> str {{ return {xeno_string(data)}; }}")
+
+
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    root = Path(__file__).resolve().parents[1]
+    bootstrap = root / "bootstrap"
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     target = cli.add_mutually_exclusive_group()
-    for name, help_text in [
-        ("driver", "pack the self-hosted offline project driver"),
-        ("c", "pack the C emitter without assembling runtime code"),
-        ("verify", "pack the SMT verifier without a code emitter"),
-    ]:
-        target.add_argument(f"--{name}", dest="target", action="store_const", const=name, help=help_text)
+    target_names = sorted(item.name for item in (bootstrap / "targets").iterdir()
+                          if item.is_file() and re.fullmatch("[a-z][a-z0-9_]*", item.name))
+    for name in target_names:
+        target.add_argument(f"--{name}", dest="target", action="store_const", const=name,
+                            help=f"pack the {name} target")
     cli.set_defaults(target="native")
     args = cli.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    root = Path(__file__).resolve().parents[1]
-    emit_sources(root / "bootstrap", args.target)
+    emit_sources(bootstrap, args.target)
     emit_libraries(root)
     if args.target in ("native", "driver"):
         emit_runtime(root, args.target == "driver")
+    if args.target == "certificate":
+        emit_models(root)
 
 
 if __name__ == "__main__":
