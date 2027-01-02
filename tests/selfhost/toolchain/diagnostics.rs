@@ -344,3 +344,37 @@ fn interpreter_bounds_checks_keep_the_locked_snapshot_after_the_program_replaces
         );
     }
 }
+
+#[test]
+fn interpreter_identifies_the_unsupported_import_or_missing_entry_in_an_abi_declaration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    for (source, byte, at, reason) in [
+        (
+            "extern \"C\" fn test(n:i64)->i64;\nfn main()->i64 {return 42;}",
+            14,
+            "1:15",
+            "interpreter cannot execute programs with C imports",
+        ),
+        (
+            "pub extern \"C\" fn f()->i64{return 1;}",
+            0,
+            "1:1",
+            "missing main function",
+        ),
+    ] {
+        fs::write(root.join("abi.xeno"), source).unwrap();
+        let out = run(root, &tool, &["run", "abi.xeno"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {byte} {reason}\n").as_bytes()
+        );
+        assert!(
+            out.stderr
+                .starts_with(format!("abi.xeno:{at}\n").as_bytes()),
+            "{out:?}"
+        );
+    }
+}
