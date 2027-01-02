@@ -70,6 +70,16 @@ impl Parser<'_, '_> {
             Ty::Slice(s) => s.item,
             _ => return Err(Diagnostic::new(pos, "expected an array to borrow")),
         };
+        self.slice(base, item, exclusive, pos)
+    }
+
+    pub(super) fn slice(
+        &mut self,
+        base: Expr,
+        item: Integer,
+        exclusive: bool,
+        pos: usize,
+    ) -> Result<Expr, Diagnostic> {
         let mut view = View {
             base,
             start: None,

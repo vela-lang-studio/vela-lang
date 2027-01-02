@@ -1,0 +1,29 @@
+// The C helper borrows words only for the duration of the call.
+extern "C" fn c_patch(#[ptr_len] words: &mut [u16], value: u16) -> i64;
+
+pub extern "C" fn v_pair(#[ptr_len] words: &mut [u16], value: u16)
+    requires words.len() == 2;
+    modifies words[0..2];
+    ensures words[0] == value && words[1] == ~value;
+{
+    words[0] = value;
+    words[1] = ~value;
+    return;
+}
+
+pub extern "C" fn v_packet(value: u16) -> u16 {
+    let mut data = vec::new(u16);
+    assert c_patch(&mut data[..], value) == 0;
+    let mut i = 0;
+    while i < 4096 {
+        vec::push(&mut data, u16(i));
+        i = i + 1;
+    }
+    assert c_patch(&mut data[2047..2049], value) == 2;
+    vec::push(&mut data, u16(4096));
+    assert vec::len(&data) == 4097;
+    assert vec::get(&data, 2046) == u16(2046);
+    assert vec::get(&data, 2048) == ~value;
+    assert vec::get(&data, 2049) == u16(2049);
+    return vec::get(&data, 2047);
+}

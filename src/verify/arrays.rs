@@ -117,6 +117,15 @@ impl Proof<'_> {
             );
         }
         let length = format!("(bvsub {end} {begin})");
+        if let Some(limit) = view.limit() {
+            let max = literal(Ty::I64, limit);
+            self.arithmetic(
+                state,
+                pos,
+                "slice out of bounds",
+                &format!("(bvule {length} {max})"),
+            );
+        }
         let mut source = Source {
             start: begin,
             packed: None,

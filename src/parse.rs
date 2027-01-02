@@ -739,10 +739,15 @@ impl<'s> Parser<'s, '_> {
                         "exclusive borrow needs a mutable vector",
                     ));
                 }
-                Expr {
+                let base = Expr {
                     kind: Kind::Borrow(id),
                     ty: Ty::VectorRef(Borrow { item, exclusive }),
                     pos,
+                };
+                if self.peek().text == "[" {
+                    self.slice(base, item, exclusive, pos)?
+                } else {
+                    base
                 }
             }
         } else if first.is_number() || (first.text == "-" && self.tokens[self.at + 1].is_number()) {

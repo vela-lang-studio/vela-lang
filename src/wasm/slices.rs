@@ -29,6 +29,7 @@ impl Body<'_> {
         self.expr(&view.base)?;
         let base = self.spill(view.base.ty);
         let relative = matches!(view.base.ty, Ty::Slice(_));
+        let vector = view.base.ty.is_vector_borrow();
         if let Some(lo) = &view.start {
             self.expr(lo)?;
         } else {
@@ -39,6 +40,8 @@ impl Body<'_> {
             this.emit(I::LocalGet(base));
             if relative {
                 this.slice_field(2);
+            } else if vector {
+                this.emit(vector::LENGTH);
             } else {
                 this.emit(I::ArrayLen);
             }
@@ -61,7 +64,17 @@ impl Body<'_> {
             self.seq(&[I::I64GtU, I::I32Or]);
             self.trap_if(pos, "slice out of bounds");
         }
-        if exclusive && !relative {
+        if let Some(limit) = view.limit() {
+            self.seq(&[
+                I::LocalGet(end),
+                I::LocalGet(start),
+                I::I64Sub,
+                I::I64Const(limit),
+                I::I64GtU,
+            ]);
+            self.trap_if(pos, "slice out of bounds");
+        }
+        if exclusive && matches!(view.base.ty, Ty::Array(_)) {
             // Distinct values may still share a GC buffer. A reborrow already has a unique one.
             let (id, root, fields) = view.place();
             self.emit(I::LocalGet(id as u32));
@@ -75,6 +88,8 @@ impl Body<'_> {
         self.emit(I::LocalGet(base));
         if relative {
             self.slice_field(0);
+        } else if vector {
+            self.emit(vector::DATA);
         }
         self.seq(&[I::LocalGet(start), I::I32WrapI64]);
         if relative {

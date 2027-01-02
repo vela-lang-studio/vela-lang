@@ -146,7 +146,7 @@ impl<'a> Proof<'a> {
             let element = ty.sequence_element();
             self.declare_sequence(name, element);
             if matches!(ty, Ty::Slice(_)) {
-                // Inline arrays and checked C buffers share this byte limit.
+                // Every slice origin enforces this byte limit, including vector windows.
                 let limit = scalar::literal(Ty::I64, Array::max_count(element));
                 writeln!(self.script, "(assert (bvule {name}_len {limit}))").unwrap();
             }
@@ -245,7 +245,7 @@ impl<'a> Proof<'a> {
         state.result = self.fresh(f.ret);
         for (id, param) in f.locals[..f.params].iter().enumerate() {
             if param.ty.is_exclusive() {
-                self.freshen(state, id, param.ty);
+                self.freshen(state, id, param.ty, calls::Change::Value);
             }
         }
     }
@@ -385,18 +385,22 @@ impl<'a> Proof<'a> {
     ) -> Result<(), Diagnostic> {
         let functions = &self.program.functions;
         let f = &functions[self.current];
-        let mut changed = vec![false; state.locals.len()];
-        let mut freshen = |effect| {
-            if let calls::Effect::Write(id) = effect
-                && !state.locals[id].is_empty()
-                && !changed[id]
-            {
-                changed[id] = true;
-                self.freshen(state, id, f.locals[id].ty);
+        let mut changes = vec![None; state.locals.len()];
+        let mut record = |effect| {
+            if let calls::Effect::Write(id, change) = effect {
+                changes[id] = changes[id].max(Some(change));
             }
         };
-        calls::expression(functions, test, &mut freshen)?;
-        calls::block(functions, body, &mut freshen)
+        calls::expression(functions, test, &mut record)?;
+        calls::block(functions, body, &mut record)?;
+        for (id, change) in changes.into_iter().enumerate() {
+            if let Some(change) = change
+                && !state.locals[id].is_empty()
+            {
+                self.freshen(state, id, f.locals[id].ty, change);
+            }
+        }
+        Ok(())
     }
 
     fn measure(&mut self, state: &mut State, expr: &Expr) -> Result<String, Diagnostic> {
