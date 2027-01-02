@@ -290,3 +290,18 @@ fn requires_a_section_table_before_interpreting_linked_symbols() {
     set(&mut image, 40, 0);
     s.reject(&image, "expected a linked ELF section table");
 }
+
+#[test]
+fn rejects_incomplete_object_snapshots_before_checking_the_certificate() {
+    let (s, image, _) = library();
+    let object = fs::read(s.path("successor.o")).unwrap();
+    for n in [0, 63, 64, object.len() - 1] {
+        fs::write(s.path("successor.o"), &object[..n]).unwrap();
+        let reason = if n < 64 {
+            "expected a compatible relocatable ELF .o file"
+        } else {
+            "invalid link input range"
+        };
+        s.reject(&image, reason);
+    }
+}
