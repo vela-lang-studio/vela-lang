@@ -2,6 +2,7 @@
 use crate::Diagnostic;
 use crate::target::linux_x86_64::{ELF_HEADER, ElfKind, PAGE_SIZE, elf_kind};
 
+mod retained;
 mod tables;
 
 type Check<T> = Result<T, &'static str>;
@@ -183,7 +184,13 @@ impl<'a> Elf<'a> {
     fn linked_symbol(&self, name: &[u8]) -> Check<&'a Symbol> {
         let regular = self.table(2)?;
         let dynamic = self.table(11)?;
-        self.check_dynamic(dynamic)?;
+        if self.kind == ElfKind::PositionIndependent && !self.shared() && dynamic.is_none() {
+            if !self.retained_static_pie() {
+                return Err("invalid retained static PIE layout without a dynamic symbol table");
+            }
+        } else {
+            self.check_dynamic(dynamic)?;
+        }
         let symbol = self.definition(regular, name)?;
         let exported = self.definition(dynamic, name)?;
         if symbol.is_none() && regular.is_some() || self.shared() && exported.is_none() {
@@ -342,6 +349,8 @@ fn compare(object: &[u8], image: &[u8]) -> Check<usize> {
 /// The input must be a single relocation-free Linux x86-64 ELF function object.
 /// The image must retain an unambiguous symbol and a unique read-only executable
 /// mapping at its file offset. A shared library must also export the function.
+/// For static position-independent executables, only the Xeno layout with
+/// retained symbols is supported.
 ///
 /// This compares two snapshots only. Use [`crate::check_certificate`] with the
 /// same object to check its source and proof. This check does not verify an
