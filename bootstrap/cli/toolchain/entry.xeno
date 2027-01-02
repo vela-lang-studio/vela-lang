@@ -11,18 +11,26 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
     return driver_format(name, false);
 }
 
-fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>, path: &Vec<u8>) {
+fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>,
+                path: &Vec<u8>, lock: &Vec<i64>) -> bool {
     driver_preserve_tools(path, options);
     if driver_certified(options) {
         driver_build_certified(&input, options, path);
-        return;
+        return false;
     }
     pkg_check(options.emit != emit_release() || !host_suffix(entry, pkg_entry_source(true)),
         "release executable requires an application");
     if options.verified != 0 { driver_verify_source(&input, options, entry); }
+    let mut slot = cache_lookup(&input, lock, entry, options);
+    let cached = cache_read(&mut slot);
+    if vec::len(&cached) != 0 {
+        driver_publish_build(path, &cached, options);
+        return true;
+    }
     let data = driver_artifact(input, options, links, path);
     driver_publish_build(path, &data, options);
-    return;
+    cache_store(&slot, &data);
+    return false;
 }
 
 fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>) -> Vec<u8> {
