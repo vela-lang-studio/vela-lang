@@ -70,6 +70,13 @@ fn self_hosted_verification_is_replayed_by_z3() {
     solver_process(dir);
     nonvacuity_and_blame(dir);
     rejection_before_output(dir);
+    branch_joins(dir);
+    bit_operations(dir);
+    guarded_expressions(dir);
+    division_and_remainder(dir);
+    bounds_on_every_width(dir);
+    equivalent_addition_and_subtraction_checks(dir);
+    checked_casts(dir);
 }
 
 fn checked_successor(dir: &Path) {
@@ -228,5 +235,180 @@ fn rejection_before_output(dir: &Path) {
         ),
     ] {
         refused(solve(dir, source), reason);
+    }
+}
+
+fn checked_casts(dir: &Path) {
+    let source = include_str!("../proof/examples/checked_octet.xeno");
+    checked(dir, source);
+    refused(
+        solve(dir, &source.replace("255", "256")),
+        "integer overflow obligation counterexample",
+    );
+    for (from, to, boundary, bad) in [
+        ("i64", "u64", "0", "-1"),
+        (
+            "u64",
+            "i64",
+            "0x7fff_ffff_ffff_ffff",
+            "0x8000_0000_0000_0000",
+        ),
+        ("i16", "i8", "-128", "-129"),
+        ("u16", "u8", "255", "256"),
+        ("u32", "i32", "2147483647", "2147483648"),
+    ] {
+        let cast = |value| format!("fn main(){{let x={to}({from}({value}));return;}}");
+        checked(dir, &cast(boundary));
+        refused(
+            solve(dir, &cast(bad)),
+            "integer overflow obligation counterexample",
+        );
+    }
+}
+
+fn bounds_on_every_width(dir: &Path) {
+    for bits in [8, 16, 32, 64] {
+        for signed in [true, false] {
+            let ty = format!("{}{bits}", if signed { "i" } else { "u" });
+            let max = (1_i128 << (bits - i32::from(signed))) - 1;
+            let min = if signed { -max - 1 } else { 0 };
+            let source = |expr: &str| format!("fn main(){{let x={expr};return;}}");
+            checked(
+                dir,
+                &source(&format!("{ty}({max}) * {ty}(1) + {ty}(0) - {ty}(0)")),
+            );
+            for value in [
+                format!("{ty}({max})+{ty}(1)"),
+                format!("{ty}({max})*{ty}(2)"),
+                format!("{ty}({min})-{ty}(1)"),
+                format!("-{ty}({})", if signed { min } else { 1 }),
+            ] {
+                refused(
+                    solve(dir, &source(&value)),
+                    "integer overflow obligation counterexample",
+                );
+            }
+        }
+    }
+}
+
+fn division_and_remainder(dir: &Path) {
+    checked(
+        dir,
+        "fn main(){assert i8(-9)/i8(2)==i8(-4); assert i8(-9)%i8(2)==i8(-1); assert u8(255)/u8(2)==u8(127); assert u8(255)%u8(2)==u8(1);return;}",
+    );
+    for op in ["/", "%"] {
+        let signed_overflow = format!("fn main(){{let x=i8(-128){op}i8(-1);return;}}");
+        refused(
+            solve(dir, &signed_overflow),
+            "integer overflow obligation counterexample",
+        );
+        let denominator = format!("pub extern \"C\" fn f(x:u8)->u8{{return x {op} x;}}");
+        refused(
+            solve(dir, &denominator),
+            "division by zero obligation counterexample",
+        );
+    }
+}
+
+fn guarded_expressions(dir: &Path) {
+    let source = "pub extern \"C\" fn safe(x:i8)->i64
+        ensures result >= 0 && (x == i8(0) || (x != i8(0) && i8(10) % x <= i8(10)));
+        { assert !(x == i8(0)) || true; assert x == i8(0) || i8(1) / x <= i8(1); return 0; }";
+    checked(dir, source);
+    refused(
+        solve(
+            dir,
+            &source.replace("x == i8(0) || i8(1)", "x != i8(0) || i8(1)"),
+        ),
+        "division by zero obligation counterexample",
+    );
+    // Captures are eager even inside the skipped branch of a postcondition.
+    let captures = "pub extern \"C\" fn f(x:i64) ensures true || old(1 / x) == 1; {return;}";
+    refused(
+        solve(dir, captures),
+        "division by zero obligation counterexample",
+    );
+    checked(dir, include_str!("../proof/examples/field_sum.xeno"));
+}
+
+fn bit_operations(dir: &Path) {
+    checked(dir, include_str!("../proof/examples/be16.xeno"));
+    checked(dir, include_str!("../proof/examples/window_end.xeno"));
+    checked(
+        dir,
+        "fn main(){assert i8(-3)>>1 == i8(-2); assert u16(32768)>>15 == u16(1);
+            assert (~u8(0) ^ u8(3)) == u8(252);assert i8(1)<<7 == i8(-128);return;}",
+    );
+    for count in ["-1", "8", "4294967296"] {
+        let source = format!("fn main(){{let x=u8(1) << {count};return;}}");
+        refused(
+            solve(dir, &source),
+            "shift count out of range obligation counterexample",
+        );
+    }
+}
+
+fn branch_joins(dir: &Path) {
+    for source in [
+        include_str!("../proof/examples/maximum.xeno"),
+        include_str!("../proof/examples/cap_size.xeno"),
+        include_str!("../proof/examples/magnitude.xeno"),
+        "fn choose(x:bool,y:bool)->i64 ensures result == 42; {
+            let mut n = 40;
+            if x {let k = 2; n=n+k;} else {if y {return 42;} let k = 41; n=k+1;}
+            let valid = n == 42;
+            if !valid { assert false; }
+            return n;
+        } fn main(){return;}",
+    ] {
+        checked(dir, source);
+    }
+    for source in [
+        include_str!("../proof/examples/magnitude.xeno").replace("value = -x", "value = x"),
+        include_str!("../proof/examples/maximum.xeno").replace("return x;", "return y;"),
+        include_str!("../proof/examples/cap_size.xeno")
+            .replace("return request;", "return capacity;"),
+    ] {
+        refused(
+            solve(dir, &source),
+            "postcondition obligation counterexample",
+        );
+    }
+}
+
+// For arbitrary operands, ask Z3 whether the emitted counterexample predicate
+// could agree with an independent, exact n+1-bit "fits" predicate.
+fn equivalent_addition_and_subtraction_checks(dir: &Path) {
+    for bits in [8, 16, 32, 64] {
+        for (prefix, extend) in [("i", "sign_extend"), ("u", "zero_extend")] {
+            let ty = format!("{prefix}{bits}");
+            for (op, name) in [("+", "bvadd"), ("-", "bvsub")] {
+                let source =
+                    format!("pub extern \"C\" fn f(a:{ty}, b:{ty})->{ty}{{return a{op}b;}}");
+                let script = emit(dir, &source);
+                let (preamble, goal) = script.split_once("; integer overflow at byte ").unwrap();
+                let inputs: Vec<_> = preamble
+                    .lines()
+                    .filter_map(|line| {
+                        line.strip_prefix("(declare-const ")?
+                            .split_whitespace()
+                            .next()
+                    })
+                    .collect();
+                let [a, b] = inputs.as_slice() else {
+                    panic!("{script}")
+                };
+                let bad = goal
+                    .lines()
+                    .find_map(|line| line.strip_prefix("(assert ")?.strip_suffix(')'))
+                    .unwrap();
+                let exact = format!("({name} ((_ {extend} 1) {a}) ((_ {extend} 1) {b}))");
+                let fits = format!("(= ((_ {extend} 1) ({name} {a} {b})) {exact})");
+                let comparison =
+                    format!("{preamble}(assert (= {bad} {fits}))\n(check-sat)\n(pop 1)\n");
+                assert_eq!(replay(dir, &comparison), "sat\nunsat\n", "{source}");
+            }
+        }
     }
 }

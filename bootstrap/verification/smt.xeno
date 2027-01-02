@@ -7,6 +7,7 @@ fn symbol(smt: &mut Vec<i64>, ty: i64) -> i64 {
 
 fn term(id: i64) {
     if id == 0 { smt_text("true"); return; }
+    if id == -1 { smt_text("false"); return; }
     smt_text("v");
     smt_number(id >> 32);
     return;
@@ -90,27 +91,22 @@ fn query(smt: &mut Vec<i64>, path_id: i64, goal: i64, pos: i64, reason: str, con
     return;
 }
 
-fn wide(id: i64) {
-    smt_text("((_ sign_extend 1) ");
-    term(id);
-    smt_text(")");
-    return;
+fn constant(smt: &mut Vec<i64>, ty: i64, n: i64) -> i64 {
+    let id = define(smt, ty);
+    if ty == 2 {
+        if n == 1 { smt_text("true"); } else { smt_text("false"); }
+    } else {
+        bit_literal(ty, n);
+    }
+    smt_line(")");
+    return id;
 }
 
-fn operation(smt: &mut Vec<i64>, path_id: i64, op: ProofStep, a: i64, b: i64) -> i64 {
-    if op.kind == 61 { return binary(smt, 2, "=", a, b); }
-    if op.kind == 60 { return binary(smt, 2, "bvslt", a, b); }
-    if op.kind == 62 { return binary(smt, 2, "bvsgt", a, b); }
-    assert op.kind == 43;
-    let sum = binary(smt, type_of(op.id), "bvadd", a, b);
-    let fits = define(smt, 2);
-    smt_text("(= ");
-    wide(sum);
-    smt_text(" (bvadd ");
-    wide(a);
-    smt_text(" ");
-    wide(b);
-    smt_line(")))");
-    query(smt, path_id, fits, op.pos, "integer overflow", false);
-    return sum;
+fn negate(smt: &mut Vec<i64>, id: i64) -> i64 {
+    let ty = type_of(id);
+    let value_id = define(smt, ty);
+    if ty == 2 { smt_text("(not "); } else { smt_text("(bvnot "); }
+    term(id);
+    smt_line("))");
+    return value_id;
 }

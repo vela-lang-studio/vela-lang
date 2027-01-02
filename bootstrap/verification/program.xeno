@@ -34,7 +34,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
     vec::set(out, 0, at);
     let pos = vec::get(functions, f);
     let ret = vec::get(functions, f + 1);
-    check(ret == 0 || ret == 2 || ret == 14, pos, "unsupported result type in verification");
+    check(ret == 0 || ret == 2 || is_integer(ret), pos, "unsupported result type in verification");
     vec::push(out, pos);
     vec::push(out, ret);
     vec::push(out, params);
@@ -45,7 +45,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let ty = vec::get(functions, i + 1);
-        check(ty == 2 || ty == 14, vec::get(functions, i), "unsupported parameter type in verification");
+        check(ty == 2 || is_integer(ty), vec::get(functions, i), "unsupported parameter type in verification");
         vec::push(out, ty);
         i = i + 2;
     }
@@ -96,7 +96,7 @@ fn record_step(out: &mut Vec<i64>, kind: i64, pos: i64, id: i64, a: i64, b: i64)
 }
 
 fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
-    if type_of(id) != 14 && type_of(id) != 2 { unsupported(out); }
+    if !is_integer(type_of(id)) && type_of(id) != 2 { unsupported(out); }
     record_step(out, 1, 0, id, n, 0);
     return;
 }
@@ -127,16 +127,64 @@ fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
     return;
 }
 
-fn emit_return(out: &mut Vec<i64>) { return; }
+fn emit_return(out: &mut Vec<i64>) { record_step(out, 11, 0, 0, 0, 0); return; }
+
+fn token_kind(token: str) -> i64 {
+    let first = text::byte(token, 0);
+    if text::len(token) == 1 { return first; }
+    return first | (text::byte(token, 1) << 8);
+}
+
+fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
+    record_step(out, 7, pos, id, inner, 0);
+    return;
+}
 
 fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
-    check(matches(s, pos, "==") || matches(s, pos, "+") || matches(s, pos, "<") || matches(s, pos, ">"),
-        pos, "unsupported operator in verification");
-    record_step(out, byte(s, pos), pos, id, a, b);
+    check(precedence(s, pos) >= 3, pos, "unsupported operator in verification");
+    let mut kind = byte(s, pos);
+    if end(s, pos) == pos + 2 { kind = kind | (byte(s, pos + 1) << 8); }
+    record_step(out, kind, pos, id, a, b);
     return;
 }
 
 fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
     record_step(out, 6, vec::get(state, i), id, (i - locals_start(state)) / local_size(), 0);
+    return;
+}
+
+fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
+    let mut kind = token_kind("!");
+    if is_integer(type_of(id)) { kind = token_kind("~"); }
+    record_step(out, kind, 0, id, -1, operand);
+    return;
+}
+
+fn begin_short(out: &mut Vec<i64>, left: i64, level: i64) -> i64 {
+    record_step(out, 8, 0, left, level, 0);
+    return level;
+}
+
+fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
+    record_step(out, 9, 0, left, site, right);
+    return;
+}
+
+fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 {
+    let site = vec::len(out);
+    record_step(out, 10, 0, condition, 0, 0);
+    return site;
+}
+
+fn begin_else(out: &mut Vec<i64>, site: i64) -> i64 {
+    let no = vec::len(out);
+    vec::set(out, site + 3, no);
+    return site;
+}
+
+fn end_if(out: &mut Vec<i64>, site: i64) {
+    let stop = vec::len(out);
+    if vec::get(out, site + 3) == 0 { vec::set(out, site + 3, stop); }
+    vec::set(out, site + 4, stop);
     return;
 }
