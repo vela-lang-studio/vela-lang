@@ -43,6 +43,11 @@ fn execute(source: &[i64], input: &[i64], output: &Value, mode: ProcessMode) -> 
             return Err(io::Error::from_raw_os_error(8));
         }
         image = anonymous_file()?;
+        // An embedding host may have closed standard descriptors after startup.
+        // Child stream redirection must not replace the file used for exec.
+        if image.as_raw_fd() < 3 {
+            image = rustix::io::fcntl_dupfd_cloexec(&image, 3)?.into();
+        }
         image.write_all(&encoded)?;
         let mut command = Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
         command.arg0("xeno-test");
