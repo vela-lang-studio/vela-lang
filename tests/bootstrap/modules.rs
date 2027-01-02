@@ -388,7 +388,7 @@ fn record_visibility(session: &Session) {
 fn malformed_inputs(session: &Session) {
     let app = "fn main(){return;}";
     for name in [
-        "fs", "env", "io", "text", "vec", "std", "math", "bytes", "mem", "fn", "u8",
+        "fs", "env", "process", "io", "text", "vec", "std", "math", "bytes", "mem", "fn", "u8",
     ] {
         let source = format!("#!xeno-project-v1\n1\n{name} {} 0\n{app}\n", app.len());
         session.reject_bytes(source.as_bytes(), "invalid package name");

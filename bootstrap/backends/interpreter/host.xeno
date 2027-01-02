@@ -54,6 +54,12 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         return 1;
     }
     let path = vm_to_bytes(heap, arg, pos);
+    if kind == 23 {
+        let input = vm_to_bytes(heap, second, pos);
+        let status = process::run(&path, &input, &mut data);
+        if status >= 0 { vm_from_bytes(heap, third, &data, pos); }
+        return status;
+    }
     if kind == 22 {
         let expected = vm_to_bytes(heap, second, pos);
         let replacement = vm_to_bytes(heap, third, pos);
