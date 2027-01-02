@@ -399,6 +399,13 @@ fn text_and_byte_io_handle_utf8_zero_bytes_and_eof() {
         }"#,
         r#"fn echo(x:str)->str {io::print(-42);return x;}
            fn main(){io::println(echo(" hello\tλ")); io::write(255);return;}"#,
+        r#"fn main()->i64 {
+              io::print(""); io::print("12345678");
+              let s="1234567β\0abcdefλ"; io::println(s);
+              let mut i=0;
+              while i<text::len(s) { io::write(text::byte(s,i)); i=i+1; }
+              return text::len(s);
+        }"#,
     ] {
         same(&vm, source);
     }
@@ -407,9 +414,33 @@ fn text_and_byte_io_handle_utf8_zero_bytes_and_eof() {
         "fn main(){io::write(-1);return;}",
         r#"fn main()->i64{return text::byte("A",-1);}"#,
         r#"fn main()->i64{return text::byte("β",2);}"#,
+        r#"fn main()->i64{return text::byte("1234567β",9);}"#,
     ] {
         seed_failure(&vm, source);
     }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn literal_storage_counts_words_while_text_counts_bytes() {
+    let vm = interpreter();
+    let run = |len| {
+        let source = format!(
+            r#"fn main()->i64{{return text::len("{}");}}"#,
+            "a".repeat(len)
+        );
+        native_run::execute(&vm, true, source.as_bytes())
+    };
+    let words = 1_048_576;
+    let fits = run(words);
+    assert!(fits.status.success(), "{fits:?}");
+    assert_eq!(fits.stdout, b"1048576\n");
+    let full = run(8 * words);
+    assert_eq!(full.status.code(), Some(1), "{full:?}");
+    assert_eq!(
+        full.stdout,
+        b"\n#error byte 3 interpreter program limit exceeded\n"
+    );
 }
 
 #[test]
