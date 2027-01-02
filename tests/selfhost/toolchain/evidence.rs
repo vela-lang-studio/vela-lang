@@ -1,4 +1,5 @@
 use super::{Command, Path, executable, fs, run, success, tools};
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 
 fn inputs(dir: &Path) {
@@ -63,7 +64,59 @@ fn issued_object_and_independent_lean_file_match_the_seed_and_can_be_rechecked()
     assert!(theorem.contains("Preserves"));
     assert_ne!(theorem, fs::read_to_string(dir.join("hand.lean")).unwrap());
 
+    success(
+        Command::new("cc")
+            .current_dir(dir)
+            .args(["-shared", "issued.o", "-o", "libinc.so"])
+            .output()
+            .unwrap(),
+    );
+    let linked = [
+        verify.as_slice(),
+        &hand,
+        &cert,
+        &["--linked", "libinc.so", "--emit-lean", "linked.lean"],
+    ]
+    .concat();
+    let report = success(run(dir, &compiler, &linked));
+    assert!(String::from_utf8_lossy(&report).contains("matched 121 linked function bytes"));
+    let mut image = fs::read(dir.join("libinc.so")).unwrap();
+    let digest = format!("linked image sha256 {:x}", Sha256::digest(&image));
+    assert!(
+        String::from_utf8_lossy(&report)
+            .lines()
+            .any(|line| line == digest)
+    );
+    assert!(fs::read(dir.join("hand.lean")).unwrap() == fs::read(dir.join("linked.lean")).unwrap());
+
     let mut changed = fs::read(dir.join("issued.o")).unwrap();
+    let code = &changed[64..64 + 121];
+    let pos = image.windows(code.len()).position(|b| b == code).unwrap();
+    image[pos] ^= 1;
+    image.extend_from_slice(code);
+    fs::write(dir.join("bad.so"), image).unwrap();
+    let args = [
+        verify.as_slice(),
+        &hand,
+        &[
+            "--linked",
+            "bad.so",
+            "--lean",
+            "/bin/false",
+            "--emit-lean",
+            "bad.lean",
+        ],
+    ]
+    .concat();
+    let result = run(dir, &compiler, &args);
+    let failure = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        !result.status.success()
+            && failure.contains("function bytes differ")
+            && !failure.contains("matched "),
+        "{result:?}"
+    );
+    assert!(!dir.join("bad.lean").exists());
     changed[64] ^= 1;
     fs::write(dir.join("tampered.o"), changed).unwrap();
     let args = [
@@ -206,6 +259,7 @@ fn validation_preserves_existing_outputs_and_rejects_mixed_proof_modes_before_lo
         &["--solver", "/bin/true"],
         &["--proof", "successor.lean"],
         &["--object", "object.o"],
+        &["--linked", "app"],
         &["--lib"],
         &["--total"],
         &["--verified"],

@@ -33,13 +33,39 @@ fn a_locked_multi_package_toolchain_rebuilds_its_sources_and_itself() {
     let first = dir.join("tools");
     let second = dir.join("repacked");
     let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    let release = concat!("xeno ", env!("CARGO_PKG_VERSION"), "\n");
+    for tool in [seed, &dir.join("stage2"), compiler.as_path()] {
+        for flag in ["-V", "--version"] {
+            let result = run(dir, tool, &[flag]);
+            assert!(result.stderr.is_empty(), "{tool:?} {result:?}");
+            assert_eq!(success(result), release.as_bytes());
+        }
+        assert!(!run(dir, tool, &["--version", "other"]).status.success());
+        let help = success(run(dir, tool, &["--help"]));
+        assert!(String::from_utf8_lossy(&help).contains("xeno --version"));
+    }
     let tree = success(run(dir, &compiler, &["tree", "tools", "--locked"]));
     assert_eq!(
         tree,
         success(run(dir, seed, &["tree", "tools", "--locked"]))
     );
     let description = String::from_utf8_lossy(&tree);
+    for line in description.lines() {
+        assert_eq!(
+            line.split_whitespace().nth(1),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+    }
     success(run(dir, seed, &["check", "tools", "--locked"]));
+    let interpreted = run(
+        dir,
+        &compiler,
+        &["run", "tools", "--locked", "--offline", "--", "--help"],
+    );
+    assert_eq!(
+        success(interpreted),
+        success(run(dir, &compiler, &["--help"]))
+    );
     assemble(&compiler, &second);
     let mut files = vec![
         "Xeno.toml".to_owned(),

@@ -6,6 +6,9 @@ use std::{env, fs, io};
 
 mod archive;
 mod dynamic;
+mod elf64;
+
+pub use elf64::check_linked_function;
 
 fn library_name(path: &Path) -> io::Result<&str> {
     path.file_name()
