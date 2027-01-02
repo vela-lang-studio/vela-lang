@@ -1,0 +1,894 @@
+// The two host operations supply file bytes and vendor digests.
+// Every span excludes its end and refers to the unmodified input bytes.
+struct pkg_span { start: i64, end: i64 }
+
+fn pkg_check(ok: bool, reason: str) {
+    if !ok {
+        io::print("#error project ");
+        io::println(reason);
+        assert false;
+    }
+    return;
+}
+
+fn pkg_fail_at(reason: str, bytes: &Vec<i64>, span: pkg_span) {
+    io::print("#error project ");
+    io::print(reason);
+    let mut i = span.start;
+    while i < span.end {
+        io::write(vec::get(bytes, i));
+        i = i + 1;
+    }
+    io::write(10);
+    assert false;
+    return;
+}
+
+fn pkg_byte(data: &Vec<i64>, i: i64) -> i64 {
+    if i >= vec::len(data) { return -1; }
+    return vec::get(data, i);
+}
+
+fn pkg_append(out: &mut Vec<i64>, data: &Vec<i64>, span: pkg_span) {
+    let mut i = span.start;
+    while i < span.end {
+        vec::push(out, vec::get(data, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_all(data: &Vec<i64>) -> pkg_span {
+    return pkg_span { start: 0, end: vec::len(data) };
+}
+
+fn pkg_text(out: &mut Vec<i64>, text: str) {
+    let mut i = 0;
+    while i < text::len(text) {
+        vec::push(out, text::byte(text, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_number(out: &mut Vec<i64>, n: i64) {
+    if n >= 10 { pkg_number(out, n / 10); }
+    vec::push(out, 48 + n % 10);
+    return;
+}
+
+fn pkg_utf8(bytes: &Vec<i64>) -> bool {
+    let mut i = 0;
+    let mut remaining = 0;
+    let mut low = 128;
+    let mut high = 191;
+    while i < vec::len(bytes) {
+        let b = vec::get(bytes, i);
+        if remaining != 0 {
+            if b < low || b > high { return false; }
+            remaining = remaining - 1;
+            low = 128;
+            high = 191;
+        } else {
+            if b < 0 || b > 244 || b >= 128 && b < 194 { return false; }
+            if b >= 194 { remaining = 1; }
+            if b >= 224 { remaining = 2; }
+            if b >= 240 { remaining = 3; }
+            if b == 224 { low = 160; }
+            if b == 237 { high = 159; }
+            if b == 240 { low = 144; }
+            if b == 244 { high = 143; }
+        }
+        i = i + 1;
+    }
+    return remaining == 0;
+}
+
+fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
+    let mut path = vec::new();
+    pkg_append(&mut path, dir, pkg_all(dir));
+    if vec::len(dir) == 0 || vec::get(dir, vec::len(dir) - 1) != 47 {
+        vec::push(&mut path, 47);
+    }
+    pkg_text(&mut path, name);
+    let data = project_read(&path);
+    if vec::len(&data) == 1 && pkg_byte(&data, 0) == -1 {
+        pkg_fail_at("cannot read ", &path, pkg_all(&path));
+    }
+    pkg_check(pkg_utf8(&data), "invalid UTF-8 in project file");
+    return data;
+}
+
+fn pkg_same(a: &Vec<i64>, left: pkg_span, b: &Vec<i64>, right: pkg_span) -> bool {
+    if left.end - left.start != right.end - right.start { return false; }
+    let mut i = 0;
+    while left.start + i < left.end {
+        if vec::get(a, left.start + i) != vec::get(b, right.start + i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pkg_prefix(s: &Vec<i64>, at: i64, word: str) -> bool {
+    let mut i = 0;
+    while i < text::len(word) {
+        if pkg_byte(s, at + i) != text::byte(word, i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pkg_is(s: &Vec<i64>, span: pkg_span, word: str) -> bool {
+    return span.end - span.start == text::len(word) && pkg_prefix(s, span.start, word);
+}
+
+fn pkg_digit(b: i64) -> bool {
+    return b >= 48 && b <= 57;
+}
+
+fn pkg_letter(b: i64) -> bool {
+    return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122;
+}
+
+fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
+    if name.start == name.end || !pkg_letter(vec::get(s, name.start)) { return false; }
+    let mut i = name.start + 1;
+    while i < name.end {
+        let c = vec::get(s, i);
+        if !pkg_letter(c) && !pkg_digit(c) { return false; }
+        i = i + 1;
+    }
+    let reserved = "fn struct return if else true false let mut while bool str Vec pub extern requires ensures result invariant decreases assert i8 i16 i32 i64 u8 u16 u32 u64 io vec text std math mem bytes fs env";
+    i = 0;
+    while i < text::len(reserved) {
+        let mut j = name.start;
+        while i < text::len(reserved) && text::byte(reserved, i) != 32 {
+            if j < name.end && text::byte(reserved, i) == vec::get(s, j) {
+                j = j + 1;
+            } else {
+                j = name.end + 1;
+            }
+            i = i + 1;
+        }
+        if j == name.end { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+struct pkg_component { value: u64, end: i64 }
+struct pkg_version { major: u64, minor: u64, patch: u64, parts: i64, wildcard: i64, pre: pkg_span }
+
+fn pkg_wildcard(c: i64) -> bool {
+    return c == 42 || c == 120 || c == 88;
+}
+
+fn pkg_digits(s: &Vec<i64>, at: i64, limit: i64) -> pkg_component {
+    let mut i = at;
+    let mut n = u64(0);
+    while i < limit && pkg_digit(vec::get(s, i)) {
+        let d = u64(vec::get(s, i) - 48);
+        pkg_check(n < u64(1844674407370955161) || n == u64(1844674407370955161) && d <= u64(5),
+            "version component exceeds u64");
+        n = n * u64(10) + d;
+        i = i + 1;
+    }
+    pkg_check(i > at && (i == at + 1 || vec::get(s, at) != 48), "invalid version component");
+    return pkg_component { value: n, end: i };
+}
+
+fn pkg_identifiers(s: &Vec<i64>, at: i64, limit: i64, pre: bool) -> i64 {
+    let mut i = at;
+    while i <= limit {
+        let start = i;
+        let mut numeric = true;
+        while i < limit && vec::get(s, i) != 46 && vec::get(s, i) != 43 {
+            let c = vec::get(s, i);
+            if !pkg_digit(c) {
+                pkg_check(c == 45 || pkg_letter(c) && c != 95, "invalid version identifier");
+                numeric = false;
+            }
+            i = i + 1;
+        }
+        pkg_check(i > start && (!pre || !numeric || i == start + 1 || vec::get(s, start) != 48),
+            "invalid version identifier");
+        if i == limit || vec::get(s, i) != 46 { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn pkg_parse_version(s: &Vec<i64>, value: pkg_span, partial: bool) -> pkg_version {
+    let major = pkg_digits(s, value.start, value.end);
+    let mut minor = u64(0);
+    let mut patch = u64(0);
+    let mut parts = 1;
+    let mut wild = 0;
+    let mut i = major.end;
+    while parts + wild < 3 && i < value.end && vec::get(s, i) == 46 {
+        if partial && i + 1 < value.end && pkg_wildcard(vec::get(s, i + 1)) {
+            i = i + 2;
+            wild = wild + 1;
+        } else {
+            pkg_check(wild == 0, "invalid version wildcard");
+            let number = pkg_digits(s, i + 1, value.end);
+            if parts == 1 { minor = number.value; } else { patch = number.value; }
+            i = number.end;
+            parts = parts + 1;
+        }
+    }
+    pkg_check(parts == 3 || partial && i == value.end, "incomplete version");
+    let mut pre = pkg_span { start: i, end: i };
+    if i < value.end && vec::get(s, i) == 45 {
+        pre.start = i + 1;
+        i = pkg_identifiers(s, pre.start, value.end, true);
+        pre.end = i;
+    }
+    if i < value.end && vec::get(s, i) == 43 {
+        i = pkg_identifiers(s, i + 1, value.end, false);
+    }
+    pkg_check(i == value.end, "invalid version");
+    return pkg_version { major: major.value, minor: minor, patch: patch, parts: parts, wildcard: wild, pre: pre };
+}
+
+fn pkg_compare(a: pkg_version, b: pkg_version) -> i64 {
+    if a.major < b.major { return -1; }
+    if a.major > b.major { return 1; }
+    if b.parts == 1 { return 0; }
+    if a.minor < b.minor { return -1; }
+    if a.minor > b.minor { return 1; }
+    if b.parts == 2 { return 0; }
+    if a.patch < b.patch { return -1; }
+    if a.patch > b.patch { return 1; }
+    return 0;
+}
+
+fn pkg_segment(s: &Vec<i64>, i: i64, pre: pkg_span) -> pkg_span {
+    let mut j = i;
+    while j < pre.end && vec::get(s, j) != 46 { j = j + 1; }
+    return pkg_span { start: i, end: j };
+}
+
+fn pkg_numeric(s: &Vec<i64>, part: pkg_span) -> bool {
+    let mut i = part.start;
+    while i < part.end {
+        if !pkg_digit(vec::get(s, i)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Numeric prerelease identifiers may be longer than a machine integer.
+fn pkg_precedence(lock: &Vec<i64>, a: pkg_span, s: &Vec<i64>, b: pkg_span) -> i64 {
+    if a.start == a.end {
+        if b.start == b.end { return 0; }
+        return 1;
+    }
+    if b.start == b.end { return -1; }
+    let mut i = a.start;
+    let mut j = b.start;
+    while i < a.end && j < b.end {
+        let x = pkg_segment(lock, i, a);
+        let y = pkg_segment(s, j, b);
+        let xn = pkg_numeric(lock, x);
+        let yn = pkg_numeric(s, y);
+        if xn && !yn { return -1; }
+        if !xn && yn { return 1; }
+        if xn && x.end - i != y.end - j {
+            if x.end - i < y.end - j { return -1; }
+            return 1;
+        }
+        let cmp = pkg_lex(lock, x, s, y);
+        if cmp != 0 { return cmp; }
+        i = x.end + 1;
+        j = y.end + 1;
+    }
+    if i < a.end { return 1; }
+    if j < b.end { return -1; }
+    return 0;
+}
+
+fn pkg_satisfies(a: pkg_version, b: pkg_version, op: i64, inclusive: bool, cmp: i64) -> bool {
+    if cmp == 0 && b.parts < 3 && a.pre.start != a.pre.end {
+        return op == 0 || op == 94;
+    }
+    if op == 61 { return cmp == 0; }
+    if op == 60 { return cmp < 0 || inclusive && cmp == 0; }
+    if op == 62 { return cmp > 0 || inclusive && cmp == 0; }
+    // Caret compatibility stops at the first nonzero component.
+    if cmp < 0 || a.major != b.major { return false; }
+    if b.parts == 1 { return true; }
+    if op == 126 { return a.minor == b.minor; }
+    if b.major != u64(0) { return true; }
+    if a.minor != b.minor { return false; }
+    return b.parts == 2 || b.minor != u64(0) || a.patch == b.patch;
+}
+
+fn pkg_requirement(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, version: pkg_span) {
+    let actual = pkg_parse_version(lock, version, false);
+    let mut i = pkg_space(s, req.start);
+    if pkg_wildcard(pkg_byte(s, i)) {
+        pkg_check(pkg_space(s, i + 1) == req.end && actual.pre.start == actual.pre.end,
+            "invalid or unsatisfied version wildcard");
+        return;
+    }
+    let mut count = 0;
+    let mut allowed = actual.pre.start == actual.pre.end;
+    while i <= req.end {
+        i = pkg_space(s, i);
+        let mut op = pkg_byte(s, i);
+        let mut inclusive = false;
+        if op == 61 || op == 60 || op == 62 || op == 94 || op == 126 {
+            i = i + 1;
+            if (op == 60 || op == 62) && pkg_byte(s, i) == 61 {
+                inclusive = true;
+                i = i + 1;
+            }
+            i = pkg_space(s, i);
+        } else {
+            op = 0;
+        }
+        let start = i;
+        while i < req.end && vec::get(s, i) != 44 && vec::get(s, i) != 32 { i = i + 1; }
+        let bound = pkg_parse_version(s, pkg_span { start: start, end: i }, true);
+        if op == 0 && bound.wildcard > 0 { op = 61; }
+        let mut cmp = pkg_compare(actual, bound);
+        if cmp == 0 && bound.parts == 3 {
+            if bound.pre.start != bound.pre.end { allowed = true; }
+            cmp = pkg_precedence(lock, actual.pre, s, bound.pre);
+        }
+        pkg_check(pkg_satisfies(actual, bound, op, inclusive, cmp), "locked version does not satisfy requirement");
+        count = count + 1;
+        i = pkg_space(s, i);
+        if i == req.end {
+            pkg_check(allowed, "version requirement excludes this prerelease");
+            return;
+        }
+        pkg_check(count < 32 && vec::get(s, i) == 44, "invalid version requirement");
+        i = i + 1;
+    }
+    pkg_check(false, "invalid version requirement");
+    return;
+}
+
+fn pkg_space(s: &Vec<i64>, at: i64) -> i64 {
+    let mut i = at;
+    while pkg_byte(s, i) == 32 || pkg_byte(s, i) == 9 { i = i + 1; }
+    return i;
+}
+
+fn pkg_trivia(s: &Vec<i64>, at: i64) -> i64 {
+    let mut i = pkg_space(s, at);
+    while i < vec::len(s) {
+        if vec::get(s, i) == 35 {
+            while i < vec::len(s) && vec::get(s, i) != 13 && vec::get(s, i) != 10 {
+                let b = vec::get(s, i);
+                pkg_check(b == 9 || b >= 32 && b != 127, "invalid byte in comment");
+                i = i + 1;
+            }
+        }
+        if pkg_byte(s, i) == 13 {
+            i = i + 1;
+            pkg_check(pkg_byte(s, i) == 10, "expected LF after CR");
+        }
+        if pkg_byte(s, i) != 10 { return i; }
+        i = pkg_space(s, i + 1);
+    }
+    return i;
+}
+
+fn pkg_start(s: &Vec<i64>) -> i64 {
+    if pkg_byte(s, 0) == 239 && pkg_byte(s, 1) == 187 && pkg_byte(s, 2) == 191 {
+        return pkg_trivia(s, 3);
+    }
+    return pkg_trivia(s, 0);
+}
+
+fn pkg_line(s: &Vec<i64>, at: i64) -> i64 {
+    let b = pkg_byte(s, pkg_space(s, at));
+    pkg_check(b == -1 || b == 10 || b == 13 || b == 35, "expected end of line");
+    return pkg_trivia(s, at);
+}
+
+fn pkg_expect(s: &Vec<i64>, at: i64, word: str) -> i64 {
+    pkg_check(pkg_prefix(s, at, word), "unexpected field or unsupported TOML syntax");
+    return pkg_space(s, at + text::len(word));
+}
+
+fn pkg_field(s: &Vec<i64>, at: i64, key: str) -> i64 {
+    return pkg_expect(s, pkg_expect(s, at, key), "=");
+}
+
+fn pkg_quote(b: i64) -> bool {
+    return b == 34 || b == 39;
+}
+
+fn pkg_string(s: &Vec<i64>, at: i64) -> pkg_span {
+    let quote = pkg_byte(s, at);
+    pkg_check(pkg_quote(quote), "expected quoted string");
+    let mut i = at + 1;
+    while pkg_byte(s, i) != quote {
+        let b = pkg_byte(s, i);
+        pkg_check(b >= 32 && b != 127 && (quote == 39 || b != 92), "invalid or escaped string");
+        i = i + 1;
+    }
+    return pkg_span { start: at + 1, end: i };
+}
+
+fn pkg_key(s: &Vec<i64>, at: i64) -> pkg_span {
+    if pkg_quote(pkg_byte(s, at)) { return pkg_string(s, at); }
+    let mut i = at;
+    while pkg_letter(pkg_byte(s, i)) || pkg_digit(pkg_byte(s, i)) { i = i + 1; }
+    pkg_check(i != at, "expected a key");
+    return pkg_span { start: at, end: i };
+}
+
+fn pkg_after(s: &Vec<i64>, at: i64, key: pkg_span) -> i64 {
+    if key.start == at { return pkg_space(s, key.end); }
+    return pkg_space(s, key.end + 1);
+}
+
+// Each node refers to strings in the lock and a range in the edge list.
+// Store fixed-width records so a direct dependency is just its package number.
+struct pkg_node {
+    name: pkg_span, version: pkg_span, origin: pkg_span, checksum: pkg_span, edges: pkg_span
+}
+
+fn pkg_save_span(data: &mut Vec<i64>, span: pkg_span) {
+    vec::push(data, span.start);
+    vec::push(data, span.end);
+    return;
+}
+
+fn pkg_load_span(data: &Vec<i64>, i: i64) -> pkg_span {
+    return pkg_span { start: vec::get(data, i), end: vec::get(data, i + 1) };
+}
+
+fn pkg_count(nodes: &Vec<i64>) -> i64 {
+    return vec::len(nodes) / 10;
+}
+
+fn pkg_at(nodes: &Vec<i64>, id: i64) -> pkg_node {
+    let i = id * 10;
+    return pkg_node {
+        name: pkg_load_span(nodes, i),
+        version: pkg_load_span(nodes, i + 2),
+        origin: pkg_load_span(nodes, i + 4),
+        checksum: pkg_load_span(nodes, i + 6),
+        edges: pkg_load_span(nodes, i + 8)
+    };
+}
+
+// Locate the exact name or its first vacant slot. Hashes never decide identity.
+fn pkg_slot(lock: &Vec<i64>, nodes: &Vec<i64>, names: &Vec<i64>, name: pkg_span) -> i64 {
+    let mut slot = 0;
+    let mut i = name.start;
+    while i < name.end {
+        slot = (slot * 31 + vec::get(lock, i)) % vec::len(names);
+        i = i + 1;
+    }
+    while vec::get(names, slot) >= 0 {
+        let id = vec::get(names, slot);
+        if pkg_same(lock, pkg_at(nodes, id).name, lock, name) { return slot; }
+        slot = (slot + 1) % vec::len(names);
+    }
+    return slot;
+}
+
+fn pkg_lex(s: &Vec<i64>, a: pkg_span, t: &Vec<i64>, b: pkg_span) -> i64 {
+    let mut i = 0;
+    while a.start + i < a.end && b.start + i < b.end {
+        let x = vec::get(s, a.start + i);
+        let y = vec::get(t, b.start + i);
+        if x < y { return -1; }
+        if x > y { return 1; }
+        i = i + 1;
+    }
+    if a.end - a.start < b.end - b.start { return -1; }
+    if a.end - a.start > b.end - b.start { return 1; }
+    return 0;
+}
+
+fn pkg_edges(lock: &Vec<i64>, at: i64, nodes: &Vec<i64>, names: &Vec<i64>, edges: &mut Vec<i64>) -> i64 {
+    let mut p = pkg_trivia(lock, pkg_expect(lock, at, "["));
+    let mut previous = pkg_span { start: 0, end: 0 };
+    while pkg_byte(lock, p) != 93 {
+        let dep = pkg_string(lock, p);
+        let id = vec::get(names, pkg_slot(lock, nodes, names, dep));
+        pkg_check(id >= 0, "dependency must precede its consumer in lock");
+        pkg_check(pkg_lex(lock, previous, lock, dep) < 0, "duplicate or unordered dependency");
+        vec::push(edges, id);
+        previous = dep;
+        p = pkg_trivia(lock, dep.end + 1);
+        if pkg_byte(lock, p) != 93 { p = pkg_trivia(lock, pkg_expect(lock, p, ",")); }
+    }
+    return pkg_line(lock, p + 1);
+}
+
+// The seed finishes each package after visiting its sorted children. Every
+// completed node must be the next lock entry, including the final application.
+fn pkg_order(nodes: &Vec<i64>, edges: &Vec<i64>) {
+    let root = pkg_count(nodes) - 1;
+    let mut stack = vec::new();
+    vec::push(&mut stack, root);
+    vec::push(&mut stack, pkg_at(nodes, root).edges.start);
+    let mut finished = 0;
+    while vec::len(&stack) > 0 {
+        let edge = vec::pop(&mut stack);
+        let id = vec::pop(&mut stack);
+        if edge < pkg_at(nodes, id).edges.end {
+            vec::push(&mut stack, id);
+            vec::push(&mut stack, edge + 1);
+            let dep = vec::get(edges, edge);
+            if dep >= finished {
+                vec::push(&mut stack, dep);
+                vec::push(&mut stack, pkg_at(nodes, dep).edges.start);
+            }
+        } else {
+            pkg_check(id == finished, "unreachable or out-of-order package in lock");
+            finished = finished + 1;
+        }
+    }
+    return;
+}
+
+fn pkg_vendor(lock: &Vec<i64>, origin: pkg_span) -> bool {
+    return pkg_prefix(lock, origin.start, "vendor:");
+}
+
+fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span, sum: pkg_span) {
+    let mut expected = vec::new();
+    pkg_text(&mut expected, "vendor:");
+    pkg_append(&mut expected, lock, name);
+    vec::push(&mut expected, 47);
+    pkg_append(&mut expected, lock, version);
+    pkg_check(pkg_same(lock, origin, &expected, pkg_all(&expected)), "invalid vendor source in lock");
+    pkg_check(sum.end - sum.start == 64, "invalid checksum in lock");
+    let mut i = sum.start;
+    while i < sum.end {
+        let b = vec::get(lock, i);
+        pkg_check(pkg_digit(b) || b >= 97 && b <= 102, "invalid checksum in lock");
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_lock(lock: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) {
+    let mut p = pkg_field(lock, pkg_start(lock), "format");
+    pkg_check(pkg_byte(lock, p) == 49, "unsupported lock format");
+    p = pkg_line(lock, p + 1);
+    // The required fields alone occupy more than 32 bytes per package.
+    let mut names = vec::new();
+    while vec::len(&names) <= vec::len(lock) / 32 { vec::push(&mut names, -1); }
+    while p < vec::len(lock) {
+        p = pkg_expect(lock, pkg_expect(lock, p, "[["), "package");
+        p = pkg_line(lock, pkg_expect(lock, p, "]]"));
+        let missing = pkg_span { start: 0, end: 0 };
+        let mut name = missing;
+        let mut version = missing;
+        let mut origin = missing;
+        let mut sum = missing;
+        let start = vec::len(edges);
+        let mut listed = false;
+        while p < vec::len(lock) && vec::get(lock, p) != 91 {
+            let key = pkg_key(lock, p);
+            p = pkg_expect(lock, pkg_after(lock, p, key), "=");
+            if pkg_is(lock, key, "dependencies") {
+                pkg_check(!listed, "duplicate dependencies in lock");
+                p = pkg_edges(lock, p, nodes, &names, edges);
+                listed = true;
+            } else {
+                let value = pkg_string(lock, p);
+                let mut known = false;
+                if pkg_is(lock, key, "name") {
+                    pkg_check(name.start == 0, "duplicate name in lock");
+                    name = value;
+                    known = true;
+                }
+                if pkg_is(lock, key, "version") {
+                    pkg_check(version.start == 0, "duplicate version in lock");
+                    version = value;
+                    known = true;
+                }
+                if pkg_is(lock, key, "source") {
+                    pkg_check(origin.start == 0, "duplicate source in lock");
+                    origin = value;
+                    known = true;
+                }
+                if !known {
+                    pkg_check(pkg_is(lock, key, "checksum") && sum.start == 0,
+                        "unknown or duplicate lock field");
+                    sum = value;
+                }
+                p = pkg_line(lock, value.end + 1);
+            }
+        }
+        pkg_check(name.start != 0 && version.start != 0 && origin.start != 0 && listed,
+            "missing field in locked package");
+        pkg_check(pkg_name(lock, name), "invalid package name");
+        let slot = pkg_slot(lock, nodes, &names, name);
+        pkg_check(vec::get(&names, slot) == -1, "duplicate package name in lock");
+        vec::set(&mut names, slot, pkg_count(nodes));
+        let locked = pkg_parse_version(lock, version, false);
+        if pkg_vendor(lock, origin) {
+            pkg_pin(lock, origin, name, version, sum);
+        } else {
+            pkg_check(sum.start == 0, "unexpected checksum on local package");
+        }
+        if p == vec::len(lock) {
+            pkg_check(pkg_is(lock, origin, "."), "expected application root");
+        } else {
+            pkg_check(pkg_vendor(lock, origin) || pkg_prefix(lock, origin.start, "path:"),
+                "unsupported dependency source");
+        }
+        pkg_save_span(nodes, name);
+        pkg_save_span(nodes, version);
+        pkg_save_span(nodes, origin);
+        pkg_save_span(nodes, sum);
+        pkg_save_span(nodes, pkg_span { start: start, end: vec::len(edges) });
+    }
+    pkg_check(pkg_count(nodes) > 0, "empty lock");
+    pkg_order(nodes, edges);
+    return;
+}
+
+fn pkg_relative(out: &mut Vec<i64>, lock: &Vec<i64>, origin: pkg_span) {
+    if pkg_is(lock, origin, ".") { return; }
+    let mut start = origin.start + text::len("path:");
+    if pkg_vendor(lock, origin) {
+        pkg_text(out, "vendor/");
+        start = origin.start + text::len("vendor:");
+    }
+    pkg_append(out, lock, pkg_span { start: start, end: origin.end });
+    return;
+}
+
+fn pkg_dir(root: &Vec<i64>, lock: &Vec<i64>, origin: pkg_span) -> Vec<i64> {
+    let mut dir = vec::new();
+    pkg_append(&mut dir, root, pkg_all(root));
+    if !pkg_is(lock, origin, ".") {
+        if vec::len(root) > 0 && vec::get(root, vec::len(root) - 1) != 47 { vec::push(&mut dir, 47); }
+        pkg_relative(&mut dir, lock, origin);
+    }
+    return dir;
+}
+
+fn pkg_ancestor(path: &Vec<i64>) -> bool {
+    let n = vec::len(path);
+    return n >= 2 && vec::get(path, n - 1) == 46 && vec::get(path, n - 2) == 46
+        && (n == 2 || vec::get(path, n - 3) == 47);
+}
+
+fn pkg_up(dir: &mut Vec<i64>) {
+    if vec::len(dir) == 0 || pkg_ancestor(dir) {
+        if vec::len(dir) != 0 { vec::push(dir, 47); }
+        pkg_text(dir, "..");
+        return;
+    }
+    let mut c = vec::pop(dir);
+    while c != 47 && vec::len(dir) > 0 { c = vec::pop(dir); }
+    return;
+}
+
+fn pkg_path(lock: &Vec<i64>, parent: pkg_span, manifest: &Vec<i64>, path: pkg_span, child: pkg_span) {
+    pkg_check(pkg_prefix(lock, child.start, "path:"), "expected a path dependency in lock");
+    pkg_check(path.start < path.end && vec::get(manifest, path.start) != 47, "expected relative path");
+    let mut resolved = vec::new();
+    pkg_relative(&mut resolved, lock, parent);
+    let n = vec::len(&resolved);
+    if n > 0 && vec::get(&resolved, n - 1) == 47 { let last = vec::pop(&mut resolved); }
+    let mut i = path.start;
+    let mut named = false;
+    while i < path.end {
+        let start = i;
+        while i < path.end && vec::get(manifest, i) != 47 { i = i + 1; }
+        let part = pkg_span { start: start, end: i };
+        if pkg_is(manifest, part, "..") {
+            // Removing an unvisited component could hide a missing directory or a symlink.
+            pkg_check(!named, "unsupported parent after a named path component");
+            pkg_up(&mut resolved);
+        } else {
+            if start < i && !pkg_is(manifest, part, ".") {
+                if vec::len(&resolved) > 0 { vec::push(&mut resolved, 47); }
+                pkg_append(&mut resolved, manifest, part);
+                named = true;
+            }
+        }
+        i = i + 1;
+    }
+    pkg_check(vec::len(&resolved) > 0, "dependency path is the project root");
+    if pkg_ancestor(&resolved) { vec::push(&mut resolved, 47); }
+    let target = pkg_span { start: child.start + text::len("path:"), end: child.end };
+    pkg_check(pkg_same(&resolved, pkg_all(&resolved), lock, target),
+        "dependency path differs from lock");
+    return;
+}
+
+fn pkg_direct(manifest: &Vec<i64>, key: pkg_span, lock: &Vec<i64>, nodes: &Vec<i64>,
+    edges: &Vec<i64>, direct: pkg_span, seen: &mut Vec<i64>) -> pkg_node {
+    // Edges are sorted by package name, even if manifest keys are not.
+    let mut lo = direct.start;
+    let mut hi = direct.end;
+    while lo < hi {
+        let i = lo + (hi - lo) / 2;
+        let dep = pkg_at(nodes, vec::get(edges, i));
+        let order = pkg_lex(manifest, key, lock, dep.name);
+        if order == 0 {
+            pkg_check(vec::get(seen, i - direct.start) == 0, "duplicate dependency in manifest");
+            vec::set(seen, i - direct.start, 1);
+            return dep;
+        }
+        if order < 0 { hi = i; } else { lo = i + 1; }
+    }
+    pkg_fail_at("dependency missing from lock for ", manifest, key);
+    return pkg_at(nodes, 0);
+}
+
+fn pkg_dependency(s: &Vec<i64>, at: i64, lock: &Vec<i64>, parent: pkg_span,
+    dep: pkg_node, table: bool) -> i64 {
+    let mut m = at;
+    let mut path = pkg_span { start: 0, end: 0 };
+    let mut req = pkg_span { start: 0, end: 0 };
+    if !table && pkg_quote(pkg_byte(s, m)) {
+        req = pkg_string(s, m);
+        m = pkg_line(s, req.end + 1);
+    } else {
+        if !table { m = pkg_expect(s, m, "{"); }
+        while m < vec::len(s) && (table && vec::get(s, m) != 91 || !table && vec::get(s, m) != 125) {
+            let key = pkg_key(s, m);
+            let value = pkg_string(s, pkg_expect(s, pkg_after(s, m, key), "="));
+            if pkg_is(s, key, "path") {
+                pkg_check(path.start == 0, "duplicate dependency path");
+                path = value;
+            } else {
+                pkg_check(pkg_is(s, key, "version") && req.start == 0, "unknown or duplicate dependency field");
+                req = value;
+            }
+            if table {
+                m = pkg_line(s, value.end + 1);
+            } else {
+                m = pkg_space(s, value.end + 1);
+                if pkg_byte(s, m) != 125 { m = pkg_expect(s, m, ","); }
+            }
+        }
+        if !table { m = pkg_line(s, pkg_expect(s, m, "}")); }
+    }
+    if path.start != 0 {
+        pkg_path(lock, parent, s, path, dep.origin);
+    } else {
+        pkg_check(req.start != 0 && pkg_vendor(lock, dep.origin), "expected a vendor dependency in lock");
+    }
+    if req.start != 0 { pkg_requirement(s, req, lock, dep.version); }
+    return m;
+}
+
+fn pkg_identity(s: &Vec<i64>, at: i64, lock: &Vec<i64>, node: pkg_node) -> i64 {
+    let mut name = false;
+    let mut version = false;
+    let mut i = at;
+    while i < vec::len(s) && vec::get(s, i) != 91 {
+        let key = pkg_key(s, i);
+        let value = pkg_string(s, pkg_expect(s, pkg_after(s, i, key), "="));
+        if pkg_is(s, key, "name") {
+            pkg_check(!name, "duplicate package name");
+            pkg_check(pkg_same(s, value, lock, node.name), "package name differs from lock");
+            name = true;
+        } else {
+            pkg_check(pkg_is(s, key, "version") && !version, "unknown or duplicate package field");
+            pkg_check(pkg_same(s, value, lock, node.version), "version differs from lock");
+            version = true;
+        }
+        i = pkg_line(s, value.end + 1);
+    }
+    pkg_check(name && version, "missing package name or version");
+    return i;
+}
+
+fn pkg_manifest(s: &Vec<i64>, lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, node: pkg_node) {
+    let count = node.edges.end - node.edges.start;
+    let mut seen = vec::new();
+    while vec::len(&seen) < count { vec::push(&mut seen, 0); }
+    let mut found = 0;
+    let mut identity = false;
+    let mut dependencies = false;
+    let mut m = pkg_start(s);
+    while m < vec::len(s) {
+        m = pkg_expect(s, m, "[");
+        let table = pkg_key(s, m);
+        m = pkg_after(s, m, table);
+        if pkg_is(s, table, "package") {
+            pkg_check(!identity, "duplicate package table");
+            identity = true;
+            m = pkg_identity(s, pkg_line(s, pkg_expect(s, m, "]")), lock, node);
+        } else {
+            pkg_check(pkg_is(s, table, "dependencies"), "unknown manifest table");
+            if pkg_byte(s, m) == 46 {
+                m = pkg_space(s, m + 1);
+                let key = pkg_key(s, m);
+                m = pkg_line(s, pkg_expect(s, pkg_after(s, m, key), "]"));
+                let dep = pkg_direct(s, key, lock, nodes, edges, node.edges, &mut seen);
+                m = pkg_dependency(s, m, lock, node.origin, dep, true);
+                found = found + 1;
+            } else {
+                pkg_check(!dependencies, "duplicate dependencies table");
+                dependencies = true;
+                m = pkg_line(s, pkg_expect(s, m, "]"));
+                while m < vec::len(s) && vec::get(s, m) != 91 {
+                    let key = pkg_key(s, m);
+                    m = pkg_expect(s, pkg_after(s, m, key), "=");
+                    let dep = pkg_direct(s, key, lock, nodes, edges, node.edges, &mut seen);
+                    m = pkg_dependency(s, m, lock, node.origin, dep, false);
+                    found = found + 1;
+                }
+            }
+        }
+    }
+    pkg_check(identity, "missing package table");
+    pkg_check(found == count, "lock contains an undeclared direct dependency");
+    return;
+}
+
+fn pkg_emit(out: &mut Vec<i64>, lock: &Vec<i64>, node: pkg_node, edges: &Vec<i64>,
+    sources: &Vec<i64>, source: pkg_span) {
+    pkg_append(out, lock, node.name);
+    vec::push(out, 32);
+    pkg_number(out, source.end - source.start);
+    vec::push(out, 32);
+    pkg_number(out, node.edges.end - node.edges.start);
+    let mut i = node.edges.start;
+    while i < node.edges.end {
+        vec::push(out, 32);
+        pkg_number(out, vec::get(edges, i));
+        i = i + 1;
+    }
+    vec::push(out, 10);
+    pkg_append(out, sources, source);
+    vec::push(out, 10);
+    return;
+}
+
+fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
+    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
+    let lock = pkg_file(root, "Xeno.lock");
+    let mut nodes = vec::new();
+    let mut edges = vec::new();
+    pkg_lock(&lock, &mut nodes, &mut edges);
+
+    // Check each requesting manifest before opening the paths it authorizes.
+    let count = pkg_count(&nodes);
+    let mut sources = vec::new();
+    let mut offsets = vec::new();
+    vec::push(&mut offsets, 0);
+    let mut i = count;
+    while i > 0 {
+        i = i - 1;
+        let node = pkg_at(&nodes, i);
+        let dir = pkg_dir(root, &lock, node.origin);
+        let manifest = pkg_file(&dir, "Xeno.toml");
+        let mut entry = "src/lib.xeno";
+        if i == count - 1 { entry = "src/main.xeno"; }
+        let source = pkg_file(&dir, entry);
+        if pkg_vendor(&lock, node.origin) {
+            let actual = project_checksum(&manifest, &source);
+            if !pkg_same(&actual, pkg_all(&actual), &lock, node.checksum) {
+                pkg_fail_at("vendor checksum mismatch for ", &lock, node.origin);
+            }
+        }
+        pkg_manifest(&manifest, &lock, &nodes, &edges, node);
+        pkg_append(&mut sources, &source, pkg_all(&source));
+        vec::push(&mut offsets, vec::len(&sources));
+    }
+    let mut out = vec::new();
+    pkg_text(&mut out, "#!xeno-project-v1\n");
+    pkg_number(&mut out, count);
+    vec::push(&mut out, 10);
+    let mut limit = vec::pop(&mut offsets);
+    while i < count {
+        let start = vec::pop(&mut offsets);
+        pkg_emit(&mut out, &lock, pkg_at(&nodes, i), &edges, &sources,
+            pkg_span { start: start, end: limit });
+        limit = start;
+        i = i + 1;
+    }
+    return out;
+}
