@@ -120,7 +120,7 @@ if [ "$cross" = true ]; then
     PATH=/nonexistent ./stage2 < xenoc.xeno > emit-c
     chmod +x emit-c
     PATH=/nonexistent ./emit-c < compiler.xeno > native.c
-    "$host_cc" -std=c11 -O3 -I"$root/src/native" -x c - -o via-c < native.c
+    "$host_cc" -std=c11 -O3 -I"$root/src/backends/c" -x c - -o via-c < native.c
     PATH=/nonexistent ./via-c < compiler.xeno > cross-compiled
     cmp stage2 cross-compiled
     echo "C and direct ELF paths agree"

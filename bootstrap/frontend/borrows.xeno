@@ -1,0 +1,161 @@
+// A copy only checks active loans (hold == 0). A view or a read through an
+// index holds the root through the call or the last step of the read.
+fn access(state: &mut Vec<i64>, i: i64, pos: i64, exclusive: bool, hold: i64) {
+    if collecting(vec::get(state, 3)) { return; }
+    let loan = vec::get(state, i + 4);
+    if loan < 0 || loan != 0 && exclusive { record_use_error(state, pos, 0); }
+    if hold != 0 && loan == 0 {
+        let previous = vec::get(state, 6);
+        vec::set(state, i + 6, previous);
+        vec::set(state, 6, i);
+        if exclusive {
+            vec::set(state, i + 4, -hold);
+        } else {
+            vec::set(state, i + 4, hold);
+        }
+    }
+    return;
+}
+
+// The oldest active temporary owns the loan. A negative number means exclusive.
+fn release_loans(state: &mut Vec<i64>, first: i64) {
+    let mut i = vec::get(state, 6);
+    while i >= 0 {
+        let loan = vec::get(state, i + 4);
+        if loan > -first && loan < first { return; }
+        vec::set(state, i + 4, 0);
+        i = vec::get(state, i + 6);
+        vec::set(state, 6, i);
+    }
+    return;
+}
+
+// A projected local can remain in its own slot until we know whether the
+// caller needs the value, just its length, or one checked element.
+// Owner and origin follow projections and parentheses even after emission.
+// Indexing an exclusive slice needs a shared read; forwarding it needs a loan.
+struct Operand { id: i64, binding: i64, owner: i64, origin: i64 }
+
+fn evaluated(id: i64) -> Operand {
+    return Operand { id: id, binding: -1, owner: -1, origin: -1 };
+}
+
+fn postfix(s: &Vec<i64>, state: &Vec<i64>) -> bool {
+    return matches(s, cursor(state), "[") || matches(s, cursor(state), ".");
+}
+
+fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, binding: i64, pos: i64, exclusive: bool) -> Operand {
+    let mut ty = vec::get(state, binding + 1);
+    let mut fields = vec::new();
+    if is_record(ty) && eat(s, state, ".") {
+        fields = field_path(s, functions, state, ty, true);
+        ty = vec::get(&fields, 1);
+    }
+    check(is_indexed(ty) || is_vector(ty), pos, "expected an array to borrow");
+    let emit = emitting(vec::get(state, 3));
+    let id = fresh(state, slice_type(element_type(ty), exclusive));
+    if emit {
+        if is_slice(ty) {
+            emit_local(out, state, binding, id);
+        } else {
+            emit_view(out, state, binding, &fields, ty, id);
+        }
+    }
+    let bracket = cursor(state);
+    if eat(s, state, "[") {
+        // Endpoints can inspect the root before an exclusive reborrow.
+        access(state, binding, bracket, false, id);
+        let mut start = 0;
+        let mut stop = 0;
+        if !matches(s, cursor(state), "..") {
+            start = expression(out, s, functions, state, 1);
+            require_kind(type_of(start), 14, vec::get(state, 4));
+            if emit { save_operand(out); }
+        }
+        expect(s, state, "..");
+        if !matches(s, cursor(state), "]") {
+            stop = expression(out, s, functions, state, 1);
+            require_kind(type_of(stop), 14, vec::get(state, 4));
+        }
+        expect(s, state, "]");
+        if emit && (start != 0 || stop != 0) {
+            emit_window(out, id, start, stop, bracket);
+        }
+        // A vector may be larger than 64 KiB. Check the chosen interval,
+        // including an explicit [..], before evaluating the next argument.
+        if emit && is_vector(ty) {
+            emit_window_limit(out, id, max_count(element_type(ty)), bracket);
+        }
+        release_loans(state, id);
+        vec::set(state, 4, bracket);
+    } else {
+        vec::set(state, 4, pos);
+    }
+    let at = vec::get(state, 4);
+    access(state, binding, at, exclusive, id);
+    return evaluated(id);
+}
+
+// A view uses the vector at its opening bracket. Like an ordinary borrow,
+// it cannot outlive a move or a move on the preceding loop iteration.
+fn read_owner(state: &mut Vec<i64>, i: i64, pos: i64) {
+    if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
+    if vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
+        vec::set(state, i + 7, pos);
+    }
+    return;
+}
+
+fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> Operand {
+    let i = local(s, state, name);
+    check(i >= 0, name, "unknown local");
+    let original = vec::get(state, i + 1);
+    let mode = vec::get(state, 3);
+    let mut ty = original;
+    if borrow != 0 && is_aggregate(original) {
+        check(borrow == 1 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
+        return view(out, s, functions, state, i, pos, borrow == 2);
+    }
+    if borrow != 0 {
+        check(is_vector(original), pos, "expected vector to borrow");
+        check(mode <= 1 || !is_owner(original), pos, "postconditions cannot borrow owned vector parameters");
+        check(borrow == 1 || is_exclusive(original) || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
+        let bracket = cursor(state);
+        if matches(s, bracket, "[") {
+            if !collecting(mode) && is_owner(original) { read_owner(state, i, bracket); }
+            return view(out, s, functions, state, i, pos, borrow == 2);
+        }
+        ty = vector_type(element_type(original), borrow);
+    }
+    // A postcondition loan must not overlap an earlier entry observation.
+    if collecting(mode) { return evaluated(fresh(state, ty)); }
+    // Pure expressions have no consumer for an owner. Let the enclosing type
+    // check reject the value after parsing all arguments, without moving it.
+    if mode != 0 && is_owner(ty) { return evaluated(fresh(state, ty)); }
+    if is_owner(original) { read_owner(state, i, pos); }
+    let id = fresh(state, ty);
+    if is_owner(ty) {
+        access(state, i, pos, true, 0);
+        vec::set(state, i + 3, 1);
+    }
+    if is_vector_borrow(ty) { access(state, i, pos, is_exclusive(ty), id); }
+    let mut binding = -1;
+    if emitting(mode) {
+        if is_aggregate(ty) && !is_slice(ty) && postfix(s, state) {
+            binding = i;
+        } else {
+            emit_local(out, state, i, id);
+        }
+    }
+    if is_aggregate(ty) { return Operand { id: id, binding: binding, owner: i, origin: name }; }
+    return evaluated(id);
+}
+
+fn drop_locals(out: &mut Vec<i64>, state: &Vec<i64>, base: i64) {
+    let mut i = vec::get(state, 9);
+    while i >= base {
+        emit_drop(out, state, i);
+        i = vec::get(state, i + 9);
+    }
+    return;
+}

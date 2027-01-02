@@ -1,0 +1,92 @@
+// Predicates are assertions, preconditions, postconditions and loop invariants.
+fn predicate(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, mode: i64, kind: i64) {
+    vec::set(state, 3, mode);
+    let condition = value(out, s, functions, state);
+    let pos = vec::get(state, 4);
+    check(type_of(condition) == 2, pos, "expected boolean");
+    if emitting(mode) { emit_predicate(out, condition, pos, kind); }
+    expect(s, state, ";");
+    vec::set(state, 3, 0);
+    return;
+}
+
+fn require_bound(ty: i64, pos: i64) {
+    check(is_integer(ty), pos, "expected integer");
+    require_kind(ty, 14, pos);
+    return;
+}
+
+fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
+    if !matches(s, cursor(state), "modifies") { return; }
+    let mut seen = vec::new();
+    // Calls need temporary numbers to track loans, but no operand survives here.
+    let temporary = vec::get(state, 1);
+    vec::set(state, 3, -2);
+    while eat(s, state, "modifies") {
+        let name = ident(s, state);
+        let param = local(s, state, name);
+        check(param >= 0, name, "unknown local");
+        check(is_exclusive(vec::get(state, param + 1)), name, "modifies needs an exclusive vector parameter or slice");
+        let index = (param - locals_start(state)) / local_size();
+        while vec::len(&seen) <= index { vec::push(&mut seen, 0); }
+        check(vec::get(&seen, index) == 0, name, "duplicate modifies range for parameter");
+        vec::set(&mut seen, index, 1);
+        expect(s, state, "[");
+        let first = value(out, s, functions, state);
+        require_bound(type_of(first), vec::get(state, 4));
+        expect(s, state, "..");
+        let stop = value(out, s, functions, state);
+        require_bound(type_of(stop), vec::get(state, 4));
+        expect(s, state, "]");
+        expect(s, state, ";");
+    }
+    vec::set(state, 1, temporary);
+    vec::set(state, 3, 0);
+    return;
+}
+
+fn measure(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) {
+    if eat(s, state, "decreases") {
+        // Check the expression with the ordinary parser but never execute it.
+        let temporary = vec::get(state, 1);
+        vec::set(state, 3, -3);
+        let rank = value(out, s, functions, state);
+        require_bound(type_of(rank), vec::get(state, 4));
+        expect(s, state, ";");
+        vec::set(state, 1, temporary);
+        vec::set(state, 3, 0);
+    }
+    return;
+}
+
+fn loop_test(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    // Invariants precede every evaluation of the test, including the final one.
+    let start = cursor(state);
+    let mut field = false;
+    while !matches(s, cursor(state), "invariant") && !matches(s, cursor(state), "decreases") &&
+        !matches(s, cursor(state), "{") {
+        let token = cursor(state);
+        check(byte(s, token) >= 0, token, "expected {");
+        step(s, state);
+        if matches(s, token, "::") {
+            // A qualified constructor is unambiguous, even when its member
+            // has the same spelling as a local. Resolve it in the full parse.
+            let member = ident(s, state);
+            if matches(s, cursor(state), "{") { skip_braces(s, state); }
+        } else {
+            if !field && constructor_type(s, functions, state, token) != 0 { skip_braces(s, state); }
+        }
+        field = matches(s, token, ".");
+    }
+    let stop = cursor(state);
+    while eat(s, state, "invariant") {
+        predicate(out, s, functions, state, 1, 3);
+    }
+    measure(out, s, functions, state);
+    let body = cursor(state);
+    vec::set(state, 0, start);
+    let condition = value(out, s, functions, state);
+    check(cursor(state) == stop, cursor(state), "invalid loop condition");
+    vec::set(state, 0, body);
+    return condition;
+}

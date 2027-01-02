@@ -60,7 +60,7 @@ impl Lock {
             };
             if !valid_source
                 // An old lock may predate a newly reserved word. The live manifest is stricter.
-                || !crate::parse::identifier_spelling(&p.name)
+                || !crate::frontend::identifier_spelling(&p.name)
                 || p.dependencies.windows(2).any(|pair| pair[0] >= pair[1])
                 || p.dependencies.iter().any(|dep| !seen.contains(dep))
                 || !seen.insert(&p.name)

@@ -1,0 +1,156 @@
+fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
+    // lea rax, [rip+5] addresses the length field. Jump over the literal.
+    machine(out, "488d0505000000e9");
+    dword(out, vec::len(bytes) + 8);
+    qword(out, vec::len(bytes));
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        vec::push(out, vec::get(bytes, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn extend(out: &mut Vec<i64>, ty: i64) {
+    if ty == 8 { machine(out, "480fbec0"); } // movsx rax, al
+    if ty == 9 { machine(out, "0fb6c0"); } // movzx eax, al
+    if ty == 10 { machine(out, "480fbfc0"); } // movsx rax, ax
+    if ty == 11 { machine(out, "0fb7c0"); } // movzx eax, ax
+    if ty == 12 { machine(out, "4863c0"); } // movsxd rax, eax
+    if ty == 13 { machine(out, "89c0"); } // mov eax, eax
+    return;
+}
+
+fn check_width(out: &mut Vec<i64>, ty: i64, pos: i64) {
+    if ty < 14 {
+        machine(out, "4889c1"); // mov rcx, rax
+        extend(out, ty);
+        machine(out, "4839c8"); // cmp rax, rcx
+        trap(out, 0x85, pos, rt_overflow());
+    }
+    return;
+}
+
+fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
+    let source = type_of(inner);
+    let target = type_of(id);
+    // Crossing the u64 sign bit can change the value even when all bits fit.
+    if source == 15 && is_signed(target) || target == 15 && is_signed(source) {
+        machine(out, "4885c0"); // test rax, rax
+        trap(out, 0x88, pos, rt_overflow()); // js
+    }
+    check_width(out, target, pos);
+    return;
+}
+
+fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
+    machine(out, "48b8"); // movabs rax, n
+    qword(out, n);
+    return;
+}
+
+fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
+    if is_integer(type_of(id)) {
+        machine(out, "48f7d0"); // not rax
+        extend(out, type_of(id));
+    } else {
+        machine(out, "83f001"); // xor eax, 1
+    }
+    return;
+}
+
+fn comparison(s: &Vec<i64>, pos: i64, ty: i64) -> i64 {
+    if matches(s, pos, "==") { return 0x94; }
+    if matches(s, pos, "!=") { return 0x95; }
+    if !is_signed(ty) {
+        if matches(s, pos, "<") { return 0x92; } // setb
+        if matches(s, pos, "<=") { return 0x96; } // setbe
+        if matches(s, pos, ">") { return 0x97; } // seta
+        assert matches(s, pos, ">=");
+        return 0x93; // setae
+    }
+    if matches(s, pos, "<") { return 0x9c; }
+    if matches(s, pos, "<=") { return 0x9e; }
+    if matches(s, pos, ">") { return 0x9f; }
+    assert matches(s, pos, ">=");
+    return 0x9d;
+}
+
+fn divide(out: &mut Vec<i64>, ty: i64, pos: i64, remainder: bool) {
+    machine(out, "4885c9"); // test rcx, rcx
+    trap(out, 0x84, pos, rt_zero());
+    if is_signed(ty) {
+        machine(out, "4883f9ff"); // cmp rcx, -1
+        let safe = branch(out, 0x85);
+        machine(out, "48ba"); // movabs rdx, signed minimum
+        qword(out, -1 << (width(ty) - 1));
+        machine(out, "4839d0"); // cmp rax, rdx
+        trap(out, 0x84, pos, rt_overflow());
+        patch_here(out, safe);
+        machine(out, "489948f7f9"); // cqo / idiv rcx
+    } else {
+        machine(out, "31d248f7f1"); // xor edx, edx / div rcx
+    }
+    if remainder { machine(out, "4889d0"); } // mov rax, rdx
+    return;
+}
+
+fn check_arithmetic(out: &mut Vec<i64>, ty: i64, pos: i64) {
+    if is_signed(ty) {
+        trap(out, 0x80, pos, rt_overflow()); // jo
+    } else {
+        trap(out, 0x82, pos, rt_overflow()); // jc
+    }
+    check_width(out, ty, pos);
+    return;
+}
+
+fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
+    if a == -1 {
+        machine(out, "48f7d8"); // neg rax
+        check_arithmetic(out, type_of(id), pos);
+        return;
+    }
+    machine(out, "4889c158"); // mov rcx, rax / pop rax
+    if type_of(id) == 2 {
+        machine(out, "4839c80f"); // cmp rax, rcx
+        vec::push(out, comparison(s, pos, type_of(a)));
+        machine(out, "c00fb6c0"); // setcc al / movzx eax, al
+        return;
+    }
+    if matches(s, pos, "&") { machine(out, "4821c8"); return; }
+    if matches(s, pos, "|") { machine(out, "4809c8"); return; }
+    if matches(s, pos, "^") { machine(out, "4831c8"); return; }
+    if matches(s, pos, "<<") || matches(s, pos, ">>") {
+        let ty = type_of(id);
+        machine(out, "4883f9"); // cmp rcx, width
+        vec::push(out, width(ty));
+        trap(out, 0x83, pos, rt_shift_range()); // jae rejects negatives too
+        if matches(s, pos, "<<") {
+            machine(out, "48d3e0"); // shl rax, cl
+            extend(out, ty);
+        } else {
+            if is_signed(ty) {
+                machine(out, "48d3f8"); // sar rax, cl
+            } else {
+                machine(out, "48d3e8"); // shr rax, cl
+            }
+        }
+        return;
+    }
+    if matches(s, pos, "/") || matches(s, pos, "%") {
+        divide(out, type_of(id), pos, matches(s, pos, "%"));
+        return;
+    }
+    if matches(s, pos, "+") { machine(out, "4801c8"); }
+    if matches(s, pos, "-") { machine(out, "4829c8"); }
+    if matches(s, pos, "*") {
+        if is_signed(type_of(id)) {
+            machine(out, "480fafc1"); // imul rax, rcx
+        } else {
+            machine(out, "48f7e1"); // mul rcx
+        }
+    }
+    check_arithmetic(out, type_of(id), pos);
+    return;
+}

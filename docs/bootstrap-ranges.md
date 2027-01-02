@@ -1,6 +1,6 @@
 # 自举编译器的写入范围
 
-[生成 C 的编译器](bootstrap.md)和[直接 ELF 编译器](bootstrap-native.md)在普通编译时检查[写入范围](write-ranges.md)声明。两个发射器共用[前端](../bootstrap/xenoc.xeno)。
+[生成 C 的编译器](bootstrap.md)和[直接 ELF 编译器](bootstrap-native.md)在普通编译时检查[写入范围](write-ranges.md)声明。两个发射器共用[前端](../bootstrap/frontend)。
 
 ```xeno
 fn replace(xs: &mut Vec<i64>, at: i64, v: i64)

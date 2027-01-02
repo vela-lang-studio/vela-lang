@@ -1,0 +1,97 @@
+// A field and the pointer used to check its type share the same array
+// extent. Taking the field address prevents array-to-pointer conversion.
+fn header_member(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, field: i64, pointer: bool) {
+    let ty = vec::get(types, field + 1);
+    let mut base = ty;
+    if is_array(ty) { base = element_type(ty); }
+    header_type(out, s, types, base);
+    header_text(out, " ");
+    if pointer {
+        if is_array(ty) { header_text(out, "(*)"); } else { header_text(out, "*"); }
+    } else {
+        header_name(out, s, vec::get(types, field));
+    }
+    if is_array(ty) {
+        header_text(out, "[");
+        header_number(out, array_count(ty));
+        header_text(out, "]");
+    }
+    return;
+}
+
+fn header_member_checks(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64, field: i64) {
+    let name = vec::get(types, field);
+    header_text(out, "_Static_assert(_Generic(&((");
+    header_type(out, s, types, ty);
+    header_text(out, " *)0)->");
+    header_name(out, s, name);
+    header_text(out, ", ");
+    header_member(out, s, types, field, true);
+    header_text(out, ": 1, default: 0), \"");
+    header_type(out, s, types, ty);
+    header_text(out, ".");
+    header_name(out, s, name);
+    header_text(out, " type\");\n_Static_assert(offsetof(");
+    header_type(out, s, types, ty);
+    header_text(out, ", ");
+    header_name(out, s, name);
+    header_text(out, ") == ");
+    header_number(out, vec::get(types, field + 2));
+    header_text(out, ", \"");
+    header_type(out, s, types, ty);
+    header_text(out, ".");
+    header_name(out, s, name);
+    header_text(out, " offset\");\n");
+    return;
+}
+
+fn header_record_check(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64, value: i64, label: str) {
+    header_text(out, " == ");
+    header_number(out, value);
+    header_text(out, ", \"");
+    header_type(out, s, types, ty);
+    header_text(out, " ");
+    header_text(out, label);
+    header_text(out, "\");\n");
+    return;
+}
+
+fn header_record(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
+    let tag = vec::get(types, ty + 4);
+    let count = vec::get(types, ty + 5);
+    header_text(out, "#ifndef xeno_rt_decl_");
+    header_name(out, s, tag);
+    header_text(out, "\n#define xeno_rt_decl_");
+    header_name(out, s, tag);
+    header_text(out, " ");
+    header_number(out, count);
+    header_text(out, "\n");
+    header_type(out, s, types, ty);
+    header_text(out, " {\n");
+    let mut i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        header_text(out, "    ");
+        header_member(out, s, types, i, false);
+        header_text(out, ";\n");
+        i = i + 4;
+    }
+    // Every inclusion checks the visible declaration, including the field
+    // count in case an added member fits wholly inside trailing padding.
+    header_text(out, "};\n#endif\n_Static_assert(xeno_rt_decl_");
+    header_name(out, s, tag);
+    header_record_check(out, s, types, ty, count, "field count");
+    header_text(out, "_Static_assert(sizeof(");
+    header_type(out, s, types, ty);
+    header_text(out, ")");
+    header_record_check(out, s, types, ty, layout_size(types, ty), "size");
+    header_text(out, "_Static_assert(_Alignof(");
+    header_type(out, s, types, ty);
+    header_text(out, ")");
+    header_record_check(out, s, types, ty, alignment(types, ty), "alignment");
+    i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        header_member_checks(out, s, types, ty, i);
+        i = i + 4;
+    }
+    return;
+}

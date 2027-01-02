@@ -1,0 +1,102 @@
+// Unit, bool and str use tags 0, 2 and 3.
+// Integer tags 8..15 pair signed and unsigned values by increasing width.
+fn integer_type(s: &Vec<i64>, pos: i64) -> i64 {
+    if matches(s, pos, "i8") { return 8; }
+    if matches(s, pos, "u8") { return 9; }
+    if matches(s, pos, "i16") { return 10; }
+    if matches(s, pos, "u16") { return 11; }
+    if matches(s, pos, "i32") { return 12; }
+    if matches(s, pos, "u32") { return 13; }
+    if matches(s, pos, "i64") { return 14; }
+    if matches(s, pos, "u64") { return 15; }
+    return 0;
+}
+
+fn is_integer(ty: i64) -> bool {
+    return ty >= 8 && ty < 16;
+}
+
+fn width(ty: i64) -> i64 {
+    return 8 << ((ty - 8) / 2);
+}
+
+fn is_signed(ty: i64) -> bool {
+    return (ty & 1) == 0;
+}
+
+fn reserved(s: &Vec<i64>, p: i64) -> bool {
+    if matches(s, p, "fn") || matches(s, p, "return") || matches(s, p, "if") ||
+        matches(s, p, "else") || matches(s, p, "let") || matches(s, p, "mut") ||
+        matches(s, p, "while") || matches(s, p, "assert") || matches(s, p, "pub") ||
+        matches(s, p, "extern") || matches(s, p, "struct") {
+        return true;
+    }
+    return integer_type(s, p) != 0 || matches(s, p, "bool") || matches(s, p, "str") ||
+        matches(s, p, "Vec") || matches(s, p, "true") || matches(s, p, "false") ||
+        matches(s, p, "requires") || matches(s, p, "ensures") ||
+        matches(s, p, "result") || matches(s, p, "invariant") || matches(s, p, "decreases");
+}
+
+fn named(s: &Vec<i64>, at: i64, stop: i64, list: str) -> bool {
+    let mut i = 0;
+    while i < text::len(list) {
+        let mut p = at;
+        while i < text::len(list) && text::byte(list, i) != 32 && p < stop && byte(s, p) == text::byte(list, i) {
+            p = p + 1;
+            i = i + 1;
+        }
+        if p == stop && (i == text::len(list) || text::byte(list, i) == 32) { return true; }
+        while i < text::len(list) && text::byte(list, i) != 32 { i = i + 1; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Protect C11 keywords, runtime helpers, header declarations and macros.
+fn reserved_c_symbol(s: &Vec<i64>, p: i64) -> bool {
+    if byte(s, p) == 95 || starts_with(s, p, "xeno_rt_") { return true; }
+    let stop = end(s, p);
+    if (starts_with(s, p, "int") || starts_with(s, p, "uint")) && starts_with(s, stop - 2, "_t") { return true; }
+    let mut head = p;
+    while head < stop && !digit(byte(s, head)) && byte(s, head) != 95 { head = head + 1; }
+    if named(s, p, head, "INT UINT INTPTR UINTPTR INTMAX UINTMAX SIZE PTRDIFF") { return true; }
+    return named(s, p, stop, "main auto break case char const continue default do double enum float for goto inline") ||
+        named(s, p, stop, "int long register restrict short signed sizeof static struct switch typedef union") ||
+        named(s, p, stop, "unsigned void volatile NULL FILE EOF errno stdin stdout stderr size_t ptrdiff_t") ||
+        named(s, p, stop, "max_align_t offsetof") ||
+        named(s, p, stop, "div_t ldiv_t lldiv_t EXIT_FAILURE EXIT_SUCCESS RAND_MAX MB_CUR_MAX") ||
+        named(s, p, stop, "BUFSIZ FOPEN_MAX FILENAME_MAX L_tmpnam SEEK_CUR SEEK_END SEEK_SET TMP_MAX") ||
+        named(s, p, stop, "SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX") ||
+        named(s, p, stop, "wchar_t fpos_t va_list bool true false exit abort atexit at_quick_exit quick_exit") ||
+        named(s, p, stop, "malloc calloc realloc aligned_alloc free bsearch qsort getenv system rand srand") ||
+        named(s, p, stop, "abs labs llabs div ldiv lldiv atol atoi atoll atof strtol strtoll strtoul strtoull") ||
+        named(s, p, stop, "strtod strtof strtold mblen mbtowc wctomb mbstowcs wcstombs") ||
+        named(s, p, stop, "remove rename tmpfile tmpnam fclose fflush fopen freopen setbuf setvbuf fprintf") ||
+        named(s, p, stop, "fscanf printf scanf snprintf sprintf sscanf vfprintf vfscanf vprintf vscanf") ||
+        named(s, p, stop, "vsnprintf vsprintf vsscanf fgetc fgets fputc fputs getc getchar putc putchar puts") ||
+        named(s, p, stop, "ungetc fread fwrite fgetpos fseek fsetpos ftell rewind clearerr feof ferror perror") ||
+        named(s, p, stop, "memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat") ||
+        named(s, p, stop, "strncat strchr strstr strerror strtok strspn strcspn strpbrk strrchr strcoll strxfrm");
+}
+
+fn ident(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let pos = cursor(state);
+    check(letter(byte(s, pos)) && !reserved(s, pos), pos, "expected identifier");
+    step(s, state);
+    return pos;
+}
+
+fn same_spelling(s: &Vec<i64>, a: i64, other: &Vec<i64>, b: i64) -> bool {
+    let mut i = 0;
+    while letter(byte(s, a + i)) || digit(byte(s, a + i)) {
+        if byte(s, a + i) != byte(other, b + i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return !letter(byte(other, b + i)) && !digit(byte(other, b + i));
+}
+
+fn same_name(s: &Vec<i64>, a: i64, b: i64) -> bool {
+    return same_spelling(s, a, s, b);
+}

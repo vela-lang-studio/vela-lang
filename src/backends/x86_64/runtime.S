@@ -1,0 +1,651 @@
+.intel_syntax noprefix
+.text
+
+# rdi is a signed integer, esi requests a newline, edx selects the output stream.
+.global print_i64
+print_i64:
+    sub rsp, 32
+    mov r8, rdi
+    mov r9d, edx
+    mov rax, rdi
+    test rax, rax
+    jns .Lmagnitude
+    neg rax
+.Lmagnitude:
+    test esi, esi
+    lea rsi, [rsp + 32]
+    jz .Ldigits
+    dec rsi
+    mov byte ptr [rsi], 10
+.Ldigits:
+    mov ecx, 10
+.Ldigit:
+    xor edx, edx
+    div rcx
+    add dl, 48
+    dec rsi
+    mov byte ptr [rsi], dl
+    test rax, rax
+    jnz .Ldigit
+    test r8, r8
+    jns .Lpositive
+    dec rsi
+    mov byte ptr [rsi], 45
+.Lpositive:
+    mov edi, r9d
+    lea rdx, [rsp + 32]
+    sub rdx, rsi
+    call .Lwrite
+    add rsp, 32
+    ret
+
+# Linux write may complete only part of a request or be interrupted.
+.Lwrite:
+    test rdx, rdx
+    jz .Lwritten
+.Lmore:
+    mov eax, 1
+    syscall
+    cmp rax, -4
+    je .Lmore
+    test rax, rax
+    jle .Lwrite_failed
+    add rsi, rax
+    sub rdx, rax
+    jnz .Lmore
+.Lwritten:
+    ret
+.Lwrite_failed:
+    cmp edi, 2
+    je .Lfailed
+    mov rdi, r10
+    jmp _output_error
+.Lfailed:
+    mov edi, 1
+    mov eax, 60
+    syscall
+    ud2
+
+.macro failure symbol, message
+.global \symbol
+\symbol:
+    lea rsi, [rip + .Lreason\@]
+    mov edx, .Lend\@ - .Lreason\@
+    jmp .Lerror
+.Lreason\@:
+    .ascii ": \message\n"
+.Lend\@:
+.endm
+
+failure overflow, "integer overflow"
+failure zero, "division by zero"
+failure shift_range, "shift count out of range"
+
+.Lprefix:
+    .ascii "error at byte "
+.Lerror:
+    push rsi
+    push rdx
+    push rdi
+    mov edi, 2
+    lea rsi, [rip + .Lprefix]
+    mov edx, .Lerror - .Lprefix
+    call .Lwrite
+    pop rdi
+    xor esi, esi
+    mov edx, 2
+    call print_i64
+    pop rdx
+    pop rsi
+    mov edi, 2
+    call .Lwrite
+    jmp .Lfailed
+
+failure precondition, "precondition failed"
+failure postcondition, "postcondition failed"
+failure invariant, "loop invariant failed"
+failure assertion, "assertion failed"
+
+failure _input_error, "input error"
+failure _output_error, "output error"
+failure byte_range, "byte out of range"
+failure text_bounds, "text index out of bounds"
+
+.global read_byte
+read_byte:
+    push 0
+.Lread:
+    xor eax, eax
+    xor edi, edi
+    mov rsi, rsp
+    mov edx, 1
+    syscall
+    cmp rax, -4
+    je .Lread
+    test rax, rax
+    mov rdi, r10
+    js _input_error
+    pop rax
+    jnz .Lhave_byte
+    mov rax, -1
+.Lhave_byte:
+    ret
+
+.global write_byte
+write_byte:
+    push rax
+    mov edi, 1
+    mov rsi, rsp
+    mov edx, 1
+    call .Lwrite
+    add rsp, 8
+    ret
+
+.global print_text
+print_text:
+    lea rsi, [rax + 8]
+    mov rdx, [rax]
+    mov edi, 1
+    jmp .Lwrite
+
+# The owner slot contains null or a mapping holding length, mapping size, then packed elements.
+# A borrow addresses the slot, so growing a mapping cannot invalidate that borrow.
+.global vec_len
+vec_len:
+    mov rax, [rdi]
+    test rax, rax
+    jz .Lempty
+    mov rax, [rax]
+.Lempty:
+    ret
+
+.global vec_pop
+vec_pop:
+    mov rax, [rdi]
+    mov rdi, rcx
+    test rax, rax
+    jz _vec_empty
+    cmp qword ptr [rax], 0
+    je _vec_empty
+    dec qword ptr [rax]
+    mov rsi, [rax]
+    mov rax, [rax + 8*rsi + 16]
+    ret
+
+.global vec_get
+vec_get:
+    call vec_index
+    mov rax, [rax + 8*rsi + 16]
+    ret
+
+.global vec_set
+vec_set:
+    call vec_index
+    mov [rax + 8*rsi + 16], rdx
+    ret
+
+# Check the logical index before forming any byte address. rsi and rdx are preserved.
+.global vec_index
+vec_index:
+    mov rax, [rdi]
+    mov rdi, rcx
+    test rax, rax
+    jz _vec_bounds
+    cmp rsi, [rax]
+    jae _vec_bounds
+    ret
+
+.global vec_push
+vec_push:
+    mov r11, rcx
+    mov rax, [rdi]
+    test rax, rax
+    jz .Lneed_space
+    mov rcx, [rax]
+    lea rdx, [8*rcx + 16]
+    cmp rdx, [rax + 8]
+    jb .Lappend
+.Lneed_space:
+    call .Lgrow
+.Lappend:
+    mov [rax + 8*rcx + 16], rsi
+    inc qword ptr [rax]
+    ret
+
+# Grow a null or full mapping for any element width. rsi retains the incoming value.
+# Return the mapping in rax and the current logical length in rcx.
+.global vec_grow
+vec_grow:
+    mov r11, rcx
+    mov rax, [rdi]
+.Lgrow:
+    push r11                # source offset across mmap / mremap
+    test rax, rax
+    jz .Lallocate
+    push rdi
+    push rsi
+    mov rdi, rax
+    mov rsi, [rax + 8]
+    mov rdx, rsi
+    add rdx, rdx
+    jo .Lallocation_error
+    mov r10d, 1             # MREMAP_MAYMOVE
+    mov eax, 25             # mremap
+    syscall
+    test rax, rax
+    js .Lallocation_error
+    mov [rax + 8], rdx
+    jmp .Lallocated
+
+.Lallocate:
+    push rdi
+    push rsi
+    xor edi, edi
+    mov esi, 4096
+    mov edx, 3              # PROT_READ | PROT_WRITE
+    mov r10d, 0x22          # MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9              # mmap
+    syscall
+    test rax, rax
+    js .Lallocation_error
+    mov qword ptr [rax + 8], 4096
+.Lallocated:
+    pop rsi
+    pop rdi
+    add rsp, 8
+    mov [rdi], rax
+    mov rcx, [rax]
+    ret
+.Lallocation_error:
+    mov rdi, [rsp + 16]
+    jmp _vec_allocation
+
+# The ELF entry preserves the initial stack pointer in r12.
+.global arg_count
+arg_count:
+    mov rax, [r12]
+    test rax, rax
+    jz .Lcount_done
+    dec rax
+.Lcount_done:
+    ret
+
+failure _arg_bounds, "argument index out of bounds"
+
+# rdi = index, rcx = source offset. Copy argv[index+1] to an owned byte vector.
+.global arg
+arg:
+    call arg_count
+    cmp rdi, rax
+    jae .Lbad_argument
+    mov rsi, [r12 + rdi*8 + 16]
+.Largument_copy:
+    push 0
+    push rcx
+.Larg_more:
+    cmp byte ptr [rsi], 0
+    je .Larg_done
+    lea rdi, [rsp + 8]
+    mov rcx, [rsp]
+    call vec_grow
+    mov rdx, [rax + 8]
+    sub rdx, 16
+.Larg_copy:
+    mov r8b, [rsi]
+    test r8b, r8b
+    jz .Larg_stored
+    mov [rax + rcx + 16], r8b
+    inc rsi
+    inc rcx
+    cmp rcx, rdx
+    jb .Larg_copy
+    mov [rax], rcx
+    jmp .Larg_more
+.Larg_stored:
+    mov [rax], rcx
+.Larg_done:
+    add rsp, 8
+    pop rax
+    ret
+.Lbad_argument:
+    mov rdi, rcx
+    jmp _arg_bounds
+
+.global vec_drop
+vec_drop:
+    mov rdi, [rax]
+    test rdi, rdi
+    jz .Lfreed
+    mov qword ptr [rax], 0
+    mov rsi, [rdi + 8]
+    mov eax, 11             # munmap
+    syscall
+    test rax, rax
+    jnz .Lfailed
+.Lfreed:
+    ret
+
+failure _vec_empty, "cannot pop an empty vector"
+failure _vec_bounds, "vector index out of bounds"
+failure _vec_allocation, "vector allocation failed"
+failure array_bounds, "array index out of bounds"
+failure slice_bounds, "slice out of bounds"
+
+# Copy a borrowed byte vector to a PATH_MAX scratch buffer without mutating it.
+# rdi = vector slot, rsi = buffer. A zero length signals a rejected path.
+.Lpath:
+    mov rdi, [rdi]
+    test rdi, rdi
+    jz .Linvalid_path
+    mov rax, [rdi]
+    test rax, rax
+    jz .Linvalid_path
+    cmp rax, 4096
+    jae .Linvalid_path
+    xor ecx, ecx
+.Lpath_byte:
+    mov dl, [rdi + rcx + 16]
+    test dl, dl
+    jz .Linvalid_path
+    mov [rsi + rcx], dl
+    inc rcx
+    cmp rcx, rax
+    jb .Lpath_byte
+    mov byte ptr [rsi + rcx], 0
+    ret
+.Linvalid_path:
+    xor eax, eax
+    ret
+
+# Open an existing file (rdi = path, esi = flags) without following any symlink.
+.Lopen:
+    or esi, 0x80900         # O_NOCTTY | O_NONBLOCK | O_CLOEXEC
+    push 4                  # RESOLVE_NO_SYMLINKS
+    push 0                  # no create mode
+    push rsi
+    mov rsi, rdi
+    mov rdi, -100           # AT_FDCWD
+    mov rdx, rsp
+    mov r10d, 24            # sizeof(struct open_how)
+    mov eax, 437            # openat2
+    syscall
+    add rsp, 24
+    ret
+
+# Read into a temporary mapping. Only replace the caller's owner on success.
+# rdi = path slot, rsi = output slot, rcx = source position.
+.global fs_read
+fs_read:
+    xor edx, edx
+    jmp .Lread_open
+.global fs_list
+fs_list:
+    mov edx, 0x10000        # O_DIRECTORY
+.Lread_open:
+    push rbx
+    mov ebx, edx
+    push r13
+    push r14
+    push r15
+    push 0                  # temporary vector
+    mov r14, rsi
+    mov r15, rcx
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lbad_read_path
+    mov rdi, rsp
+    mov esi, ebx
+    call .Lopen
+    add rsp, 4096
+    test rax, rax
+    js .Lread_failed
+    mov r13, rax
+    test ebx, ebx
+    jnz .Lread_grow
+    sub rsp, 144            # x86-64 struct stat
+    mov rdi, r13
+    mov rsi, rsp
+    mov eax, 5              # fstat
+    syscall
+    mov edx, [rsp + 24]     # st_mode
+    add rsp, 144
+    test rax, rax
+    js .Lread_abort
+    and edx, 0xf000
+    cmp edx, 0x8000         # S_IFREG
+    jne .Lread_abort
+.Lread_grow:
+    mov rdi, rsp
+    mov rcx, r15
+    call vec_grow
+.Lread_more:
+    mov rsi, [rsp]
+    mov rdx, [rsi + 8]
+    mov rax, [rsi]
+    sub rdx, 16
+    sub rdx, rax
+    jz .Lread_grow
+    lea rsi, [rsi + rax + 16]
+    mov rdi, r13
+    test ebx, ebx
+    jnz .Lread_names
+    xor eax, eax            # read
+    syscall
+    cmp rax, -4
+    je .Lread_more
+    test rax, rax
+    js .Lread_abort
+    jz .Lread_done
+    mov rsi, [rsp]
+    add [rsi], rax
+    jmp .Lread_more
+# Compact Linux dirent64 records into the same buffer. Each name retains
+# its NUL terminator, so raw filenames can never overlap the next entry.
+.Lread_names:
+    cmp rdx, 512
+    jb .Lread_grow
+    mov eax, 217            # getdents64
+    syscall
+    cmp rax, -4
+    je .Lread_more
+    test rax, rax
+    js .Lread_abort
+    jz .Lread_done
+    mov rdi, rsi
+    lea rdx, [rsi + rax]
+.Lnext_name:
+    lea r8, [rsi + 24]
+    cmp r8, rdx
+    ja .Lread_abort
+    movzx ecx, word ptr [rsi + 16]
+    cmp ecx, 24
+    jb .Lread_abort
+    lea r8, [rsi + rcx]
+    cmp r8, rdx
+    ja .Lread_abort
+    add rsi, 19
+    cmp word ptr [rsi], 0x002e
+    je .Lskip_name
+    cmp word ptr [rsi], 0x2e2e
+    jne .Lcopy_name
+    cmp byte ptr [rsi + 2], 0
+    je .Lskip_name
+.Lcopy_name:
+    cmp rsi, r8
+    jae .Lread_abort
+    lodsb
+    stosb
+    test al, al
+    jnz .Lcopy_name
+.Lskip_name:
+    mov rsi, r8
+    cmp rsi, rdx
+    jb .Lnext_name
+    mov rax, [rsp]
+    sub rdi, rax
+    sub rdi, 16
+    mov [rax], rdi
+    jmp .Lread_more
+
+.Lread_done:
+    mov rdi, r13
+    mov eax, 3
+    syscall
+    test rax, rax
+    jnz .Ldiscard_read
+    mov rax, r14
+    call vec_drop
+    mov rax, [rsp]
+    mov [r14], rax
+    mov eax, 1
+    jmp .Lread_return
+.Lbad_read_path:
+    add rsp, 4096
+    jmp .Lread_failed
+.Lread_abort:
+    mov rdi, r13
+    mov eax, 3
+    syscall
+.Ldiscard_read:
+    mov rax, rsp
+    call vec_drop
+.Lread_failed:
+    xor eax, eax
+.Lread_return:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
+
+# Create a new regular file. Keep the inode anonymous until the write and fsync
+# succeed, then link it relative to the very same opened parent directory.
+# rdi = path slot, rsi = data slot, rdx = executable.
+.global fs_create
+fs_create:
+    push rbx
+    push r13
+    push r14
+    push r15
+    mov r15, [rsi]
+    mov ebx, 0x180          # 0600
+    test rdx, rdx
+    jz .Lcreate_path
+    mov ebx, 0x1c0          # 0700
+.Lcreate_path:
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lcreate_failed
+    lea r14, [rsp + rax]
+    cmp byte ptr [r14 - 1], '/'
+    je .Lcreate_failed
+    lea rdi, [rip + .Ldot]
+.Lcreate_parent:
+    cmp r14, rsp
+    je .Lcreate_dir
+    cmp byte ptr [r14 - 1], '/'
+    je .Lcreate_split
+    dec r14
+    jmp .Lcreate_parent
+.Lcreate_split:
+    mov byte ptr [r14 - 1], 0
+    mov rdi, rsp
+    cmp byte ptr [rsp], 0
+    jne .Lcreate_dir
+    lea rdi, [rip + .Lroot]
+.Lcreate_dir:
+    mov esi, 0x10000        # O_DIRECTORY
+    call .Lopen
+    test rax, rax
+    js .Lcreate_failed
+    mov r13, rax
+    push 4                  # RESOLVE_NO_SYMLINKS
+    push rbx
+    push 0x490001           # O_TMPFILE | O_WRONLY | O_CLOEXEC
+    mov rdi, r13
+    lea rsi, [rip + .Ldot]
+    mov rdx, rsp
+    mov r10d, 24
+    mov eax, 437            # openat2
+    syscall
+    add rsp, 24
+    xor ebx, ebx
+    test rax, rax
+    js .Lcreate_close_dir
+    mov rdi, rax
+    test r15, r15
+    jz .Lcreate_sync
+    mov rdx, [r15]
+    lea rsi, [r15 + 16]
+.Lcreate_write:
+    test rdx, rdx
+    jz .Lcreate_sync
+    mov eax, 1
+    syscall
+    cmp rax, -4
+    je .Lcreate_write
+    test rax, rax
+    jle .Lcreate_close
+    add rsi, rax
+    sub rdx, rax
+    jmp .Lcreate_write
+.Lcreate_sync:
+    mov eax, 74             # fsync
+    syscall
+    test rax, rax
+    jnz .Lcreate_close
+    lea rsi, [rip + .Ldot + 1]
+    mov rdx, r13
+    mov r10, r14
+    mov r8d, 0x1000         # AT_EMPTY_PATH
+    mov eax, 265            # linkat
+    syscall
+    test rax, rax
+    sete bl
+.Lcreate_close:
+    mov eax, 3
+    syscall
+.Lcreate_close_dir:
+    mov rdi, r13
+    mov eax, 3
+    syscall
+    mov eax, ebx
+    jmp .Lcreate_return
+.Lcreate_failed:
+    xor eax, eax
+.Lcreate_return:
+    add rsp, 4096
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
+.Ldot:
+    .asciz "."
+.Lroot:
+    .asciz "/"
+
+.ifdef XENO_BOOTSTRAP_OBJECT
+# An object linked to a C entry point has argc and argv in separate words.
+.global c_arg
+c_arg:
+    call arg_count
+    cmp rdi, rax
+    jae .Lbad_argument
+    mov rsi, [r12 + 8]
+    mov rsi, [rsi + rdi*8 + 8]
+    jmp .Largument_copy
+
+failure c_buffer_too_long, "C buffer too long"
+failure c_buffer_null, "null C buffer"
+failure c_buffer_alignment, "misaligned C buffer"
+failure c_buffer_overflow, "C buffer address overflow"
+failure c_buffer_overlap, "overlapping C buffers"
+.endif

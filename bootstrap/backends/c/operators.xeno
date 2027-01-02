@@ -1,0 +1,184 @@
+fn trap(pos: i64, reason: str) {
+    io::print(")xeno_rt_fail(");
+    io::print(pos);
+    io::print(",\"");
+    io::print(reason);
+    io::println("\");");
+    return;
+}
+
+fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
+    if type_of(id) == 2 {
+        declare(id);
+        temp(a);
+        io::write(byte(s, pos));
+        if end(s, pos) == pos + 2 {
+            io::print("=");
+        }
+        temp(b);
+        io::println(";");
+        return;
+    }
+    if matches(s, pos, "<<") || matches(s, pos, ">>") {
+        let ty = type_of(id);
+        let left = matches(s, pos, "<<");
+        io::print("if((uint64_t)");
+        temp(b);
+        io::print(">=");
+        io::print(width(ty));
+        trap(pos, "shift count out of range");
+        declare(id);
+        if is_signed(ty) {
+            if left {
+                io::print("xeno_rt_signed_shl(");
+            } else {
+                io::print("xeno_rt_signed_shr(");
+            }
+            temp(a);
+            io::print(",");
+            temp(b);
+            if left {
+                io::print(",");
+                io::print(width(ty));
+            }
+            io::print(")");
+        } else {
+            // Avoid signed C promotions when shifting narrow unsigned values.
+            io::print("(uint64_t)");
+            temp(a);
+            if left { io::print("<<"); } else { io::print(">>"); }
+            temp(b);
+        }
+        io::println(";");
+        return;
+    }
+    if matches(s, pos, "&") || matches(s, pos, "^") || matches(s, pos, "|") {
+        declare(id);
+        temp(a);
+        io::write(byte(s, pos));
+        temp(b);
+        io::println(";");
+        return;
+    }
+    if matches(s, pos, "/") || matches(s, pos, "%") {
+        io::print("if(!");
+        temp(b);
+        trap(pos, "division by zero");
+        if is_signed(type_of(id)) {
+            io::print("if(");
+            temp(a);
+            io::print("==INT");
+            io::print(width(type_of(id)));
+            io::print("_MIN&&");
+            temp(b);
+            io::print("==-1");
+            trap(pos, "integer overflow");
+        }
+        declare(id);
+        temp(a);
+        io::write(byte(s, pos));
+        temp(b);
+        io::println(";");
+        return;
+    }
+    if matches(s, pos, "+") {
+        checked("add", a, b, id, pos);
+    } else {
+        if matches(s, pos, "-") {
+            checked("sub", a, b, id, pos);
+        } else {
+            checked("mul", a, b, id, pos);
+        }
+    }
+    return;
+}
+
+fn checked(op: str, a: i64, b: i64, id: i64, pos: i64) {
+    declare(id);
+    io::println("0;");
+    io::print("if(__builtin_");
+    io::print(op);
+    io::print("_overflow(");
+    if a == -1 {
+        io::print("INT64_C(0)");
+    } else {
+        temp(a);
+    }
+    io::print(",");
+    temp(b);
+    io::print(",&");
+    temp(id);
+    io::print(")");
+    trap(pos, "integer overflow");
+    return;
+}
+
+fn begin_short(out: &mut Vec<i64>, left: i64, level: i64) -> i64 {
+    io::print("if(");
+    if level == 1 { io::print("!"); }
+    temp(left);
+    io::println("){");
+    return 0;
+}
+
+fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
+    temp(left);
+    io::print("=");
+    temp(right);
+    io::println(";}");
+    return;
+}
+
+fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
+    declare(id);
+    io::print("(xeno_rt_str){(const unsigned char *)\"");
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        let ch = vec::get(bytes, i);
+        // Fixed-width octal keeps quotes and UTF-8 independent of C source encoding.
+        io::write(92);
+        io::write(48 + ch / 64);
+        io::write(48 + ch / 8 % 8);
+        io::write(48 + ch % 8);
+        i = i + 1;
+    }
+    io::print("\",");
+    io::print(vec::len(bytes));
+    io::println("};");
+    return;
+}
+
+fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    start_load(out, id);
+    if is_vector_borrow(type_of(id)) { io::print("&"); }
+    io::print("returned");
+    finish_copy(id);
+    return;
+}
+
+fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
+    // Adding zero checks the destination range before any C conversion.
+    checked("add", -1, inner, id, pos);
+    return;
+}
+
+fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
+    declare(id);
+    if type_of(id) == 15 { io::print("(uint64_t)"); }
+    if n == -9223372036854775808 {
+        io::println("INT64_MIN;");
+    } else {
+        io::print("INT64_C(");
+        io::print(n);
+        io::println(");");
+    }
+    return;
+}
+
+fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
+    declare(id);
+    if is_integer(type_of(id)) { io::print("~"); } else { io::print("!"); }
+    temp(operand);
+    io::println(";");
+    return;
+}

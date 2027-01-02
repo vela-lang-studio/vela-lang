@@ -1,7 +1,13 @@
+#[path = "support/child.rs"]
+mod child;
 use std::fs;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
+#[path = "bootstrap/cabi.rs"]
+mod cabi;
+#[path = "bootstrap/host.rs"]
+mod host;
 #[path = "bootstrap/modules.rs"]
 mod modules;
 #[path = "bootstrap/slices.rs"]
@@ -10,6 +16,8 @@ mod slices;
 mod stdlib;
 #[path = "bootstrap/vectors.rs"]
 mod vectors;
+#[path = "bootstrap/windows.rs"]
+mod windows;
 
 enum Format {
     C,
@@ -68,7 +76,7 @@ impl Session {
             .args([
                 "-std=c11",
                 "-I",
-                "src/native",
+                "src/backends/c",
                 "-O3",
                 "-Werror=sign-compare",
             ])
@@ -83,11 +91,11 @@ impl Session {
     fn run(&self, binary: &str, input: &[u8]) -> Output {
         let path = self.work.path().join("input");
         fs::write(&path, input).unwrap();
-        Command::new(self.work.path().join(binary))
-            .env("PATH", "/nonexistent")
-            .stdin(Stdio::from(fs::File::open(path).unwrap()))
-            .output()
-            .unwrap()
+        child::output(
+            Command::new(self.work.path().join(binary))
+                .env("PATH", "/nonexistent")
+                .stdin(Stdio::from(fs::File::open(path).unwrap())),
+        )
     }
 
     fn compile_program(&self, source: &str) -> xeno::Program {
@@ -221,6 +229,7 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 
 fn check_programs(session: Session) {
     modules::check(&session);
+    windows::check(&session);
     vectors::check(&session);
     stdlib::check(&session);
     functions_and_control_flow(&session);
@@ -1159,7 +1168,7 @@ fn functions_and_control_flow(session: &Session) {
     );
     session.reject(
         "fn main() { return; } fn f(a:i64,a:i64){return;}",
-        "duplicate local",
+        "duplicate parameter",
     );
     session.reject(
         "fn main() -> i64 { return main(1); }",

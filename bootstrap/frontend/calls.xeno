@@ -1,0 +1,235 @@
+// The only calls allowed in contracts read a sequence and optionally an i64 index.
+fn observation(s: &Vec<i64>, name: i64, member: i64) -> bool {
+    if member < 0 { return false; }
+    return matches(s, name, "vec") && (matches(s, member, "len") || matches(s, member, "get")) ||
+        matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte"));
+}
+
+fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
+    first_pos: i64, second_pos: i64, last_pos: i64) -> i64 {
+    let n = vec::len(args);
+    if observation(s, name, member) {
+        let mut count = 2;
+        if matches(s, member, "len") { count = 1; }
+        check(n == count, name, "invalid arguments");
+        let actual = type_of(vec::get(args, 0));
+        let vector = matches(s, name, "vec");
+        if vector {
+            check(is_vector_borrow(actual), first_pos, "expected vector borrow");
+        } else {
+            check(actual == 3, first_pos, "expected text");
+        }
+        if n == 2 {
+            let index = type_of(vec::get(args, 1));
+            if index != 14 { wrong_kind(index, 14, second_pos, "invalid arguments"); }
+            if vector { return element_type(actual); }
+        }
+        return 14;
+    }
+    if matches(s, name, "vec") {
+        let mut count = 0;
+        if matches(s, member, "pop") { count = 1; }
+        if matches(s, member, "push") { count = 2; }
+        if matches(s, member, "set") { count = 3; }
+        check(count != 0, name, "unknown builtin");
+        check(n == count, name, "invalid arguments");
+        let actual = type_of(vec::get(args, 0));
+        check(is_vector(actual), first_pos, "expected vector borrow");
+        let item = element_type(actual);
+        require_kind(actual, vector_type(item, 2), first_pos);
+        if n == 1 { return item; }
+        if n == 3 { require_kind(type_of(vec::get(args, 1)), 14, second_pos); }
+        require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
+        return 0;
+    }
+    if matches(s, name, "fs") {
+        let create = matches(s, member, "create");
+        check(create || matches(s, member, "read") || matches(s, member, "list"), name, "unknown builtin");
+        check(create && n == 3 || !create && n == 2, name, "invalid arguments");
+        let path = type_of(vec::get(args, 0));
+        let data = type_of(vec::get(args, 1));
+        let bytes = vector_type(9, 1);
+        if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
+        if create {
+            if !accepts(data, bytes) { require_kind(data, bytes, second_pos); }
+            require_kind(type_of(vec::get(args, 2)), 2, last_pos);
+        } else {
+            require_kind(data, vector_type(9, 2), second_pos);
+        }
+        return 2;
+    }
+    if matches(s, name, "env") {
+        if matches(s, member, "count") {
+            check(n == 0, name, "invalid arguments");
+            return 14;
+        }
+        if matches(s, member, "arg") {
+            check(n == 1, name, "invalid arguments");
+            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
+            return vector_type(9, 0);
+        }
+    }
+    if matches(s, name, "io") {
+        if matches(s, member, "read") {
+            check(n == 0, name, "invalid arguments");
+            return 14;
+        }
+        if matches(s, member, "write") {
+            check(n == 1, name, "invalid arguments");
+            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
+            return 0;
+        }
+        let newline = matches(s, member, "println");
+        if newline || matches(s, member, "print") {
+            check(n == 1, name, "invalid arguments");
+            let ty = type_of(vec::get(args, 0));
+            if ty != 14 && ty != 3 { wrong_kind(ty, 14, first_pos, "invalid arguments"); }
+            return 0;
+        }
+    }
+    error(name, "unknown builtin", "");
+    return 0;
+}
+
+// The first pass checks each full postcondition and emits only its entry values.
+// The second pass emits the postcondition, reading those values in source order.
+fn collecting(mode: i64) -> bool {
+    return mode > 1 && (mode & 1) == 1;
+}
+
+// -1 captures old values, -2 checks write ranges, -3 checks decreases.
+fn at_entry(mode: i64) -> bool {
+    return mode == -1 || mode == -2;
+}
+
+fn emitting(mode: i64) -> bool {
+    return mode >= -1 && !collecting(mode);
+}
+
+fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64) -> i64 {
+    let mode = vec::get(state, 3);
+    check(mode > 1, name, "old is only allowed in a postcondition");
+    if collecting(mode) {
+        vec::set(state, 3, -1);
+        let id = expression(out, s, functions, state, 1);
+        vec::set(state, 3, mode);
+        expect(s, state, ")");
+        let ty = type_of(id);
+        check(has_layout(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
+        // A hidden local has no name lookup. Its bucket link holds the resume offset.
+        let i = vec::len(state);
+        let resume = cursor(state);
+        push_local(functions, state, name, ty, false, resume);
+        emit_assign(out, state, i, id, true);
+        return id;
+    }
+    let i = vec::get(state, 7);
+    check(i < vec::len(state) && vec::get(state, i) == name, name, "expected entry value");
+    let resume = vec::get(state, i + 5);
+    vec::set(state, 0, resume);
+    vec::set(state, 7, i + local_size());
+    let ty = vec::get(state, i + 1);
+    let id = fresh(state, ty);
+    emit_local(out, state, i, id);
+    return id;
+}
+
+fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, member: i64) -> i64 {
+    let mode = vec::get(state, 3);
+    if member < 0 && mode != 0 && matches(s, name, "old") {
+        return entry_value(out, s, functions, state, name);
+    }
+    if layout_query(s, name, member) {
+        let pos = cursor(state);
+        let ty = parse_type(s, functions, state);
+        let offset = matches(s, member, "offset_of");
+        check(has_layout(ty) && (!offset || !is_integer(ty)), pos, "expected a type with the requested layout");
+        check(!offset || !is_array(ty), pos, "expected a struct for offset_of");
+        let mut n = layout_size(functions, ty);
+        if matches(s, member, "align_of") { n = alignment(functions, ty); }
+        if offset {
+            expect(s, state, ",");
+            let fields = field_path(s, functions, state, ty, false);
+            n = vec::get(&fields, 0);
+        }
+        expect(s, state, ")");
+        let id = fresh(state, 14);
+        if emitting(mode) { emit_constant(out, id, n); }
+        return id;
+    }
+    check(mode == 0 || observation(s, name, member), name, "calls are not allowed in contracts");
+    let mut args = vec::new();
+    if member >= 0 && matches(s, name, "vec") && matches(s, member, "new") {
+        let mut item = 14;
+        if !eat(s, state, ")") {
+            item = vector_item(s, state);
+            let comma = eat(s, state, ",");
+            expect(s, state, ")");
+        }
+        let id = fresh(state, vector_type(item, 0));
+        emit_builtin(out, s, name, member, &args, id);
+        return id;
+    }
+    let mut f = -1;
+    let mut module = 0;
+    if member < 0 {
+        f = lookup(s, functions, vec::get(state, 10), name);
+    } else {
+        module = imported_module(s, functions, vec::get(state, 10), name);
+        if module > 0 { f = lookup(s, functions, module, member); }
+    }
+    if f >= 0 && is_aggregate(vec::get(functions, f + 1)) {
+        reserve_result(out, words(functions, vec::get(functions, f + 1)));
+    }
+    let mut first_pos = name;
+    let mut bad_arg = -1;
+    let mut bad_pos = name;
+    let first = next_temp(state);
+    let mut second_pos = name;
+    if !eat(s, state, ")") {
+        let mut more = true;
+        while more {
+            let arg = expression(out, s, functions, state, 1);
+            if vec::len(&args) == 0 {
+                first_pos = vec::get(state, 4);
+                // A text parameter cannot carry a vector loan into the index.
+                if is_vector_borrow(type_of(arg)) && member >= 0 && matches(s, name, "text") {
+                    release_loans(state, first);
+                }
+            }
+            let index = vec::len(&args);
+            if index == 1 { second_pos = vec::get(state, 4); }
+            if f >= 0 && bad_arg < 0 && index < vec::get(functions, f + 3) {
+                let wanted = vec::get(functions, first_parameter(f) + 1 + 2 * index);
+                let actual = type_of(arg);
+                if !accepts(actual, wanted) {
+                    bad_arg = index;
+                    bad_pos = vec::get(state, 4);
+                }
+            }
+            vec::push(&mut args, arg);
+            if emitting(mode) && !is_aggregate(type_of(arg)) { save_operand(out); }
+            more = eat(s, state, ",") && !matches(s, cursor(state), ")");
+        }
+        expect(s, state, ")");
+    }
+    release_loans(state, first);
+    if member >= 0 && module == 0 {
+        let ty = builtin_type(s, name, member, &args, first_pos, second_pos, vec::get(state, 4));
+        let id = fresh(state, ty);
+        if emitting(mode) { emit_builtin(out, s, name, member, &args, id); }
+        return id;
+    }
+    check(module >= 0, name, "not a direct dependency");
+    check(f >= 0, name, "unknown function");
+    check(member < 0 || vec::get(functions, f + 4) > 0, name, "private function");
+    check(vec::len(&args) == vec::get(functions, f + 3), name, "wrong argument count");
+    if bad_arg >= 0 {
+        let actual = type_of(vec::get(&args, bad_arg));
+        let wanted = vec::get(functions, first_parameter(f) + 1 + 2 * bad_arg);
+        require_type(s, functions, actual, wanted, bad_pos, "argument type mismatch");
+    }
+    let id = fresh(state, vec::get(functions, f + 1));
+    emit_call(out, functions, f, &args, id, name);
+    return id;
+}

@@ -1,0 +1,146 @@
+// Type numbers index the layout table before the function signatures.
+// Slots 1..3 keep the end of user text, first record and package count.
+// Slots 4 and 5 flag C linkage and file operations. Slot 6 selects the normal
+// backend output (0), object code (1), or checks only (2). Slots 8..15 give integer sizes.
+// Package metadata precedes the records.
+// Each struct stores size, alignment, depth, visibility, name, field count
+// and field start. Visibility is private (0), public (1), or public and exposed
+// to C (2). Each field stores its name, type, offset and bucket link.
+fn first_field(types: &Vec<i64>, ty: i64) -> i64 {
+    return vec::get(types, ty + 6);
+}
+
+fn next_record(types: &Vec<i64>, ty: i64) -> i64 {
+    return first_field(types, ty) + 4 * vec::get(types, ty + 5);
+}
+
+// Package starts are strictly increasing, even for empty source files.
+// Standard library text follows all user files and cannot see their records.
+fn source_module(types: &Vec<i64>, pos: i64) -> i64 {
+    if pos >= vec::get(types, 1) { return -1; }
+    let mut high = vec::get(types, 3);
+    if high == 0 { return 0; }
+    let mut low = 0;
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        let module = vec::get(types, 16 + mid);
+        if pos < vec::get(types, module) { high = mid; } else { low = mid; }
+    }
+    return vec::get(types, 16 + low);
+}
+
+fn find_record(s: &Vec<i64>, types: &Vec<i64>, module: i64, name: i64) -> i64 {
+    if module < 0 { return 0; }
+    let mut ty = vec::get(types, 2);
+    while ty < vec::get(types, 0) {
+        let decl = vec::get(types, ty + 4);
+        if same_name(s, decl, name) && source_module(types, decl) == module { return ty; }
+        ty = next_record(types, ty);
+    }
+    return 0;
+}
+
+fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
+    return find_record(s, types, source_module(types, name), name);
+}
+
+// A struct tag indexes the table. Arrays encode their extent and integer
+// tag directly, so a literal in a function needs no new layout entry.
+fn is_record(ty: i64) -> bool {
+    return ty >= 16 && ty < 0x8000_0000;
+}
+
+fn is_array(ty: i64) -> bool {
+    return ty >= 0x8000_0000 && ty < 0x9000_0000;
+}
+
+// Slice tags reuse the low four element bits. Bit 4 grants write access.
+fn is_slice(ty: i64) -> bool {
+    return ty >= 0x9000_0000 && ty < 0xa000_0000;
+}
+
+// In the direct emitter, a vector occupies one machine word. The type
+// stores the integer item and the owner's (0), shared (1) or exclusive (2)
+// permission. C uses a descriptor for the owner and pointers for loans.
+fn vector_type(item: i64, borrow: i64) -> i64 {
+    return 0xa000_0000 + 16 * borrow + item;
+}
+
+fn is_vector(ty: i64) -> bool {
+    return ty >= 0xa000_0000;
+}
+
+fn vector_permission(ty: i64) -> i64 {
+    return (ty >> 4) & 3;
+}
+
+fn is_owner(ty: i64) -> bool {
+    return is_vector(ty) && vector_permission(ty) == 0;
+}
+
+fn is_vector_borrow(ty: i64) -> bool {
+    return is_vector(ty) && vector_permission(ty) != 0;
+}
+
+// Records, arrays and slice descriptors are passed in place on the stack.
+fn is_aggregate(ty: i64) -> bool {
+    return ty >= 16 && !is_vector(ty);
+}
+
+fn has_layout(ty: i64) -> bool {
+    return is_integer(ty) || is_record(ty) || is_array(ty);
+}
+
+fn is_indexed(ty: i64) -> bool {
+    return is_array(ty) || is_slice(ty);
+}
+
+fn is_exclusive(ty: i64) -> bool {
+    if is_vector(ty) { return vector_permission(ty) == 2; }
+    return is_slice(ty) && (ty & 16) != 0;
+}
+
+fn slice_type(element: i64, exclusive: bool) -> i64 {
+    if exclusive { return 0x9000_0010 + element; }
+    return 0x9000_0000 + element;
+}
+
+fn element_type(ty: i64) -> i64 {
+    return ty & 15;
+}
+
+fn array_count(ty: i64) -> i64 {
+    return (ty - 0x8000_0000) >> 4;
+}
+
+fn array_tag(element: i64, n: i64) -> i64 {
+    return 0x8000_0000 + (n << 4) + element;
+}
+
+// Arrays, borrowed windows and C buffers share the same byte limit.
+fn max_count(element: i64) -> i64 {
+    return 65536 / (width(element) / 8);
+}
+
+fn array_type(s: &Vec<i64>, state: &mut Vec<i64>, element: i64) -> i64 {
+    let pos = cursor(state);
+    check(digit(byte(s, pos)), pos, "expected an array length literal");
+    let n = number(s, state, false, false);
+    check(n > 0 && n <= max_count(element), pos, "array size must be between 1 and 65536 bytes");
+    return array_tag(element, n);
+}
+
+fn layout_size(types: &Vec<i64>, ty: i64) -> i64 {
+    if is_array(ty) { return array_count(ty) * vec::get(types, element_type(ty)); }
+    return vec::get(types, ty);
+}
+
+fn alignment(types: &Vec<i64>, ty: i64) -> i64 {
+    if is_array(ty) { return vec::get(types, element_type(ty)); }
+    if is_integer(ty) { return vec::get(types, ty); }
+    return vec::get(types, ty + 1);
+}
+
+fn round_up(n: i64, align: i64) -> i64 {
+    return (n + align - 1) & -align;
+}

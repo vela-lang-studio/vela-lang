@@ -1,0 +1,112 @@
+// Symbol numbers share the frontend's type encoding. Zero denotes the true path.
+fn symbol(smt: &mut Vec<i64>, ty: i64) -> i64 {
+    let next = vec::get(smt, 0) + 0x1_0000_0000;
+    vec::set(smt, 0, next);
+    return next + ty;
+}
+
+fn term(id: i64) {
+    if id == 0 { smt_text("true"); return; }
+    if id == -1 { smt_text("false"); return; }
+    smt_text("v");
+    smt_number(id >> 32);
+    return;
+}
+
+fn sort(ty: i64) {
+    if ty == 2 { smt_text("Bool"); return; }
+    smt_text("(_ BitVec ");
+    smt_number(width(ty));
+    smt_text(")");
+    return;
+}
+
+fn arbitrary(smt: &mut Vec<i64>, ty: i64) -> i64 {
+    let id = symbol(smt, ty);
+    smt_text("(declare-const ");
+    term(id);
+    smt_text(" ");
+    sort(ty);
+    smt_line(")");
+    return id;
+}
+
+fn define(smt: &mut Vec<i64>, ty: i64) -> i64 {
+    let id = symbol(smt, ty);
+    smt_text("(define-fun ");
+    term(id);
+    smt_text(" () ");
+    sort(ty);
+    smt_text(" ");
+    return id;
+}
+
+fn binary(smt: &mut Vec<i64>, ty: i64, op: str, a: i64, b: i64) -> i64 {
+    let id = define(smt, ty);
+    smt_text("(");
+    smt_text(op);
+    smt_text(" ");
+    term(a);
+    smt_text(" ");
+    term(b);
+    smt_line("))");
+    return id;
+}
+
+fn bit_literal(ty: i64, n: i64) {
+    smt_text("#x");
+    let mut shift = width(ty);
+    while shift > 0 {
+        shift = shift - 4;
+        smt_byte(text::byte("0123456789abcdef", (n >> shift) & 15));
+    }
+    return;
+}
+
+fn query(smt: &mut Vec<i64>, path_id: i64, goal: i64, pos: i64, reason: str, consistency: bool) {
+    if vec::len(smt) > 1 {
+        check_response(smt, pos, reason, consistency);
+        return;
+    }
+    smt_text("; ");
+    smt_text(reason);
+    smt_text(" at byte ");
+    smt_number(pos);
+    smt_text(" expect ");
+    if consistency { smt_line("sat"); } else { smt_line("unsat"); }
+    smt_line("(push 1)");
+    smt_text("(assert ");
+    if consistency {
+        term(path_id);
+    } else {
+        smt_text("(and ");
+        term(path_id);
+        smt_text(" (not ");
+        term(goal);
+        smt_text("))");
+    }
+    smt_line(")");
+    smt_line("(check-sat)");
+    smt_line("(pop 1)");
+    return;
+}
+
+fn constant(smt: &mut Vec<i64>, ty: i64, n: i64) -> i64 {
+    let id = define(smt, ty);
+    if ty == 2 {
+        if n == 1 { smt_text("true"); } else { smt_text("false"); }
+    } else {
+        bit_literal(ty, n);
+    }
+    smt_line(")");
+    return id;
+}
+
+fn negate(smt: &mut Vec<i64>, id: i64) -> i64 {
+    let ty = type_of(id);
+    let value_id = define(smt, ty);
+    if ty == 2 { smt_text("(not "); } else { smt_text("(bvnot "); }
+    term(id);
+    smt_line("))");
+    return value_id;
+}

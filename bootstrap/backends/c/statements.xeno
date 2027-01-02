@@ -1,0 +1,92 @@
+fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) {
+    start_store(id);
+    io::print("x");
+    io::print(vec::get(state, i));
+    write_path(fields);
+    if index != 0 { subscript(index, vec::len(fields) != 0); }
+    store_temp(id);
+    return;
+}
+
+fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
+    let name = vec::get(state, i);
+    if declaration {
+        write_storage(out, type_of(id));
+        io::print(" ");
+        if is_aggregate(type_of(id)) {
+            io::print("x");
+            io::print(name);
+            io::println(";");
+        }
+    }
+    start_store(id);
+    io::print("x");
+    io::print(name);
+    store_temp(id);
+    return;
+}
+
+fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
+    io::print("if(!");
+    temp(condition);
+    if kind == 0 { trap(pos, "assertion failed"); }
+    if kind == 1 { trap(pos, "precondition failed"); }
+    if kind == 2 { trap(pos, "postcondition failed"); }
+    if kind == 3 { trap(pos, "loop invariant failed"); }
+    return;
+}
+
+fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 {
+    io::print("if(");
+    temp(condition);
+    io::print(")");
+    return 0;
+}
+
+fn begin_else(out: &mut Vec<i64>, site: i64) -> i64 {
+    io::print("else");
+    return 0;
+}
+
+fn end_if(out: &mut Vec<i64>, site: i64) {
+    return;
+}
+
+fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    io::println("for(;;){");
+    return 0;
+}
+
+fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 {
+    io::print("if(!");
+    temp(condition);
+    io::println(")break;");
+    return 0;
+}
+
+fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
+    io::println("}");
+    return;
+}
+
+fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    start_store(id);
+    io::print("returned");
+    store_temp(id);
+    return;
+}
+
+fn emit_return(out: &mut Vec<i64>) {
+    io::println("goto finish;");
+    return;
+}
+
+fn begin_block(out: &mut Vec<i64>) {
+    io::println("{");
+    return;
+}
+
+fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) {
+    io::println("}");
+    return;
+}

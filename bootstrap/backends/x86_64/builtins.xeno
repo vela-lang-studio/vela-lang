@@ -1,0 +1,136 @@
+fn vec_handler(s: &Vec<i64>, member: i64) -> i64 {
+    if matches(s, member, "len") { return rt_vec_len(); }
+    if matches(s, member, "pop") { return rt_vec_pop(); }
+    if matches(s, member, "get") { return rt_vec_get(); }
+    if matches(s, member, "set") { return rt_vec_set(); }
+    assert matches(s, member, "push");
+    return rt_vec_push();
+}
+
+// A mapping starts with length and byte capacity. A full append can move
+// it, so only the owner slot in rdi and the value in rsi survive growth.
+fn packed_push(out: &mut Vec<i64>, item: i64, pos: i64) {
+    machine(out, "488b074885c0"); // mov rax, [rdi] / test rax, rax
+    let unmapped = branch(out, 0x84);
+    machine(out, "488b08488d14"); // mov rcx, [rax] / lea rdx, [rcx*width+16]
+    vec::push(out, 0x0d + 64 * ((item - 8) / 2));
+    dword(out, 16);
+    machine(out, "483b5008"); // cmp rdx, [rax+8]
+    let room = branch(out, 0x82);
+    patch_here(out, unmapped);
+    vec::push(out, 0xb9); // mov ecx, pos
+    dword(out, pos);
+    runtime_branch(out, 0xe8, rt_vec_grow());
+    patch_here(out, room);
+    let bits = width(item);
+    if bits == 8 { machine(out, "4088740810"); } // mov [rax+rcx+16], sil
+    if bits == 16 { machine(out, "6689744810"); }
+    if bits == 32 { machine(out, "89748810"); }
+    machine(out, "48ff00"); // inc qword [rax]
+    return;
+}
+
+fn vector_access(out: &mut Vec<i64>, s: &Vec<i64>, member: i64, item: i64, pos: i64) {
+    let bits = width(item);
+    if bits < 64 && matches(s, member, "push") {
+        packed_push(out, item, pos);
+        return;
+    }
+    vec::push(out, 0xb9); // mov ecx, pos
+    dword(out, pos);
+    if bits == 64 || matches(s, member, "len") {
+        runtime_branch(out, 0xe8, vec_handler(s, member));
+        return;
+    }
+    if matches(s, member, "pop") {
+        machine(out, "488b074885c0"); // mov rax, [rdi] / test rax, rax
+        let unmapped = branch(out, 0x84);
+        machine(out, "488b304883ee01"); // mov rsi, [rax] / sub rsi, 1
+        let ready = branch(out, 0x83);
+        patch_here(out, unmapped);
+        runtime_branch(out, 0xe8, rt_vec_pop()); // only the empty trap is reachable
+        patch_here(out, ready);
+        machine(out, "488930"); // mov [rax], rsi
+    } else {
+        // Check the unscaled i64 index before forming a byte address.
+        runtime_branch(out, 0xe8, rt_vec_index());
+        if matches(s, member, "set") {
+            if bits == 8 { machine(out, "88543010"); } // mov [rax+rsi+16], dl
+            if bits == 16 { machine(out, "6689547010"); }
+            if bits == 32 { machine(out, "8954b010"); }
+            return;
+        }
+    }
+    if bits == 8 { machine(out, "8a443010"); } // mov al, [rax+rsi+16]
+    if bits == 16 { machine(out, "668b447010"); }
+    if bits == 32 { machine(out, "8b44b010"); }
+    extend(out, item);
+    return;
+}
+
+fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    if matches(s, name, "vec") {
+        if vec::len(args) == 0 {
+            machine(out, "31c0"); // xor eax, eax
+            return;
+        }
+        // Restore the arguments in reverse order into rdi, rsi and rdx.
+        if vec::len(args) == 3 { vec::push(out, 0x5a); }
+        if vec::len(args) >= 2 { vec::push(out, 0x5e); }
+        vec::push(out, 0x5f); // pop rdi
+        vector_access(out, s, member, element_type(type_of(vec::get(args, 0))), name);
+        return;
+    }
+    if matches(s, name, "env") || matches(s, name, "fs") {
+        check(vec::get(out, 4) != 1, name, "host operations require an executable");
+        let object_env = vec::get(out, 4) == 2 && matches(s, name, "env");
+        if object_env { vec::set(out, 5, 1); }
+        if matches(s, member, "count") {
+            runtime_branch(out, 0xe8, rt_arg_count());
+            return;
+        }
+        if vec::len(args) == 3 { vec::push(out, 0x5a); }
+        if vec::len(args) >= 2 { vec::push(out, 0x5e); }
+        machine(out, "5fb9"); // pop rdi / mov ecx, pos
+        dword(out, name);
+        let mut target = rt_arg();
+        if object_env { target = rt_c_arg(); }
+        if matches(s, member, "read") { target = rt_fs_read(); }
+        if matches(s, member, "list") { target = rt_fs_list(); }
+        if matches(s, member, "create") { target = rt_fs_create(); }
+        runtime_branch(out, 0xe8, target);
+        return;
+    }
+    if matches(s, member, "read") {
+        stream(out, rt_read_byte(), name);
+        return;
+    }
+    vec::push(out, 0x58); // pop rax
+    if matches(s, name, "text") {
+        if matches(s, member, "len") {
+            machine(out, "488b00"); // mov rax, [rax]
+        } else {
+            machine(out, "59483b01"); // pop rcx / cmp rax, [rcx]
+            trap(out, 0x83, name, rt_text_bounds());
+            machine(out, "0fb6440108"); // movzx eax, [rcx+rax+8]
+        }
+        return;
+    }
+    if matches(s, member, "write") {
+        machine(out, "483dff000000"); // cmp rax, 255
+        trap(out, 0x87, name, rt_byte_range());
+        stream(out, rt_write_byte(), name);
+        return;
+    }
+    let newline = matches(s, member, "println");
+    if type_of(vec::get(args, 0)) == 14 {
+        print_number(out, newline, name);
+    } else {
+        stream(out, rt_print_text(), name);
+        if newline {
+            machine(out, "b80a000000");
+            stream(out, rt_write_byte(), name);
+        }
+    }
+    return;
+}

@@ -1,0 +1,80 @@
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
+    signature(functions, f);
+    io::println("{");
+    let ret = vec::get(functions, f + 1);
+    if ret != 0 {
+        write_type(ret);
+        io::println(" returned;");
+    }
+    return;
+}
+
+fn begin_postconditions(out: &mut Vec<i64>) {
+    io::println("finish:;");
+    return;
+}
+
+fn end_function(out: &mut Vec<i64>, ret: i64) {
+    if ret != 0 {
+        io::println("return returned;");
+    } else {
+        io::println("return;");
+    }
+    io::println("}");
+    return;
+}
+
+fn c_linkage() -> bool {
+    return true;
+}
+
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    // Slot zero keeps the executable entry. Sequence declarations follow.
+    vec::push(out, entry);
+    if vec::get(functions, 5) != 0 { io::println("#define xeno_rt_files 1"); }
+    io::println("#include <runtime.h>");
+    let mut ty = vec::get(functions, 2);
+    while ty < vec::get(functions, 0) {
+        write_record(out, s, functions, ty);
+        ty = next_record(functions, ty);
+    }
+    let mut f = vec::get(functions, 0);
+    let mut buffers = false;
+    while f < vec::len(functions) {
+        declare_sequence(out, functions, vec::get(functions, f + 1));
+        let mut i = first_parameter(f);
+        while i < next_function(functions, f) {
+            let item = vec::get(functions, i + 1);
+            declare_sequence(out, functions, item);
+            if !buffers && abi(functions, f) == 2 && is_slice(item) {
+                io::println("#include <buffers.h>");
+                buffers = true;
+            }
+            i = i + 2;
+        }
+        if abi(functions, f) != 0 {
+            c_wrapper(s, functions, f);
+        } else {
+            signature(functions, f);
+            io::println(";");
+        }
+        f = next_function(functions, f);
+    }
+    return;
+}
+
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    if entry < 0 { return; }
+    io::print("int main(int argc,char **argv){xeno_rt_args(argc,argv);");
+    if vec::get(functions, entry + 1) == 14 {
+        io::print("xeno_rt_print_i64(");
+        function_name(functions, entry);
+        io::println("(),1,0);");
+    } else {
+        function_name(functions, entry);
+        io::println("();");
+    }
+    io::println("if(fflush(stdout)==EOF)xeno_rt_fail(0,\"output error\");");
+    io::println("return 0;}");
+    return;
+}

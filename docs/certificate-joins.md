@@ -36,7 +36,7 @@ python3 scripts/check-certificates.py target/debug/xeno
 
 ## 语句和指令的对应
 
-[Lean 模型](../proof/Compiler.lean)中的 `executeBlock` 在正常继续时给出更新后的变量环境，在返回时给出结果，发生陷阱时终止。顺序组合 `Block.seq first next` 只在第一段正常继续时求值第二段。低层 `lowerBlock` 把第二段放在两条分支的共同出口。[独立编码器](../src/certificate/amd64.rs)把它写成 AMD64 字节。
+[Lean 模型](../proof/Compiler.lean)中的 `executeBlock` 在正常继续时给出更新后的变量环境，在返回时给出结果，发生陷阱时终止。顺序组合 `Block.seq first next` 只在第一段正常继续时求值第二段。低层 `lowerBlock` 把第二段放在两条分支的共同出口。[独立编码器](../src/backends/certified_amd64/amd64.rs)把它写成 AMD64 字节。
 
 | 路径 | 真实指令的作用 | 证明中的要求 |
 | --- | --- | --- |

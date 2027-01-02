@@ -1,0 +1,109 @@
+fn header_text(out: &mut Vec<i64>, text: str) {
+    let mut i = 0;
+    while i < text::len(text) {
+        vec::push(out, text::byte(text, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn header_number(out: &mut Vec<i64>, value: i64) {
+    if value >= 10 { header_number(out, value / 10); }
+    vec::push(out, 48 + value % 10);
+    return;
+}
+
+fn header_name(out: &mut Vec<i64>, s: &Vec<i64>, name: i64) {
+    let stop = end(s, name);
+    let mut i = name;
+    while i < stop {
+        vec::push(out, vec::get(s, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn header_type(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
+    if ty == 0 {
+        header_text(out, "void");
+        return;
+    }
+    if is_record(ty) {
+        header_text(out, "struct ");
+        header_name(out, s, vec::get(types, ty + 4));
+        return;
+    }
+    assert is_integer(ty);
+    if !is_signed(ty) { header_text(out, "u"); }
+    header_text(out, "int");
+    header_number(out, width(ty));
+    header_text(out, "_t");
+    return;
+}
+
+fn header_needs_stddef(functions: &Vec<i64>) -> bool {
+    let mut ty = vec::get(functions, 2);
+    while ty < vec::get(functions, 0) {
+        if vec::get(functions, ty + 3) == 2 { return true; }
+        ty = next_record(functions, ty);
+    }
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if abi(functions, f) != 0 {
+            let mut p = first_parameter(f);
+            while p < next_function(functions, f) {
+                if is_slice(vec::get(functions, p + 1)) { return true; }
+                p = p + 2;
+            }
+        }
+        f = next_function(functions, f);
+    }
+    return false;
+}
+
+fn header_signature(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
+    header_type(out, s, functions, vec::get(functions, f + 1));
+    header_text(out, " ");
+    header_name(out, s, vec::get(functions, f));
+    header_text(out, "(");
+    let mut p = first_parameter(f);
+    if p == next_function(functions, f) { header_text(out, "void"); }
+    while p < next_function(functions, f) {
+        if p != first_parameter(f) { header_text(out, ", "); }
+        let index = (p - first_parameter(f)) / 2;
+        let ty = vec::get(functions, p + 1);
+        if is_slice(ty) {
+            if !is_exclusive(ty) { header_text(out, "const "); }
+            header_type(out, s, functions, element_type(ty));
+            header_text(out, " *xeno_rt_p");
+            header_number(out, index);
+            header_text(out, ", size_t xeno_rt_n");
+        } else {
+            header_type(out, s, functions, ty);
+            header_text(out, " xeno_rt_v");
+        }
+        header_number(out, index);
+        p = p + 2;
+    }
+    header_text(out, ");\n");
+    return;
+}
+
+fn compile_header(input: Vec<i64>) -> Vec<i64> {
+    let mut functions = type_table();
+    let s = checked_source(input, &mut functions);
+    let mut out = vec::new();
+    header_text(&mut out, "#include <stdint.h>\n");
+    if header_needs_stddef(&functions) { header_text(&mut out, "#include <stddef.h>\n"); }
+    let mut ty = vec::get(&functions, 2);
+    while ty < vec::get(&functions, 0) {
+        if vec::get(&functions, ty + 3) == 2 { header_record(&mut out, &s, &functions, ty); }
+        ty = next_record(&functions, ty);
+    }
+    let mut f = vec::get(&functions, 0);
+    while f < vec::len(&functions) {
+        if abi(&functions, f) != 0 { header_signature(&mut out, &s, &functions, f); }
+        f = next_function(&functions, f);
+    }
+    return out;
+}

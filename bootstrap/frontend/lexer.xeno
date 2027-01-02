@@ -1,0 +1,207 @@
+// The shared front end checks a single source file or dependency-ordered packages.
+// The packer supplies library_count, library_name and library_source.
+fn error_prefix(pos: i64) {
+    io::print("\n#error byte ");
+    io::print(pos);
+    io::print(" ");
+    return;
+}
+
+fn error(pos: i64, message: str, detail: str) {
+    error_prefix(pos);
+    io::print(message);
+    io::println(detail);
+    assert false;
+    return;
+}
+
+fn check(ok: bool, pos: i64, message: str) {
+    if !ok {
+        error(pos, message, "");
+    }
+    return;
+}
+
+fn read_source() -> Vec<i64> {
+    let mut source = vec::new();
+    let mut b = io::read();
+    while b >= 0 {
+        vec::push(&mut source, b);
+        b = io::read();
+    }
+    return source;
+}
+
+fn validate_utf8(s: &Vec<i64>, start: i64) {
+    let mut i = start;
+    while i < vec::len(s) {
+        let b = byte(s, i);
+        check(b >= 0 && b <= 255, i, "invalid source byte");
+        if b >= 128 {
+            check(b >= 194 && b <= 244, i, "invalid UTF-8");
+            let next = byte(s, i + 1);
+            check((b != 224 || next >= 160) && (b != 237 || next <= 159) &&
+                (b != 240 || next >= 144) && (b != 244 || next <= 143), i, "invalid UTF-8");
+            let mut count = 1;
+            if b >= 224 {
+                count = 2;
+            }
+            if b >= 240 {
+                count = 3;
+            }
+            while count > 0 {
+                i = i + 1;
+                check(byte(s, i) >= 128 && byte(s, i) <= 191, i, "invalid UTF-8");
+                count = count - 1;
+            }
+        }
+        i = i + 1;
+    }
+    return;
+}
+
+fn byte(s: &Vec<i64>, at: i64) -> i64 {
+    if at >= vec::len(s) {
+        return -1;
+    }
+    return vec::get(s, at);
+}
+
+fn digit(b: i64) -> bool {
+    return b >= 48 && b <= 57;
+}
+
+fn letter(b: i64) -> bool {
+    return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122;
+}
+
+fn skip(s: &Vec<i64>, at: i64) -> i64 {
+    let mut p = at;
+    let mut b = byte(s, p);
+    while b == 32 || b >= 9 && b <= 13 || b == 47 && byte(s, p + 1) == 47 {
+        if b == 47 {
+            while byte(s, p) >= 0 && byte(s, p) != 10 {
+                p = p + 1;
+            }
+        } else {
+            p = p + 1;
+        }
+        b = byte(s, p);
+    }
+    return p;
+}
+
+fn end(s: &Vec<i64>, at: i64) -> i64 {
+    let b = byte(s, at);
+    let mut i = at + 1;
+    if b == 34 {
+        while byte(s, i) != 34 {
+            let ch = byte(s, i);
+            check(ch >= 0 && ch != 10 && ch != 13, at, "unterminated string");
+            if ch == 92 {
+                i = i + 1;
+                check(byte(s, i) >= 0, at, "unterminated string");
+            }
+            i = i + 1;
+        }
+        return i + 1;
+    }
+    if letter(b) || digit(b) {
+        while letter(byte(s, i)) || digit(byte(s, i)) {
+            i = i + 1;
+        }
+    }
+    let next = byte(s, i);
+    if b == 45 && next == 62 || (b == 38 || b == 124 || b == 46 || b == 58 || b == 60 || b == 62) && b == next ||
+        next == 61 && (b == 33 || b >= 60 && b <= 62) {
+        return i + 1;
+    }
+    return i;
+}
+
+fn starts_with(s: &Vec<i64>, at: i64, token: str) -> bool {
+    let mut i = 0;
+    while i < text::len(token) {
+        if byte(s, at + i) != text::byte(token, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn matches(s: &Vec<i64>, at: i64, token: str) -> bool {
+    return starts_with(s, at, token) && end(s, at) == at + text::len(token);
+}
+
+fn cursor(state: &Vec<i64>) -> i64 {
+    return vec::get(state, 0);
+}
+
+fn step(s: &Vec<i64>, state: &mut Vec<i64>) {
+    let p = cursor(state);
+    vec::set(state, 0, skip(s, end(s, p)));
+    return;
+}
+
+fn eat(s: &Vec<i64>, state: &mut Vec<i64>, token: str) -> bool {
+    if matches(s, cursor(state), token) {
+        step(s, state);
+        return true;
+    }
+    return false;
+}
+
+fn expect(s: &Vec<i64>, state: &mut Vec<i64>, token: str) {
+    if !eat(s, state, token) {
+        error(cursor(state), "expected ", token);
+    }
+    return;
+}
+
+fn digit_value(ch: i64) -> i64 {
+    if digit(ch) { return ch - 48; }
+    if ch >= 65 && ch <= 70 { return ch - 55; }
+    if ch >= 97 && ch <= 102 { return ch - 87; }
+    return 16;
+}
+
+fn number(s: &Vec<i64>, state: &mut Vec<i64>, negative: bool, unsigned: bool) -> i64 {
+    let pos = cursor(state);
+    let stop = end(s, pos);
+    let mut i = pos;
+    let mut base = 10;
+    if byte(s, i) == 48 {
+        let prefix = byte(s, i + 1);
+        if prefix == 120 { base = 16; }
+        if prefix == 98 { base = 2; }
+        if base != 10 { i = i + 2; }
+    }
+    // Accumulate in two limbs so even the largest u64 fits checked i64 arithmetic.
+    let mut high = 0;
+    let mut low = 0;
+    let mut needs_digit = true;
+    while i < stop {
+        let ch = byte(s, i);
+        if ch == 95 {
+            check(!needs_digit, pos, "invalid integer literal");
+            needs_digit = true;
+        } else {
+            let d = digit_value(ch);
+            check(d < base, pos, "invalid integer literal");
+            low = low * base + d;
+            high = high * base + (low >> 32);
+            check(high <= 0xffff_ffff, pos, "integer out of range");
+            low = low & 0xffff_ffff;
+            needs_digit = false;
+        }
+        i = i + 1;
+    }
+    check(!needs_digit, pos, "invalid integer literal");
+    let bits = high << 32 | low;
+    step(s, state);
+    if unsigned || negative && bits == -9223372036854775808 { return bits; }
+    check(bits >= 0, pos, "integer out of range");
+    if negative { return -bits; }
+    return bits;
+}

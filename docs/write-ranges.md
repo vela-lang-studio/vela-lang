@@ -42,7 +42,7 @@ length_after = length_before
 read_after(i) = if first <= i < end then unknown(i) else read_before(i)
 ```
 
-一个循环头对每个可能改写的绑定只生成一个新版本。所有实际写入仍要逐条证明。循环条件中的调用和嵌套语句同样计入。使用无量词逻辑即可让调用方以后选择任意符号下标。见[设计取舍](adr/0005-write-ranges.md)和[检查实现](../src/verify/frame.rs)。
+一个循环头对每个可能改写的绑定只生成一个新版本。所有实际写入仍要逐条证明。循环条件中的调用和嵌套语句同样计入。使用无量词逻辑即可让调用方以后选择任意符号下标。见[设计取舍](adr/0005-write-ranges.md)和[检查实现](../src/verification/frame.rs)。
 
 [报文字段交换](vector-windows.md)把向量的一段作为独占切片转交。验证时把切片区间平移到原向量坐标，再证明包含关系和区间外字节不变。
 

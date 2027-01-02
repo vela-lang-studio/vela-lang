@@ -89,6 +89,8 @@ echo 'fn main() -> i64 ensures result == 43; { return calc::next(); }' >"$demo/a
 | `wasm` | `.xeno/calc.wasm` | 根库公开的标量函数，允许无值返回。私有函数、依赖函数和标准库函数仅在模块内使用。[Wasm 的诊断全局、类型和导入限制](wasm.md)不变 |
 | `header` | `.xeno/calc.xeno.h` | 整个依赖图的 C 导入、导出声明以及相关结构体布局。普通 `pub fn` 不生成 C 声明 |
 | `obj` | `.xeno/calc.o` | 可链接的 C ABI 对象，整个图至少有一个 `pub extern "C" fn` |
+| `shared` | `.xeno/libcalc.so` | [共享库](linking.md)，包含可供动态加载的 C 导出，链接时检查所用外部符号 |
+| `static` | `.xeno/libcalc.a` | [静态库](static-libraries.md)，按需提取的归档成员，外部引用由最终链接解析 |
 | `freestanding` | `.xeno/calc.bare.o` | 无宿主对象，另受[原生后端限制](native.md)，发布前检查未定义符号 |
 | `c` | `.xeno/calc.c` | 按普通对象要求生成 C11 翻译单元，省去应用的入口函数 |
 
@@ -131,4 +133,4 @@ cargo test --offline --locked --test project_libraries --test project --test pro
 
 跨包 C ABI 实验让根库按值接收路径依赖声明的结构体 `Frame { tag: u16, data: [u8; 4], sequence: u32 }`。被调用的库函数按大端顺序写入中间两个字节。契约要求读回原值，首尾字节和其他字段不变。Z3 重放 58 次查询，得到 2 个 `sat` 和 56 个 `unsat`。GCC 与 Clang 各生成普通对象和无宿主对象，再分别由两者编译的 C 调用者链接。8 种组合各穷举全部 65,536 个 `u16` 值，合计 524,288 次调用通过。两个无宿主对象的 `nm -u` 均无输出。该实验固定了输入结构体的初值。
 
-按 improve-codebase-architecture 复查时发现两个入口容易混淆。绑定器原先从依赖顺序推断最后一个包必须有 `main`，缓存也无法区分同一份源码的两种入口。现在[项目模块](../src/project/mod.rs)统一选定入口，[绑定器](../src/parse/link.rs)直接读取快照中的包角色，诊断记录根源码的偏移。函数公开性在受检 IR 中保存一次，供跨包检查、增量链接和 Wasm 导出共用。Rust 调用者可以用 `project::init_library` 写入清单和源码，再用 `project::resolve` 建锁。已有的 `Project::app()` 仍返回根包，可用 `Package::is_library()` 判断其种类。
+按 improve-codebase-architecture 复查时发现两个入口容易混淆。绑定器原先从依赖顺序推断最后一个包必须有 `main`，缓存也无法区分同一份源码的两种入口。现在[项目模块](../src/project/mod.rs)统一选定入口，[绑定器](../src/frontend/bind.rs)直接读取快照中的包角色，诊断记录根源码的偏移。函数公开性在受检 IR 中保存一次，供跨包检查、增量链接和 Wasm 导出共用。Rust 调用者可以用 `project::init_library` 写入清单和源码，再用 `project::resolve` 建锁。已有的 `Project::app()` 仍返回根包，可用 `Package::is_library()` 判断其种类。

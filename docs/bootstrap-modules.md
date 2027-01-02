@@ -2,7 +2,7 @@
 
 本文以更名后的 Xeno 基线 `9c99e8d` 为准。示例和命令使用当前文件名及项目头。文末保留更名前 `78a72c8` 的历史实测值，仅用于复核该提交，重新打包 Xeno 后哈希会变化。
 
-[共享前端](../bootstrap/xenoc.xeno)的 `compile_source(input: Vec<i64>)` 接受单个源文件或已经解析依赖的应用项目。两个发射器都直接检查各包的源文件和调用关系。项目加载器负责读取清单与锁文件、解析版本、验证校验和并传入字节流。这个接口自身不读取文件，也不信任流中的包名和依赖序号。
+[共享前端](../bootstrap/frontend)的 `compile_source(input: Vec<i64>)` 接受单个源文件或已经解析依赖的应用项目。两个发射器都直接检查各包的源文件和调用关系。项目加载器负责读取清单与锁文件、解析版本、验证校验和并传入字节流。这个接口自身不读取文件，也不信任流中的包名和依赖序号。
 
 ## 传入原始源码
 
@@ -29,7 +29,7 @@ emit_package_source() {
 PATH=/nonexistent "$NATIVE2" < "$work/input" > "$work/app"
 chmod +x "$work/app"
 PATH=/nonexistent "$EMIT_C2" < "$work/input" > "$work/app.c"
-"${CC:-cc}" -std=c11 -O3 -Isrc/native "$work/app.c" -o "$work/from-c"
+"${CC:-cc}" -std=c11 -O3 -Isrc/backends/c "$work/app.c" -o "$work/from-c"
 PATH=/nonexistent "$work/app"
 PATH=/nonexistent "$work/from-c"
 ```
@@ -66,4 +66,4 @@ done
 | GCC 编译的 C 发射器 | 134,888 | `3ae66861611112fb65ab37a323398ed6a8f0824017ab6233ce48496e168b9b9d` |
 | Clang 编译的 C 发射器 | 154,384 | `10ced60cc543631ed5568ef78ddf2b128a2103b6eb03aeef71664c9d6e57b80f` |
 
-基线项目流只构建应用，不支持库作为最终产物。单文件保留结构体支持，项目流暂不支持结构体声明和跨包结构体。入口检查与签名扫描先于函数体检查，多处错误的首报次序可能与种子不同。清单解析、文件系统、锁文件更新、证明器及其他目标平台不在此接口内。固定点与差分测试不能证明编译器的一般正确性。
+最早的项目流只构建应用。当前[原生驱动](bootstrap-driver.md)还支持 `#!xeno-library-v1`，其余字段与应用流相同，根库也不能声明 `main`。库的检查不要求导出，构建原生对象需要图中有 C 导出。后续版本已实现[跨包按值结构体](bootstrap-package-records.md)。入口检查与签名扫描先于函数体检查，多处错误的首报次序可能与种子不同。清单解析、文件系统、锁文件更新、证明器及其他目标平台不在此接口内。固定点与差分测试不能证明编译器的一般正确性。

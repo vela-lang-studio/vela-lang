@@ -1,0 +1,36 @@
+# 编译器分包
+
+[分包决定](adr/0011-compiler-packages.md)要求每种后端有独立目录。下表按一次编译中发生的工作定位入口。语言使用者的项目包和编译器自身的源码模块是两个概念。
+
+| 职责 | Rust 种子 | Xeno 自举实现 |
+| --- | --- | --- |
+| 命令、路径与诊断 | [cli](../src/cli) 和 [diagnostic](../src/diagnostic.rs) | [cli](../bootstrap/cli) 和[字节位置](../bootstrap/frontend/lexer.xeno) |
+| 清单、依赖、锁与项目加载 | [project](../src/project) | [project](../bootstrap/project) |
+| 名称、声明、表达式与借用 | [frontend](../src/frontend) | [frontend](../bootstrap/frontend) |
+| 类型、布局和函数信息 | [ir](../src/ir) 的结构化程序 | [ir](../bootstrap/ir) 中的类型表、签名、临时值和局部槽 |
+| 随工具链提供的源码 | [stdlib](../src/stdlib) | [按需装入标准模块](../bootstrap/frontend/libraries.xeno)，两者复用 [std](../std) |
+| 契约与证明 | [verification](../src/verification) 与 [Lean 模型](../proof/Compiler.lean) | [verification](../bootstrap/verification)，当前只覆盖[已建模子集](bootstrap-verification.md) |
+| 开发用 x86-64 | [x86_64](../src/backends/x86_64) | [x86_64](../bootstrap/backends/x86_64) |
+| C11 与头文件 | [c](../src/backends/c) | [c](../bootstrap/backends/c) 与 [header](../bootstrap/backends/header) |
+| 解释、Wasm 和即时编译 | [interpreter](../src/backends/interpreter)、[wasm](../src/backends/wasm)、[jit](../src/backends/jit) | 待迁移 |
+| 受证对象生成 | [certified_amd64](../src/backends/certified_amd64) | 待迁移 |
+| 原生目标文件的链接与归档 | [linker](../src/linker) | [应用与库对象](../bootstrap/backends/x86_64/object.xeno)可交给宿主链接器或种子 `xeno link` |
+
+## 边界
+
+`compile` 和 `Project::compile` 经绑定、类型与所有权检查后返回完整 `Program`。`verify`、`verify_total` 和解释器都在这个类型上工作。每个应用和依赖函数都是验证根。开发 ELF 的缓存命中可能只检查一个包的签名。[绑定计划](../src/frontend/bind.rs)此时只借出 `LinkInput` 及分组，[项目层](../src/project/elf.rs)决定复用规则，[直接后端](../src/backends/x86_64/fragment.rs)解码并重定位每个片段。链接输入不能取得完整程序引用。
+
+自举实现没有复制 Rust 的整棵结构化 IR。[公共源码清单](../bootstrap/sources)确定前端和类型表的顺序。每个自举后端的 `sources` 只列本目录的文件，新增实现时应同时提供受支持语义和超出范围的拒绝测试。项目驱动选入[命令入口](../bootstrap/cli/sources)、[项目加载器](../bootstrap/project/sources)和实际需要的生成器。打包过程不再搜索源码注释。变更目录要同时核对构建脚本、运行时汇编、测试夹具和现行示例。指定旧提交的历史复现实验使用当时的文件树。
+
+## 验收
+
+`041e856` 至 `b6f10ef` 的种子迁移保留了三个打包输入，170 次检查、构建和拒绝对照的退出码、两条输出流及产物完全一致。独立复核另取 20 份输入，60 份 ELF、C 和 Wasm、16 份 SMT 与另 4 次相同拒绝均匹配。`51df908` 至 `acaa7c1` 的 Xeno 迁移逐字节比较直接 ELF、C 和项目驱动三种打包输入、第一代可执行文件和对应第二代输出。后续语义扩展不要求与旧版生成相同机器码。
+
+在仓库根目录运行以下回归。`packaging` 会在临时目录中只编译前端、IR、诊断和标准库，再让 Rust 拒绝把链接输入当作完整程序的代码。
+
+```sh
+cargo test --offline --locked --test packaging --test incremental
+cargo test --offline --locked --test selfhost --test bootstrap_object --test bootstrap_library --test bootstrap_verify
+```
+
+[自举项目驱动](bootstrap-driver.md)说明如何只用二代编译器检查项目和生成目标文件。另见[可重定位对象](bootstrap-object.md)和[库与头文件](bootstrap-libraries.md)的跨代校验。

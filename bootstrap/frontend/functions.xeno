@@ -1,0 +1,132 @@
+fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
+    let mut state = vec::new();
+    vec::push(&mut state, vec::get(functions, f + 2));
+    vec::push(&mut state, 0);
+    vec::push(&mut state, 0);
+    vec::push(&mut state, 0);
+    vec::push(&mut state, 0);
+    init_bindings(s, functions, &mut state, f);
+    vec::set(&mut state, 10, namespace(functions, f));
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let name = vec::get(functions, i);
+        check(local(s, &state, name) < 0, name, "duplicate local");
+        bind(s, functions, &mut state, name, vec::get(functions, i + 1), false);
+        i = i + 2;
+    }
+    begin_function(out, functions, f, words_before(&state, vec::len(&state)));
+    let ret = vec::get(functions, f + 1);
+    while eat(s, &mut state, "requires") {
+        predicate(out, s, functions, &mut state, 1, 1);
+    }
+    write_ranges(out, s, functions, &mut state);
+    let post = cursor(&state);
+    let first = vec::len(&state);
+    vec::set(&mut state, 7, first);
+    while eat(s, &mut state, "ensures") {
+        predicate(out, s, functions, &mut state, 3 + 2 * ret, 2);
+    }
+    measure(out, s, functions, &mut state);
+    let complete = block(out, s, functions, &mut state, ret);
+    check(complete, vec::get(functions, f), "expected explicit return");
+    // The return slot, parameters and hidden entry values survive owner cleanup.
+    begin_postconditions(out);
+    vec::set(&mut state, 0, post);
+    while eat(s, &mut state, "ensures") {
+        predicate(out, s, functions, &mut state, 2 + 2 * ret, 2);
+    }
+    check_uses(&state);
+    end_function(out, ret);
+    return;
+}
+
+fn compile_source(input: Vec<i64>) {
+    let out = compile_image(input);
+    publish_image(&out);
+    return;
+}
+
+fn compile_image(input: Vec<i64>) -> Vec<i64> {
+    return compile_artifact(input, false, true);
+}
+
+fn compile_object(input: Vec<i64>) -> Vec<i64> {
+    return compile_artifact(input, true, true);
+}
+
+fn compile_artifact(input: Vec<i64>, object: bool, allow_ffi: bool) -> Vec<i64> {
+    let mut functions = type_table();
+    if object { vec::set(&mut functions, 6, 1); }
+    let s = declared_source(input, &mut functions);
+    return compile_functions(&s, &functions, allow_ffi);
+}
+
+fn declared_source(input: Vec<i64>, functions: &mut Vec<i64>) -> Vec<i64> {
+    let mut s = project_sources(input, functions);
+    signatures(&mut s, functions);
+    return s;
+}
+
+// Retain the checked source and declarations for targets that consume the
+// public interface. No output from the checking pass is published.
+fn checked_source(input: Vec<i64>, functions: &mut Vec<i64>) -> Vec<i64> {
+    vec::set(functions, 6, 2);
+    let s = declared_source(input, functions);
+    let checked = compile_functions(&s, functions, true);
+    return s;
+}
+
+fn check_source(input: Vec<i64>) {
+    let mut functions = type_table();
+    let source = checked_source(input, &mut functions);
+    return;
+}
+
+fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> Vec<i64> {
+    let root = application(functions);
+    let library = vec::get(functions, 7) != 0;
+    let mut f = vec::get(functions, 0);
+    let mut entry = -1;
+    let mut exported = false;
+    while f < vec::len(functions) {
+        let name = vec::get(functions, f);
+        if abi(functions, f) != 0 {
+            check(allow_ffi || abi(functions, f) != 1, name, "C imports require --allow-ffi");
+            let mut previous = vec::get(functions, 0);
+            while previous < f {
+                check(abi(functions, previous) == 0 || !same_name(s, vec::get(functions, previous), name), name, "duplicate C symbol");
+                previous = next_function(functions, previous);
+            }
+            if abi(functions, f) == 2 { exported = true; }
+        }
+        if matches(s, name, "main") && !standard_module(namespace(functions, f)) {
+            check(!library && namespace(functions, f) == root, name, "a library cannot define main");
+            check(vec::get(functions, f + 3) == 0, name, "main cannot have parameters");
+            let ret = vec::get(functions, f + 1);
+            check(ret == 0 || ret == 14, name, "main must return i64 or no value");
+            entry = f;
+        }
+        f = next_function(functions, f);
+    }
+    let mut base = 0;
+    if root != 0 { base = vec::get(functions, root); }
+    let mode = vec::get(functions, 6);
+    if root != 0 && !library { check(entry >= 0, base, "missing main"); }
+    if mode != 2 && entry < 0 {
+        if library || mode == 1 {
+            check(c_linkage() || mode == 1, base, "a library requires object output");
+            check(exported, base, "an object requires at least one exported C function");
+        } else {
+            check(exported, base, "missing main");
+        }
+    }
+    let mut out = vec::new();
+    begin_program(&mut out, s, functions, entry);
+    f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if abi(functions, f) != 1 { function(&mut out, s, functions, f); }
+        f = next_function(functions, f);
+    }
+    end_program(&mut out, functions, entry);
+    return out;
+}

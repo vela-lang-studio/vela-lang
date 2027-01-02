@@ -1,0 +1,162 @@
+// The two host operations supply file bytes and vendor digests.
+// Every span excludes its end and refers to the unmodified input bytes.
+struct pkg_span { start: i64, end: i64 }
+
+fn pkg_check(ok: bool, reason: str) {
+    if !ok {
+        io::print("#error project ");
+        io::println(reason);
+        assert false;
+    }
+    return;
+}
+
+fn pkg_fail_at(reason: str, bytes: &Vec<i64>, span: pkg_span) {
+    io::print("#error project ");
+    io::print(reason);
+    let mut i = span.start;
+    while i < span.end {
+        io::write(vec::get(bytes, i));
+        i = i + 1;
+    }
+    io::write(10);
+    assert false;
+    return;
+}
+
+fn pkg_byte(data: &Vec<i64>, i: i64) -> i64 {
+    if i >= vec::len(data) { return -1; }
+    return vec::get(data, i);
+}
+
+fn pkg_append(out: &mut Vec<i64>, data: &Vec<i64>, span: pkg_span) {
+    let mut i = span.start;
+    while i < span.end {
+        vec::push(out, vec::get(data, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_all(data: &Vec<i64>) -> pkg_span {
+    return pkg_span { start: 0, end: vec::len(data) };
+}
+
+fn pkg_text(out: &mut Vec<i64>, text: str) {
+    let mut i = 0;
+    while i < text::len(text) {
+        vec::push(out, text::byte(text, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_number(out: &mut Vec<i64>, n: i64) {
+    if n >= 10 { pkg_number(out, n / 10); }
+    vec::push(out, 48 + n % 10);
+    return;
+}
+
+fn pkg_utf8(bytes: &Vec<i64>) -> bool {
+    let mut i = 0;
+    let mut remaining = 0;
+    let mut low = 128;
+    let mut high = 191;
+    while i < vec::len(bytes) {
+        let b = vec::get(bytes, i);
+        if remaining != 0 {
+            if b < low || b > high { return false; }
+            remaining = remaining - 1;
+            low = 128;
+            high = 191;
+        } else {
+            if b < 0 || b > 244 || b >= 128 && b < 194 { return false; }
+            if b >= 194 { remaining = 1; }
+            if b >= 224 { remaining = 2; }
+            if b >= 240 { remaining = 3; }
+            if b == 224 { low = 160; }
+            if b == 237 { high = 159; }
+            if b == 240 { low = 144; }
+            if b == 244 { high = 143; }
+        }
+        i = i + 1;
+    }
+    return remaining == 0;
+}
+
+fn pkg_join(dir: &Vec<i64>, name: str) -> Vec<i64> {
+    let mut path = vec::new();
+    pkg_append(&mut path, dir, pkg_all(dir));
+    if vec::len(dir) == 0 || vec::get(dir, vec::len(dir) - 1) != 47 {
+        vec::push(&mut path, 47);
+    }
+    pkg_text(&mut path, name);
+    return path;
+}
+
+fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
+    let path = pkg_join(dir, name);
+    let data = project_read(&path);
+    if vec::len(&data) == 1 && pkg_byte(&data, 0) == -1 {
+        pkg_fail_at("cannot read ", &path, pkg_all(&path));
+    }
+    pkg_check(pkg_utf8(&data), "invalid UTF-8 in project file");
+    return data;
+}
+
+fn pkg_same(a: &Vec<i64>, left: pkg_span, b: &Vec<i64>, right: pkg_span) -> bool {
+    if left.end - left.start != right.end - right.start { return false; }
+    let mut i = 0;
+    while left.start + i < left.end {
+        if vec::get(a, left.start + i) != vec::get(b, right.start + i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pkg_prefix(s: &Vec<i64>, at: i64, word: str) -> bool {
+    let mut i = 0;
+    while i < text::len(word) {
+        if pkg_byte(s, at + i) != text::byte(word, i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pkg_is(s: &Vec<i64>, span: pkg_span, word: str) -> bool {
+    return span.end - span.start == text::len(word) && pkg_prefix(s, span.start, word);
+}
+
+fn pkg_digit(b: i64) -> bool {
+    return b >= 48 && b <= 57;
+}
+
+fn pkg_letter(b: i64) -> bool {
+    return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122;
+}
+
+fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
+    if name.start == name.end || !pkg_letter(vec::get(s, name.start)) { return false; }
+    let mut i = name.start + 1;
+    while i < name.end {
+        let c = vec::get(s, i);
+        if !pkg_letter(c) && !pkg_digit(c) { return false; }
+        i = i + 1;
+    }
+    let reserved = "fn struct return if else true false let mut while bool str Vec pub extern requires ensures result invariant decreases assert i8 i16 i32 i64 u8 u16 u32 u64 io vec text std math mem bytes fs env";
+    i = 0;
+    while i < text::len(reserved) {
+        let mut j = name.start;
+        while i < text::len(reserved) && text::byte(reserved, i) != 32 {
+            if j < name.end && text::byte(reserved, i) == vec::get(s, j) {
+                j = j + 1;
+            } else {
+                j = name.end + 1;
+            }
+            i = i + 1;
+        }
+        if j == name.end { return false; }
+        i = i + 1;
+    }
+    return true;
+}

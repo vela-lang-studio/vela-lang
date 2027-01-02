@@ -1,0 +1,72 @@
+fn driver_artifact(input: Vec<i64>, options: driver_options) -> Vec<u8> {
+    if options.emit == 2 {
+        let header = compile_header(input);
+        return driver_bytes(&header, 0);
+    }
+    let image = compile_artifact(input, options.emit == 1, options.ffi != 0);
+    return driver_bytes(&image, image_start(&image));
+}
+
+fn driver_compile(input: Vec<i64>, options: driver_options) {
+    if options.output < 0 {
+        check_source(input);
+        return;
+    }
+    let data = driver_artifact(input, options);
+    let path = env::arg(options.output);
+    pkg_check(fs::create(&path, &data, options.emit == 0), "cannot create output");
+    return;
+}
+
+fn driver_project(root: &Vec<i64>, options: driver_options, tree: bool, lock: bool) {
+    driver_ensure_lock(root, options.locked != 0);
+    if tree || lock {
+        let graph = project_tree(root);
+        if tree {
+            let mut i = 0;
+            while i < vec::len(&graph) {
+                io::write(vec::get(&graph, i));
+                i = i + 1;
+            }
+        }
+    } else {
+        driver_compile(project_bundle_for(root, options.library != 0), options);
+    }
+    return;
+}
+
+fn main() {
+    if env::count() == 0 {
+        compile_source(read_source());
+        return;
+    }
+    let command = driver_arg(0);
+    if driver_is(&command, "--help") || driver_is(&command, "-h") {
+        io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header] [--allow-ffi] -o FILE");
+        io::println("xeno check [file.xeno | project] [--lib] [--locked] [--offline]");
+        io::println("xeno lock|tree [project] [--locked] [--offline]");
+        return;
+    }
+    let build = driver_is(&command, "build");
+    let tree = driver_is(&command, "tree");
+    let lock = driver_is(&command, "lock");
+    pkg_check(build || driver_is(&command, "check") || tree || lock, "expected build, check, lock or tree");
+    let options = driver_options_for(build, !tree && !lock);
+    let path = driver_arg(options.input);
+    let source = project_read(&path);
+    let file = !driver_missing(&source);
+    let manifest = file && pkg_is(&path, driver_filename(&path), "Xeno.toml");
+    if file && !manifest {
+        pkg_check(!tree && !lock && options.locked == 0 && options.library == 0, "expected a project directory or Xeno.toml");
+        pkg_check(!pkg_prefix(&source, 0, "#!"), "expected a source file");
+        driver_compile(source, options);
+    } else {
+        if !manifest {
+            let listing = project_list(&path);
+            if driver_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
+        }
+        let root = driver_root(&path, manifest);
+        driver_project(&root, options, tree, lock);
+    }
+    return;
+}

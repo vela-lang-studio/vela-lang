@@ -1,8 +1,9 @@
 use super::{Project, build::compiler_id, digest};
 use crate::{
-    fast::Fragment,
-    ir::{Record, Ty},
-    parse,
+    Diagnostic,
+    backends::Fragment,
+    frontend,
+    ir::{Group, LinkInput, Record, Ty},
 };
 use sha2::{Digest, Sha256};
 
@@ -19,7 +20,7 @@ impl Project {
         self.check_cache(&cache)?;
         let compiler = compiler_id()?;
         let mut layouts = Layouts::default();
-        parse::bind(
+        frontend::bind(
             self.modules(),
             Some(&mut |module, records, functions, targets| {
                 let (name, version) = module
@@ -52,9 +53,39 @@ impl Project {
                 (fragment.reused(), fragment)
             }),
         )
-        .and_then(|plan| plan.emit(allow_ffi))
+        .and_then(|plan| {
+            let (input, groups) = plan.parts();
+            assemble(input, groups, allow_ffi)
+        })
         .map_err(|err| self.render(&err))
     }
+}
+
+fn assemble(
+    program: LinkInput<'_>,
+    groups: &[(Group, Fragment)],
+    allow_ffi: bool,
+) -> Result<DevelopmentElf, Diagnostic> {
+    if program.first_c_import().is_some() && !allow_ffi {
+        return Err(Diagnostic::tool(
+            "C imports and link inputs require --allow-ffi",
+        ));
+    }
+    let mut checked_functions = 0;
+    let mut reused_packages = 0;
+    for (group, fragment) in groups {
+        if fragment.reused() {
+            reused_packages += 1;
+        } else {
+            checked_functions += group.range.len();
+        }
+    }
+    let bytes = program.link(groups)?;
+    Ok(DevelopmentElf {
+        bytes,
+        reused_packages,
+        checked_functions,
+    })
 }
 
 fn append_type(out: &mut Vec<u8>, ty: Ty) {

@@ -1,0 +1,4 @@
+fn main() {
+    compile_source(read_source());
+    return;
+}

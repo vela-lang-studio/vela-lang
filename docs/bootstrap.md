@@ -2,7 +2,7 @@
 
 单文件编译器共用前端。以下说明生成 C 的路径。另有[直接原生自举](bootstrap-native.md)，打包运行时并产生第一代后，编译器能直接生成 Linux x86-64 ELF。两个发射器可以交叉重建。
 
-[xenoc.xeno](../bootstrap/xenoc.xeno) 是用 Xeno 写的编译器模板。先用 [`scripts/bootstrap-native-source.py --c`](bootstrap-stdlib.md) 打包三个标准库模块，得到完整的单文件编译器源码。编译器从标准输入读取一份 UTF-8 源码，向标准输出生成一个 C11 翻译单元。它能编译自身，也能编译新程序。词法分析、签名收集、表达式解析、控制流、类型与所有权检查、临时值和释放代码生成都在这份 Xeno 源码中完成。
+[共享前端](../bootstrap/frontend)和 [C 发射器](../bootstrap/backends/c)均用 Xeno 编写。先用 [`scripts/bootstrap-native-source.py --c`](bootstrap-stdlib.md) 打包三个标准库模块，得到完整的单文件编译器源码。编译器从标准输入读取一份 UTF-8 源码，向标准输出生成一个 C11 翻译单元。它能编译自身，也能编译新程序。词法分析、签名收集、表达式解析、控制流、类型与所有权检查、临时值和释放代码生成都在这份 Xeno 源码中完成。
 
 ## 复验
 
@@ -16,7 +16,7 @@ cargo test --locked --test bootstrap
 
 [脚本](../scripts/bootstrap.sh)默认把种子构建到独立临时目录并删除构建缓存。已有可信的种子时，可以用 `XENO=/absolute/path/to/xeno scripts/bootstrap.sh` 跳过 Cargo。脚本只操作该可执行文件的临时副本。`CC` 应为一个可执行文件名或路径。
 
-1. 在私有临时目录打包出 `xenoc.xeno` 并复制 [runtime.h](../src/native/runtime.h)。用 `xeno build xenoc.xeno --release -o stage1` 生成第一代，随后删除种子副本。
+1. 在私有临时目录打包出 `xenoc.xeno` 并复制 [runtime.h](../src/backends/c/runtime.h)。用 `xeno build xenoc.xeno --release -o stage1` 生成第一代，随后删除种子副本。
 2. 第一代从标准输入读取自身源码，产生 `stage2.c`。用 `cc -std=c11 -O3 -I. -x c - -o stage2 < stage2.c` 生成第二代。后续步骤不再调用 Cargo、Rust 前端或种子。
 3. 第二代读取同一份源码，以相同选项生成 `stage3.c` 和第三代可执行文件。两次 C 编译都从标准输入取源码，避免不同文件名写入目标文件。分别用 `cmp` 逐字节比较 C 文件和原生文件，并打印 SHA-256。
 4. 第二代和第三代分别编译一个新的字节流程序。两次读取、前向调用、向量转移和短路运算应产生 `sum=42` 和换行。两代还必须拒绝缺少分号、返回类型错误、移动后使用和借用冲突。每条负例都检查退出码和诊断。
@@ -31,9 +31,9 @@ cargo build --locked --bin xeno --target-dir "$work/seed"
 scripts/bootstrap-native-source.py --c > "$work/xenoc.xeno"
 "$work/seed/debug/xeno" build "$work/xenoc.xeno" --release -o "$work/stage1"
 "$work/stage1" < "$work/xenoc.xeno" > "$work/stage2.c"
-cc -std=c11 -O3 -Isrc/native -x c - -o "$work/stage2" <"$work/stage2.c"
+cc -std=c11 -O3 -Isrc/backends/c -x c - -o "$work/stage2" <"$work/stage2.c"
 "$work/stage2" <examples/count.xeno >"$work/count.c"
-cc -std=c11 -O3 -Isrc/native -x c - -o "$work/count" <"$work/count.c"
+cc -std=c11 -O3 -Isrc/backends/c -x c - -o "$work/count" <"$work/count.c"
 "$work/count"
 nm -u "$work/stage2"
 ```
@@ -45,7 +45,7 @@ nm -u "$work/stage2"
 - 单文件、显式 `return;` 或 `return expr;`、简单语句分号、局部类型推断、`let mut`、赋值、`if`、`else`、`while`、前向引用和递归。入口为无参数的 `fn main()` 或 `fn main() -> i64`。
 - [八种定宽整数和受检转换](bootstrap-widths.md)、`bool`、`str`、[八种整数向量](bootstrap-vectors.md)、共享和独占调用借用。支持[文本、向量和字节流](standard-library.md)中的操作，可以调用[数值库 `math`、对齐库 `mem` 和字节序库 `bytes`](bootstrap-stdlib.md)。调用实参和二元操作数依次求值，短路右侧只在需要时执行。支持十进制、十六进制和二进制整数字面量，允许数字间的下划线。普通加减乘与取负检查溢出，除法和取余先检查零及最小值与负一的组合。按位与、或、异或、取反、左右移遵循[整数规则](language.md)，移位量须为非负 `i64`，并小于左操作数的位宽。
 - `requires`、`ensures`、`invariant` 和 `assert` 在运行时检查。后置条件在所有正常返回路径合流后执行，循环不变量在每次判断条件前执行。前三者和度量表达式允许[序列的只读观察](bootstrap-observations.md)，后置条件可以用 `&result` 读取返回的向量，用 [`old`](bootstrap-old.md) 保存入口观察。函数和循环的 [`decreases` 度量](termination.md)及[`modifies` 写入范围](bootstrap-ranges.md)都会检查类型、作用域和借用，不生成执行代码。自举编译器不提供 [SMT 静态验证](verification.md) 或目标代码正确性证明。
-- 语句块最多嵌套 64 层，每个表达式最多 128 次递归解析。源码允许 UTF-8 注释和字面量，词法分隔限 ASCII 空白。参数和实参列表可有一个尾逗号。只编译含入口的独立程序。支持 `pub`、[结构体、字段更新与布局查询](bootstrap-records.md)、[定长整数数组](bootstrap-arrays.md)和[共享与独占切片](bootstrap-slices.md)。也接受含应用入口的[多包输入](bootstrap-modules.md)。尚不支持从磁盘解析清单、`extern`、JIT、Wasm、无宿主目标或生成目标文件的命令行选项。
+- 语句块最多嵌套 64 层，每个表达式最多 128 次递归解析。源码允许 UTF-8 注释和字面量，词法分隔限 ASCII 空白。参数和实参列表可有一个尾逗号。普通应用须有入口。[库帧](bootstrap-modules.md)允许导出 C 函数。支持 `pub`、[结构体、字段更新与布局查询](bootstrap-records.md)、[定长整数数组](bootstrap-arrays.md)和[共享与独占切片](bootstrap-slices.md)。也接受含应用入口的[多包输入](bootstrap-modules.md)。尚不支持从磁盘解析清单、`extern`、JIT、Wasm、无宿主目标或生成目标文件的命令行选项。
 
 ## 检查与生成
 
@@ -69,4 +69,4 @@ nm -u "$work/stage2"
 
 另用 Clang 的 `-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer` 和泄漏检测运行两项集成测试，所测路径通过。正常退出和提前返回保证释放。独立复查还构造了已分配向量后越界的进程级陷阱，该路径直接终止，不逐帧释放。泄漏检查器会报告未显式释放的分配。
 
-该固定点覆盖 Xeno 单文件编译器。Rust 工具链仍提供完整项目驱动和其他后端。C 路径依赖宿主 C 编译器的受检算术内建函数、系统链接器、C 运行库和随仓库提供的运行时头文件。全局函数名仍线性查找。局部名称已使用索引，同桶冲突很多时仍会退化。资源耗尽、递归栈深度、终止性、种子与各代共有的缺陷以及宿主工具链正确性，均未通过固定点得到证明。
+该固定点覆盖 Xeno 单文件编译器。[Xeno 项目驱动](bootstrap-driver.md)可独立建锁、检查并构建应用和库，Rust 种子仍提供完整项目管理和其他后端。C 路径依赖宿主 C 编译器的受检算术内建函数、系统链接器、C 运行库和随仓库提供的运行时头文件。全局函数名仍线性查找。局部名称已使用索引，同桶冲突很多时仍会退化。资源耗尽、递归栈深度、终止性、种子与各代共有的缺陷以及宿主工具链正确性，均未通过固定点得到证明。

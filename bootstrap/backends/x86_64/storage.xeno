@@ -1,0 +1,156 @@
+fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    let count = words(types, type_of(id));
+    reserve_result(out, count);
+    machine(out, "4889e731c0b9"); // mov rdi, rsp / xor eax, eax / mov ecx, count
+    dword(out, count);
+    machine(out, "f348ab"); // rep stosq
+    return;
+}
+
+fn copy_bytes(out: &mut Vec<i64>, size: i64) {
+    vec::push(out, 0xb9); // mov ecx, size
+    dword(out, size);
+    machine(out, "f3a4"); // rep movsb
+    return;
+}
+
+// Extracting a nested value can move it within its parent's stack space.
+fn copy_stack(out: &mut Vec<i64>, src: i64, dst: i64, size: i64) {
+    if src == dst { return; }
+    let backwards = src < dst && dst < src + size;
+    let mut last = 0;
+    if backwards { last = size - 1; }
+    machine(out, "488db424"); // lea rsi, [rsp+src]
+    dword(out, src + last);
+    machine(out, "488dbc24"); // lea rdi, [rsp+dst]
+    dword(out, dst + last);
+    if backwards { vec::push(out, 0xfd); } // std
+    copy_bytes(out, size);
+    if backwards { vec::push(out, 0xfc); } // cld
+    return;
+}
+
+fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
+    let size = layout_size(types, type_of(item));
+    if is_aggregate(type_of(item)) {
+        let count = words(types, type_of(item));
+        copy_stack(out, 0, count * 8 + vec::get(types, field + 2), size);
+        discard_slots(out, count);
+        return;
+    }
+    store_on_stack(out, size, vec::get(types, field + 2));
+    return;
+}
+
+fn store_on_stack(out: &mut Vec<i64>, size: i64, offset: i64) {
+    if size == 1 { machine(out, "888424"); } // mov [rsp+offset], al
+    if size == 2 { machine(out, "66898424"); }
+    if size == 4 { machine(out, "898424"); }
+    if size == 8 { machine(out, "48898424"); }
+    dword(out, offset);
+    return;
+}
+
+fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
+    let size = layout_size(types, type_of(id));
+    if is_aggregate(type_of(id)) {
+        let excess = words(types, type_of(base)) - words(types, type_of(id));
+        copy_stack(out, vec::get(fields, 0), excess * 8, size);
+        discard_slots(out, excess);
+        return;
+    }
+    if size == 1 { machine(out, "8a8424"); } // mov al, [rsp+offset]
+    if size == 2 { machine(out, "668b8424"); }
+    if size == 4 { machine(out, "8b8424"); }
+    if size == 8 { machine(out, "488b8424"); }
+    dword(out, vec::get(fields, 0));
+    extend(out, type_of(id));
+    discard_slots(out, words(types, type_of(base)));
+    return;
+}
+
+fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
+    if is_aggregate(type_of(id)) {
+        slot(out, state, i, 0x8d);
+        machine(out, "4889c6"); // mov rsi, rax
+        push_copy(out, vec::get(state, i + 10) - words_before(state, i));
+        return;
+    }
+    if is_owner(vec::get(state, i + 1)) {
+        slot(out, state, i, 0x8d); // lea rax, [rbp+offset]
+        if is_owner(type_of(id)) {
+            // Move the mapping out and clear its owner in one exchange.
+            machine(out, "31c94887084889c8"); // xor ecx, ecx / xchg [rax], rcx / mov rax, rcx
+        }
+    } else {
+        slot(out, state, i, 0x8b); // mov rax, [rbp+offset]
+    }
+    return;
+}
+
+fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) {
+    let mut offset = slot_offset(out, state, i);
+    if vec::len(fields) > 0 { offset = offset + vec::get(fields, 0); }
+    let size = layout_size(types, type_of(id));
+    if index != 0 {
+        vec::push(out, 0x59); // pop rcx, preserving the right-hand side in rax
+        if is_slice(vec::get(state, i + 1)) {
+            vec::push(out, 0x5a); // pop rdx, the start of the window
+            discard_slots(out, 1);
+            if size == 1 { machine(out, "88040a"); } // mov [rdx+rcx], al
+            if size == 2 { machine(out, "6689044a"); }
+            if size == 4 { machine(out, "89048a"); }
+            if size == 8 { machine(out, "488904ca"); }
+            return;
+        }
+        if size == 1 { machine(out, "88840d"); } // mov [rbp+rcx+offset], al
+        if size == 2 { machine(out, "6689844d"); }
+        if size == 4 { machine(out, "89848d"); }
+        if size == 8 { machine(out, "488984cd"); }
+        dword(out, offset);
+        return;
+    }
+    if is_aggregate(type_of(id)) {
+        // Copy only the declared bytes. Word padding may overlap a sibling.
+        machine(out, "488dbd"); // lea rdi, [rbp+offset]
+        dword(out, offset);
+        machine(out, "4889e6"); // mov rsi, rsp
+        copy_bytes(out, size);
+        discard_slots(out, words(types, type_of(id)));
+        return;
+    }
+    if size == 1 { machine(out, "8885"); } // mov [rbp+offset], al
+    if size == 2 { machine(out, "668985"); }
+    if size == 4 { machine(out, "8985"); }
+    if size == 8 { machine(out, "488985"); }
+    dword(out, offset);
+    return;
+}
+
+fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
+    if is_aggregate(type_of(id)) {
+        // A declaration keeps the full expression result in its stack slot.
+        if !declaration {
+            let count = vec::get(state, i + 10) - words_before(state, i);
+            slot(out, state, i, 0x8d);
+            machine(out, "4889c74889e6"); // mov rdi, rax / mov rsi, rsp
+            copy_bytes(out, count * 8);
+            discard_slots(out, count);
+        }
+        return;
+    }
+    if declaration {
+        save_operand(out);
+    } else {
+        slot(out, state, i, 0x89); // mov [rbp+offset], rax
+    }
+    return;
+}
+
+fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) {
+    save_operand(out); // Preserve the right-hand side of an assignment.
+    slot(out, state, i, 0x8d);
+    runtime_branch(out, 0xe8, rt_vec_drop());
+    vec::push(out, 0x58); // pop rax
+    return;
+}

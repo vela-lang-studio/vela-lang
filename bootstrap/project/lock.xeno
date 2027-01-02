@@ -1,0 +1,487 @@
+fn lock_listing(dir: &Vec<i64>) -> Vec<i64> {
+    let entries = project_list(dir);
+    if vec::len(&entries) == 1 && pkg_byte(&entries, 0) == -1 {
+        pkg_fail_at("cannot list ", dir, pkg_all(dir));
+    }
+    return entries;
+}
+
+fn lock_next(entries: &Vec<i64>, start: i64) -> pkg_span {
+    let mut i = start;
+    while i < vec::len(entries) && vec::get(entries, i) != 0 {
+        let b = vec::get(entries, i);
+        pkg_check(b > 0 && b <= 255 && b != 47, "invalid directory listing");
+        i = i + 1;
+    }
+    pkg_check(i > start && i < vec::len(entries), "invalid directory listing");
+    return pkg_span { start: start, end: i };
+}
+
+// An unreadable application must never silently fall back to the library.
+fn lock_library(root: &Vec<i64>, library: bool) -> bool {
+    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
+    let dir = pkg_join(root, "src");
+    let entries = lock_listing(&dir);
+    let mut app = false;
+    let mut lib = false;
+    let mut i = 0;
+    while i < vec::len(&entries) {
+        let entry = lock_next(&entries, i);
+        if pkg_is(&entries, entry, "main.xeno") { app = true; }
+        if pkg_is(&entries, entry, "lib.xeno") { lib = true; }
+        i = entry.end + 1;
+    }
+    if library { pkg_check(lib, "expected src/lib.xeno"); }
+    if app && !library { return false; }
+    pkg_check(lib, "expected src/main.xeno or src/lib.xeno");
+    return true;
+}
+
+fn project_bundle_for(root: &Vec<i64>, library: bool) -> Vec<i64> {
+    return pkg_load(root, lock_library(root, library), false);
+}
+
+fn project_tree(root: &Vec<i64>) -> Vec<i64> {
+    return pkg_load(root, lock_library(root, false), true);
+}
+
+// Keep the spans needed for traversal, releasing each file after its first read.
+fn lock_copy(data: &mut Vec<i64>, bytes: &Vec<i64>, span: pkg_span) -> pkg_span {
+    let start = vec::len(data);
+    pkg_append(data, bytes, span);
+    return pkg_span { start: start, end: vec::len(data) };
+}
+
+fn lock_order(manifest: &Vec<i64>, requests: &Vec<i64>) -> Vec<i64> {
+    let mut order = vec::new();
+    let mut i = 0;
+    while i < pkg_requests(requests) {
+        let name = pkg_request_at(requests, i).name;
+        let mut j = i;
+        vec::push(&mut order, i);
+        let mut moving = true;
+        while j > 0 && moving {
+            let prev = vec::get(&order, j - 1);
+            let cmp = pkg_lex(manifest, name, manifest, pkg_request_at(requests, prev).name);
+            pkg_check(cmp != 0, "duplicate dependency in manifest");
+            if cmp > 0 {
+                moving = false;
+            } else {
+                vec::set(&mut order, j, prev);
+                j = j - 1;
+            }
+        }
+        vec::set(&mut order, j, i);
+        i = i + 1;
+    }
+    return order;
+}
+
+fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, entry: str,
+    data: &mut Vec<i64>, requests: &mut Vec<i64>) -> pkg_node {
+    let dir = pkg_dir(root, origin, pkg_all(origin));
+    let manifest = pkg_file(&dir, "Xeno.toml");
+    let source = pkg_file(&dir, entry);
+    let mut raw = vec::new();
+    let identity = pkg_parse_manifest(&manifest, &mut raw);
+    let name = lock_copy(data, &manifest, identity.name);
+    let version = lock_copy(data, &manifest, identity.version);
+    let path = lock_copy(data, origin, pkg_all(origin));
+    let mut sum = pkg_span { start: 0, end: 0 };
+    if pkg_vendor(data, path) {
+        let digest = project_checksum(&manifest, &source);
+        sum = lock_copy(data, &digest, pkg_all(&digest));
+        pkg_pin(data, path, name, version, sum);
+    }
+    let start = pkg_requests(requests);
+    let order = lock_order(&manifest, &raw);
+    let mut i = 0;
+    while i < vec::len(&order) {
+        let request = pkg_request_at(&raw, vec::get(&order, i));
+        pkg_save_span(requests, lock_copy(data, &manifest, request.name));
+        let mut location = request.path;
+        let mut constraint = request.req;
+        if location.start != 0 { location = lock_copy(data, &manifest, location); }
+        if constraint.start != 0 {
+            let valid = pkg_matches(&manifest, constraint, &manifest, pkg_no_version());
+            constraint = lock_copy(data, &manifest, constraint);
+        }
+        pkg_save_span(requests, location);
+        pkg_save_span(requests, constraint);
+        i = i + 1;
+    }
+    return pkg_node {
+        name: name, version: version, origin: path, checksum: sum,
+        edges: pkg_span { start: start, end: pkg_requests(requests) }
+    };
+}
+
+fn lock_emit(out: &mut Vec<i64>, data: &Vec<i64>, requests: &Vec<i64>, node: pkg_node) {
+    pkg_text(out, "\n[[package]]\nname = \"");
+    pkg_append(out, data, node.name);
+    pkg_text(out, "\"\nversion = \"");
+    pkg_append(out, data, node.version);
+    pkg_text(out, "\"\nsource = \"");
+    let mut pos = node.origin.start;
+    while pos < node.origin.end {
+        let c = vec::get(data, pos);
+        pkg_check(c != 34 && c != 92, "unsupported quote or backslash in dependency path");
+        vec::push(out, c);
+        pos = pos + 1;
+    }
+    if node.checksum.start != 0 {
+        pkg_text(out, "\"\nchecksum = \"");
+        pkg_append(out, data, node.checksum);
+    }
+    pkg_text(out, "\"\ndependencies = [");
+    let mut i = node.edges.start;
+    while i < node.edges.end {
+        if i > node.edges.start { pkg_text(out, ", "); }
+        vec::push(out, 34);
+        pkg_append(out, data, pkg_request_at(requests, i).name);
+        vec::push(out, 34);
+        i = i + 1;
+    }
+    pkg_text(out, "]\n");
+    return;
+}
+
+fn lock_find(data: &Vec<i64>, nodes: &Vec<i64>, name: pkg_span) -> i64 {
+    let mut i = 0;
+    while i < pkg_count(nodes) {
+        if pkg_same(data, pkg_at(nodes, i).name, data, name) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn lock_compare(data: &Vec<i64>, a: pkg_version, b: pkg_version) -> i64 {
+    let cmp = pkg_compare(a, b);
+    if cmp != 0 { return cmp; }
+    let pre = pkg_precedence(data, a.pre, data, b.pre);
+    if pre != 0 { return pre; }
+    return pkg_components(data, a.build, data, b.build);
+}
+
+fn lock_same(data: &Vec<i64>, a: pkg_span, b: pkg_span) -> bool {
+    return pkg_same(data, a, data, b);
+}
+
+fn lock_path(data: &Vec<i64>, parent: pkg_span, path: pkg_span) -> Vec<i64> {
+    return pkg_path(data, parent, data, path);
+}
+
+fn lock_matches(data: &Vec<i64>, req: pkg_span, version: pkg_span) -> bool {
+    let parsed = pkg_parse_version(data, version, false);
+    return pkg_matches(data, req, data, parsed);
+}
+
+// An absent package can rule out an upstream version. An unreadable package
+// cannot, so require a complete listing of its parent to establish absence.
+fn lock_vendor_listing(root: &Vec<i64>, dir: &Vec<i64>, data: &Vec<i64>, name: pkg_span) -> Vec<i64> {
+    let versions = project_list(dir);
+    if vec::len(&versions) != 1 || pkg_byte(&versions, 0) != -1 { return versions; }
+    let parent = pkg_join(root, "vendor");
+    let entries = lock_listing(&parent);
+    let mut i = 0;
+    while i < vec::len(&entries) {
+        let entry = lock_next(&entries, i);
+        if pkg_same(&entries, entry, data, name) { pkg_fail_at("cannot list ", dir, pkg_all(dir)); }
+        i = entry.end + 1;
+    }
+    return vec::new();
+}
+
+// Reuse each package and version list when a later request changes a selection.
+fn lock_versions(root: &Vec<i64>, data: &mut Vec<i64>, dirs: &mut Vec<i64>, name: pkg_span) -> pkg_span {
+    let mut i = 0;
+    while i < vec::len(dirs) {
+        if lock_same(data, pkg_load_span(dirs, i), name) { return pkg_load_span(dirs, i + 2); }
+        i = i + 4;
+    }
+    let mut origin = vec::new();
+    pkg_text(&mut origin, "vendor:");
+    pkg_append(&mut origin, data, name);
+    let dir = pkg_dir(root, &origin, pkg_all(&origin));
+    let versions = lock_vendor_listing(root, &dir, data, name);
+    let mut j = 0;
+    while j < vec::len(&versions) {
+        let entry = lock_next(&versions, j);
+        j = entry.end + 1;
+    }
+    let listing = lock_copy(data, &versions, pkg_all(&versions));
+    pkg_save_span(dirs, name);
+    pkg_save_span(dirs, listing);
+    return listing;
+}
+
+fn lock_cached(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>,
+    requests: &mut Vec<i64>, cache: &mut Vec<i64>) -> pkg_node {
+    let mut i = 0;
+    while i < pkg_count(cache) {
+        let node = pkg_at(cache, i);
+        if pkg_same(data, node.origin, origin, pkg_all(origin)) { return node; }
+        i = i + 1;
+    }
+    let node = lock_open(root, origin, "src/lib.xeno", data, requests);
+    pkg_store_node(cache, node);
+    return node;
+}
+
+// Return the greatest satisfying release strictly below the rejected version.
+fn lock_choose(data: &Vec<i64>, req: pkg_span, listing: pkg_span, upper: pkg_span) -> pkg_span {
+    let limit = pkg_try_version(data, upper, false);
+    let mut best = pkg_span { start: 0, end: 0 };
+    let mut latest = pkg_no_version();
+    let mut i = listing.start;
+    while i < listing.end {
+        let entry = lock_next(data, i);
+        let candidate = pkg_try_version(data, entry, false);
+        if candidate.parts != 0 && (limit.parts == 0 || lock_compare(data, candidate, limit) < 0)
+            && (latest.parts == 0 || lock_compare(data, candidate, latest) > 0)
+            && pkg_matches(data, req, data, candidate) {
+            best = entry;
+            latest = candidate;
+        }
+        i = entry.end + 1;
+    }
+    return best;
+}
+
+// A choice records its first request, vendor listing, current version and
+// names implicated by previous rejections. Store its size at both ends so
+// the next attempt can replay the prefix and a conflict can pop the suffix.
+fn lock_decide(choices: &mut Vec<i64>, edge: i64, listing: pkg_span,
+    selected: pkg_span, causes: &Vec<i64>) {
+    let size = 7 + vec::len(causes);
+    vec::push(choices, size);
+    vec::push(choices, edge);
+    pkg_save_span(choices, listing);
+    pkg_save_span(choices, selected);
+    pkg_append(choices, causes, pkg_all(causes));
+    vec::push(choices, size);
+    return;
+}
+
+fn lock_pick(data: &Vec<i64>, edge: i64, req: pkg_span, listing: pkg_span,
+    cursor: i64, choices: &mut Vec<i64>) -> pkg_span {
+    if cursor < vec::len(choices) {
+        assert vec::get(choices, cursor + 1) == edge;
+        return pkg_load_span(choices, cursor + 4);
+    }
+    let selected = lock_choose(data, req, listing, pkg_span { start: 0, end: 0 });
+    if selected.end != 0 {
+        let empty = vec::new();
+        lock_decide(choices, edge, listing, selected, &empty);
+    }
+    return selected;
+}
+
+fn lock_contains(data: &Vec<i64>, causes: &Vec<i64>, name: pkg_span) -> bool {
+    let mut i = 0;
+    while i < vec::len(causes) {
+        if lock_same(data, pkg_load_span(causes, i), name) { return true; }
+        i = i + 2;
+    }
+    return false;
+}
+
+fn lock_cause(data: &Vec<i64>, causes: &mut Vec<i64>, name: pkg_span) {
+    if !lock_contains(data, causes, name) { pkg_save_span(causes, name); }
+    return;
+}
+
+fn lock_retry(data: &Vec<i64>, requests: &Vec<i64>, choices: &mut Vec<i64>,
+    causes: &mut Vec<i64>) -> bool {
+    while vec::len(choices) > 0 {
+        let end = vec::len(choices) - 1;
+        let at = end + 1 - vec::get(choices, end);
+        let edge = vec::get(choices, at + 1);
+        let request = pkg_request_at(requests, edge);
+        let listing = pkg_load_span(choices, at + 2);
+        let upper = pkg_load_span(choices, at + 4);
+        let relevant = lock_contains(data, causes, request.name);
+        if relevant {
+            let mut i = at + 6;
+            while i < end {
+                lock_cause(data, causes, pkg_load_span(choices, i));
+                i = i + 2;
+            }
+        }
+        while vec::len(choices) > at { let n = vec::pop(choices); }
+        if relevant {
+            let lower = lock_choose(data, request.req, listing, upper);
+            if lower.end != 0 {
+                lock_decide(choices, edge, listing, lower, causes);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn lock_chain(nodes: &Vec<i64>, parents: &Vec<i64>, id: i64, data: &Vec<i64>, causes: &mut Vec<i64>) {
+    let mut next = id;
+    while next > 0 {
+        lock_cause(data, causes, pkg_at(nodes, next).name);
+        next = vec::get(parents, next);
+    }
+    return;
+}
+
+fn lock_conflict(reason: str, data: &Vec<i64>, requests: &Vec<i64>, choices: &mut Vec<i64>,
+    nodes: &Vec<i64>, parents: &Vec<i64>, id: i64, old: i64, name: pkg_span) -> bool {
+    let mut causes = vec::new();
+    lock_chain(nodes, parents, id, data, &mut causes);
+    lock_chain(nodes, parents, old, data, &mut causes);
+    if lock_retry(data, requests, choices, &mut causes) { return false; }
+    let mut out = vec::new();
+    pkg_text(&mut out, reason);
+    pkg_text(&mut out, " for ");
+    pkg_append(&mut out, data, name);
+    pkg_text(&mut out, " required by ");
+    pkg_append(&mut out, data, pkg_at(nodes, id).name);
+    if old > 0 && vec::get(parents, old) != id {
+        pkg_text(&mut out, " and ");
+        pkg_append(&mut out, data, pkg_at(nodes, vec::get(parents, old)).name);
+    }
+    pkg_fail_at("", &out, pkg_all(&out));
+    return false;
+}
+
+fn lock_cycle(data: &Vec<i64>, requests: &Vec<i64>, choices: &mut Vec<i64>,
+    nodes: &Vec<i64>, stack: &Vec<i64>, repeated: i64) -> bool {
+    let mut causes = vec::new();
+    let mut chain = vec::new();
+    let mut active = false;
+    let mut i = 0;
+    while i < vec::len(stack) {
+        let frame = vec::get(stack, i);
+        if frame < 0 {
+            let id = -frame - 1;
+            let name = pkg_at(nodes, id).name;
+            lock_cause(data, &mut causes, name);
+            if id == repeated { active = true; }
+            if active {
+                pkg_append(&mut chain, data, name);
+                pkg_text(&mut chain, " -> ");
+            }
+        }
+        i = i + 1;
+    }
+    if lock_retry(data, requests, choices, &mut causes) { return false; }
+    pkg_append(&mut chain, data, pkg_at(nodes, repeated).name);
+    pkg_fail_at("dependency cycle: ", &chain, pkg_all(&chain));
+    return false;
+}
+
+fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
+    cache: &mut Vec<i64>, dirs: &mut Vec<i64>, choices: &mut Vec<i64>, out: &mut Vec<i64>) -> bool {
+    let app = pkg_at(cache, 0);
+    let mut nodes = vec::new();
+    pkg_store_node(&mut nodes, app);
+    let mut cursor = 0;
+    // Choose all immediate children in reverse name order before visiting
+    // the first one. A negative stack entry marks its parent's completion.
+    let mut stack = vec::new();
+    let mut parents = vec::new();
+    let mut state = vec::new();
+    vec::push(&mut parents, -1);
+    vec::push(&mut stack, 0);
+    vec::push(&mut state, 0);
+    pkg_text(out, "format = 1\n");
+    while vec::len(&stack) > 0 {
+        let mut id = vec::pop(&mut stack);
+        if id < 0 {
+            id = -id - 1;
+            lock_emit(out, data, requests, pkg_at(&nodes, id));
+            vec::set(&mut state, id, 2);
+        }
+        let node = pkg_at(&nodes, id);
+        let mut edge = node.edges.start;
+        if vec::get(&state, id) == 0 {
+            vec::set(&mut state, id, 1);
+            vec::push(&mut stack, -id - 1);
+            edge = node.edges.end;
+        }
+        while edge > node.edges.start {
+            edge = edge - 1;
+            let request = pkg_request_at(requests, edge);
+            let old = lock_find(data, &nodes, request.name);
+            if old >= 0 && vec::get(&state, old) == 1 {
+                return lock_cycle(data, requests, choices, &nodes, &stack, old);
+            }
+            let mut target = vec::new();
+            if request.path.start != 0 {
+                target = lock_path(data, node.origin, request.path);
+            } else {
+                if old >= 0 {
+                    let pin = pkg_at(&nodes, old).origin;
+                    if !pkg_vendor(data, pin) {
+                        return lock_conflict("conflicting sources", data, requests, choices,
+                            &nodes, &parents, id, old, request.name);
+                    }
+                    pkg_append(&mut target, data, pin);
+                } else {
+                    let listing = lock_versions(root, data, dirs, request.name);
+                    let selected = lock_pick(data, edge, request.req, listing, cursor, choices);
+                    if selected.end == 0 {
+                        return lock_conflict("no compatible vendor version", data, requests, choices,
+                            &nodes, &parents, id, old, request.name);
+                    }
+                    cursor = cursor + vec::get(choices, cursor);
+                    pkg_text(&mut target, "vendor:");
+                    pkg_append(&mut target, data, request.name);
+                    vec::push(&mut target, 47);
+                    pkg_append(&mut target, data, selected);
+                }
+            }
+            let mut child = node;
+            if old >= 0 {
+                child = pkg_at(&nodes, old);
+                vec::push(&mut stack, old);
+                if !pkg_same(data, child.origin, &target, pkg_all(&target)) {
+                    return lock_conflict("conflicting sources", data, requests, choices,
+                        &nodes, &parents, id, old, request.name);
+                }
+            } else {
+                child = lock_cached(root, &target, data, requests, cache);
+                if !lock_same(data, request.name, child.name) {
+                    pkg_fail_at("dependency package name mismatch for ", data, request.name);
+                }
+                vec::push(&mut stack, pkg_count(&nodes));
+                vec::push(&mut parents, id);
+                vec::push(&mut state, 0);
+                pkg_store_node(&mut nodes, child);
+            }
+            if request.req.start != 0 {
+                if !lock_matches(data, request.req, child.version) {
+                    return lock_conflict("version conflict", data, requests, choices,
+                        &nodes, &parents, id, old, request.name);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+fn project_lock(root: &Vec<i64>) -> Vec<i64> {
+    let mut entry = "src/main.xeno";
+    if lock_library(root, false) { entry = "src/lib.xeno"; }
+    let mut data = vec::new();
+    let mut cache = vec::new();
+    let mut requests = vec::new();
+    let mut origin = vec::new();
+    pkg_text(&mut origin, ".");
+    let app = lock_open(root, &origin, entry, &mut data, &mut requests);
+    pkg_store_node(&mut cache, app);
+    let mut choices = vec::new();
+    let mut dirs = vec::new();
+    while true {
+        let mut out = vec::new();
+        if lock_attempt(root, &mut data, &mut requests, &mut cache, &mut dirs, &mut choices, &mut out) {
+            return out;
+        }
+    }
+    return vec::new();
+}

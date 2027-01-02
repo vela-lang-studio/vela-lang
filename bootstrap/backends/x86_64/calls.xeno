@@ -1,0 +1,122 @@
+// The caller reserves space for a struct result above all arguments, then
+// pushes arguments left to right. A scalar result stays in [rbp-8].
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
+    define(out, 3 + f);
+    vec::set(out, 1, 0);
+    check(params * 8 + 16 <= 0x7fff_ffff, vec::get(functions, f), "native frame too large");
+    vec::set(out, 2, params);
+    machine(out, "554889e56a00"); // push rbp / mov rbp, rsp / push 0
+    return;
+}
+
+fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    if is_aggregate(type_of(id)) {
+        let count = words(types, type_of(id));
+        let offset = 16 + vec::get(out, 2) * 8;
+        machine(out, "488dbd"); // lea rdi, [rbp+offset]
+        dword(out, offset);
+        machine(out, "4889e6"); // mov rsi, rsp
+        copy_bytes(out, count * 8);
+        discard_slots(out, count);
+        return;
+    }
+    machine(out, "488945f8"); // mov [rbp-8], rax
+    return;
+}
+
+fn emit_return(out: &mut Vec<i64>) {
+    reference(out, 0xe9, 1);
+    return;
+}
+
+fn begin_postconditions(out: &mut Vec<i64>) {
+    define(out, 1);
+    return;
+}
+
+fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    if is_aggregate(type_of(id)) {
+        let offset = 16 + vec::get(out, 2) * 8;
+        machine(out, "488db5"); // lea rsi, [rbp+offset]
+        dword(out, offset);
+        push_copy(out, words(types, type_of(id)));
+        return;
+    }
+    if is_vector_borrow(type_of(id)) {
+        machine(out, "488d45f8"); // lea rax, [rbp-8]
+    } else {
+        machine(out, "488b45f8"); // mov rax, [rbp-8]
+    }
+    return;
+}
+
+fn end_function(out: &mut Vec<i64>, ret: i64) {
+    if ret != 0 && !is_aggregate(ret) { machine(out, "488b45f8"); } // mov rax, [rbp-8]
+    machine(out, "c9c3"); // leave / ret
+    return;
+}
+
+fn save_operand(out: &mut Vec<i64>) {
+    vec::push(out, 0x50); // push rax
+    return;
+}
+
+fn discard_slots(out: &mut Vec<i64>, count: i64) {
+    if count > 0 {
+        check(count <= 0x7fffffff / 8, 0, "native frame too large");
+        machine(out, "4881c4"); // add rsp, count * 8
+        dword(out, count * 8);
+    }
+    return;
+}
+
+fn reserve_result(out: &mut Vec<i64>, count: i64) {
+    machine(out, "4881ec"); // sub rsp, count * 8
+    dword(out, count * 8);
+    return;
+}
+
+fn push_copy(out: &mut Vec<i64>, count: i64) {
+    reserve_result(out, count);
+    machine(out, "4889e7"); // mov rdi, rsp
+    copy_bytes(out, count * 8);
+    return;
+}
+
+fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
+    reference(out, 0xe8, 3 + f);
+    let mut count = 0;
+    let mut i = 0;
+    while i < vec::len(args) {
+        count = count + words(types, type_of(vec::get(args, i)));
+        i = i + 1;
+    }
+    discard_slots(out, count);
+    return;
+}
+
+fn begin_block(out: &mut Vec<i64>) {
+    return;
+}
+
+fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) {
+    if !complete { discard_slots(out, locals); }
+    return;
+}
+
+fn slot_offset(out: &Vec<i64>, state: &Vec<i64>, i: i64) -> i64 {
+    let distance = vec::get(out, 2) - vec::get(state, i + 10);
+    let mut offset = (distance - 1) * 8;
+    if distance >= 0 { offset = (distance + 2) * 8; }
+    check(offset >= -0x80000000 && offset <= 0x7fffffff, vec::get(state, i), "native frame too large");
+    return offset;
+}
+
+fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
+    let offset = slot_offset(out, state, i);
+    vec::push(out, 0x48);
+    vec::push(out, op);
+    vec::push(out, 0x85);
+    dword(out, offset);
+    return;
+}

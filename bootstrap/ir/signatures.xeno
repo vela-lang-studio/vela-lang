@@ -1,0 +1,23 @@
+// The sign keeps visibility. Low bits select Xeno (0), a C import (1)
+// or a C export (2). The remaining bits identify the declaring module.
+fn linkage(functions: &Vec<i64>, f: i64) -> i64 {
+    let tag = vec::get(functions, f + 4);
+    if tag < 0 { return -tag; }
+    return tag;
+}
+
+fn namespace(functions: &Vec<i64>, f: i64) -> i64 {
+    return linkage(functions, f) >> 2;
+}
+
+fn abi(functions: &Vec<i64>, f: i64) -> i64 {
+    return linkage(functions, f) & 3;
+}
+
+fn first_parameter(f: i64) -> i64 {
+    return f + 5;
+}
+
+fn next_function(functions: &Vec<i64>, f: i64) -> i64 {
+    return first_parameter(f) + 2 * vec::get(functions, f + 3);
+}

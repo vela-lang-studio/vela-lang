@@ -1,5 +1,5 @@
 use super::{Format, Session};
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
 
 pub(super) fn check(session: &Session) {
     recompile_library(session);
@@ -30,20 +30,32 @@ pub(super) fn check(session: &Session) {
     );
 }
 
+fn copy_package(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in src.read_dir().unwrap() {
+        let entry = entry.unwrap();
+        let target = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_package(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 fn recompile_library(session: &Session) {
     let work = session.work.path();
-    for dir in ["bootstrap", "scripts", "std", "src/fast"] {
+    copy_package(Path::new("bootstrap"), &work.join("bootstrap"));
+    for dir in ["scripts", "std", "src/backends/x86_64"] {
         fs::create_dir_all(work.join(dir)).unwrap();
     }
     let script = "scripts/bootstrap-native-source.py";
     for path in [
         script,
-        "bootstrap/xenoc.xeno",
-        "bootstrap/x86_64.xeno",
         "std/bytes.xeno",
         "std/math.xeno",
         "std/mem.xeno",
-        "src/fast/runtime.S",
+        "src/backends/x86_64/runtime.S",
     ] {
         fs::copy(path, work.join(path)).unwrap();
     }
