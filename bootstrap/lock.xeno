@@ -1,3 +1,19 @@
 fn project_tree(root: &Vec<i64>) -> Vec<i64> {
     return pkg_load(root, true);
 }
+
+fn project_lock(root: &Vec<i64>) -> Vec<i64> {
+    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
+    let manifest = pkg_file(root, "Xeno.toml");
+    let source = pkg_file(root, "src/main.xeno");
+    let mut requests = vec::new();
+    let identity = pkg_parse_manifest(&manifest, &mut requests);
+    pkg_check(vec::len(&requests) == 0, "dependencies are not supported yet");
+    let mut out = vec::new();
+    pkg_text(&mut out, "format = 1\n\n[[package]]\nname = \"");
+    pkg_append(&mut out, &manifest, identity.name);
+    pkg_text(&mut out, "\"\nversion = \"");
+    pkg_append(&mut out, &manifest, identity.version);
+    pkg_text(&mut out, "\"\nsource = \".\"\ndependencies = []\n");
+    return out;
+}

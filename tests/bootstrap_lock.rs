@@ -1,4 +1,5 @@
 use std::fs;
+use xeno::project::{self, LockMode};
 
 #[path = "bootstrap_project/fixture.rs"]
 mod fixture;
@@ -19,4 +20,16 @@ fn tree_lists_only_direct_dependencies_in_the_seed_order() {
         graph,
         b"units 1.2.0\nscale 1.0.0 -> units\nanswer 0.1.0 -> scale, units\n"
     );
+}
+
+#[test]
+fn creating_a_lock_for_a_single_application_matches_the_seed_byte_for_byte() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    let input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
+    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    assert!(!root.join("Xeno.lock").exists());
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
 }
