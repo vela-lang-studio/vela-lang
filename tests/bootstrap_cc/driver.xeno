@@ -5,6 +5,25 @@ fn main() {
     let output = env::arg(3);
     let mut input = vec::new(u8);
     assert fs::read(&path, &mut input);
+    if link_byte(&mode, 0) == 104 {
+        let file = env::arg(4);
+        let host = driver_cc_host(&cc, &input, &file);
+        assert fs::create(&output, &host, false);
+        return;
+    }
+    if link_byte(&mode, 0) == 108 {
+        let mut args = vec::new(u8);
+        let mut i = 4;
+        while i < env::count() {
+            let arg = env::arg(i);
+            link_copy(&mut args, &arg, link_span { start: 0, end: vec::len(&arg) });
+            vec::push(&mut args, u8(0));
+            i = i + 1;
+        }
+        let image = driver_cc_link(&cc, &input, &args);
+        assert fs::create(&output, &image, true);
+        return;
+    }
     let artifact = driver_cc_compile(&cc, &input, link_byte(&mode, 0) == 98);
     assert fs::create(&output, &artifact, false);
     return;

@@ -1,9 +1,13 @@
-fn driver_cc_path(command: &mut Vec<u8>, path: &Vec<u8>, message: str) {
+fn driver_cc_path(command: &mut Vec<u8>, path: &Vec<u8>, compiler: bool) {
+    let mut message = "expected an absolute C source path";
+    if compiler { message = "expected an absolute C compiler path"; }
     link_check(vec::len(path) != 0 && link_byte(path, 0) == 47, message);
     let mut i = 0;
     while i < vec::len(path) {
         let byte = vec::get(path, i);
         link_check(byte != u8(0), message);
+        // env treats '=' as an assignment only before the tool's arguments.
+        link_check(!compiler || byte != u8(61), "C compiler path cannot contain '='");
         vec::push(command, byte);
         i = i + 1;
     }
@@ -19,9 +23,17 @@ fn driver_cc_command(cc: &Vec<u8>) -> Vec<u8> {
     if vec::len(cc) == 0 {
         link_text(&mut command, "/usr/bin/cc\0");
     } else {
-        driver_cc_path(&mut command, cc, "expected an absolute C compiler path");
+        driver_cc_path(&mut command, cc, true);
     }
     return command;
+}
+
+fn driver_cc_object(command: Vec<u8>, input: &Vec<u8>, bare: bool) -> Vec<u8> {
+    let mut object = vec::new(u8);
+    let status = process::run(&command, input, &mut object);
+    link_check(status == 0, "C compiler failed");
+    link_check_object(&object, bare);
+    return object;
 }
 
 fn driver_cc_compile(cc: &Vec<u8>, source: &Vec<u8>, bare: bool) -> Vec<u8> {
@@ -30,9 +42,33 @@ fn driver_cc_compile(cc: &Vec<u8>, source: &Vec<u8>, bare: bool) -> Vec<u8> {
         link_text(&mut command, "-ffreestanding\0-fno-stack-protector\0-fno-asynchronous-unwind-tables\0-fno-unwind-tables\0");
     }
     link_text(&mut command, "-std=c11\0-O3\0-pipe\0-c\0-x\0c\0-\0-o\0/proc/self/fd/1\0");
-    let mut object = vec::new(u8);
-    let status = process::run(&command, source, &mut object);
-    link_check(status == 0, "C compiler failed");
-    link_check_object(&object, bare);
-    return object;
+    return driver_cc_object(command, source, bare);
+}
+
+fn driver_cc_host(cc: &Vec<u8>, header: &Vec<u8>, path: &Vec<u8>) -> Vec<u8> {
+    let mut command = driver_cc_command(cc);
+    link_text(&mut command, "-std=c11\0-O3\0-pipe\0-c\0-x\0c\0-include\0/proc/self/fd/0\0-o\0/proc/self/fd/1\0");
+    driver_cc_path(&mut command, path, false);
+    return driver_cc_object(command, header, false);
+}
+
+// The driver supplies complete, NUL-terminated arguments from its link plan.
+fn driver_cc_link(cc: &Vec<u8>, object: &Vec<u8>, args: &Vec<u8>) -> Vec<u8> {
+    let mut command = driver_cc_command(cc);
+    if link_is_archive(object, link_span { start: 0, end: vec::len(object) }) {
+        // Only the driver's own bundle stands for an explicit list of objects.
+        link_text(&mut command, "-Wl,--push-state,--whole-archive\0/proc/self/fd/0\0-Wl,--pop-state\0");
+    } else {
+        link_check_object(object, false);
+        link_text(&mut command, "/proc/self/fd/0\0");
+    }
+    let n = vec::len(args);
+    link_check(n == 0 || link_byte(args, n - 1) == 0, "unterminated C link argument");
+    link_copy(&mut command, args, link_span { start: 0, end: n });
+    link_text(&mut command, "-o\0/proc/self/fd/1\0");
+    let mut image = vec::new(u8);
+    let status = process::run(&command, object, &mut image);
+    link_check(status == 0, "C linker failed");
+    link_check_executable(&image);
+    return image;
 }

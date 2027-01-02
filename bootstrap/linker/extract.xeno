@@ -42,10 +42,13 @@ fn archive_member(members: &Vec<i64>, at: i64) -> link_span {
     return link_span { start: 0, end: 0 };
 }
 
+fn link_is_archive(data: &Vec<u8>, image: link_span) -> bool {
+    return image.end - image.start >= 8 &&
+        link_matches(data, link_span { start: image.start, end: image.start + 8 }, "!<arch>\n");
+}
+
 fn archive_index(data: &Vec<u8>, image: link_span, members: &mut Vec<i64>) -> Vec<i64> {
-    link_check(image.end - image.start >= 68 &&
-               link_matches(data, link_span { start: image.start, end: image.start + 8 }, "!<arch>\n"),
-               "expected a regular archive");
+    link_check(image.end - image.start >= 68 && link_is_archive(data, image), "expected a regular archive");
     let first = image.start + 8;
     link_check(link_read(data, first, 2) == 0x202f, "missing archive index");
     let table = archive_payload(data, image, first);

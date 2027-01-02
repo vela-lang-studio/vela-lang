@@ -48,9 +48,15 @@ impl Driver {
                 .current_dir(self.0.path())
                 .env_clear()
                 .env("PATH", "/nonexistent")
+                .env("LD_RUN_PATH", "/not-for-the-program")
                 .env("TMPDIR", self.0.path())
                 .args(args),
         )
+    }
+
+    fn success(&self, args: &[&str]) {
+        let out = self.run(args);
+        assert!(out.status.success(), "{args:?} {out:?}");
     }
 
     fn reject(&self, args: &[&str], reason: &str) -> Output {
@@ -87,6 +93,10 @@ fn the_compiler_path_is_explicit_and_does_not_use_path_lookup() {
     driver.reject(
         &["gcc", "compile", "source.c", "out.o"],
         "absolute C compiler path",
+    );
+    driver.reject(
+        &["/path/cc=other", "compile", "source.c", "out.o"],
+        "C compiler path cannot contain '='",
     );
 }
 
@@ -169,5 +179,187 @@ fn freestanding_objects_reject_undefined_symbols_and_link_without_libc() {
                 .success()
         );
         fs::remove_file(driver.path("bare.o")).unwrap();
+    }
+}
+
+#[test]
+fn supplied_c_definitions_must_match_the_generated_declarations() {
+    let driver = Driver::new();
+    fs::write(driver.path("api.h"), "long c_add(long, long);\n").unwrap();
+    fs::write(driver.path("local.h"), "#define SUM(x,y) ((x)+(y))\n").unwrap();
+    let path = driver.path("C host, x=@arg.c");
+    for cc in ["/usr/bin/gcc", "/usr/bin/clang"] {
+        driver.reject(
+            &[cc, "host", "api.h", "host.o", "file.c"],
+            "absolute C source path",
+        );
+        let args = [cc, "host", "api.h", "host.o", path.to_str().unwrap()];
+        fs::write(&path, "int c_add(void){return 42;}").unwrap();
+        let out = driver.reject(&args, "C compiler failed");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("c_add"),
+            "{out:?}"
+        );
+        fs::write(
+            &path,
+            "#include \"local.h\"\nlong c_add(long a,long b){return SUM(a,b);}",
+        )
+        .unwrap();
+        let out = driver.run(&args);
+        assert!(out.status.success(), "{out:?}");
+        let obj = driver.path("host.o");
+        let symbols = Command::new("nm").arg(&obj).output().unwrap();
+        assert!(
+            symbols.status.success()
+                && String::from_utf8_lossy(&symbols.stdout).contains(" T c_add"),
+            "{symbols:?}"
+        );
+        fs::remove_file(obj).unwrap();
+    }
+}
+
+#[test]
+fn link_uses_the_prepared_object_and_preserves_input_paths_as_arguments() {
+    let driver = Driver::new();
+    fs::write(
+        driver.path("main.c"),
+        "extern long c_add(long,long); int main(void){return c_add(20,22)!=42;}",
+    )
+    .unwrap();
+    fs::write(driver.path("api.h"), "long c_add(long, long);\n").unwrap();
+    let host = std::path::Path::new("examples/ffi/host.c")
+        .canonicalize()
+        .unwrap();
+    let obj = driver.path("host, spaced.o");
+    for (cc, ld) in [
+        ("/usr/bin/gcc", "/usr/bin/clang"),
+        ("/usr/bin/clang", "/usr/bin/gcc"),
+    ] {
+        driver.success(&[cc, "compile", "main.c", "app.o"]);
+        let out = driver.reject(&[ld, "link", "app.o", "bad"], "C linker failed");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("c_add"),
+            "{out:?}"
+        );
+        driver.success(&[
+            ld,
+            "host",
+            "api.h",
+            "host, spaced.o",
+            host.to_str().unwrap(),
+        ]);
+        for flag in ["-pie", "-no-pie"] {
+            driver.success(&[ld, "link", "app.o", "exe", obj.to_str().unwrap(), flag]);
+            let exe = driver.path("exe");
+            assert!(child::output(&mut Command::new(&exe)).status.success());
+            fs::remove_file(exe).unwrap();
+        }
+        fs::remove_file(driver.path("app.o")).unwrap();
+        fs::remove_file(&obj).unwrap();
+    }
+}
+
+#[test]
+fn an_empty_output_or_shared_library_cannot_pass_for_an_executable() {
+    let driver = Driver::new();
+    fs::write(driver.path("main.c"), "int main(void){return 0;}").unwrap();
+    driver.success(&["", "compile", "main.c", "app.o"]);
+    driver.reject(
+        &["/usr/bin/true", "link", "app.o", "empty"],
+        "executable ELF",
+    );
+    driver.reject(
+        &["", "link", "app.o", "shared", "-shared", "-Wl,-e,main"],
+        "executable ELF",
+    );
+}
+
+#[test]
+fn only_the_driver_owned_archive_pulls_every_object_into_the_program() {
+    let driver = Driver::new();
+    let files = [
+        ("main", "int expected; int main(void){return expected!=42;}"),
+        (
+            "init",
+            "extern int expected; __attribute__((constructor)) static void init(void){expected=42;}",
+        ),
+        (
+            "unused",
+            "int missing(void); int fallback(void){return missing();}",
+        ),
+    ];
+    for (name, source) in files {
+        fs::write(driver.path(&format!("{name}.c")), source).unwrap();
+        driver.success(&["", "compile", &format!("{name}.c"), &format!("{name}.o")]);
+    }
+    for args in [
+        &["rcs", "batch.a", "main.o", "init.o"][..],
+        &["rcs", "external.a", "unused.o"],
+    ] {
+        let out = Command::new("ar")
+            .current_dir(driver.0.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let external = driver.path("external.a");
+    for cc in ["/usr/bin/gcc", "/usr/bin/clang"] {
+        driver.success(&[cc, "link", "batch.a", "app", external.to_str().unwrap()]);
+        assert!(
+            child::output(&mut Command::new(driver.path("app")))
+                .status
+                .success()
+        );
+        fs::remove_file(driver.path("app")).unwrap();
+    }
+}
+
+// Simulate a tool that wrote a partial result or failed after producing valid bytes.
+#[test]
+fn tool_success_and_complete_compatible_elf_bytes_are_both_required() {
+    let driver = Driver::new();
+    fs::write(
+        driver.path("tool.c"),
+        r#"
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <unistd.h>
+        int main(void) {
+            if (getenv("LD_RUN_PATH") || !getenv("TMPDIR")) return 3;
+            FILE *in = fopen("reply", "rb");
+            if (!in) return 4;
+            int c;
+            while ((c = fgetc(in)) != EOF) putchar(c);
+            return access("fail", F_OK) == 0;
+        }
+    "#,
+    )
+    .unwrap();
+    driver.success(&["", "compile", "tool.c", "tool.o"]);
+    driver.success(&["", "link", "tool.o", "fake compiler"]);
+    let path = driver.path("fake compiler");
+    let cc = path.to_str().unwrap();
+    let link = [cc, "link", "tool.o", "rejected"];
+    let compile = [cc, "compile", "tool.c", "rejected"];
+    let obj = fs::read(driver.path("tool.o")).unwrap();
+    let image = fs::read(&path).unwrap();
+    let reply = driver.path("reply");
+    fs::write(&reply, &image).unwrap();
+    driver.success(&[cc, "link", "tool.o", "copy"]);
+    assert_eq!(fs::read(driver.path("copy")).unwrap(), image);
+    fs::write(driver.path("fail"), "").unwrap();
+    driver.reject(&link, "C linker failed");
+    fs::write(&reply, &obj).unwrap();
+    driver.reject(&compile, "C compiler failed");
+    fs::remove_file(driver.path("fail")).unwrap();
+    driver.reject(&link, "executable ELF");
+    fs::write(&reply, &image[..image.len() - 1]).unwrap();
+    driver.reject(&link, "range");
+    for (offset, reason) in [(18, "executable ELF"), (24, "entry"), (32, "range")] {
+        let mut broken = image.clone();
+        broken[offset..offset + 8].fill(0xff);
+        fs::write(&reply, broken).unwrap();
+        driver.reject(&link, reason);
     }
 }
