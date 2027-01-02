@@ -9,9 +9,10 @@ fn decimal(input: &Vec<i64>, pos: i64) -> Decimal {
     check(digit(byte(input, pos)), pos, "expected decimal project field");
     let mut i = pos;
     let mut value = 0;
+    let limit = source_length(input);
     while digit(byte(input, i)) {
         let d = byte(input, i) - 48;
-        check(value <= (vec::len(input) - d) / 10, pos, "project field too large");
+        check(value <= (limit - d) / 10, pos, "project field too large");
         value = value * 10 + d;
         i = i + 1;
     }
