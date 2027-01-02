@@ -226,3 +226,153 @@ fn linking_rejects_invalid_inputs_and_unapproved_build_dependencies_before_publi
     assert_eq!(fs::read(dir.join("main.o")).unwrap(), prior);
     assert!(!dir.join("proof.lean").exists());
 }
+
+#[test]
+fn consistent_target_checks_precede_archiving_or_linking() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let driver = compile_driver(dir);
+    fs::write(dir.join("main.xeno"), "fn main()->i64{return 42;}").unwrap();
+    success(run(
+        dir,
+        &driver,
+        &["build", "main.xeno", "--emit", "obj", "-o", "app.o"],
+    ));
+    let mut object = fs::read(dir.join("app.o")).unwrap();
+    for (field, value) in [
+        (4, 1),
+        (5, 2),
+        (6, 0),
+        (7, 9),
+        (8, 1),
+        (18, 183),
+        (20, 0),
+        (52, 32),
+    ] {
+        let before = object[field];
+        object[field] = value;
+        fs::write(dir.join("alien.o"), &object).unwrap();
+        for mode in ["static", "exe"] {
+            let out = run(
+                dir,
+                &driver,
+                &["link", "alien.o", "--emit", mode, "-o", "alien"],
+            );
+            assert!(!out.status.success(), "accepted {field}={value} as {mode}");
+            assert!(!dir.join("alien").exists());
+        }
+        object[field] = before;
+    }
+    object[7] = 3;
+    fs::write(dir.join("gnu.o"), &object).unwrap();
+    success(run(
+        dir,
+        &driver,
+        &["link", "gnu.o", "--emit", "exe", "-o", "gnu"],
+    ));
+    assert_eq!(success(run(dir, &dir.join("gnu"), &[])), b"42\n");
+}
+
+#[test]
+fn each_dynamic_library_uses_its_own_search_path_and_rejects_shadowed_names() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let driver = compile_driver(dir);
+    for subdir in ["bundle/bin", "bundle/api", "bundle/base"] {
+        fs::create_dir_all(dir.join(subdir)).unwrap();
+    }
+    let base = "bundle/base/libbase.so.1";
+    let api = "bundle/api/libapi.so";
+    let app = "bundle/bin/app";
+    fs::write(
+        dir.join("base.xeno"),
+        r#"pub extern "C" fn base()->i64{return 21;}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("api.xeno"),
+        r#"extern "C" fn base()->i64;pub extern "C" fn twice()->i64{return 2*base();}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.xeno"),
+        r#"extern "C" fn twice()->i64;fn main()->i64{return twice();}"#,
+    )
+    .unwrap();
+    success(run(
+        dir,
+        &driver,
+        &["build", "base.xeno", "--emit", "shared", "-o", base],
+    ));
+    success(run(
+        dir,
+        &driver,
+        &[
+            "build",
+            "api.xeno",
+            "--emit",
+            "shared",
+            "--allow-ffi",
+            "--link",
+            base,
+            "-o",
+            api,
+        ],
+    ));
+    let original = fs::read(dir.join(base)).unwrap();
+    for field in [7, 8] {
+        let mut foreign = original.clone();
+        foreign[field] = 9;
+        fs::write(dir.join(base), foreign).unwrap();
+        let rejected = run(
+            dir,
+            &driver,
+            &[
+                "build",
+                "api.xeno",
+                "--emit",
+                "shared",
+                "--allow-ffi",
+                "--link",
+                base,
+                "-o",
+                "bad.so",
+            ],
+        );
+        assert!(
+            !rejected.status.success(),
+            "accepted incompatible dynamic ABI at {field}"
+        );
+        assert!(!dir.join("bad.so").exists());
+    }
+    fs::write(dir.join(base), &original).unwrap();
+    let shadow = dir.join("bundle/api/libbase.so.1");
+    symlink("../missing", &shadow).unwrap();
+    let out = run(
+        dir,
+        &driver,
+        &[
+            "build",
+            "app.xeno",
+            "--allow-ffi",
+            "--link",
+            api,
+            "--link",
+            base,
+            "-o",
+            app,
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("shadowed library"));
+    assert!(!dir.join(app).exists());
+    fs::remove_file(&shadow).unwrap();
+    success(run(
+        dir,
+        &driver,
+        &["build", "app.xeno", "--allow-ffi", "--link", api, "-o", app],
+    ));
+    fs::rename(dir.join("bundle"), dir.join("moved")).unwrap();
+    assert_eq!(success(run(dir, &dir.join("moved/bin/app"), &[])), b"42\n");
+}

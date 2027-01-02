@@ -6,6 +6,10 @@ fn link_machine() -> i64 {
     return 62; // EM_X86_64
 }
 
+fn link_accepts_abi(os: i64, version: i64) -> bool {
+    return (os == 0 || os == 3) && version == 0;
+}
+
 fn link_readonly_section(kind: i64) -> bool {
     // PROGBITS, NOTE, and Clang's X86_64_UNWIND records.
     return kind == 1 || kind == 7 || kind == 0x7000_0001;
