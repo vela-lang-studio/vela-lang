@@ -82,6 +82,11 @@ fn all_hosted_backends_run_linked_images_and_reject_scripts_and_empty_input() {
 }
 
 #[test]
+fn separate_anonymous_inputs_are_passed_in_argument_order() {
+    process::check_files(hosted);
+}
+
+#[test]
 fn child_input_and_output_are_raw_owned_bytes() {
     let src = r#"
         fn main()->i64 {
@@ -122,7 +127,7 @@ fn child_can_write_large_output_before_consuming_large_input() {
 
 #[test]
 fn process_is_a_host_call_with_two_shared_arguments_and_an_exclusive_result() {
-    for operation in ["run", "run_quiet", "run_image"] {
+    for operation in ["run", "run_quiet", "run_image", "run_files"] {
         check_process_call(operation);
     }
 }

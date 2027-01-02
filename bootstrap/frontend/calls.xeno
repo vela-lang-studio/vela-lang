@@ -60,7 +60,7 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
             return 2;
         }
         check(matches(s, member, "run") || matches(s, member, "run_quiet") ||
-            matches(s, member, "run_image"), name, "unknown builtin");
+            matches(s, member, "run_image") || matches(s, member, "run_files"), name, "unknown builtin");
         check(n == 3, name, "invalid arguments");
         shared_bytes(type_of(vec::get(args, 0)), first_pos);
         shared_bytes(type_of(vec::get(args, 1)), second_pos);

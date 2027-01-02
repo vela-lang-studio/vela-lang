@@ -42,6 +42,19 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     lock.push_str("assert fs::private_dir(&path);assert fs::lock(&path,true);assert !fs::lock(&path,false);assert fs::unlock();assert !fs::unlock();assert fs::lock(&path,false);return 42;}");
     let mut cases: Vec<(&[u8], i32, &[u8])> = vec![
         (lock.as_bytes(), 0, b"42\n"),
+        (br#"fn main()->i64 {
+            let mut command=vec::new(u8);
+            let args="/bin/cat\0\0";
+            let mut i=0;
+            while i<text::len(args) {vec::push(&mut command,u8(text::byte(args,i)));i=i+1;}
+            let mut data=vec::new(u8);
+            vec::push(&mut data,u8(1));
+            while vec::len(&data)<8 {vec::push(&mut data,u8(0));}
+            vec::push(&mut data,u8(42));
+            let mut output=vec::new(u8);
+            assert process::run_files(&command,&data,&mut output)==0;
+            return i64(vec::pop(&mut output));
+        }"#,0,b"42\n"),
         (b"fn main()->i64 {
             let mut data=vec::new(u8);
             vec::push(&mut data,u8(42));

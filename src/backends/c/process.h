@@ -159,8 +159,49 @@ static inline int64_t xeno_rt_invoke(char **argv, const xeno_rt_vec *image, cons
     return result;
 }
 
+// A name is valid until the direct child exits. The parent keeps the
+// close-on-exec descriptor open, with the file contents sealed.
+typedef struct { long fd; char name[32]; } xeno_rt_input;
+
+static inline long xeno_rt_file_args(char **argv, const xeno_rt_vec *input, xeno_rt_vec *output,
+                                     size_t pos, size_t count) {
+    xeno_rt_input *files = calloc(count, sizeof *files);
+    if (!files) return -12;
+    const unsigned char *bytes = input->data;
+    size_t offset = 0, opened = 0;
+    long status = 0;
+    for (size_t i = 1; i < count; ++i) {
+        if (*argv[i]) continue;
+        if (input->len - offset < 8) { status = -22; break; }
+        uint64_t size;
+        __builtin_memcpy(&size, bytes + offset, 8);
+        offset += 8;
+        if (size > input->len - offset) { status = -22; break; }
+        long fd = xeno_rt_sys(319, (long)"xeno", 3, 0, 0); // CLOEXEC | ALLOW_SEALING
+        if (fd < 0) { status = fd; break; }
+        xeno_rt_input *file = &files[opened++];
+        file->fd = fd;
+        status = xeno_rt_send(fd, bytes + offset, size);
+        if (status < 0) break;
+        status = xeno_rt_sys(72, fd, 1033, 15, 0); // F_ADD_SEALS
+        if (status < 0) break;
+        int n = snprintf(file->name, sizeof file->name, "/proc/%ld/fd/%ld",
+                         xeno_rt_sys(39, 0, 0, 0, 0), fd);
+        if (n < 0 || (size_t)n >= sizeof file->name) { status = -5; break; }
+        argv[i] = file->name;
+        offset += size;
+    }
+    if (status >= 0) {
+        xeno_rt_vec empty = {0};
+        status = offset == input->len ? xeno_rt_invoke(argv, NULL, &empty, output, pos, 0) : -22;
+    }
+    while (opened) xeno_rt_close(files[--opened].fd);
+    free(files);
+    return status;
+}
+
 static inline int64_t xeno_rt_process(const xeno_rt_vec *command, const xeno_rt_vec *input,
-                                      xeno_rt_vec *output, size_t pos, _Bool quiet) {
+                                      xeno_rt_vec *output, size_t pos, _Bool quiet, _Bool files) {
     char *bytes = command->data;
     if (!command->len || bytes[command->len - 1] != 0) return -22;
     size_t i = 0;
@@ -173,7 +214,8 @@ static inline int64_t xeno_rt_process(const xeno_rt_vec *command, const xeno_rt_
     size_t next = 0;
     for (i = 0; i < command->len; ++i)
         if (!i || !bytes[i - 1]) argv[next++] = bytes + i;
-    long result = xeno_rt_invoke(argv, NULL, input, output, pos, quiet);
+    long result = files ? xeno_rt_file_args(argv, input, output, pos, count)
+                        : xeno_rt_invoke(argv, NULL, input, output, pos, quiet);
     free(argv);
     return result;
 }
@@ -187,10 +229,15 @@ static inline int64_t xeno_rt_process_run_image(const xeno_rt_vec *image, const 
 
 static inline int64_t xeno_rt_process_run(const xeno_rt_vec *command, const xeno_rt_vec *input,
                                           xeno_rt_vec *output, size_t pos) {
-    return xeno_rt_process(command, input, output, pos, 0);
+    return xeno_rt_process(command, input, output, pos, 0, 0);
+}
+
+static inline int64_t xeno_rt_process_run_files(const xeno_rt_vec *command, const xeno_rt_vec *input,
+                                                xeno_rt_vec *output, size_t pos) {
+    return xeno_rt_process(command, input, output, pos, 0, 1);
 }
 
 static inline int64_t xeno_rt_process_run_quiet(const xeno_rt_vec *command, const xeno_rt_vec *input,
                                                 xeno_rt_vec *output, size_t pos) {
-    return xeno_rt_process(command, input, output, pos, 1);
+    return xeno_rt_process(command, input, output, pos, 1, 0);
 }

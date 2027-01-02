@@ -24,7 +24,7 @@
 
 [`env` 和 `fs`](host.md)使用 `Vec<u8>` 保留原始字节。`env::count()` 和 `env::arg(i)` 忽略程序名。`env::var` 查询原始环境值。`process::image` 读取当前宿主的可执行文件，`fs::private_dir` 与 `fs::read_private` [核对目录与文件的属主和写权限](host-inputs.md)。`fs::read` 和 `fs::list` 只在成功后更新缓冲区。`fs::create` 独占创建文件。`fs::cwd` 和 `fs::mkdir` 处理工作目录和单层目录创建。`fs::lock`、`fs::unlock` 协调访问，`fs::replace` 按预期旧字节替换普通文件。`fs::same_file` 比较已有文件的身份，`fs::publish` [原子发布单个产物](bootstrap-output.md)。Linux x86-64 应用可从解释器、直接 ELF、优化原生路径和[两种自举编译器](bootstrap-driver.md)使用。契约与可移植的 Wasm 子集不包含宿主文件状态。
 
-[子进程](process.md)使用 `process::run` 和 `process::run_quiet` 传递显式工具路径、原始参数和二进制输入。前者继承标准错误，后者在标准错误非空时拒绝接收结果。[`process::run_image`](process-images.md) 接收已链接的受信任原生应用映像和输入，继承标准错误，不传额外参数。三者都等待直接子进程退出。程序权限、环境、等待时间和内存用量由宿主管理。
+[子进程](process.md)使用 `process::run` 和 `process::run_quiet` 传递显式工具路径、原始参数和二进制输入。前者继承标准错误，后者在标准错误非空时拒绝接收结果。[`process::run_image`](process-images.md) 接收已链接的受信任原生应用映像和输入，继承标准错误，不传额外参数。[`process::run_files`](process.md#给工具传多份独立文件)按参数顺序传递多份独立的匿名文件。四种调用都等待直接子进程退出。程序权限、环境、等待时间和内存用量由宿主管理。
 
 [`process::write_stderr(bytes: &Vec<u8>) -> bool`](process.md#写入标准错误) 把当前进程的原始字节写入标准错误，保留程序标准输出。空向量成功，错误返回 `false`。进程的信号处置仍然有效。
 

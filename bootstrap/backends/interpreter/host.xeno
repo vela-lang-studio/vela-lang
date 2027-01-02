@@ -62,13 +62,14 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         vm_from_bytes(heap, arg, &data, pos);
         return 1;
     }
-    if kind >= 23 && kind <= 25 {
+    if (kind >= 23 && kind <= 25) || kind == 33 {
         let source = vm_to_bytes(heap, arg, pos);
         let input = vm_to_bytes(heap, second, pos);
         let mut status = 0;
         if kind == 23 { status = process::run(&source, &input, &mut data); }
         if kind == 24 { status = process::run_quiet(&source, &input, &mut data); }
         if kind == 25 { status = process::run_image(&source, &input, &mut data); }
+        if kind == 33 { status = process::run_files(&source, &input, &mut data); }
         if status >= 0 { vm_from_bytes(heap, third, &data, pos); }
         return status;
     }
