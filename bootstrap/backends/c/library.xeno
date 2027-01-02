@@ -73,18 +73,57 @@ pub fn translation_unit(input: Vec<i64>, allow_ffi: bool) -> Vec<u8> {
     return c_render(&out, true);
 }
 
+// The same body checks run for every function, including unreachable helpers.
+pub fn freestanding(input: Vec<i64>) -> Vec<u8> {
+    let mut functions = type_table();
+    let source = declared_source(input, &mut functions);
+    c_check_freestanding(&functions);
+    let mut state = vec::new();
+    vec::push(&mut state, c_bare_entry());
+    let out = compile_functions_with(&source, &functions, false, state);
+    return c_render(&out, true);
+}
+
+fn c_check_freestanding(functions: &Vec<i64>) {
+    let mut f = vec::get(functions, 0);
+    let mut exported = false;
+    while f < vec::len(functions) {
+        let pos = vec::get(functions, f);
+        check(abi(functions, f) != 1, pos, "freestanding objects cannot use C imports");
+        if abi(functions, f) == 2 { exported = true; }
+        check(!is_vector(vec::get(functions, f + 1)), pos, "freestanding objects cannot use vectors");
+        let mut param = first_parameter(f);
+        while param < next_function(functions, f) {
+            check(!is_vector(vec::get(functions, param + 1)), vec::get(functions, param),
+                "freestanding objects cannot use vectors or vector borrows");
+            param = param + 2;
+        }
+        f = next_function(functions, f);
+    }
+    check(exported, 0, "a freestanding object requires an exported C function");
+    return;
+}
+
+fn c_append_source(bytes: &mut Vec<u8>, text: str) {
+    let mut i = 0;
+    while i < text::len(text) {
+        vec::push(bytes, u8(text::byte(text, i)));
+        i = i + 1;
+    }
+    return;
+}
+
 fn c_render(out: &Vec<i64>, embed: bool) -> Vec<u8> {
     let mut bytes = vec::new(u8);
     let mut i = vec::get(out, 1);
     while i < vec::len(out) {
         let mut word = vec::get(out, i);
         if word < 0 {
-            let mut header = c_include(word);
-            if embed { header = c_header_source(word); }
-            let mut j = 0;
-            while j < text::len(header) {
-                vec::push(&mut bytes, u8(text::byte(header, j)));
-                j = j + 1;
+            if embed {
+                c_append_source(&mut bytes, c_header_source(word));
+                if word == c_runtime_tag() && c_is_bare(out) { c_append_source(&mut bytes, c_copy_source()); }
+            } else {
+                c_append_source(&mut bytes, c_include(word));
             }
         }
         while word > 1 {
