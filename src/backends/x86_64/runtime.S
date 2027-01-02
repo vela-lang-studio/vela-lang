@@ -1044,7 +1044,21 @@ failure c_buffer_overflow, "C buffer address overflow"
 failure c_buffer_overlap, "overlapping C buffers"
 .endif
 
-# process::run and process::run_quiet. r12 points at the process block.
+.global process_write_stderr
+process_write_stderr:
+    mov rsi, [rdi]
+    mov eax, 1
+    test rsi, rsi
+    jz .Lwritten
+    mov rdx, [rsi]
+    add rsi, 16
+    mov edi, 2
+    call .Lwrite_all
+    shr rax, 63
+    xor eax, 1              # successful writes return a nonnegative count
+    ret
+
+# All process launches share the same input, capture and wait protocol.
 # Keep the argv pointers and pending output in two private vector slots.
 .equ .Lpr_argv, 0
 .equ .Lpr_bytes, 8
@@ -1055,8 +1069,13 @@ failure c_buffer_overlap, "overlapping C buffers"
 .equ .Lpr_error, 48
 .equ .Lpr_pos, 56
 .equ .Lpr_stderr, 64
-.equ .Lpr_quiet, 72
-.equ .Lpr_frame, 80
+.equ .Lpr_mode, 72
+.equ .Lpr_image, 80
+.equ .Lpr_frame, 96
+.global process_run_image
+process_run_image:
+    mov r8d, 2
+    jmp .Lpr_enter
 .global process_run_quiet
 process_run_quiet:
     mov r8d, 1
@@ -1076,10 +1095,24 @@ process_run:
     mov qword ptr [rsp + .Lpr_stdin], -1
     mov qword ptr [rsp + .Lpr_stdout], -1
     mov qword ptr [rsp + .Lpr_stderr], -1
-    mov [rsp + .Lpr_quiet], r8d
+    mov qword ptr [rsp + .Lpr_image], -1
+    mov [rsp + .Lpr_mode], r8d
     mov r15, [rsi]
     mov r14, rdx
     mov r13, [rdi]
+    cmp r8d, 2
+    jne .Lpr_command
+    mov rbx, -8             # ENOEXEC
+    test r13, r13
+    jz .Lpr_done
+    cmp qword ptr [r13], 64
+    jb .Lpr_done
+    cmp dword ptr [r13 + 16], 0x464c457f
+    jne .Lpr_done
+    cmp dword ptr [r13 + 19], 0x01010246  # ELF64, little endian, version 1
+    jne .Lpr_done
+    jmp .Lpr_input
+.Lpr_command:
     mov rbx, -22            # EINVAL
     test r13, r13
     jz .Lpr_done
@@ -1114,6 +1147,7 @@ process_run:
     mov rcx, [rsp + .Lpr_pos]
     call vec_push
 
+.Lpr_input:
     call .Lpr_memfd
     test rax, rax
     js .Lpr_failed
@@ -1134,8 +1168,22 @@ process_run:
     test rax, rax
     js .Lpr_failed
     mov [rsp + .Lpr_stdout], rax
-    cmp dword ptr [rsp + .Lpr_quiet], 0
+    cmp dword ptr [rsp + .Lpr_mode], 0
     je .Lpr_pipe_open
+    cmp dword ptr [rsp + .Lpr_mode], 2
+    jne .Lpr_quiet
+    call .Lpr_memfd
+    test rax, rax
+    js .Lpr_failed
+    mov [rsp + .Lpr_image], rax
+    mov rdi, rax
+    mov rdx, [r13]
+    lea rsi, [r13 + 16]
+    call .Lwrite_all
+    test rax, rax
+    js .Lpr_failed
+    jmp .Lpr_pipe_open
+.Lpr_quiet:
     call .Lpr_memfd
     test rax, rax
     js .Lpr_failed
@@ -1229,6 +1277,8 @@ process_run:
 .Lpr_failed:
     mov rbx, rax
 .Lpr_done:
+    mov rdi, [rsp + .Lpr_image]
+    call .Lpr_close
     mov rdi, [rsp + .Lpr_stderr]
     call .Lpr_close
     mov rdi, [rsp + .Lpr_stdout]
@@ -1280,12 +1330,27 @@ process_run:
     test rax, rax
     js .Lpr_child_error
 .Lpr_exec:
-    mov rsi, [rsp + .Lpr_argv]
-    add rsi, 16
-    mov rdi, [rsi]
     mov rax, [r12]
     mov rdx, [r12 + 8]
     lea rdx, [rdx + rax*8 + 8]  # envp follows argv's terminating null
+    mov rdi, [rsp + .Lpr_image]
+    test rdi, rdi
+    js .Lpr_exec_path
+    mov r10, rdx
+    lea rax, [rip + .Lpr_test]
+    push 0
+    push rax
+    mov rdx, rsp
+    lea rsi, [rip + .Lpr_empty]
+    mov r8d, 0x1000         # AT_EMPTY_PATH
+    mov eax, 322            # execveat
+    syscall
+    add rsp, 16
+    jmp .Lpr_child_error
+.Lpr_exec_path:
+    mov rsi, [rsp + .Lpr_argv]
+    add rsi, 16
+    mov rdi, [rsi]
     mov eax, 59             # execve
     syscall
 .Lpr_child_error:
@@ -1317,6 +1382,10 @@ process_run:
     ret
 .Lpr_name:
     .asciz "xeno"
+.Lpr_test:
+    .asciz "xeno-test"
+.Lpr_empty:
+    .asciz ""
 .Lpr_rewind:
     xor esi, esi
     xor edx, edx

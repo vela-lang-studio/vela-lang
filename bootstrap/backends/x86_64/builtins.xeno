@@ -68,6 +68,31 @@ fn vector_access(out: &mut Vec<i64>, s: &Vec<i64>, member: i64, item: i64, pos: 
     return;
 }
 
+fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
+    if matches(s, name, "env") {
+        if matches(s, member, "count") { return rt_arg_count(); }
+        if matches(s, member, "arg") { return rt_arg(); }
+    }
+    if matches(s, name, "process") {
+        if matches(s, member, "write_stderr") { return rt_process_write_stderr(); }
+        if matches(s, member, "run") { return rt_process_run(); }
+        if matches(s, member, "run_quiet") { return rt_process_run_quiet(); }
+        if matches(s, member, "run_image") { return rt_process_run_image(); }
+    }
+    if matches(s, name, "fs") {
+        if matches(s, member, "lock") { return rt_fs_lock(); }
+        if matches(s, member, "unlock") { return rt_fs_unlock(); }
+        if matches(s, member, "read") { return rt_fs_read(); }
+        if matches(s, member, "list") { return rt_fs_list(); }
+        if matches(s, member, "cwd") { return rt_fs_cwd(); }
+        if matches(s, member, "mkdir") { return rt_fs_mkdir(); }
+        if matches(s, member, "replace") { return rt_fs_replace(); }
+        if matches(s, member, "create") { return rt_fs_create(); }
+    }
+    error(name, "unsupported host operation in native backend", "");
+    return 0;
+}
+
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
     if matches(s, name, "vec") {
         if vec::len(args) == 0 {
@@ -86,28 +111,13 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         let state = matches(s, name, "env") || matches(s, name, "process") ||
             matches(s, member, "lock") || matches(s, member, "unlock");
         if vec::get(out, 4) == 2 && state { vec::set(out, 5, 1); }
-        if matches(s, member, "unlock") {
-            runtime_branch(out, 0xe8, rt_fs_unlock());
-            return;
+        let target = host_handler(s, name, member);
+        if vec::len(args) > 0 {
+            if vec::len(args) == 3 { vec::push(out, 0x5a); }
+            if vec::len(args) >= 2 { vec::push(out, 0x5e); }
+            machine(out, "5fb9"); // pop rdi / mov ecx, pos
+            dword(out, name);
         }
-        if matches(s, member, "count") {
-            runtime_branch(out, 0xe8, rt_arg_count());
-            return;
-        }
-        if vec::len(args) == 3 { vec::push(out, 0x5a); }
-        if vec::len(args) >= 2 { vec::push(out, 0x5e); }
-        machine(out, "5fb9"); // pop rdi / mov ecx, pos
-        dword(out, name);
-        let mut target = rt_arg();
-        if matches(s, member, "run") { target = rt_process_run(); }
-        if matches(s, member, "run_quiet") { target = rt_process_run_quiet(); }
-        if matches(s, member, "lock") { target = rt_fs_lock(); }
-        if matches(s, member, "read") { target = rt_fs_read(); }
-        if matches(s, member, "list") { target = rt_fs_list(); }
-        if matches(s, member, "cwd") { target = rt_fs_cwd(); }
-        if matches(s, member, "mkdir") { target = rt_fs_mkdir(); }
-        if matches(s, member, "replace") { target = rt_fs_replace(); }
-        if matches(s, member, "create") { target = rt_fs_create(); }
         runtime_branch(out, 0xe8, target);
         return;
     }

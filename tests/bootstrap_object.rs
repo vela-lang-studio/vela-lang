@@ -12,6 +12,8 @@ mod abi;
 mod buffers;
 #[path = "support/child.rs"]
 mod child;
+#[path = "support/linked_image.rs"]
+mod linked_image;
 #[path = "bootstrap_object/linking.rs"]
 mod linking;
 
@@ -205,6 +207,31 @@ fn process_alone_keeps_the_entry_environment_in_an_application_object() {
                 .env("XENO_TEST", "*"),
         );
         assert_eq!(run, b"42\n");
+    }
+}
+
+#[test]
+fn an_application_object_can_run_a_linked_image_without_an_argument_or_file_call() {
+    let session = Session::bootstrap();
+    let object = session.object(linked_image::RUNNER, "image.o");
+    let image = linked_image::guest();
+    let diagnostic = xeno::compile(
+        "fn main()->i64{let mut a=vec::new(u8);vec::push(&mut a,u8(255));
+         assert process::write_stderr(&a);return 42;}",
+    )
+    .unwrap()
+    .emit_elf()
+    .unwrap();
+    for flag in ["-pie", "-no-pie", "-static"] {
+        session.link(&object, &[flag]);
+        let out = session.invoke("program", &image);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"\xff-1\n0\n");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let out = session.invoke("program", &diagnostic);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n0\n");
+        assert_eq!(out.stderr, b"\xff");
     }
 }
 

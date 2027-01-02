@@ -7,7 +7,7 @@ pub(super) fn call(
     pos: usize,
     args: Vec<Expr>,
 ) -> Result<Expr, Diagnostic> {
-    use crate::ir::{FileOp, HostOp};
+    use crate::ir::{FileOp, HostOp, ProcessMode};
     use Builtin::*;
     use Ty::*;
     // Invalid receivers still get the ordinary arity or expected-vector diagnostic.
@@ -40,10 +40,13 @@ pub(super) fn call(
         ("io", "println") => (Println, &[printable], Unit),
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
-        ("process", "run" | "run_quiet") => (
-            Host(HostOp::ProcessRun {
-                quiet: name == "run_quiet",
-            }),
+        ("process", "write_stderr") => (Host(HostOp::WriteStderr), &[bytes], Bool),
+        ("process", "run" | "run_quiet" | "run_image") => (
+            Host(HostOp::ProcessRun(match name {
+                "run_image" => ProcessMode::Image,
+                "run_quiet" => ProcessMode::Quiet,
+                _ => ProcessMode::Path,
+            })),
             &[bytes, bytes, buffer],
             Ty::I64,
         ),

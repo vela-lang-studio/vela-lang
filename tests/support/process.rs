@@ -40,6 +40,95 @@ fn compile_helper(dir: &Path, name: &str, source: &str) {
     );
 }
 
+pub fn check_stderr(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    use std::os::unix::process::ExitStatusExt;
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"
+        fn main()->i64 {
+            let mut bytes=vec::new(u8);
+            assert process::write_stderr(&bytes);
+            io::write(33);
+            let mut i=0;
+            while i<32769 {
+                vec::push(&mut bytes,u8(0));
+                vec::push(&mut bytes,u8(255));
+                i=i+1;
+            }
+            if process::write_stderr(&bytes) {return 42;}
+            return -1;
+        }
+    "#;
+    for mut run in hosted(temp.path(), source) {
+        let out = child::output(&mut run);
+        assert!(out.status.success(), "{run:?}: {out:?}");
+        assert_eq!(out.stdout, b"!42\n");
+        assert!(out.stderr == [0, 255].repeat(32769));
+        for broken in [
+            fs::File::open("/dev/null").unwrap(),
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        ] {
+            let out = run.stderr(broken).output().unwrap();
+            assert!(out.status.success(), "{run:?}: {out:?}");
+            assert_eq!(out.stdout, b"!-1\n", "{run:?}");
+        }
+        let launch = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.current_dir(temp.path())
+                .args(["-c", script, "stdio"])
+                .arg(run.get_program())
+                .args(run.get_args());
+            cmd
+        };
+        let interpreter = run.get_program() == env!("CARGO_BIN_EXE_xeno");
+        // Rust startup may reopen a missing descriptor on /dev/null.
+        if !interpreter {
+            let closed = child::output(&mut launch("exec 2>&-; exec \"$@\""));
+            assert!(closed.status.success(), "{run:?}: {closed:?}");
+            assert_eq!(closed.stdout, b"!-1\n");
+        }
+        for (policy, ignore) in [
+            ("trap - PIPE; exec \"$@\"", false),
+            ("trap '' PIPE; exec \"$@\"", true),
+        ] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let out = launch(policy).stderr(writer).output().unwrap();
+            if ignore || interpreter {
+                assert!(out.status.success(), "{run:?}: {out:?}");
+                assert_eq!(out.stdout, b"!-1\n");
+            } else {
+                assert_eq!(out.status.signal(), Some(13), "{run:?}: {out:?}");
+            }
+        }
+    }
+}
+
+pub fn check_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let image = xeno::compile(
+        "fn main()->i64{assert env::count()==0;io::write(io::read());io::write(io::read());return io::read();}",
+    )
+    .unwrap()
+    .emit_elf()
+    .unwrap();
+    fs::write(dir.join("input"), [255, 0]).unwrap();
+    let src = PROBE.replace("process::run", "process::run_image");
+    for mut run in hosted(dir, &src) {
+        run.args(["image", "input"]);
+        fs::write(dir.join("image"), &image).unwrap();
+        assert_eq!(ok(&mut run), b"0\n\xff\0-1\n", "{run:?}");
+        let script = format!("#!/bin/sh\nexit 7\n#{}\n", "x".repeat(64));
+        for invalid in [&b""[..], script.as_bytes(), &image[..64]] {
+            fs::write(dir.join("image"), invalid).unwrap();
+            assert_eq!(ok(&mut run), b"-8\n*", "{run:?}");
+        }
+    }
+}
+
 pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
@@ -52,6 +141,7 @@ pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
         #include <stdlib.h>
         #include <unistd.h>
         int main(int argc, char **argv) {
+            if (argc==1) return write(1,"!",1)==1 ? 127 : 1;
             if (argc != 2 || write(1,"!",1)!=1) return 2;
             if (argv[1][0]=='s') raise(SIGPIPE);
             if (argv[1][0]=='e') {
@@ -67,12 +157,15 @@ pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
     fs::write(dir.join("empty"), []).unwrap();
     fs::write(dir.join("invalid"), []).unwrap();
     fs::set_permissions(dir.join("invalid"), fs::Permissions::from_mode(0o700)).unwrap();
-    for quiet in [false, true] {
-        let builtin = if quiet { "run_quiet" } else { "run" };
+    for builtin in ["run", "run_quiet", "run_image"] {
         let source = PROBE.replace("process::run", &format!("process::{builtin}"));
         for mut run in hosted(dir, &source) {
+            if builtin == "run_image" {
+                assert_eq!(ok(run.args(["worker name", "empty"])), b"127\n!");
+                continue;
+            }
             run.args(["cmd", "empty"]);
-            if quiet {
+            if builtin == "run_quiet" {
                 for arg in ["e0", "e127"] {
                     fs::write(dir.join("cmd"), format!("./worker name\0{arg}\0")).unwrap();
                     let result = child::output(&mut run);
@@ -139,7 +232,9 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         #include <string.h>
         #include <unistd.h>
         int main(int argc, char **argv) {
-            if (argc!=6 || strcmp(argv[0],"./child") || argv[1][0] ||
+            if (argc==1) {
+                if (strcmp(argv[0],"xeno-test")) return 10;
+            } else if (argc!=6 || strcmp(argv[0],"./child") || argv[1][0] ||
                 strcmp(argv[2],"a * $HOME") || strcmp(argv[3],"\xff") ||
                 strcmp(argv[4],"def") || argv[5][0]) return 10;
             if (!getenv("XENO_PROBE") || strcmp(getenv("XENO_PROBE"),"from parent")) return 11;
@@ -161,13 +256,17 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             let here=env::arg(1);
             let mut command=vec::new(u8);
             assert fs::read(&path,&mut command);
+            let image_path=env::arg(2);
+            let mut image=vec::new(u8);
+            assert fs::read(&image_path,&mut image);
             let mut data=vec::new(u8);
             vec::push(&mut data,u8(255));
             let mut output=vec::new(u8);
-            if env::count()==3 {
+            if env::count()==4 {
                 vec::push(&mut output,u8(42));
                 assert process::run(&command,&data,&mut output)== -24;
                 assert process::run_quiet(&command,&data,&mut output)== -24;
+                assert process::run_image(&image,&data,&mut output)== -24;
                 assert vec::pop(&mut output)==u8(42);
                 assert fs::lock(&here,false);
                 assert fs::read(&path,&mut command);
@@ -182,6 +281,9 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 assert vec::len(&output)==0;
                 let code=process::run(&command,&data,&mut output);
                 assert code==269;
+                assert vec::len(&output)==1;
+                assert vec::pop(&mut output)==u8(255);
+                assert process::run_image(&image,&data,&mut output)==269;
                 assert vec::len(&output)==1;
                 assert vec::pop(&mut output)==u8(255);
                 if i%2==0 { assert fs::unlock(); }
@@ -201,14 +303,14 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 .arg(mask.to_string())
                 .arg(run.get_program())
                 .args(run.get_args())
-                .args(["cmd", "."]);
+                .args(["cmd", ".", "child"]);
             if mask == 8 {
                 launch.arg("expect EMFILE");
             }
             let output = child::output(&mut launch);
             assert!(output.status.success(), "{launch:?} -> {output:?}");
             assert!(output.stdout.is_empty());
-            let expected = if mask < 4 { 12 } else { 0 };
+            let expected = if mask < 4 { 24 } else { 0 };
             assert_eq!(output.stderr, vec![b'X'; expected], "{launch:?}");
         }
     }
