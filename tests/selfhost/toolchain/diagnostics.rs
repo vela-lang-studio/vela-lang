@@ -15,6 +15,8 @@ fn tools_report_the_checked_file_without_changing_the_byte_diagnostic() {
         &["build", name, "--verified", "-o", "native"],
         &["run", name, "--jit"],
         &["build", name, "--emit", "wasm", "-o", "program.wasm"],
+        &["build", name, "--emit", "c", "-o", "program.c"],
+        &["build", name, "--release", "-o", "release"],
     ] {
         let out = run(root, &tool, args);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
@@ -27,9 +29,78 @@ fn tools_report_the_checked_file_without_changing_the_byte_diagnostic() {
                 .starts_with("路径\\x5c\\x09 test.xeno:2:24\n".as_bytes()),
             "{args:?} {out:?}"
         );
-        for file in ["query.smt2", "native", "program.wasm"] {
+        for file in [
+            "query.smt2",
+            "native",
+            "program.wasm",
+            "program.c",
+            "release",
+        ] {
             assert!(!root.join(file).exists());
         }
+    }
+}
+
+#[test]
+fn c_outputs_locate_the_export_and_invalid_encoding_before_running_cc() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let name = "demo.xeno";
+    let cc = root.join("host cc");
+    fs::write(&cc, "#!/bin/sh\n: > launched\nexit 1\n").unwrap();
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o700)).unwrap();
+    let program = cc.to_str().unwrap();
+    fs::write(root.join("client.c"), "").unwrap();
+    for (source, location) in [
+        (
+            &b"pub extern \"C\" fn demo()->i64{\r\n  return absent;\r\n}"[..],
+            "demo.xeno:2:10\n",
+        ),
+        (b"//\r\n//\xe6\x96", "demo.xeno:byte 8\n"),
+    ] {
+        fs::write(root.join(name), source).unwrap();
+        let expected = run(root, &tool, &["check", name]);
+        assert_eq!(expected.status.code(), Some(1), "{expected:?}");
+        for tail in [
+            &["--emit", "c"][..],
+            &["--emit", "freestanding", "--cc", program],
+            &[
+                "--release",
+                "--allow-ffi",
+                "--link",
+                "client.c",
+                "--cc",
+                program,
+            ],
+        ] {
+            let mut args = vec!["build", name, "-o", "out"];
+            args.extend_from_slice(tail);
+            let out = run(root, &tool, &args);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(out.stdout, expected.stdout, "{args:?} {out:?}");
+            assert!(
+                out.stderr.starts_with(location.as_bytes()),
+                "{args:?} {out:?}"
+            );
+            assert!(!root.join("out").exists() && !root.join("launched").exists());
+        }
+    }
+    // Backend checks use a placeholder zero, which is not a source coordinate.
+    fs::write(root.join(name), "fn main(){return;}").unwrap();
+    for (kind, error) in [
+        (
+            "freestanding",
+            "a freestanding object requires an exported C function",
+        ),
+        ("certified-obj", "unsupported certified function set"),
+    ] {
+        let out = run(root, &tool, &["build", name, "--emit", kind, "-o", "out"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.stdout, format!("\n#error byte 0 {error}\n").as_bytes());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("demo.xeno:"));
+        assert!(!root.join("out").exists());
     }
 }
 
@@ -41,6 +112,11 @@ fn the_locked_dependency_is_named_before_proving_emitting_or_executing() {
     let app = root.join("app");
     copy_project(Path::new("examples/offline"), &app);
     let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    fs::write(
+        app.join("src/lib.xeno"),
+        "pub extern \"C\" fn demo()->i64{return 1;}",
+    )
+    .unwrap();
     let dependency = "pub fn twice()->i64 {\r\n  return absent;\r\n}";
     fs::write(app.join("scale/src/lib.xeno"), dependency).unwrap();
     let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
@@ -48,6 +124,9 @@ fn the_locked_dependency_is_named_before_proving_emitting_or_executing() {
     for (verb, tail) in [
         ("run", &[][..]),
         ("build", &["--emit", "wasm", "-o", "app.wasm"]),
+        ("build", &["--emit", "c", "-o", "app.c"]),
+        ("build", &["--release", "-o", "release"]),
+        ("build", &["--lib", "--emit", "freestanding", "-o", "app.o"]),
         ("run", &["--jit"]),
         ("verify", &["--total"]),
         ("build", &["--total", "-o", "native"]),
@@ -65,8 +144,9 @@ fn the_locked_dependency_is_named_before_proving_emitting_or_executing() {
             "{args:?} {out:?}"
         );
         assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
-        assert!(!root.join("app.wasm").exists());
-        assert!(!root.join("native").exists());
+        for file in ["app.wasm", "app.c", "release", "app.o", "native"] {
+            assert!(!root.join(file).exists());
+        }
     }
 }
 
@@ -455,4 +535,105 @@ fn verification_and_wasm_use_the_selected_library_and_keep_encoding_errors_byte_
         }
         assert!(!root.join("query.smt2").exists() && !root.join("out.wasm").exists());
     }
+}
+
+#[test]
+fn certificate_frontends_use_the_checked_source_after_validating_their_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let name = "export.xeno";
+    let source = "pub extern \"C\" fn demo()->i64{\r\n  return absent;\r\n}";
+    fs::write(root.join(name), source).unwrap();
+    fs::write(root.join("given.o"), []).unwrap();
+    fs::write(root.join("hand.lean"), []).unwrap();
+    for args in [
+        &["build", name, "--emit", "certified-obj", "-o", "new.o"][..],
+        &["verify", name, "--object", "given.o"],
+        &[
+            "verify",
+            name,
+            "--object",
+            "given.o",
+            "--proof",
+            "hand.lean",
+        ],
+    ] {
+        let mut command = args.to_vec();
+        command.extend_from_slice(&["--emit-lean", "term.lean"]);
+        let out = run(root, &tool, &command);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.stdout, b"\n#error byte 41 unknown local\n");
+        assert!(
+            out.stderr.starts_with(b"export.xeno:2:10\n"),
+            "{args:?} {out:?}"
+        );
+        assert!(!root.join("new.o").exists() && !root.join("term.lean").exists());
+    }
+    let missing = run(root, &tool, &["verify", name, "--object", "missing.o"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert_eq!(
+        missing.stdout,
+        b"#error project cannot read certificate input\n"
+    );
+    assert!(!String::from_utf8_lossy(&missing.stderr).contains("export.xeno:"));
+}
+
+#[test]
+fn automatic_certificates_replay_the_same_queries_and_locate_the_original_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let solver = root.join("change-source");
+    fs::write(
+        &solver,
+        format!(
+            "#!/bin/sh\nprintf replaced > export.xeno\n\
+             test ! -e replay || exit 1\n\
+             if test -e first; then query=replay; else query=first; fi\n\
+             /usr/bin/tee \"$query\" | '{}' \"$@\"\n",
+            super::executable("z3").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&solver, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(root.join("given.o"), []).unwrap();
+    let check = |args: &[&str]| {
+        let source = "pub extern \"C\" fn successor(x: i64) -> i64\n    ensures result > x;\n{\n    return x + 1;\n}\n";
+        fs::write(root.join("export.xeno"), source).unwrap();
+        let mut command = args.to_vec();
+        command.extend_from_slice(&["--solver", solver.to_str().unwrap()]);
+        let out = run(root, &tool, &command);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.stdout, b"\n#error byte 82 integer overflow obligation counterexample in successor(x=9223372036854775807)\n");
+        assert!(
+            out.stderr.starts_with(b"export.xeno:4:14\n"),
+            "{args:?} {out:?}"
+        );
+        assert_eq!(fs::read(root.join("export.xeno")).unwrap(), b"replaced");
+        assert!(!root.join("new.o").exists());
+        ["first", "replay"].map(|name| {
+            let path = root.join(name);
+            let query = fs::read(&path).unwrap();
+            fs::remove_file(path).unwrap();
+            query
+        })
+    };
+    let expected = check(&["verify", "export.xeno", "--total"]);
+    assert_eq!(
+        check(&[
+            "build",
+            "export.xeno",
+            "--emit",
+            "certified-obj",
+            "-o",
+            "new.o"
+        ]),
+        expected
+    );
+    assert_eq!(
+        check(&["verify", "export.xeno", "--object", "given.o"]),
+        expected
+    );
 }

@@ -7,38 +7,15 @@ use std::process::Command;
 
 fn caller(dir: &Path) {
     let source = fs::read_to_string(dir.join("verify.xeno")).unwrap();
-    let entry = include_str!("../../bootstrap/targets/certificate")
-        .lines()
-        .last()
-        .unwrap();
-    let stream = fs::read_to_string(Path::new("bootstrap").join(entry)).unwrap();
-    assert!(source.contains(&stream));
-    let library = source.replacen(
-        &stream,
-        r#"
-pub fn candidate(input:Vec<i64>)->Vec<u8> {
-    return certificate_object(input);
-}
-pub fn theorem(input:Vec<i64>, object:&Vec<u8>, proof:&Vec<u8>, automatic:bool)->Vec<i64> {
-    return certificate_theorem(input,object,proof,automatic);
-}
-pub fn report(input:Vec<i64>, data:&Vec<u8>)->Vec<i64> {
-    return certificate_report(input,data);
-}
-"#,
-        1,
-    );
+    let stream = include_str!("../../bootstrap/verification/certificate/stream.xeno");
+    let entry = include_str!("../../bootstrap/verification/certificate/library.xeno");
+    assert_eq!(source.matches(stream).count(), 1);
+    let library = source.replacen(stream, entry, 1);
     let app = r#"
 fn show(bytes:Vec<i64>) {
     let mut i=0;
     while i<vec::len(&bytes) { io::write(vec::get(&bytes,i)); i=i+1; }
     return;
-}
-fn duplicate(source:&Vec<i64>)->Vec<i64> {
-    let mut copy=vec::new();
-    let mut i=0;
-    while i<vec::len(source) { vec::push(&mut copy,vec::get(source,i)); i=i+1; }
-    return copy;
 }
 fn take()->Vec<u8> {
     let mut bytes=vec::new(u8);
@@ -57,10 +34,10 @@ fn main() {
     b=io::read();
     while b>=0 { vec::push(&mut object,u8(b)); b=io::read(); }
 
-    let candidate=cert::candidate(duplicate(&source));
-    let hand=cert::theorem(duplicate(&source),&object,&proof,false);
-    let auto=cert::theorem(duplicate(&source),&object,&automatic,true);
-    let summary=cert::report(source,&report);
+    let candidate=cert::candidate(&source);
+    let hand=cert::reflect(&source,&object,&proof,false);
+    let auto=cert::reflect(&source,&object,&automatic,true);
+    let summary=cert::audit(&source,&report);
 
     let mut i=0;
     while i<vec::len(&candidate) { io::write(i64(vec::get(&candidate,i))); i=i+1; }

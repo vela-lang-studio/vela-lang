@@ -45,8 +45,9 @@ fn driver_verify() {
     let options = driver_options_for(&mut links, env::count());
     let mut entry = vec::new();
     let mut files = vec::new();
-    let input = driver_source(options, &mut entry, &mut files);
+    let mut input = driver_source(options, &mut entry, &mut files);
     if driver_certified(options) {
+        attach_files(&mut input, &files);
         driver_verify_certified(&input, options);
     } else {
         driver_verify_source(&input, options, &entry, &files);
