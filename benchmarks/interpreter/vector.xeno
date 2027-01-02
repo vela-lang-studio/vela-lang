@@ -1,0 +1,18 @@
+fn main() -> i64 {
+    let mut data = vec::new(u8);
+    let mut i = 0;
+    while i < 1024 {
+        vec::push(&mut data, u8(i & 255));
+        i = i + 1;
+    }
+    i = 0;
+    let mut total = 0;
+    while i < 26000 {
+        let p = (i * 93) & 1023;
+        let item = vec::get(&data, p);
+        total = total + i64(item);
+        vec::set(&mut data, p, item ^ u8(123));
+        i = i + 1;
+    }
+    return total;
+}

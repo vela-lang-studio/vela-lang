@@ -55,11 +55,7 @@ fn report_source(s: &Vec<i64>, pos: i64, valid: bool) {
             let mut message = vec::new();
             let mut i = path;
             while i < at - 2 {
-                let b = -1 - vec::get(s, i);
-                if b < 32 || b == 127 || b == 92 {
-                    pkg_text(&mut message, "\\x");
-                    pack_hex(&mut message, b, 2);
-                } else { vec::push(&mut message, b); }
+                pkg_display_byte(&mut message, -1 - vec::get(s, i));
                 i = i + 1;
             }
             vec::push(&mut message, 58);
