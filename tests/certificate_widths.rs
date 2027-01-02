@@ -140,3 +140,32 @@ fn checked_narrowing_has_a_manual_proof_and_an_independent_counterexample() {
         ],
     );
 }
+
+const SUM: &str = include_str!("../proof/examples/field_sum.vela");
+
+#[test]
+fn six_narrow_registers_ignore_dirty_padding_and_extend_by_signedness() {
+    run_c(
+        &certify(SUM, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        int64_t field_sum(int8_t,uint8_t,int16_t,uint16_t,int32_t,uint32_t);
+        int64_t dirty(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+        __asm__(".text\n dirty: jmp field_sum\n");
+        int main(void) {
+            if (field_sum(INT8_MIN,0,INT16_MIN,0,INT32_MIN,0) != -2147516544LL) return 1;
+            if (field_sum(INT8_MAX,UINT8_MAX,INT16_MAX,UINT16_MAX,INT32_MAX,UINT32_MAX)
+                != 6442549626LL) return 2;
+            uint64_t top = UINT64_C(0x8080808000000000);
+            for (int64_t x = -128; x < 128; ++x) {
+                int64_t w = x * 256, z = x * 16777216;
+                int64_t ans = x + (x + 128) + w + (w + 32768) + z + (z + 2147483648LL);
+                if (field_sum(x,x+128,w,w+32768,z,z+2147483648LL) != ans) return 3;
+                if (dirty(top | (uint8_t)x, top | (x+128), top | (uint16_t)w,
+                          top | (w+32768), top | (uint32_t)z, top | (z+2147483648LL)) != ans) return 4;
+            }
+            return 0;
+        }
+        "#,
+    );
+}

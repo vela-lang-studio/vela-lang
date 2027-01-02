@@ -12,19 +12,18 @@ theorem be16Packed (a : Inputs) (initial : CPU) (ra : Word) (stack : List Word) 
   rw [object_correct.1.2.2]
   simp only [meaning, entry, if_true, done, post, observation]
   have byte (x : Word) : (Narrow.u8.low x).toNat = x.toNat % 256 := by
-    simp only [Narrow.low, Narrow.bits, BitVec.toNat_ofNat]
+    simp [Narrow.low, Narrow.signed, Narrow.bits, BitVec.toNat_ofNat]
     omega
   have wide (x : Word) :
       Format.cast (.narrow .u8) (.narrow .u16) (Narrow.u8.low x) = some (Narrow.u8.low x) := by
-    simp [Format.cast, Format.signed, Format.bits, Narrow.bits, byte]
+    simp [Format.cast, Format.limit, Format.signed, Format.bits, Narrow.signed, Narrow.bits, byte]
     omega
-  simp [subject, eval, Unary.eval, Op.eval, shiftLimit, Narrow.bits, Shift.eval,
+  simp [subject, eval, Unary.eval, Op.eval, shiftLimit, Narrow.signed, Narrow.bits, Shift.eval,
     Logic.eval, wide, byte, Nat.shiftLeft_eq] at done
   rw [← done]
   apply congrArg (fun n => Stop.returned n ra stack)
   apply BitVec.eq_of_toNat_eq
-  simp only [Narrow.low, Narrow.bits, BitVec.toNat_or, BitVec.toNat_ofNat]
-  simp
+  simp [Narrow.low, Narrow.signed, Narrow.bits, BitVec.toNat_or, BitVec.toNat_ofNat]
   have small : (a .rdi).toNat % 256 * 256 < 65536 := by omega
   rw [Nat.mod_eq_of_lt small, Nat.mul_comm]
   have fields (h l : Nat) (hl : l < 256) : 256 * h ||| l = 256 * h + l :=
@@ -51,8 +50,8 @@ theorem cannotReadMoreThanAByte : ¬ Meets (otherLayout .u16 .u16) := by
   let a : Inputs := fun r => match r with | .rsi => 256 | _ => 0
   obtain ⟨v, done, post⟩ := ((cert.2 a 0).2 rfl).2
   have expected : resultOf a 0 (otherLayout .u16 .u16).body = some 256 := by
-    simp [a, otherLayout, eval, Unary.eval, Op.eval, shiftLimit, Narrow.bits, Shift.eval,
-      Narrow.low, Logic.eval, Format.cast, Format.signed, Format.bits]
+    simp [a, otherLayout, eval, Unary.eval, Op.eval, shiftLimit, Narrow.signed, Narrow.bits, Shift.eval,
+      Narrow.low, Logic.eval, Format.cast, Format.limit, Format.signed, Format.bits]
   have same : 256 = v := Option.some.inj (expected.symm.trans done)
   subst v
   have bad : conditions a 256 subject.post = some false := rfl

@@ -30,22 +30,37 @@ impl Build {
 }
 
 #[test]
-fn certificates_reject_narrow_parameters_even_when_unused() {
+fn an_unused_parameter_still_binds_its_type_and_rejects_unmodeled_abi_values() {
     let source = r#"pub extern "C" fn fixed(x:u8)->i64 { return 42; }"#;
-    let error = certify(source, Some("by decide")).unwrap_err();
-    assert_eq!(error.offset, source.find("fixed"));
-    assert_eq!(error.message, "certified parameters must be i64");
+    let cert = certify(source, None).unwrap();
+    let changed = source.replace("u8", "u16");
+    let error = vela::check_certificate(&changed, &cert.object, None).unwrap_err();
+    assert!(error.message.contains("certified object mismatch"));
+
+    let unsupported =
+        r#"pub struct Tag { x:u8 } pub extern "C" fn fixed(x:Tag)->i64 { return 42; }"#;
+    let error = certify(unsupported, Some("by decide")).unwrap_err();
+    assert_eq!(error.offset, unsupported.find("fixed"));
+    assert_eq!(error.message, "certified parameters must be integers");
 }
 
 #[test]
-fn signed_certificates_reject_unsigned_literals_inside_a_branch() {
-    let source = r#"pub extern "C" fn sample()->i64 {
+fn a_signed_result_preserves_unsigned_literal_order_inside_a_branch() {
+    let source = r#"pub extern "C" fn sample()->i64
+        ensures result == 42;
+    {
         if u64(0xffff_ffff_ffff_ffff) < u64(1) { return 0; }
         return 42;
     }"#;
-    let error = certify(source, Some("by decide")).unwrap_err();
-    assert_eq!(error.offset, source.find("u64"));
-    assert_eq!(error.message, "unsupported certified expression");
+    let cert = certify(source, None).unwrap();
+    let result = Build::new()
+        .link(
+            &cert.object,
+            "#include <stdint.h>\nint64_t sample(void); int main(void){return sample()!=42;}",
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
 }
 
 #[test]

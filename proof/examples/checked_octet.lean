@@ -7,7 +7,7 @@ by
   · exact ⟨fun _ => 0, rfl⟩
   · intro a old
     simp [subject, conditions, eval, Op.eval, CC.eval, UCC.eval, sameBits, Unary.eval,
-      Format.cast, Format.signed, Format.bits, Narrow.bits, Narrow.low, zero, fits]
+      Format.cast, Format.limit, Format.signed, Format.bits, Narrow.signed, Narrow.bits, Narrow.low, zero, fits]
     constructor
     · split <;> simp
     · intro bound
@@ -15,5 +15,5 @@ by
       · intro v
         split <;> simp
       · refine ⟨Narrow.u16.low (a .rdi), ?_⟩
-        simp [Narrow.low, Narrow.bits]
+        simp [Narrow.low, Narrow.signed, Narrow.bits]
         omega

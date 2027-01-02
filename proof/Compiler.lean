@@ -173,14 +173,21 @@ def Division.unsigned (x y : Nat) (op : Division) : Option Word :=
 
 -- A C caller only promises the low bits of a narrow INTEGER argument.
 inductive Narrow where
-  | u8 | u16
+  | i8 | u8 | i16 | u16 | i32 | u32
 
 def Narrow.bits : Narrow → Nat
-  | .u8 => 8
-  | .u16 => 16
+  | .i8 | .u8 => 8
+  | .i16 | .u16 => 16
+  | .i32 | .u32 => 32
+
+def Narrow.signed : Narrow → Bool
+  | .i8 | .i16 | .i32 => true
+  | _ => false
 
 def Narrow.low (k : Narrow) (x : Word) : Word :=
-  BitVec.ofNat 64 (x.toNat % 2^k.bits)
+  let raw := x.toNat % 2^k.bits
+  let high := if k.signed ∧ 2^(k.bits-1) ≤ raw then 2^64 - 2^k.bits else 0
+  BitVec.ofNat 64 (raw + high)
 
 def shiftLimit : Option Narrow → Nat
   | none => 64
@@ -226,7 +233,8 @@ inductive Format where
 
 def Format.signed : Format → Bool
   | .i64 => true
-  | _ => false
+  | .narrow k => k.signed
+  | .u64 => false
 
 def Format.bits : Format → Nat
   | .narrow k => k.bits
@@ -235,25 +243,21 @@ def Format.bits : Format → Nat
 def Format.read (t : Format) (v : Word) : Int :=
   if t.signed then v.toInt else v.toNat
 
-def Format.min (t : Format) : Int := if t.signed then -2^(t.bits-1) else 0
-def Format.limit (t : Format) : Int := if t.signed then 2^(t.bits-1) else 2^t.bits
+def Format.limit (t : Format) : Nat := if t.signed then 2^(t.bits-1) else 2^t.bits
+def Format.min (t : Format) : Int := if t.signed then -(t.limit : Int) else 0
 
 -- Keep guard evaluation in Nat. Reducing Int comparisons against wide
 -- literal bounds can exhaust kernel recursion on symbolic byte inputs.
 def Format.cast (s t : Format) (x : Word) : Option Word :=
-  let limit := if t.signed then 2^(t.bits-1) else 2^t.bits
   if s.signed ∧ 2^63 ≤ x.toNat then
-    if t.signed ∧ 2^64 - x.toNat ≤ limit then some x else none
-  else if x.toNat < limit then some x else none
+    if t.signed ∧ 2^64 - x.toNat ≤ t.limit then some x else none
+  else if x.toNat < t.limit then some x else none
 
 theorem Format.castSpec (s t : Format) (x : Word) :
     s.cast t x = if t.min ≤ s.read x ∧ s.read x < t.limit then some x else none := by
   have bound := x.isLt
-  cases sh : s.signed <;> cases t
-  all_goals try rename_i k; cases k
-  all_goals simp only [Format.read, Format.cast, sh]
-  all_goals simp [Format.min, Format.limit, Format.signed, Format.bits, Narrow.bits,
-    BitVec.toInt_eq_toNat_cond]
+  cases sh : s.signed <;> cases th : t.signed
+  all_goals simp [Format.read, Format.cast, Format.min, sh, th, BitVec.toInt_eq_toNat_cond]
   all_goals (repeat' split) <;> first | rfl | omega
 
 def Format.low (x : Word) : Format → Word
@@ -271,8 +275,8 @@ theorem Format.castTest (s t : Format) (x : Word) :
     all_goals try rename_i k; cases k
     all_goals simp only [Format.read, sh]
     all_goals simp [Format.min, Format.limit, Format.signed, Format.bits,
-      Format.low, Narrow.low, Narrow.bits, BitVec.toNat_eq, BitVec.toInt_eq_toNat_cond]
-    all_goals (try split) <;> omega
+      Format.low, Narrow.low, Narrow.bits, Narrow.signed, BitVec.toNat_eq, BitVec.toInt_eq_toNat_cond]
+    all_goals (repeat' split) <;> omega
   simp only [Format.castSpec, same]
   split <;> split <;> simp_all
 
@@ -329,7 +333,9 @@ inductive Inst where
 def Inst.width : Inst → Nat
   | .push | .pop | .ret | .pushCX | .popCX | .pushDX | .popDX => 1
   | .popRight | .jb | .jno | .jae | .je | .jns | .jnz | .ud2 | .cqo | .zeroDX => 2
-  | .extend .u8 | .extend .u16 => 3
+  | .extend .u32 => 2
+  | .extend .u8 | .extend .u16 | .extend .i32 => 3
+  | .extend .i8 | .extend .i16 => 4
   | .loadArg _ | .saveRight | .saveResult | .readResult | .setCX | .logic _
   | .cmp | .test | .testRight | .alu .add | .alu .sub | .shift _ | .idiv | .div | .mul => 3
   | .alu .mul | .cmpCount _ | .cmov _ | .cmovu _ => 4
@@ -401,6 +407,10 @@ def displacement (a b c d : Nat) : Nat := a + 256 * (b + 256 * (c + 256 * d))
 def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | [] => some ⟨[], rfl⟩
   | 72 :: 184 :: a :: b :: c :: d :: e :: f :: g :: h :: t => prepend _ t (.movabs (littleEndian [a,b,c,d,e,f,g,h])) rfl (decodeSized t)
+  | 72 :: 15 :: 190 :: 192 :: t => prepend _ t (.extend .i8) rfl (decodeSized t)
+  | 72 :: 15 :: 191 :: 192 :: t => prepend _ t (.extend .i16) rfl (decodeSized t)
+  | 72 :: 99 :: 192 :: t => prepend _ t (.extend .i32) rfl (decodeSized t)
+  | 137 :: 192 :: t => prepend _ t (.extend .u32) rfl (decodeSized t)
   | 15 :: 183 :: 192 :: t => prepend _ t (.extend .u16) rfl (decodeSized t)
   | 15 :: 182 :: 192 :: t => prepend _ t (.extend .u8) rfl (decodeSized t)
   | 72 :: 137 :: 248 :: t => prepend _ t (.loadArg .rdi) rfl (decodeSized t)
@@ -434,6 +444,7 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 90 :: t => prepend _ t .popDX rfl (decodeSized t)
   | 73 :: 131 :: 251 :: 8 :: t => prepend _ t (.cmpCount 8) rfl (decodeSized t)
   | 73 :: 131 :: 251 :: 16 :: t => prepend _ t (.cmpCount 16) rfl (decodeSized t)
+  | 73 :: 131 :: 251 :: 32 :: t => prepend _ t (.cmpCount 32) rfl (decodeSized t)
   | 73 :: 131 :: 251 :: 64 :: t => prepend _ t (.cmpCount 64) rfl (decodeSized t)
   | 114 :: 2 :: t => prepend _ t .jb rfl (decodeSized t)
   | 81 :: t => prepend _ t .pushCX rfl (decodeSized t)
@@ -491,11 +502,16 @@ inductive Stop where
   | returned (value returnAddress : Word) (stack : List Word)
 
 def Narrow.machine (k : Narrow) (x : Word) : Word :=
-  (x.setWidth k.bits).zeroExtend 64
+  let low := x.setWidth k.bits
+  if k.signed then low.signExtend 64 else low.zeroExtend 64
 
 theorem Narrow.extendCorrect (k : Narrow) (x : Word) : k.machine x = k.low x := by
   apply BitVec.eq_of_toNat_eq
-  simp only [Narrow.machine, Narrow.low, BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+  have small : x.toNat % 2^k.bits < 2^k.bits := Nat.mod_lt _ (Nat.two_pow_pos _)
+  have bound : 2^k.bits ≤ (2^64 : Nat) := by cases k <;> decide
+  cases signed : k.signed <;> simp [Narrow.machine, Narrow.low, signed, BitVec.toNat_signExtend,
+    BitVec.msb_eq_decide, BitVec.toNat_setWidth]
+  split <;> omega
 
 def Logic.machine (x y : Word) : Logic → Word
   | .band => x &&& y

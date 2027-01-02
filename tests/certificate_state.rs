@@ -154,7 +154,9 @@ fn unsupported_loop_locals_are_reported_at_their_initializer_in_both_modes() {
     for proof in [None, Some(PROOF)] {
         let error = certify(&source, proof).unwrap_err();
         assert!(
-            error.message.contains("certified loop locals must be i64"),
+            error
+                .message
+                .contains("certified loop locals must be integers"),
             "{error:?}"
         );
         assert_eq!(error.offset, source.find("true"));

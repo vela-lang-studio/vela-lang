@@ -40,10 +40,10 @@ impl Call<'_> {
                 .prefix
                 .iter()
                 .map(|stmt| match stmt {
-                    Stmt::Let(id, value) if supports_scalar(f, value.ty) => {
+                    Stmt::Let(id, value) if supports_scalar(value.ty) => {
                         Ok(format!(".bind {id} ({})", reflect(value, f)?))
                     }
-                    Stmt::Assign(id, value) if *id >= f.params && supports_scalar(f, value.ty) => {
+                    Stmt::Assign(id, value) if *id >= f.params && supports_scalar(value.ty) => {
                         Ok(format!(".write {id} ({})", reflect(value, f)?))
                     }
                     Stmt::Assert(test) => Ok(format!(".check ({})", reflect(test, f)?)),
@@ -98,12 +98,6 @@ fn build(
     });
     let (term, scope, extra, call) = if let Some((id, h)) = helper {
         check_signature(h)?;
-        if !supports_word(function, h.ret) {
-            return Err(Diagnostic::new(
-                function.pos,
-                "unsupported certified unsigned call",
-            ));
-        }
         let at = body
             .iter()
             .position(|stmt| match stmt {
@@ -219,25 +213,16 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
     })
 }
 
-// Keep the signed-only profile unless the signature explicitly uses u64.
-fn uses_unsigned(f: &Function) -> bool {
-    f.ret == Ty::U64 || f.locals[..f.params].iter().any(|p| p.ty == Ty::U64)
-}
-
 fn narrow(ty: Ty) -> bool {
-    matches!(ty, Ty::U8 | Ty::U16)
+    ty.is_integer() && ty.bits() < 64
 }
 
-fn supports_word(f: &Function, ty: Ty) -> bool {
-    ty == Ty::I64 || (ty == Ty::U64 && uses_unsigned(f)) || (narrow(ty) && narrow(f.ret))
-}
-
-fn supports_scalar(f: &Function, ty: Ty) -> bool {
-    ty == Ty::Bool || supports_word(f, ty)
+fn supports_scalar(ty: Ty) -> bool {
+    ty == Ty::Bool || ty.is_integer()
 }
 
 fn check_signature(function: &Function) -> Result<(), Diagnostic> {
-    if !supports_word(function, function.ret) || function.params > 6 {
+    if !function.ret.is_integer() || function.params > 6 {
         return Err(Diagnostic::new(
             function.pos,
             "unsupported certified function",
@@ -251,15 +236,11 @@ fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     }
     if function.locals[..function.params]
         .iter()
-        .any(|p| !supports_word(function, p.ty))
+        .any(|p| !p.ty.is_integer())
     {
         return Err(Diagnostic::new(
             function.pos,
-            if uses_unsigned(function) {
-                "certified parameters must be i64 or u64"
-            } else {
-                "certified parameters must be i64"
-            },
+            "certified parameters must be integers",
         ));
     }
     if let Some(value) = function.captures.first() {
@@ -295,14 +276,10 @@ fn reflect_loop(body: &[Stmt], f: &Function, pos: usize) -> Result<String, Diagn
         let Stmt::Let(id, value) = declaration else {
             return Err(placement());
         };
-        if !supports_word(f, value.ty) {
+        if !value.ty.is_integer() {
             return Err(Diagnostic::new(
                 value.pos,
-                if uses_unsigned(f) {
-                    "certified loop locals must be i64 or u64"
-                } else {
-                    "certified loop locals must be i64"
-                },
+                "certified loop locals must be integers",
             ));
         }
         let init = reflect(value, f)?;
@@ -348,7 +325,7 @@ fn reflect_updates(
     let mut term = String::new();
     for stmt in body {
         match stmt {
-            Stmt::Assign(id, value) if *id >= f.params && supports_word(f, value.ty) => {
+            Stmt::Assign(id, value) if *id >= f.params && value.ty.is_integer() => {
                 term.push_str(&format!(".write {id} ({}) (", reflect(value, f)?));
             }
             Stmt::If(test, yes, no) => {
@@ -440,7 +417,7 @@ fn low_bits(ty: Ty, value: String) -> String {
 }
 
 fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
-    if !supports_scalar(f, expr.ty) {
+    if !supports_scalar(expr.ty) {
         return Err(Diagnostic::new(
             expr.pos,
             "unsupported certified expression",
@@ -456,7 +433,7 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
         Kind::Int(n) if expr.ty.signed() => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
         Kind::Int(n) if expr.ty.is_integer() => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
-        Kind::Cast(v) if narrow(expr.ty) => Ok(format!(
+        Kind::Cast(v) => Ok(format!(
             ".unary (.cast {} {}) ({})",
             format_type(v.ty),
             format_type(expr.ty),
@@ -493,8 +470,16 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::Le if !a.ty.signed() => "ucmp .le",
                 Op::Gt if !a.ty.signed() => "ucmp .gt",
                 Op::Ge if !a.ty.signed() => "ucmp .ge",
+                Op::Lt => "cmp .lt",
+                Op::Le => "cmp .le",
+                Op::Gt => "cmp .gt",
+                Op::Ge => "cmp .ge",
                 Op::Shl | Op::Shr if narrow(a.ty) => {
-                    let shift = if *op == Op::Shl { "left" } else { "logical" };
+                    let shift = match op {
+                        Op::Shl => "left",
+                        _ if a.ty.signed() => "right",
+                        _ => "logical",
+                    };
                     return Ok(low_bits(
                         a.ty,
                         format!(
@@ -528,10 +513,6 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::Div => "div .quot",
                 Op::Rem => "div .rem",
                 Op::Shr => "shift .right",
-                Op::Lt => "cmp .lt",
-                Op::Le => "cmp .le",
-                Op::Gt => "cmp .gt",
-                Op::Ge => "cmp .ge",
                 _ => return Err(Diagnostic::new(expr.pos, "unsupported certified operation")),
             };
             Ok(format!(".bin (.{name}) ({left}) ({right})"))

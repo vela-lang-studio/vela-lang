@@ -1,0 +1,5 @@
+pub extern "C" fn field_sum(a:i8, b:u8, c:i16, d:u16, e:i32, f:u32) -> i64
+    ensures -2147516544 <= result && result <= 6442549626;
+{
+    return i64(a) + i64(b) + i64(c) + i64(d) + i64(e) + i64(u64(f));
+}

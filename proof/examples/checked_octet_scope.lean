@@ -9,7 +9,7 @@ theorem checkedOctetRejectsOverflow (a : Inputs) (initial : CPU) (ra : Word) (st
   have bad : conditions a initial.r10 subject.pre = some false := by
     have bound : ¬ (a .rdi).toNat % 65536 % 18446744073709551616 ≤ 255 := by omega
     simp [subject, conditions, eval, Op.eval, UCC.eval, Unary.eval, Narrow.low,
-      Narrow.bits, Format.cast, Format.bits, Format.signed, bound]
+      Narrow.signed, Narrow.bits, Format.cast, Format.bits, Format.limit, Format.signed, bound]
   rw [object_correct.1.2.2]
   simp [meaning, bad, observation]
 

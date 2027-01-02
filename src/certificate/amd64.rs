@@ -319,8 +319,12 @@ impl Emitter {
 
     fn extend(&mut self, ty: Ty) {
         match ty {
-            Ty::U8 => self.bytes.extend([0x0f, 0xb6, 0xc0]), // movzx eax,al
-            Ty::U16 => self.bytes.extend([0x0f, 0xb7, 0xc0]), // movzx eax,ax
+            Ty::I8 => self.bytes.extend([0x48, 0x0f, 0xbe, 0xc0]), // movsx rax,al
+            Ty::I16 => self.bytes.extend([0x48, 0x0f, 0xbf, 0xc0]), // movsx rax,ax
+            Ty::I32 => self.bytes.extend([0x48, 0x63, 0xc0]),      // movsxd rax,eax
+            Ty::U32 => self.bytes.extend([0x89, 0xc0]),            // mov eax,eax
+            Ty::U8 => self.bytes.extend([0x0f, 0xb6, 0xc0]),       // movzx eax,al
+            Ty::U16 => self.bytes.extend([0x0f, 0xb7, 0xc0]),      // movzx eax,ax
             _ => {}
         }
     }
