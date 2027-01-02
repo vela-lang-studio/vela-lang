@@ -8,7 +8,7 @@ inductive Op where
   | load (wide : Bool) (offset : Nat)
   | store (offset : Nat)
   | pop (r : Arg)
-  | discard | save (offset : Nat) | jump | read (offset : Nat) | leave
+  | discard | discardPair | save (offset : Nat) | jump | read (offset : Nat) | leave
   | move (imm : Nat)
 
 def Op.bytes : Op → List Nat
@@ -28,6 +28,7 @@ def Op.bytes : Op → List Nat
   | .pop .r8 => [0x41, 0x58]
   | .pop .r9 => [0x41, 0x59]
   | .discard => [0x48, 0x81, 0xc4, 24, 0, 0, 0]
+  | .discardPair => [0x48, 0x81, 0xc4, 16, 0, 0, 0]
   | .save n => [0x48, 0x89, 0x45, 256 - n]
   | .jump => [0xe9, 0, 0, 0, 0]
   | .read n => [0x48, 0x8b, 0x45, 256 - n]
@@ -112,6 +113,10 @@ def change (pad : Word) (s : State) : Op → Option State
   | .discard =>
     match s.cpu.stack with
     | _ :: _ :: _ :: tail => some {s with rsp := s.rsp + 24, cpu := {s.cpu with stack := tail}}
+    | _ => none
+  | .discardPair =>
+    match s.cpu.stack with
+    | _ :: _ :: tail => some {s with rsp := s.rsp + 16, cpu := {s.cpu with stack := tail}}
     | _ => none
   | .save n => atBase s (-(n : Int)) .writeStack
   | .jump => some s
@@ -261,11 +266,14 @@ theorem adapterReturn (n : Nat) (fits : n + 56 < 2^64) (extra : Bool)
 
 -- Every call pushes its actual continuation. A missing return, a wrong
 -- destination or a mismatched return address yields no successful result.
+def resume (s : State) (ra : Word) (reply : Reply) : Option State :=
+  if reply.pc ≠ ra then none else
+    some ⟨reply.rsp, reply.rbp, {s.cpu with rax := reply.value, stack := reply.stack}⟩
+
 def call (ra : Word) (callee : State → Option Reply) (s : State) : Option State := do
   let entry ← push s ra
   let reply ← callee entry
-  if reply.pc ≠ ra then none else
-    some ⟨reply.rsp, reply.rbp, {s.cpu with rax := reply.value, stack := reply.stack}⟩
+  resume s ra reply
 
 def relay (pc target : Nat) (bytes : List Nat) (b : Body) (pad : Word)
     (callee : State → Option Reply) (s : State) : Option Reply := do
