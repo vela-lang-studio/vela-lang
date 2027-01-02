@@ -119,7 +119,7 @@ fn end(s: &Vec<i64>, at: i64) -> i64 {
     return i;
 }
 
-fn matches(s: &Vec<i64>, at: i64, token: str) -> bool {
+fn starts_with(s: &Vec<i64>, at: i64, token: str) -> bool {
     let mut i = 0;
     while i < text::len(token) {
         if byte(s, at + i) != text::byte(token, i) {
@@ -127,7 +127,11 @@ fn matches(s: &Vec<i64>, at: i64, token: str) -> bool {
         }
         i = i + 1;
     }
-    return end(s, at) == at + i;
+    return true;
+}
+
+fn matches(s: &Vec<i64>, at: i64, token: str) -> bool {
+    return starts_with(s, at, token) && end(s, at) == at + text::len(token);
 }
 
 fn cursor(state: &Vec<i64>) -> i64 {
@@ -241,6 +245,48 @@ fn reserved(s: &Vec<i64>, p: i64) -> bool {
         matches(s, p, "result") || matches(s, p, "invariant") || matches(s, p, "decreases");
 }
 
+fn named(s: &Vec<i64>, at: i64, stop: i64, list: str) -> bool {
+    let mut i = 0;
+    while i < text::len(list) {
+        let mut p = at;
+        while i < text::len(list) && text::byte(list, i) != 32 && p < stop && byte(s, p) == text::byte(list, i) {
+            p = p + 1;
+            i = i + 1;
+        }
+        if p == stop && (i == text::len(list) || text::byte(list, i) == 32) { return true; }
+        while i < text::len(list) && text::byte(list, i) != 32 { i = i + 1; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Protect C11 keywords, runtime helpers, header declarations and macros.
+fn reserved_c_symbol(s: &Vec<i64>, p: i64) -> bool {
+    if byte(s, p) == 95 || starts_with(s, p, "xeno_rt_") { return true; }
+    let stop = end(s, p);
+    if (starts_with(s, p, "int") || starts_with(s, p, "uint")) && starts_with(s, stop - 2, "_t") { return true; }
+    let mut head = p;
+    while head < stop && !digit(byte(s, head)) && byte(s, head) != 95 { head = head + 1; }
+    if named(s, p, head, "INT UINT INTPTR UINTPTR INTMAX UINTMAX SIZE PTRDIFF") { return true; }
+    return named(s, p, stop, "main auto break case char const continue default do double enum float for goto inline") ||
+        named(s, p, stop, "int long register restrict short signed sizeof static struct switch typedef union") ||
+        named(s, p, stop, "unsigned void volatile NULL FILE EOF errno stdin stdout stderr size_t ptrdiff_t") ||
+        named(s, p, stop, "max_align_t offsetof") ||
+        named(s, p, stop, "div_t ldiv_t lldiv_t EXIT_FAILURE EXIT_SUCCESS RAND_MAX MB_CUR_MAX") ||
+        named(s, p, stop, "BUFSIZ FOPEN_MAX FILENAME_MAX L_tmpnam SEEK_CUR SEEK_END SEEK_SET TMP_MAX") ||
+        named(s, p, stop, "SIG_ATOMIC_MIN SIG_ATOMIC_MAX WCHAR_MIN WCHAR_MAX WINT_MIN WINT_MAX") ||
+        named(s, p, stop, "wchar_t fpos_t va_list bool true false exit abort atexit at_quick_exit quick_exit") ||
+        named(s, p, stop, "malloc calloc realloc aligned_alloc free bsearch qsort getenv system rand srand") ||
+        named(s, p, stop, "abs labs llabs div ldiv lldiv atol atoi atoll atof strtol strtoll strtoul strtoull") ||
+        named(s, p, stop, "strtod strtof strtold mblen mbtowc wctomb mbstowcs wcstombs") ||
+        named(s, p, stop, "remove rename tmpfile tmpnam fclose fflush fopen freopen setbuf setvbuf fprintf") ||
+        named(s, p, stop, "fscanf printf scanf snprintf sprintf sscanf vfprintf vfscanf vprintf vscanf") ||
+        named(s, p, stop, "vsnprintf vsprintf vsscanf fgetc fgets fputc fputs getc getchar putc putchar puts") ||
+        named(s, p, stop, "ungetc fread fwrite fgetpos fseek fsetpos ftell rewind clearerr feof ferror perror") ||
+        named(s, p, stop, "memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat") ||
+        named(s, p, stop, "strncat strchr strstr strerror strtok strspn strcspn strpbrk strrchr strcoll strxfrm");
+}
+
 fn ident(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     let pos = cursor(state);
     check(letter(byte(s, pos)) && !reserved(s, pos), pos, "expected identifier");
@@ -265,9 +311,11 @@ fn same_name(s: &Vec<i64>, a: i64, b: i64) -> bool {
 
 // Type numbers index the layout table before the function signatures.
 // Slots 1..3 keep the end of user text, first record and package count.
-// Slot 5 marks file operations. Slots 8..15 give integer sizes. Package metadata precedes the records.
+// Slots 4 and 5 flag C linkage and file operations. Slots 8..15 give integer sizes.
+// Package metadata precedes the records.
 // Each struct stores size, alignment, depth, visibility, name, field count
-// and field start. Each field stores its name, type, offset and bucket link.
+// and field start. Visibility is private (0), public (1), or public and exposed
+// to C (2). Each field stores its name, type, offset and bucket link.
 fn first_field(types: &Vec<i64>, ty: i64) -> i64 {
     return vec::get(types, ty + 6);
 }
@@ -379,11 +427,16 @@ fn array_tag(element: i64, n: i64) -> i64 {
     return 0x8000_0000 + (n << 4) + element;
 }
 
+// Arrays, borrowed windows and C buffers share the same byte limit.
+fn max_count(element: i64) -> i64 {
+    return 65536 / (width(element) / 8);
+}
+
 fn array_type(s: &Vec<i64>, state: &mut Vec<i64>, element: i64) -> i64 {
     let pos = cursor(state);
     check(digit(byte(s, pos)), pos, "expected an array length literal");
     let n = number(s, state, false, false);
-    check(n > 0 && n <= 65536 / (width(element) / 8), pos, "array size must be between 1 and 65536 bytes");
+    check(n > 0 && n <= max_count(element), pos, "array size must be between 1 and 65536 bytes");
     return array_tag(element, n);
 }
 
@@ -673,7 +726,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
         let item = parse_type(s, types, state);
         check(has_layout(item), pos, "expected an integer or struct field");
         if is_record(item) {
-            check(!public || vec::get(types, item + 3) == 1, pos, "public field uses a private struct");
+            check(!public || vec::get(types, item + 3) != 0, pos, "public field uses a private struct");
             let nested = vec::get(types, item + 2) + 1;
             if nested > depth { depth = nested; }
             check(depth <= 64, pos, "struct nesting limit exceeded");
@@ -838,12 +891,20 @@ fn imported_module(s: &Vec<i64>, types: &Vec<i64>, owner: i64, name: i64) -> i64
     return -1;
 }
 
-// A negative namespace marks a private function. Remaining signature
-// entries are parameter name/type pairs.
+// The sign keeps visibility. Low bits select Xeno (0), a C import (1)
+// or a C export (2). The remaining bits identify the declaring module.
+fn linkage(functions: &Vec<i64>, f: i64) -> i64 {
+    let tag = vec::get(functions, f + 4);
+    if tag < 0 { return -tag; }
+    return tag;
+}
+
 fn namespace(functions: &Vec<i64>, f: i64) -> i64 {
-    let owner = vec::get(functions, f + 4);
-    if owner < 0 { return -owner; }
-    return owner;
+    return linkage(functions, f) >> 2;
+}
+
+fn abi(functions: &Vec<i64>, f: i64) -> i64 {
+    return linkage(functions, f) & 3;
 }
 
 fn first_parameter(f: i64) -> i64 {
@@ -905,6 +966,63 @@ fn skip_braces(s: &Vec<i64>, state: &mut Vec<i64>) {
     return;
 }
 
+// C has a single struct tag namespace across all linked packages. The
+// private representation of every unexposed record is still package-local.
+fn expose_record(s: &Vec<i64>, types: &mut Vec<i64>, ty: i64, pos: i64) {
+    if vec::get(types, ty + 3) == 2 { return; }
+    check(vec::get(types, ty + 3) != 0, pos, "C ABI requires a public struct");
+    let tag = vec::get(types, ty + 4);
+    check(!reserved_c_symbol(s, tag), pos, "reserved C symbol in struct");
+    let mut i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        check(!reserved_c_symbol(s, vec::get(types, i)), pos, "reserved C symbol in struct");
+        i = i + 4;
+    }
+    let mut other = vec::get(types, 2);
+    while other < vec::get(types, 0) {
+        check(vec::get(types, other + 3) != 2 || !same_name(s, tag, vec::get(types, other + 4)), pos, "duplicate C struct tag");
+        other = next_record(types, other);
+    }
+    vec::set(types, ty + 3, 2);
+    i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        let child = vec::get(types, i + 1);
+        if is_record(child) { expose_record(s, types, child, pos); }
+        i = i + 4;
+    }
+    return;
+}
+
+fn check_signature(s: &Vec<i64>, types: &mut Vec<i64>, functions: &Vec<i64>, f: i64, public: bool) {
+    let name = vec::get(functions, f);
+    let ret = vec::get(functions, f + 1);
+    if public {
+        let mut j = f + 1;
+        while j < next_function(functions, f) {
+            let ty = vec::get(functions, j);
+            check(!is_record(ty) || vec::get(types, ty + 3) != 0, name, "public signature uses a private struct");
+            if j == f + 1 { j = first_parameter(f) + 1; } else { j = j + 2; }
+        }
+    }
+    if abi(functions, f) != 0 {
+        let mut i = first_parameter(f);
+        while i <= next_function(functions, f) {
+            let mut ty = ret;
+            if i < next_function(functions, f) { ty = vec::get(functions, i + 1); }
+            if is_record(ty) {
+                expose_record(s, types, ty, name);
+            } else {
+                let buffer = i < next_function(functions, f) && is_slice(ty);
+                check(ty == 0 || is_integer(ty) || buffer, name,
+                    "C ABI requires integer parameters, public structs or #[ptr_len] slices and an integer, public struct or unit return");
+            }
+            i = i + 2;
+        }
+    }
+    check(!is_vector_borrow(ret) && !is_slice(ret), name, "cannot return a borrow");
+    return;
+}
+
 fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, start: i64, module: i64) {
     let mut state = vec::new();
     vec::push(&mut state, skip(s, start));
@@ -914,23 +1032,51 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
             check(!standard_module(module), cursor(&state), "unexpected standard library struct");
             record(s, types, &mut state, public);
         } else {
+            let mut kind = 0;
+            if eat(s, &mut state, "extern") {
+                expect(s, &mut state, "\"C\"");
+                if public { kind = 2; } else { kind = 1; }
+            }
             expect(s, &mut state, "fn");
             let name = ident(s, &mut state);
+            if kind != 0 {
+                check(c_linkage(), name, "C ABI requires the C emitter and a linker");
+                check(!reserved_c_symbol(s, name), name, "reserved C symbol");
+                vec::set(types, 4, 1);
+            }
             check(lookup(s, functions, module, name) < 0, name, "duplicate function");
             let f = vec::len(functions);
             vec::push(functions, name);
             vec::push(functions, 0);
             vec::push(functions, 0);
             vec::push(functions, 0);
-            if public { vec::push(functions, module); } else { vec::push(functions, -module); }
+            let tag = 4 * module + kind;
+            if public { vec::push(functions, tag); } else { vec::push(functions, -tag); }
             expect(s, &mut state, "(");
             if !eat(s, &mut state, ")") {
                 let mut more = true;
                 while more {
+                    let ptr_len = eat(s, &mut state, "#");
+                    if ptr_len {
+                        expect(s, &mut state, "[");
+                        expect(s, &mut state, "ptr_len");
+                        expect(s, &mut state, "]");
+                    }
                     let param = ident(s, &mut state);
+                    let mut earlier = first_parameter(f);
+                    while earlier < vec::len(functions) {
+                        check(!same_name(s, param, vec::get(functions, earlier)), param, "duplicate parameter");
+                        earlier = earlier + 2;
+                    }
                     expect(s, &mut state, ":");
+                    let ty = parse_type(s, types, &mut state);
+                    if ptr_len {
+                        check(kind != 0 && is_slice(ty), param, "#[ptr_len] requires a C ABI slice parameter");
+                    } else {
+                        check(kind == 0 || !is_slice(ty), param, "C ABI slice parameters require #[ptr_len]");
+                    }
                     vec::push(functions, param);
-                    vec::push(functions, parse_type(s, types, &mut state));
+                    vec::push(functions, ty);
                     more = eat(s, &mut state, ",") && !matches(s, cursor(&state), ")");
                 }
                 expect(s, &mut state, ")");
@@ -938,21 +1084,16 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
             let n = (vec::len(functions) - first_parameter(f)) / 2;
             vec::set(functions, f + 3, n);
             if eat(s, &mut state, "->") {
-                let ret = parse_type(s, types, &mut state);
-                check(!is_vector_borrow(ret) && !is_slice(ret), name, "cannot return a borrow");
-                vec::set(functions, f + 1, ret);
+                vec::set(functions, f + 1, parse_type(s, types, &mut state));
             }
-            if public {
-                let mut i = f + 1;
-                while i < vec::len(functions) {
-                    let ty = vec::get(functions, i);
-                    check(!is_record(ty) || vec::get(types, ty + 3) == 1, name, "public signature uses a private struct");
-                    if i == f + 1 { i = first_parameter(f) + 1; } else { i = i + 2; }
-                }
-            }
+            check_signature(s, types, functions, f, public);
             vec::set(functions, f + 2, cursor(&state));
-            skip_contracts(s, &mut state);
-            skip_braces(s, &mut state);
+            if kind == 1 {
+                expect(s, &mut state, ";");
+            } else {
+                skip_contracts(s, &mut state);
+                skip_braces(s, &mut state);
+            }
         }
     }
     return;
@@ -2384,8 +2525,17 @@ fn compile_image(input: Vec<i64>) -> Vec<i64> {
     let root = application(&functions);
     let mut f = vec::get(&functions, 0);
     let mut entry = -1;
+    let mut exported = false;
     while f < vec::len(&functions) {
         let name = vec::get(&functions, f);
+        if abi(&functions, f) != 0 {
+            let mut previous = vec::get(&functions, 0);
+            while previous < f {
+                check(abi(&functions, previous) == 0 || !same_name(&s, vec::get(&functions, previous), name), name, "duplicate C symbol");
+                previous = next_function(&functions, previous);
+            }
+            if namespace(&functions, f) == root && abi(&functions, f) == 2 { exported = true; }
+        }
         if matches(&s, name, "main") && !standard_module(namespace(&functions, f)) {
             check(namespace(&functions, f) == root, name, "a library cannot define main");
             check(vec::get(&functions, f + 3) == 0, name, "main cannot have parameters");
@@ -2397,12 +2547,12 @@ fn compile_image(input: Vec<i64>) -> Vec<i64> {
     }
     let mut base = 0;
     if root != 0 { base = vec::get(&functions, root); }
-    check(entry >= 0, base, "missing main");
+    check(entry >= 0 || exported, base, "missing main");
     let mut out = vec::new();
-    begin_program(&mut out, &functions, entry);
+    begin_program(&mut out, &s, &functions, entry);
     f = vec::get(&functions, 0);
     while f < vec::len(&functions) {
-        function(&mut out, &s, &functions, f);
+        if abi(&functions, f) != 1 { function(&mut out, &s, &functions, f); }
         f = next_function(&functions, f);
     }
     end_program(&mut out, &functions, entry);
@@ -2447,7 +2597,7 @@ fn c_type(ty: i64) -> str {
 
 fn write_type(ty: i64) {
     if is_aggregate(ty) {
-        io::print("struct r");
+        io::print("struct xeno_rt_r");
         io::print(ty);
     } else {
         io::print(c_type(ty));
@@ -2505,30 +2655,105 @@ fn declare_sequence(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
     return;
 }
 
-fn write_record(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
-    let mut p = first_field(types, ty);
-    while p < next_record(types, ty) {
-        declare_sequence(out, types, vec::get(types, p + 1));
-        p = p + 4;
-    }
-    write_type(ty);
-    io::println("{");
+fn c_member(field: i64) {
+    io::print("xeno_rt_m");
+    io::print(field);
+    return;
+}
+
+// All uses of one record share the same tag and field numbers. Bind them
+// to public spellings only at the declaration, including nested records.
+fn c_record_names(s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
+    let tag = vec::get(types, ty + 4);
+    io::print("#define xeno_rt_r");
+    io::print(ty);
+    io::print(" ");
+    write_name(s, tag);
+    io::println("");
     let mut i = first_field(types, ty);
     while i < next_record(types, ty) {
-        write_type(vec::get(types, i + 1));
-        io::print(" m");
-        io::print(i);
+        io::print("#define ");
+        c_member(i);
+        io::print(" ");
+        write_name(s, vec::get(types, i));
+        io::println("");
+        i = i + 4;
+    }
+    io::print("#ifndef xeno_rt_decl_");
+    write_name(s, tag);
+    io::println("");
+    io::print("#define xeno_rt_decl_");
+    write_name(s, tag);
+    io::print(" ");
+    io::println(vec::get(types, ty + 5));
+    return;
+}
+
+fn c_field_type(ty: i64) {
+    if is_array(ty) { write_type(element_type(ty)); } else { write_type(ty); }
+    return;
+}
+
+fn c_extent(ty: i64) {
+    if is_array(ty) {
+        io::print("[");
+        io::print(array_count(ty));
+        io::print("]");
+    }
+    return;
+}
+
+// Taking the address retains an array's extent in a C11 generic selection.
+fn check_c_field(ty: i64, field: i64, item: i64) {
+    io::print("_Static_assert(_Generic(&((");
+    write_type(ty);
+    io::print(" *)0)->");
+    c_member(field);
+    io::print(",");
+    c_field_type(item);
+    if is_array(item) { io::print(" (*)"); } else { io::print(" *"); }
+    c_extent(item);
+    io::println(":1,default:0),\"field type\");");
+    return;
+}
+
+fn write_record(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
+    let mut i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        declare_sequence(out, types, vec::get(types, i + 1));
+        i = i + 4;
+    }
+    let exposed = vec::get(types, ty + 3) == 2;
+    if exposed { c_record_names(s, types, ty); }
+    write_type(ty);
+    io::println("{");
+    i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        let item = vec::get(types, i + 1);
+        c_field_type(item);
+        io::print(" ");
+        c_member(i);
+        c_extent(item);
         io::println(";");
         i = i + 4;
     }
     io::println("};");
+    if exposed {
+        io::println("#endif");
+        io::print("_Static_assert(xeno_rt_decl_");
+        write_name(s, vec::get(types, ty + 4));
+        io::print("==");
+        io::print(vec::get(types, ty + 5));
+        io::println(",\"field count\");");
+    }
     check_layout(types, ty);
     i = first_field(types, ty);
     while i < next_record(types, ty) {
+        if exposed { check_c_field(ty, i, vec::get(types, i + 1)); }
         io::print("_Static_assert(offsetof(");
         write_type(ty);
-        io::print(",m");
-        io::print(i);
+        io::print(",");
+        c_member(i);
         io::print(")==");
         io::print(vec::get(types, i + 2));
         io::println(",\"field offset\");");
@@ -2540,6 +2765,7 @@ fn write_record(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
 // Signature offsets give distinct C symbols even for identical source names
 // in the application and its libraries.
 fn function_name(functions: &Vec<i64>, f: i64) {
+    if vec::get(functions, 4) != 0 { io::print("xeno_rt_"); }
     io::print("f");
     io::print(f - vec::get(functions, 0));
     return;
@@ -2565,6 +2791,137 @@ fn signature(functions: &Vec<i64>, f: i64) {
         i = i + 2;
     }
     io::print(")");
+    return;
+}
+
+// Keep calls in Xeno bodies on internal names, including C imports. A C
+// symbol can otherwise shadow a compiler temporary, or a temporary the symbol.
+fn c_signature(s: &Vec<i64>, functions: &Vec<i64>, f: i64, external: bool) {
+    if !external { io::print("static "); }
+    write_type(vec::get(functions, f + 1));
+    io::print(" ");
+    if external { write_name(s, vec::get(functions, f)); } else { function_name(functions, f); }
+    io::print("(");
+    let mut i = first_parameter(f);
+    if i == next_function(functions, f) { io::print("void"); }
+    while i < next_function(functions, f) {
+        if i != first_parameter(f) { io::print(","); }
+        let ty = vec::get(functions, i + 1);
+        if external && is_slice(ty) {
+            if !is_exclusive(ty) { io::print("const "); }
+            write_type(element_type(ty));
+            io::print(" *xeno_rt_a");
+            io::print(i);
+            io::print(",size_t xeno_rt_n");
+        } else {
+            write_type(ty);
+            io::print(" xeno_rt_a");
+        }
+        io::print(i);
+        i = i + 2;
+    }
+    io::print(")");
+    return;
+}
+
+// Validate external inputs before making an internal slice or executing
+// a contract. Byte intervals can overlap even with different element widths.
+fn c_check_buffers(functions: &Vec<i64>, f: i64) {
+    let mut count = 0;
+    let mut exclusive = false;
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        if is_slice(ty) {
+            count = count + 1;
+            if is_exclusive(ty) { exclusive = true; }
+        }
+        i = i + 2;
+    }
+    if count == 0 { return; }
+    let disjoint = count > 1 && exclusive;
+    if disjoint {
+        io::print("struct xeno_rt_range xeno_rt_ranges[");
+        io::print(count);
+        io::println("];");
+    }
+    let pos = vec::get(functions, f);
+    let mut index = 0;
+    i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        if is_slice(ty) {
+            if disjoint {
+                io::print("xeno_rt_ranges[");
+                io::print(index);
+                io::print("]=");
+            }
+            let item = element_type(ty);
+            io::print("xeno_rt_check_buffer(xeno_rt_a");
+            io::print(i);
+            io::print(",xeno_rt_n");
+            io::print(i);
+            io::print(",");
+            io::print(max_count(item));
+            io::print(",sizeof(");
+            write_type(item);
+            io::print("),_Alignof(");
+            write_type(item);
+            if is_exclusive(ty) { io::print("),1,"); } else { io::print("),0,"); }
+            io::print(pos);
+            io::println(");");
+            index = index + 1;
+        }
+        i = i + 2;
+    }
+    if disjoint {
+        io::print("xeno_rt_disjoint(xeno_rt_ranges,");
+        io::print(count);
+        io::print(",");
+        io::print(pos);
+        io::println(");");
+    }
+    return;
+}
+
+fn c_argument(ty: i64, i: i64, exported: bool) {
+    if is_slice(ty) && exported {
+        io::print("(");
+        write_type(ty);
+        io::print("){xeno_rt_a");
+        io::print(i);
+        io::print(",(int64_t)xeno_rt_n");
+        io::print(i);
+        io::print("}");
+    } else {
+        io::print("xeno_rt_a");
+        io::print(i);
+        if is_slice(ty) {
+            io::print(".items,(size_t)xeno_rt_a");
+            io::print(i);
+            io::print(".len");
+        }
+    }
+    return;
+}
+
+fn c_wrapper(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
+    let exported = abi(functions, f) == 2;
+    c_signature(s, functions, f, !exported);
+    io::println(";");
+    c_signature(s, functions, f, exported);
+    io::print("{");
+    if exported { c_check_buffers(functions, f); }
+    if vec::get(functions, f + 1) != 0 { io::print("return "); }
+    if exported { function_name(functions, f); } else { write_name(s, vec::get(functions, f)); }
+    io::print("(");
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        if i != first_parameter(f) { io::print(","); }
+        c_argument(vec::get(functions, i + 1), i, exported);
+        i = i + 2;
+    }
+    io::println(");}");
     return;
 }
 
@@ -2708,8 +3065,11 @@ fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) {
     return;
 }
 
-fn subscript(index: i64) {
-    io::print(".items[");
+// A C array member already denotes its inline storage. A local or
+// temporary Xeno array has a wrapper so it can pass by value.
+fn subscript(index: i64, field: bool) {
+    if !field { io::print(".items"); }
+    io::print("[");
     temp(index);
     io::print("]");
     return;
@@ -2720,7 +3080,7 @@ fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: 
     io::print("x");
     io::print(vec::get(state, binding));
     write_path(fields);
-    subscript(index);
+    subscript(index, vec::len(fields) != 0);
     io::println(";");
     return;
 }
@@ -2728,7 +3088,7 @@ fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: 
 fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i64) {
     declare(id);
     temp(base);
-    subscript(index);
+    subscript(index, false);
     io::println(";");
     return;
 }
@@ -2739,7 +3099,8 @@ fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i6
     io::print(".items=x");
     io::print(vec::get(state, binding));
     write_path(fields);
-    io::println(".items;");
+    if vec::len(fields) == 0 { io::print(".items"); }
+    io::println(";");
     temp(id);
     io::print(".len=");
     io::print(array_count(ty));
@@ -2772,6 +3133,11 @@ fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
         io::print(">(uint64_t)");
         write_stop(id, stop);
         trap(pos, "slice out of bounds");
+        // A zero-length C buffer can have a null pointer. Do not even
+        // add zero to it when forwarding an empty window.
+        io::print("if(");
+        temp(start);
+        io::print(")");
         temp(id);
         io::print(".items+=");
         temp(start);
@@ -2875,8 +3241,8 @@ fn store_temp(id: i64) {
 fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
     start_store(item);
     temp(id);
-    io::print(".m");
-    io::print(field);
+    io::print(".");
+    c_member(field);
     store_temp(item);
     return;
 }
@@ -2884,8 +3250,8 @@ fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i
 fn write_path(fields: &Vec<i64>) {
     let mut p = 2;
     while p < vec::len(fields) {
-        io::print(".m");
-        io::print(vec::get(fields, p));
+        io::print(".");
+        c_member(vec::get(fields, p));
         p = p + 1;
     }
     return;
@@ -3116,7 +3482,7 @@ fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, f
     io::print("x");
     io::print(vec::get(state, i));
     write_path(fields);
-    if index != 0 { subscript(index); }
+    if index != 0 { subscript(index, vec::len(fields) != 0); }
     store_temp(id);
     return;
 }
@@ -3230,30 +3596,45 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
     return;
 }
 
-fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+fn c_linkage() -> bool {
+    return true;
+}
+
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     if vec::get(functions, 5) != 0 { io::println("#define xeno_rt_files 1"); }
-    io::println("#include \"runtime.h\"");
+    io::println("#include <runtime.h>");
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
-        write_record(out, functions, ty);
+        write_record(out, s, functions, ty);
         ty = next_record(functions, ty);
     }
     let mut f = vec::get(functions, 0);
+    let mut buffers = false;
     while f < vec::len(functions) {
         declare_sequence(out, functions, vec::get(functions, f + 1));
         let mut i = first_parameter(f);
         while i < next_function(functions, f) {
-            declare_sequence(out, functions, vec::get(functions, i + 1));
+            let item = vec::get(functions, i + 1);
+            declare_sequence(out, functions, item);
+            if !buffers && abi(functions, f) == 2 && is_slice(item) {
+                io::println("#include <buffers.h>");
+                buffers = true;
+            }
             i = i + 2;
         }
-        signature(functions, f);
-        io::println(";");
+        if abi(functions, f) != 0 {
+            c_wrapper(s, functions, f);
+        } else {
+            signature(functions, f);
+            io::println(";");
+        }
         f = next_function(functions, f);
     }
     return;
 }
 
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    if entry < 0 { return; }
     io::print("int main(int argc,char **argv){xeno_rt_args(argc,argv);");
     if vec::get(functions, entry + 1) == 14 {
         io::print("xeno_rt_print_i64(");
