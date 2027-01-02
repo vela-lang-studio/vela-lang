@@ -219,9 +219,13 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
     })
 }
 
-// Unsigned code also uses signed words for checked shift counts.
+// Keep the signed-only profile unless the signature explicitly uses u64.
+fn uses_unsigned(f: &Function) -> bool {
+    f.ret == Ty::U64 || f.locals[..f.params].iter().any(|p| p.ty == Ty::U64)
+}
+
 fn supports_word(f: &Function, ty: Ty) -> bool {
-    ty == Ty::I64 || (f.ret == Ty::U64 && ty == Ty::U64)
+    ty == Ty::I64 || (ty == Ty::U64 && uses_unsigned(f))
 }
 
 fn supports_scalar(f: &Function, ty: Ty) -> bool {
@@ -247,7 +251,7 @@ fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     {
         return Err(Diagnostic::new(
             function.pos,
-            if function.ret == Ty::U64 {
+            if uses_unsigned(function) {
                 "certified parameters must be i64 or u64"
             } else {
                 "certified parameters must be i64"
@@ -290,7 +294,7 @@ fn reflect_loop(body: &[Stmt], f: &Function, pos: usize) -> Result<String, Diagn
         if !supports_word(f, value.ty) {
             return Err(Diagnostic::new(
                 value.pos,
-                if f.ret == Ty::U64 {
+                if uses_unsigned(f) {
                     "certified loop locals must be i64 or u64"
                 } else {
                     "certified loop locals must be i64"

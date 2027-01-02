@@ -348,3 +348,31 @@ fn counted_loop_shifts_unsigned_state_with_a_signed_decreasing_measure() {
         "#,
     );
 }
+
+#[test]
+fn signed_status_uses_each_operands_declared_order_in_a_mixed_abi() {
+    let source = r#"
+        pub extern "C" fn compare_status(size:u64, cap:u64, bias:i64) -> i64
+            ensures bias >= 0 || result == -1;
+            ensures bias < 0 || size <= cap || result == 1;
+            ensures bias < 0 || size > cap || result == 0;
+        {
+            if bias < 0 { return -1; }
+            if size > cap { return 1; }
+            return 0;
+        }
+    "#;
+    run_c(
+        &certify(source, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        int64_t compare_status(uint64_t, uint64_t, int64_t);
+        int main(void) {
+            if (compare_status(UINT64_MAX, 0, 0) != 1) return 1;
+            if (compare_status(1, UINT64_MAX, 0) != 0) return 2;
+            if (compare_status(UINT64_MAX, 0, INT64_MIN) != -1) return 3;
+            return 0;
+        }
+        "#,
+    );
+}
