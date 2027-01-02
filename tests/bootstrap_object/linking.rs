@@ -50,6 +50,7 @@ fn library_host_access_is_rejected_at_the_builtin_without_object_bytes() {
         "env::arg(0)",
         "process::run(&path,&path,&mut data)",
         "process::run_quiet(&path,&path,&mut data)",
+        "process::run_image(&path,&path,&mut data)",
         "fs::read(&path,&mut data)",
         "fs::list(&path,&mut data)",
         "fs::create(&path,&path,false)",
