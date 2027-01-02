@@ -5,21 +5,21 @@ mod output;
 mod test;
 use input::Input;
 use std::{io, io::Write, path::Path};
-use vela::project::{Entry, LockMode};
+use xeno::project::{Entry, LockMode};
 
-const USAGE: &str = "usage: vela init [dir] [--name NAME] [--lib]
-       vela add NAME --path DIR [--version REQ] [--project PATH] [--offline]
-       vela add (NAME@REQ | NAME --version REQ) [--project PATH] [--offline]
-       vela remove NAME [--project PATH] [--offline]
-       vela <lock|update|tree> [project]
-       vela check [input] [--lib]
-       vela build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
-       vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
-       vela run [input] [--jit]
-       vela test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
-       vela verify [input] [--lib] [--total] [--emit-smt FILE]
-       vela verify FILE --object OBJ [--proof PROOF]
-input: file.vela, project directory, or Vela.toml (default: current directory)
+const USAGE: &str = "usage: xeno init [dir] [--name NAME] [--lib]
+       xeno add NAME --path DIR [--version REQ] [--project PATH] [--offline]
+       xeno add (NAME@REQ | NAME --version REQ) [--project PATH] [--offline]
+       xeno remove NAME [--project PATH] [--offline]
+       xeno <lock|update|tree> [project]
+       xeno check [input] [--lib]
+       xeno build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       xeno build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
+       xeno run [input] [--jit]
+       xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
+       xeno verify [input] [--lib] [--total] [--emit-smt FILE]
+       xeno verify FILE --object OBJ [--proof PROOF]
+input: file.xeno, project directory, or Xeno.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
 
 fn value<'a>(flag: &str, flags: &mut impl Iterator<Item = &'a str>) -> Result<&'a str, String> {
@@ -81,7 +81,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let path = path.unwrap_or(".");
     if command == "test" {
         let manifest = input::manifest(Path::new(path))
-            .ok_or("test requires a project directory or Vela.toml")?;
+            .ok_or("test requires a project directory or Xeno.toml")?;
         return tests.run(&Entry::PreferLibrary.resolve(&manifest, mode)?);
     }
     build.validate(path)?;
@@ -92,7 +92,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let input = Input::open(path, mode, entry)?;
     if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {
-            return Err("expected a project directory or Vela.toml".into());
+            return Err("expected a project directory or Xeno.toml".into());
         };
         if command == "tree" {
             for package in p.packages() {
@@ -138,15 +138,15 @@ pub fn execute(args: &[String]) -> Result<(), String> {
 }
 
 fn run(
-    program: &vela::Program,
+    program: &xeno::Program,
     jit: bool,
     input: &mut dyn io::Read,
-    report: impl FnOnce(vela::Diagnostic) -> String,
+    report: impl FnOnce(xeno::Diagnostic) -> String,
 ) -> Result<(), String> {
     let execute = if jit {
-        vela::Program::run_jit
+        xeno::Program::run_jit
     } else {
-        vela::Program::run
+        xeno::Program::run
     };
     let mut output = io::stdout().lock();
     execute(program, input, &mut output).map_err(report)?;
@@ -155,9 +155,9 @@ fn run(
 
 fn verify_ir(
     input: &Input<'_>,
-    program: &vela::Program,
+    program: &xeno::Program,
     total: bool,
-) -> Result<(vela::Verification, String), String> {
+) -> Result<(xeno::Verification, String), String> {
     let (proof, mut summary) = verify_program(program, total).map_err(|err| input.render(err))?;
     if let Input::Project(p) = input {
         summary.push_str(&format!(" from {}", p.app().path.display()));
@@ -166,9 +166,9 @@ fn verify_ir(
 }
 
 fn verify_program(
-    program: &vela::Program,
+    program: &xeno::Program,
     total: bool,
-) -> Result<(vela::Verification, String), vela::Diagnostic> {
+) -> Result<(xeno::Verification, String), xeno::Diagnostic> {
     let (proof, scope) = if total {
         (program.verify_total()?, "total")
     } else {

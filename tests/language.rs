@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 fn output(source: &str) -> String {
     let mut bytes = Vec::new();

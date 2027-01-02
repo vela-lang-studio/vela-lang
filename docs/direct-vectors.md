@@ -6,7 +6,7 @@
 
 ## 程序运行时间
 
-[常用负载的独立进程样本](../benchmarks/results/direct-vectors.json)。比值为新版 Vela 开发程序的执行耗时除以优化 Rust。变化一列相对旧版 Vela 开发程序，负数表示耗时下降。
+[常用负载的独立进程样本](../benchmarks/results/direct-vectors.json)。比值为新版 Xeno 开发程序的执行耗时除以优化 Rust。变化一列相对旧版 Xeno 开发程序，负数表示耗时下降。
 
 | 工作负载 | 旧版 | 新版 | 变化 | Rust 开发 | Rust 优化 | 比值 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -85,7 +85,7 @@ git worktree remove "$d/before"
 git worktree remove "$d/current"
 ```
 
-[主基准](../benchmarks/fast_integers.py)沿用[上一轮协议](fast-integers.md)。单文件构建均从空目录开始，预热两轮后取 12 次中位数。两版 Vela 使用 `vela build`，Rust 开发和优化分别使用 `-C opt-level=0` 与 `-C opt-level=3`，两者均启用溢出检查、关闭调试信息并指定 `panic=abort`。主基准的运行次序覆盖四种工具的 24 种排列，[分项基准](../benchmarks/direct_vectors.py)用两版 Vela 和优化 Rust，六种排列各重复四次。每个排列都测试从标准输入读取的 17 与 59。每个程序先用两个输入分别预热一次，再测 48 次，每次独立核对输出、错误流和退出状态。分项基准额外采集子进程的用户态时间、内核时间和小缺页次数，单项中位数不能直接相加代替总耗时。
+[主基准](../benchmarks/fast_integers.py)沿用[上一轮协议](fast-integers.md)。单文件构建均从空目录开始，预热两轮后取 12 次中位数。两版 Xeno 使用 `xeno build`，Rust 开发和优化分别使用 `-C opt-level=0` 与 `-C opt-level=3`，两者均启用溢出检查、关闭调试信息并指定 `panic=abort`。主基准的运行次序覆盖四种工具的 24 种排列，[分项基准](../benchmarks/direct_vectors.py)用两版 Xeno 和优化 Rust，六种排列各重复四次。每个排列都测试从标准输入读取的 17 与 59。每个程序先用两个输入分别预热一次，再测 48 次，每次独立核对输出、错误流和退出状态。分项基准额外采集子进程的用户态时间、内核时间和小缺页次数，单项中位数不能直接相加代替总耗时。
 
 [四包基准](../benchmarks/incremental.py)在两个库各有 64、256 和 2,048 个辅助函数时测量。输入 21，四步操作须依次产生 42、42、44、42。删除共享包私有函数后，新版只重新编译共享包并复用另外三个包，要求重新链接与空缓存构建的 ELF 逐字节相同且均输出 46。
 

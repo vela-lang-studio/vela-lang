@@ -1,8 +1,8 @@
 # 多个局部变量的循环证书
 
-[advance_by.vela](../proof/examples/advance_by.vela) 接收有符号 64 位起点 `start` 与非负步数 `count`。当 `start ≤ INT64_MAX - count` 时，[手写 Lean 证明](../proof/examples/advance_by.lean)保证 Linux AMD64 System V 目标函数返回精确的 `start + count`，恢复调用者栈，并在最多 `count + 1` 次循环头访问内返回。这个上界包括最后一次退出检查。证明覆盖所有满足前置的输入，没有展开次数限制。
+[advance_by.xeno](../proof/examples/advance_by.xeno) 接收有符号 64 位起点 `start` 与非负步数 `count`。当 `start ≤ INT64_MAX - count` 时，[手写 Lean 证明](../proof/examples/advance_by.lean)保证 Linux AMD64 System V 目标函数返回精确的 `start + count`，恢复调用者栈，并在最多 `count + 1` 次循环头访问内返回。这个上界包括最后一次退出检查。证明覆盖所有满足前置的输入，没有展开次数限制。
 
-```vela
+```xeno
 pub extern "C" fn advance_by(start: i64, count: i64) -> i64
     requires count >= 0;
     requires start <= 9223372036854775807 - count;
@@ -30,19 +30,19 @@ pub extern "C" fn advance_by(start: i64, count: i64) -> i64
 
 ```sh
 cargo build --locked
-vela=target/debug/vela
-src=proof/examples/advance_by.vela
+xeno=target/debug/xeno
+src=proof/examples/advance_by.xeno
 proof=proof/examples/advance_by.lean
 out=$(mktemp -d)
-"$vela" verify "$src" --total --emit-smt "$out/total.smt2"
+"$xeno" verify "$src" --total --emit-smt "$out/total.smt2"
 z3 "$out/total.smt2"
-"$vela" build "$src" --emit certified-obj -o "$out/advance_by.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/advance_by.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/advance_by.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/advance_by.o" --proof "$proof"
 lean -DwarningAsError=true "$out/Replay.lean"
 objdump --disassemble=advance_by --insn-width=16 "$out/advance_by.o"
 cargo test --locked --test certificate_loops --test certificate_state -- --test-threads=2
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 | 路径 | 契约与终止性 | Lean 对实际指令的结论 |
@@ -70,12 +70,12 @@ python3 scripts/check-certificates.py "$vela"
 ```sh
 {
   cat proof/Compiler.lean proof/Loop.lean
-  printf '\nend Vela\n'
+  printf '\nend Xeno\n'
   for name in Locals.distinct Locals.writeView Locals.writeAt Locals.loadCorrect \
     Locals.storesCorrect Locals.releaseCorrect headerFrame actualHeaderRegisters \
     stackBound byteBound translation finishWithin returnWithin link actualHeaderVisit
   do
-    echo "#print axioms Vela.Loop.$name"
+    echo "#print axioms Xeno.Loop.$name"
   done
 } | lean -DwarningAsError=true --stdin
 ```

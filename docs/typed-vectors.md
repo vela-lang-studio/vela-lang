@@ -1,8 +1,8 @@
 # 整数向量
 
-[完整示例](../examples/verified/owned_bytes.vela)把一个 `u16` 拆成高低两个字节，原地交换第一个字节，移动整个向量，最后弹出第二个字节。对返回值的证明同时需要知道原有顺序、写入范围和所有权移动的效果。
+[完整示例](../examples/verified/owned_bytes.xeno)把一个 `u16` 拆成高低两个字节，原地交换第一个字节，移动整个向量，最后弹出第二个字节。对返回值的证明同时需要知道原有顺序、写入范围和所有权移动的效果。
 
-```vela
+```xeno
 fn word_bytes(word: u16) -> Vec<u8>
     ensures vec::len(&result) == 2;
     ensures vec::get(&result, 0) == u8(word >> 8);
@@ -25,9 +25,9 @@ fn word_bytes(word: u16) -> Vec<u8>
 set -eu
 cargo test --offline --locked --test typed_vectors --test fast_loop_cost --test incremental
 cargo build --release --offline --locked
-v=target/release/vela
+v=target/release/xeno
 d=$(mktemp -d)
-src=examples/verified/owned_bytes.vela
+src=examples/verified/owned_bytes.xeno
 "$v" verify --total --emit-smt "$d/bytes.smt2" "$src"
 z3 "$d/bytes.smt2" | sort | uniq -c
 "$v" run "$src"
@@ -57,11 +57,11 @@ lean proof/Mask.lean
 
 ## 运行耗时
 
-[测量程序](../benchmarks/packed_vectors.py)每次从标准输入读一个字节 `x`，逐项追加 `(i + x) & 255`，逆序弹出并按 `i64` 累加。四种宽度各 4000013 项。输入 17 和 59 分别应输出 510000299 和 510000845。使用直接 ELF、优化 Vela 和启用溢出检查的优化 Rust 的全部六种顺序，每种顺序两个输入，重复四轮，每组 48 次。每次包含进程启动、分配和释放。全部校验输出。
+[测量程序](../benchmarks/packed_vectors.py)每次从标准输入读一个字节 `x`，逐项追加 `(i + x) & 255`，逆序弹出并按 `i64` 累加。四种宽度各 4000013 项。输入 17 和 59 分别应输出 510000299 和 510000845。使用直接 ELF、优化 Xeno 和启用溢出检查的优化 Rust 的全部六种顺序，每种顺序两个输入，重复四轮，每组 48 次。每次包含进程启动、分配和释放。全部校验输出。
 
-在 i5-14490F 逻辑 CPU 4 上测量，Linux x86-64、rustc 1.99.1、GCC 15.2、Clang 21.1。表中为毫秒中位数，最后两列用各组未取整的中位数除以该组 Rust 中位数。C 编译器仅影响优化 Vela。执行时有并发构建，尤其 Clang 组的 `u8` 三者都变慢。应在组内比较。原始数据含编译器摘要和全部运行样本。
+在 i5-14490F 逻辑 CPU 4 上测量，Linux x86-64、rustc 1.99.1、GCC 15.2、Clang 21.1。表中为毫秒中位数，最后两列用各组未取整的中位数除以该组 Rust 中位数。C 编译器仅影响优化 Xeno。执行时有并发构建，尤其 Clang 组的 `u8` 三者都变慢。应在组内比较。原始数据含编译器摘要和全部运行样本。
 
-| 组 | 类型 | 直接 ELF | 优化 Vela | 优化 Rust | 直接 / Rust | 优化 / Rust |
+| 组 | 类型 | 直接 ELF | 优化 Xeno | 优化 Rust | 直接 / Rust | 优化 / Rust |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | [GCC](../benchmarks/packed_vectors/gcc.json) | u8 | 4.806 | 3.791 | 4.869 | 0.987 | 0.779 |
 | GCC | u16 | 6.056 | 5.158 | 6.193 | 0.978 | 0.833 |
@@ -78,9 +78,9 @@ lean proof/Mask.lean
 
 ```sh
 cargo build --release --offline --locked
-export VELA="$PWD/target/release/vela"
+export XENO="$PWD/target/release/xeno"
 python3 -B benchmarks/test_bench.py
-python3 -B benchmarks/loop_cost_check.py "$VELA"
+python3 -B benchmarks/loop_cost_check.py "$XENO"
 for cc in gcc clang; do
     CC="$cc" taskset -c 4 python3 -B benchmarks/packed_vectors.py > "$cc-vectors.json"
 done

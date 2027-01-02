@@ -4,9 +4,9 @@
 
 ## 按批扣减的例子
 
-[batch_remainder.vela](../proof/examples/batch_remainder.vela)从非负整数 `n` 开始反复扣去正整数 `size`，返回剩下的数量。
+[batch_remainder.xeno](../proof/examples/batch_remainder.xeno)从非负整数 `n` 开始反复扣去正整数 `size`，返回剩下的数量。
 
-```vela
+```xeno
 pub extern "C" fn batch_remainder(n: i64, size: i64) -> i64
     requires n >= 0;
     requires size > 0;
@@ -33,11 +33,11 @@ pub extern "C" fn batch_remainder(n: i64, size: i64) -> i64
 ```sh
 cargo build
 out=$(mktemp -d)
-src=proof/examples/batch_remainder.vela
+src=proof/examples/batch_remainder.xeno
 term=proof/examples/batch_remainder.lean
-target/debug/vela build "$src" --emit certified-obj --proof "$term" \
+target/debug/xeno build "$src" --emit certified-obj --proof "$term" \
   --emit-lean "$out/Replay.lean" -o "$out/batch.o"
-target/debug/vela verify "$src" --object "$out/batch.o" --proof "$term"
+target/debug/xeno verify "$src" --object "$out/batch.o" --proof "$term"
 lean -DwarningAsError=true "$out/Replay.lean"
 objdump --disassemble=batch_remainder "$out/batch.o"
 ```
@@ -87,7 +87,7 @@ objdump --disassemble=batch_remainder "$out/batch.o"
 
 ```sh
 cargo test --locked --test certificate_loops
-python3 scripts/check-certificates.py target/debug/vela
+python3 scripts/check-certificates.py target/debug/xeno
 ```
 
 通用定理可以脱离具体例子一起复核。三个定理实测都只依赖 `propext`、`Classical.choice` 和 `Quot.sound`。
@@ -95,10 +95,10 @@ python3 scripts/check-certificates.py target/debug/vela
 ```sh
 {
   cat proof/Compiler.lean proof/Loop.lean
-  printf '\nend Vela\n'
-  echo '#print axioms Vela.Loop.translation'
-  echo '#print axioms Vela.Loop.finishWithin'
-  echo '#print axioms Vela.Loop.link'
+  printf '\nend Xeno\n'
+  echo '#print axioms Xeno.Loop.translation'
+  echo '#print axioms Xeno.Loop.finishWithin'
+  echo '#print axioms Xeno.Loop.link'
 } | lean -DwarningAsError=true --stdin
 ```
 

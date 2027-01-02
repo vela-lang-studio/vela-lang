@@ -1,7 +1,7 @@
 #[path = "support/slices.rs"]
 mod support;
 use support::{check, trapped};
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn writable_views_require_a_mutable_owner_and_hold_exclusive_access_during_the_call() {
@@ -347,7 +347,7 @@ fn proving_a_fixed_window_needs_no_shifts_as_wide_as_the_page() {
 
 #[test]
 fn packed_fields_use_their_declared_order_across_the_execution_modes() {
-    let src = include_str!("../examples/verified/packed_frame.vela");
+    let src = include_str!("../examples/verified/packed_frame.xeno");
     check(src, b"42\n");
     compile(src).unwrap().verify_total().unwrap();
     for op in ["store_u16_be", "store_u32_le", "store_u64_be"] {
@@ -387,7 +387,7 @@ fn an_empty_window_has_no_packed_write_back_and_keeps_all_call_checks() {
 #[cfg(target_os = "linux")]
 fn invalid_static_endpoints_on_a_full_page_report_the_bound_before_any_write() {
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("window.vela");
+    let input = dir.path().join("window.xeno");
     for window in [
         "65537..65537",
         "4294967297..4294967298",
@@ -406,7 +406,7 @@ fn invalid_static_endpoints_on_a_full_page_report_the_bound_before_any_write() {
                 "-c",
                 r#"ulimit -c 0 && ulimit -v 600000 && exec "$0" verify "$1" --total"#,
             ])
-            .arg(env!("CARGO_BIN_EXE_vela"))
+            .arg(env!("CARGO_BIN_EXE_xeno"))
             .arg(&input)
             .output()
             .unwrap();

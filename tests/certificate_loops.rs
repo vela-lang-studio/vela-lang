@@ -1,7 +1,7 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::{certify, check_certificate};
+use xeno::{certify, check_certificate};
 
 const REMAINDER: &str = r#"pub extern "C" fn batch_remainder(n: i64, size: i64) -> i64
     requires n >= 0;
@@ -102,13 +102,13 @@ fn run_caller(object: &[u8], caller: &str) {
 
 #[test]
 fn a_handwritten_proof_establishes_exact_remainders_and_termination() {
-    let source = include_str!("../proof/examples/batch_remainder.vela");
+    let source = include_str!("../proof/examples/batch_remainder.xeno");
     let proof = include_str!("../proof/examples/batch_remainder.lean");
     let cert = certify(source, Some(proof)).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let replay = cert.lean
         + r#"
-open Vela
+open Xeno
 example : Loop.decodeAt [72,133,192,233,248,255,255,255,195] 0 3 =
     some ⟨[], [.test], [.ret]⟩ := by rfl
 example : Loop.decodeAt [72,133,192,233,504,254,255,255,195] 0 3 = none := by rfl
@@ -139,7 +139,7 @@ example (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
 #[test]
 fn the_automatic_certificate_requires_total_verification() {
     let stuck = REMAINDER.replace("left - size", "left");
-    vela::compile(&stuck).unwrap().verify().unwrap();
+    xeno::compile(&stuck).unwrap().verify().unwrap();
     let reason = certify(&stuck, None).unwrap_err();
     assert!(reason.message.contains("loop decrease"), "{reason:?}");
     assert_eq!(reason.offset, stuck.find("left;\n    {"));
@@ -181,7 +181,7 @@ fn a_second_loop_is_rejected_before_any_partial_model_can_be_certified() {
 
 #[test]
 fn a_hand_proof_cannot_drop_the_ghost_decrease_or_repeat_the_same_state() {
-    let source = include_str!("../proof/examples/batch_remainder.vela");
+    let source = include_str!("../proof/examples/batch_remainder.xeno");
     let proof = include_str!("../proof/examples/batch_remainder.lean");
     for changed in [
         source.replace("decreases left;", "decreases 0;"),
@@ -197,7 +197,7 @@ fn a_hand_proof_cannot_drop_the_ghost_decrease_or_repeat_the_same_state() {
 
 #[test]
 fn later_initializers_and_assignments_read_the_current_value_of_earlier_slots() {
-    let source = include_str!("../proof/examples/advance_by.vela");
+    let source = include_str!("../proof/examples/advance_by.xeno");
     let cert = certify(source, None).unwrap();
     run_caller(
         &cert.object,
@@ -261,7 +261,7 @@ fn repeated_writes_use_current_values_and_keep_read_only_slots_intact() {
 
 #[test]
 fn branches_reuse_the_current_slots_and_carry_writes_into_the_next_iteration() {
-    let source = include_str!("../proof/examples/quota_grant.vela");
+    let source = include_str!("../proof/examples/quota_grant.xeno");
     let cert = certify(source, None).unwrap();
     run_caller(
         &cert.object,

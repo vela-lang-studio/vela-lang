@@ -1,8 +1,8 @@
 # 调用前的局部值如何保留到返回后
 
-[framed_size](../proof/examples/framed_size.vela) 计算带有等长头尾的帧大小。它先把可选字段长度加上四个固定字节，检查上限，再用同一个局部值计算包长和尾部长度。
+[framed_size](../proof/examples/framed_size.xeno) 计算带有等长头尾的帧大小。它先把可选字段长度加上四个固定字节，检查上限，再用同一个局部值计算包长和尾部长度。
 
-```vela
+```xeno
 let mut header = options;
 header = header + 4;
 assert header <= 1024;
@@ -18,20 +18,20 @@ return size + header;
 
 ```sh
 cargo build --locked
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
-src=proof/examples/framed_size.vela
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
+src=proof/examples/framed_size.xeno
 proof=proof/examples/framed_size.lean
 out=$(mktemp -d)
-"$vela" build "$src" --emit certified-obj -o "$out/frame.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/frame.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/frame.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/frame.o" --proof "$proof"
 cat "$out/Replay.lean" proof/examples/framed_size_scope.lean > "$out/Scope.lean"
 lean -DwarningAsError=true "$out/Scope.lean"
 objdump -d -Mintel "$out/frame.o"
-"$vela" build "$src" --emit certified-obj -o "$out/auto.o"
+"$xeno" build "$src" --emit certified-obj -o "$out/auto.o"
 cmp "$out/frame.o" "$out/auto.o"
 cargo test --locked --test certificate_prefix
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 独立执行 Lean 会检查重放文件中固定的函数、字节与定理。`verify --object` 还将当前源码与整个 ELF 重新比对。手证在 `PATH` 仅含 Lean 的环境中可以构建和复核，产生的 ELF 与自动模式逐字节相同。
@@ -44,7 +44,7 @@ python3 scripts/check-certificates.py "$vela"
 2. [调用模型](../proof/Calls.lean)从成功的前缀取得环境，以更新后的值和原始参数求实参。保存原始参数、压入较早的实参和暂存表达式左值都会移动栈顶。`shiftLayout` 和 `prepareCorrect` 证明调整后的槽仍指向正确的值。
 3. 辅助函数须满足自己的完整契约。每个合法入口输入都必须顺利执行前缀和实参求值，并满足辅助函数前置条件。对**任何满足辅助函数后置条件的返回值**，调用方都要证明后续计算成功并满足入口后置条件。两函数各自需要可满足的前置条件。
 4. 返回时允许暂存寄存器和标志任意变化。模型检查辅助函数保留的栈、返回地址和 `RAX`，恢复原始参数，再用仍然存活的局部槽执行余下的块。块可以更新这些局部。最后弹出局部与填充，保留最终的 `RAX`，检查入口后置条件并返回 C 调用方。
-5. `Calls.translationFrom` 从实际字节的解码等式推出 `Calls.Preserves subject text continuation prologue`。手证模式用 `Calls.link` 合成 `Calls.Certified subject text continuation prologue`。自动模式另依赖 IR 总正确性检查和 Z3。两条路径都核对 `Vela.object_correct` 的实际公理依赖。
+5. `Calls.translationFrom` 从实际字节的解码等式推出 `Calls.Preserves subject text continuation prologue`。手证模式用 `Calls.link` 合成 `Calls.Certified subject text continuation prologue`。自动模式另依赖 IR 总正确性检查和 Z3。两条路径都核对 `Xeno.object_correct` 的实际公理依赖。
 
 ## 代码和栈上界
 

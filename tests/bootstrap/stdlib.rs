@@ -7,8 +7,8 @@ pub(super) fn check(session: &Session) {
     byte_operations(session);
     runtime_inputs(session);
     for source in [
-        include_str!("../../examples/verified/alignment.vela"),
-        include_str!("../../examples/verified/byte_order.vela"),
+        include_str!("../../examples/verified/alignment.xeno"),
+        include_str!("../../examples/verified/byte_order.xeno"),
     ] {
         session.expect(source, b"", b"42\n");
     }
@@ -38,23 +38,23 @@ fn recompile_library(session: &Session) {
     let script = "scripts/bootstrap-native-source.py";
     for path in [
         script,
-        "bootstrap/velac.vela",
-        "bootstrap/x86_64.vela",
-        "std/bytes.vela",
-        "std/math.vela",
-        "std/mem.vela",
+        "bootstrap/xenoc.xeno",
+        "bootstrap/x86_64.xeno",
+        "std/bytes.xeno",
+        "std/math.xeno",
+        "std/mem.xeno",
         "src/fast/runtime.S",
     ] {
         fs::copy(path, work.join(path)).unwrap();
     }
     // Match a missing module's byte span but make accidental loading observable.
-    for module in ["std/math.vela", "std/mem.vela"] {
+    for module in ["std/math.xeno", "std/mem.xeno"] {
         let path = work.join(module);
         let mut invalid = fs::read(&path).unwrap();
         invalid[0] = b'?';
         fs::write(path, invalid).unwrap();
     }
-    let mut modified = include_str!("../../std/bytes.vela").to_owned();
+    let mut modified = include_str!("../../std/bytes.xeno").to_owned();
     modified.push_str(
         r#"
 // stdlib fixture with UTF-8, quotes and escapes
@@ -68,7 +68,7 @@ fn old(x:i64)->i64 { return x; }
 pub fn alias()->i64 { return User{n:42}.n; }
 "#,
     );
-    fs::write(work.join("std/bytes.vela"), modified).unwrap();
+    fs::write(work.join("std/bytes.xeno"), modified).unwrap();
     let mut cmd = Command::new(work.join(script));
     cmd.env("PYTHONIOENCODING", "ascii");
     if let Format::C = session.format {
@@ -97,7 +97,7 @@ pub fn alias()->i64 { return User{n:42}.n; }
         ("math::abs(42)", 1),
         (
             "mem::align_up(21,2)",
-            2 + include_bytes!("../../std/math.vela").len(),
+            2 + include_bytes!("../../std/math.xeno").len(),
         ),
     ] {
         let user = format!("fn main()->i64{{return {call};}}");
@@ -125,8 +125,8 @@ pub fn alias()->i64 { return User{n:42}.n; }
 
     // Adding unrelated functions to an imported module must not change the output.
     for src in [
-        include_str!("../../examples/verified/packed_frame.vela"),
-        include_str!("../../examples/verified/byte_order.vela"),
+        include_str!("../../examples/verified/packed_frame.xeno"),
+        include_str!("../../examples/verified/byte_order.xeno"),
     ] {
         let before = session.run("stage2", src.as_bytes());
         let after = session.run("variant", src.as_bytes());

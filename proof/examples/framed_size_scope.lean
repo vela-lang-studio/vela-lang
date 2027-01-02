@@ -1,5 +1,5 @@
 -- Append to an exported replay. These counterexamples never use user_contract.
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : (subject.layout continuation prologue).resume = 333 ∧
@@ -49,9 +49,9 @@ theorem cannotForgetLocal : ¬Calls.Meets subject
   have bad : conditions (fun _ => 0) 4 subject.post = some false := rfl
   exact Bool.false_ne_true (Option.some.inj (bad.symm.trans post))
 
-end Vela
-#print axioms Vela.cannotOmitPrefix
-#print axioms Vela.cannotSkipAssertion
-#print axioms Vela.cannotOverflowPrefix
-#print axioms Vela.cannotPassStaleValue
-#print axioms Vela.cannotForgetLocal
+end Xeno
+#print axioms Xeno.cannotOmitPrefix
+#print axioms Xeno.cannotSkipAssertion
+#print axioms Xeno.cannotOverflowPrefix
+#print axioms Xeno.cannotPassStaleValue
+#print axioms Xeno.cannotForgetLocal

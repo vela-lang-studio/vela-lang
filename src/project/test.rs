@@ -17,7 +17,7 @@ impl Project {
         self.modules().filter(|module| module.library)
     }
 
-    /// Read tests/*.vela in path order. Resolve with Entry::PreferLibrary to
+    /// Read tests/*.xeno in path order. Resolve with Entry::PreferLibrary to
     /// expose the root library even when the project also has an application.
     pub fn tests(&self) -> Result<Vec<ProjectTest<'_>>, String> {
         let dir = self.root.join("tests");
@@ -27,14 +27,14 @@ impl Project {
         if super::entry_exists(&dir)? {
             for entry in fs::read_dir(&dir).map_err(report)? {
                 let path = entry.map_err(report)?.path();
-                if path.extension().is_some_and(|ext| ext == "vela") {
+                if path.extension().is_some_and(|ext| ext == "xeno") {
                     paths.push(path);
                 }
             }
         }
         if paths.is_empty() {
             return Err(format!(
-                "{}: no tests found, expected tests/*.vela",
+                "{}: no tests found, expected tests/*.xeno",
                 self.root.display()
             ));
         }

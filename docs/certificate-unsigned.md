@@ -1,10 +1,10 @@
 # 用机器码证书核对无符号整数
 
-[cap_size](../proof/examples/cap_size.vela) 返回请求量和容量中较小的值。它接受任意两个 `uint64_t`，包括高位为 1 的输入。[手写证明](../proof/examples/cap_size.lean)把三条后置条件合成 `result = min(request, capacity)`。当 `request = 2⁶³`、`capacity = 1` 时，结果必须为 1。
+[cap_size](../proof/examples/cap_size.xeno) 返回请求量和容量中较小的值。它接受任意两个 `uint64_t`，包括高位为 1 的输入。[手写证明](../proof/examples/cap_size.lean)把三条后置条件合成 `result = min(request, capacity)`。当 `request = 2⁶³`、`capacity = 1` 时，结果必须为 1。
 
-[window_end](../proof/examples/window_end.vela) 计算从 `offset` 开始、包含 `pairs` 个双字节单元的区间末端，再减去 `trim`。它把乘法留在函数体，把等价的移位写在规格中。
+[window_end](../proof/examples/window_end.xeno) 计算从 `offset` 开始、包含 `pairs` 个双字节单元的区间末端，再减去 `trim`。它把乘法留在函数体，把等价的移位写在规格中。
 
-```vela
+```xeno
 pub extern "C" fn window_end(offset:u64, pairs:u64, trim:u64) -> u64
     requires pairs <= u64(0x7fff_ffff_ffff_ffff);
     requires offset <= u64(0xffff_ffff_ffff_ffff) - pairs * u64(2);
@@ -24,24 +24,24 @@ pub extern "C" fn window_end(offset:u64, pairs:u64, trim:u64) -> u64
 ```sh
 set -e
 cargo build --locked
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
 out=$(mktemp -d)
 for name in cap_size window_end
 do
-  src="proof/examples/$name.vela"
+  src="proof/examples/$name.xeno"
   proof="proof/examples/$name.lean"
-  "$vela" build "$src" --emit certified-obj -o "$out/$name.o" \
+  "$xeno" build "$src" --emit certified-obj -o "$out/$name.o" \
     --proof "$proof" --emit-lean "$out/$name.lean"
-  "$vela" verify "$src" --object "$out/$name.o" --proof "$proof"
+  "$xeno" verify "$src" --object "$out/$name.o" --proof "$proof"
   cat "$out/$name.lean" "proof/examples/${name}_scope.lean" > "$out/Scope.lean"
   lean -DwarningAsError=true "$out/Scope.lean"
   objdump -d -Mintel "$out/$name.o"
   readelf -r "$out/$name.o"
-  "$vela" build "$src" --emit certified-obj -o "$out/$name-auto.o"
+  "$xeno" build "$src" --emit certified-obj -o "$out/$name-auto.o"
   cmp "$out/$name.o" "$out/$name-auto.o"
 done
 cargo test --locked --test certificate_unsigned
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 两份手证在 `PATH` 只含 Lean 的条件下均可构建和复核。手写模式的 `object_correct` 证明 `Certified subject text`，把契约、终止返回和字节执行联系起来。自动模式另用 `verify_total()` 和 Z3 检查契约，Lean 中保留 `Preserves subject text`，覆盖正常返回、陷阱、代码长度和执行中的额外栈上界。两种模式生成的对应 ELF 完全一致，均无重定位项。`verify --object` 重新核对当前源文件和整个 ELF，独立 Lean 重放只检查重放文件中的程序和指令字节。

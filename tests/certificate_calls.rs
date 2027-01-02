@@ -1,12 +1,12 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::certify;
+use xeno::certify;
 
 #[path = "support/axioms.rs"]
 mod axioms;
 
-const SOURCE: &str = include_str!("../proof/examples/tail_room.vela");
+const SOURCE: &str = include_str!("../proof/examples/tail_room.xeno");
 const PROOF: &str = include_str!("../proof/examples/tail_room.lean");
 
 #[test]
@@ -54,11 +54,11 @@ fn manual_call_links_the_leaf_contract_to_the_original_inputs() {
         cert.lean,
         include_str!("../proof/examples/tail_room_scope.lean"),
         r#"
-        namespace Vela
+        namespace Xeno
         set_option maxRecDepth 16384 in
         example : subject.layout.resume = 151 ∧ subject.layout.target = 246 ∧
             subject.stackWords = 13 ∧ text.length = 416 ∧ subject.codeBound = 1182 := by decide
-        end Vela
+        end Xeno
         "#,
     );
     let dir = tempfile::tempdir().unwrap();
@@ -71,11 +71,11 @@ fn manual_call_links_the_leaf_contract_to_the_original_inputs() {
     axioms::check(
         checked,
         &[
-            "Vela.object_correct",
-            "Vela.cannotIgnoreUncalledInputs",
-            "Vela.cannotIgnoreUnreturnedResults",
-            "Vela.cannotIgnoreInvalidInput",
-            "Vela.cannotWeakenLeafContract",
+            "Xeno.object_correct",
+            "Xeno.cannotIgnoreUncalledInputs",
+            "Xeno.cannotIgnoreUnreturnedResults",
+            "Xeno.cannotIgnoreInvalidInput",
+            "Xeno.cannotWeakenLeafContract",
         ],
     );
 }

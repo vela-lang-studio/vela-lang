@@ -33,17 +33,17 @@ def verify_jump(boundaries, before, after, displacement):
             raise SystemExit("branch must target an instruction in the same function")
 
 
-def certify(vela, examples, tmp, name):
-    source = examples / f"{name}.vela"
+def certify(xeno, examples, tmp, name):
+    source = examples / f"{name}.xeno"
     proof = examples / f"{name}.lean"
     obj, replay = tmp / f"{name}.o", tmp / f"{name}.lean"
 
     subprocess.run(
-        [vela, "build", source, "--emit", "certified-obj", "-o", obj,
+        [xeno, "build", source, "--emit", "certified-obj", "-o", obj,
          "--proof", proof, "--emit-lean", replay], check=True
     )
     subprocess.run(
-        [vela, "verify", source, "--object", obj, "--proof", proof], check=True
+        [xeno, "verify", source, "--object", obj, "--proof", proof], check=True
     )
     subprocess.run(["lean", "-DwarningAsError=true", replay], check=True)
     prefix = "def text : List Nat := "
@@ -53,10 +53,10 @@ def certify(vela, examples, tmp, name):
     return obj, text
 
 
-def main(vela, tmp):
+def main(xeno, tmp):
     examples = Path(__file__).resolve().parents[1] / "proof/examples"
     cases = {
-        name: certify(vela, examples, tmp, name)
+        name: certify(xeno, examples, tmp, name)
         for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
                      "advance_by", "quota_grant", "tail_room", "remaining", "framed_size",
                      "cap_size", "window_end", "be16", "checked_octet", "field_sum", "wide_echo")
@@ -73,12 +73,12 @@ def main(vela, tmp):
         print(f"{name}: all {len(text)} bytes match in Lean, object and executable")
     subprocess.run([exe], check=True)
 
-    source, proof = examples / "successor.vela", examples / "successor.lean"
+    source, proof = examples / "successor.xeno", examples / "successor.lean"
     obj, text = cases["successor"]
 
     def reject(expected, src=source, artifact=obj, term=proof):
         result = subprocess.run(
-            [vela, "verify", src, "--object", artifact, "--proof", term],
+            [xeno, "verify", src, "--object", artifact, "--proof", term],
             text=True, capture_output=True
         )
         if result.returncode <= 0 or expected not in result.stderr:
@@ -89,7 +89,7 @@ def main(vela, tmp):
     data[data.index(text)] ^= 1
     changed.write_bytes(data)
     reject("certified object mismatch", artifact=changed)
-    stale = tmp / "stale.vela"
+    stale = tmp / "stale.xeno"
     stale.write_text(source.read_text().replace("return x + 1;", "return x;"))
     reject("certified object mismatch", src=stale)
     hole = tmp / "hole.lean"
@@ -146,7 +146,7 @@ def main(vela, tmp):
                 raise SystemExit("expected a branch at this offset")
             verify_jump(boundaries, text, edited, site + offset)
         changed.write_bytes(obj.read_bytes().replace(text, edited, 1))
-        reject("certified object mismatch", examples / f"{name}.vela", changed,
+        reject("certified object mismatch", examples / f"{name}.xeno", changed,
                examples / f"{name}.lean")
         proof_file = tmp / "Altered.lean"
         proof_file.write_text(replay.replace(str(list(text)), str(list(edited)), 1))
@@ -161,4 +161,4 @@ def main(vela, tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        main(sys.argv[1] if len(sys.argv) > 1 else "vela", Path(directory))
+        main(sys.argv[1] if len(sys.argv) > 1 else "xeno", Path(directory))

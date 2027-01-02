@@ -1,4 +1,4 @@
-//! The checked program is the common input to all Vela execution modes.
+//! The checked program is the common input to all Xeno execution modes.
 mod certificate;
 pub use certificate::{Certificate, certify, check_certificate};
 mod eval;
@@ -108,7 +108,7 @@ fn compile_modules<'s>(
 fn check(program: &Program) -> Result<(), Diagnostic> {
     let mut symbols = std::collections::HashSet::new();
     for function in &program.functions {
-        if function.abi != Abi::Vela && !symbols.insert(&function.name) {
+        if function.abi != Abi::Xeno && !symbols.insert(&function.name) {
             return Err(Diagnostic::new(
                 function.pos,
                 format!("duplicate C symbol '{}'", function.name),

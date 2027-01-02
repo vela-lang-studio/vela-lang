@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn integer_layout_is_constant_in_code_and_contracts() {
@@ -116,7 +116,7 @@ fn a_record_counterexample_names_fields_and_ignores_padding() {
     }
 }
 
-const COUNTER: &str = include_str!("../examples/verified/counter.vela");
+const COUNTER: &str = include_str!("../examples/verified/counter.xeno");
 
 #[test]
 fn field_updates_preserve_siblings_and_value_copies_across_loops() {
@@ -129,7 +129,7 @@ fn field_updates_preserve_siblings_and_value_copies_across_loops() {
 
 #[test]
 fn writing_a_nested_field_keeps_every_other_field_and_the_old_value() {
-    let program = compile(include_str!("../examples/verified/packet.vela")).unwrap();
+    let program = compile(include_str!("../examples/verified/packet.xeno")).unwrap();
     program.verify_total().unwrap();
     let mut out = Vec::new();
     program.run(&mut &b""[..], &mut out).unwrap();

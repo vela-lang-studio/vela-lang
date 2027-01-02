@@ -508,7 +508,7 @@ pub struct Local {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abi {
-    Vela,
+    Xeno,
     ImportC,
     ExportC,
 }
@@ -529,19 +529,19 @@ impl crate::Program {
         &self.records[id]
     }
 
-    pub(crate) fn require_vela_abi(&self) -> Result<(), Diagnostic> {
-        let Some(first) = self.functions.iter().find(|f| f.abi != Abi::Vela) else {
+    pub(crate) fn require_xeno_abi(&self) -> Result<(), Diagnostic> {
+        let Some(first) = self.functions.iter().find(|f| f.abi != Abi::Xeno) else {
             return Ok(());
         };
         if let Some(import) = self.first_c_import() {
             return Err(Diagnostic::new(
                 import.pos,
-                "Wasm and development ELF do not support C ABI imports. Link an application with vela build --release --allow-ffi --link PATH",
+                "Wasm and development ELF do not support C ABI imports. Link an application with xeno build --release --allow-ffi --link PATH",
             ));
         }
         Err(Diagnostic::new(
             first.pos,
-            "Wasm and development ELF do not support C ABI exports. Use the interpreter for tests, vela build --emit obj for C callers or vela build --release for applications",
+            "Wasm and development ELF do not support C ABI exports. Use the interpreter for tests, xeno build --emit obj for C callers or xeno build --release for applications",
         ))
     }
 

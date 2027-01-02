@@ -1,7 +1,7 @@
 #[path = "support/slices.rs"]
 mod support;
 use support::{check, trapped};
-use vela::compile;
+use xeno::compile;
 
 const TYPES: [(&str, &str, u32); 8] = [
     ("u8", "255", 1),
@@ -114,7 +114,7 @@ fn optimized_vector_growth_requests_element_bytes_and_releases_the_last_buffer()
     }
     let code = compile(&src)
         .unwrap()
-        .emit_c(vela::NativeTarget::Object)
+        .emit_c(xeno::NativeTarget::Object)
         .unwrap();
     let probe = format!(
         r#"
@@ -308,7 +308,7 @@ fn constructing_a_vector_takes_an_integer_type_without_evaluating_an_argument() 
 
 #[test]
 fn failure_witnesses_use_the_signedness_and_bit_width_of_each_element() {
-    let src = include_str!("../examples/verified/owned_bytes.vela");
+    let src = include_str!("../examples/verified/owned_bytes.xeno");
     check(src, b"42\n");
     compile(src).unwrap().verify_total().unwrap();
     for (ty, value, _) in TYPES {

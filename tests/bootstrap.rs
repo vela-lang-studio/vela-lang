@@ -29,8 +29,8 @@ impl Session {
             format,
         };
         let mut bundle = Command::new("scripts/bootstrap-native-source.py");
-        let mut seed = Command::new(env!("CARGO_BIN_EXE_vela"));
-        let path = session.work.path().join("compiler.vela");
+        let mut seed = Command::new(env!("CARGO_BIN_EXE_xeno"));
+        let path = session.work.path().join("compiler.xeno");
         seed.arg("build").arg(&path);
         if let Format::C = session.format {
             bundle.arg("--c");
@@ -90,14 +90,14 @@ impl Session {
             .unwrap()
     }
 
-    fn compile_program(&self, source: &str) -> vela::Program {
+    fn compile_program(&self, source: &str) -> xeno::Program {
         let artifact = self.run("stage2", source.as_bytes());
         assert!(artifact.status.success(), "{artifact:?}");
         self.install(&artifact.stdout, "program");
-        vela::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)))
+        xeno::compile(source).unwrap_or_else(|d| panic!("{}", d.render("input", source)))
     }
 
-    fn compare(&self, source: &str, program: &vela::Program, input: &[u8]) -> Output {
+    fn compare(&self, source: &str, program: &xeno::Program, input: &[u8]) -> Output {
         let output = self.run("program", input);
         let mut expected = Vec::new();
         let seed = program.run(&mut &input[..], &mut expected);
@@ -109,7 +109,7 @@ impl Session {
         assert_eq!(output.stdout, expected, "{source}");
         if let Err(error) = seed {
             let prefix = match self.format {
-                Format::C => "vela: byte",
+                Format::C => "xeno: byte",
                 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 Format::Elf => "error at byte",
             };
@@ -156,12 +156,12 @@ impl Session {
     }
 
     fn reject(&self, source: &str, reason: &str) {
-        assert!(vela::compile(source).is_err(), "seed accepted {source}");
+        assert!(xeno::compile(source).is_err(), "seed accepted {source}");
         self.reject_bytes(source.as_bytes(), reason);
     }
 
     fn reject_at_seed_offset(&self, source: &str, reason: &str) {
-        let pos = vela::compile(source).unwrap_err().offset.unwrap();
+        let pos = xeno::compile(source).unwrap_err().offset.unwrap();
         self.reject_bytes(source.as_bytes(), &format!("#error byte {pos} {reason}"));
     }
 
@@ -192,7 +192,7 @@ impl Session {
 #[cfg(target_os = "linux")]
 fn compiler_reaches_a_fixed_point_without_the_seed() {
     let output = Command::new("scripts/bootstrap.sh")
-        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .env("XENO", env!("CARGO_BIN_EXE_xeno"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -202,7 +202,7 @@ fn compiler_reaches_a_fixed_point_without_the_seed() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn compiler_reproduces_its_own_elf_without_a_host_toolchain() {
     let output = Command::new("scripts/bootstrap-native.sh")
-        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .env("XENO", env!("CARGO_BIN_EXE_xeno"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -426,7 +426,7 @@ fn array_ownership(session: &Session) {
 
 fn array_fields(session: &Session) {
     session.expect(
-        include_str!("../examples/verified/inline_frame.vela"),
+        include_str!("../examples/verified/inline_frame.xeno"),
         b"",
         b"42\n",
     );
@@ -799,12 +799,12 @@ fn record_calls(session: &Session) {
 
 fn record_updates(session: &Session) {
     session.expect(
-        include_str!("../examples/verified/packet.vela"),
+        include_str!("../examples/verified/packet.xeno"),
         b"",
         b"42\n",
     );
     session.expect(
-        include_str!("../examples/verified/counter.vela"),
+        include_str!("../examples/verified/counter.xeno"),
         b"",
         b"42\n",
     );
@@ -1249,7 +1249,7 @@ fn functions_and_control_flow(session: &Session) {
 
 fn scalar_expressions(session: &Session) {
     session.expect(
-        include_str!("../examples/verified/bitfield.vela"),
+        include_str!("../examples/verified/bitfield.xeno"),
         b"",
         b"42\n",
     );
@@ -1339,7 +1339,7 @@ fn scalar_expressions(session: &Session) {
 
 fn contracts(session: &Session) {
     session.expect(
-        include_str!("../examples/verified/termination.vela"),
+        include_str!("../examples/verified/termination.xeno"),
         b"",
         b"42\n",
     );
@@ -1361,7 +1361,7 @@ fn contracts(session: &Session) {
         "fn main() {let decreases=1; return;}",
         "expected identifier",
     );
-    session.expect(include_str!("../examples/count.vela"), b"", b"42\n");
+    session.expect(include_str!("../examples/count.xeno"), b"", b"42\n");
     session.trap(
         "fn main(){
         let mut i=0;
@@ -1376,7 +1376,7 @@ fn contracts(session: &Session) {
     );
 
     session.expect(
-        include_str!("../examples/verified/clamp.vela"),
+        include_str!("../examples/verified/clamp.xeno"),
         b"",
         b"42\n",
     );
@@ -1409,7 +1409,7 @@ fn contracts(session: &Session) {
 }
 
 fn entry_values(session: &Session) {
-    session.expect(include_str!("../examples/verified/take.vela"), b"", b"42\n");
+    session.expect(include_str!("../examples/verified/take.xeno"), b"", b"42\n");
     session.expect(
         r#"fn old(old:i64)->i64
             ensures result == old(old) + 1;
@@ -1630,7 +1630,7 @@ fn entry_rejections(session: &Session) {
 
 fn write_ranges(session: &Session) {
     session.expect(
-        include_str!("../examples/verified/write_range.vela"),
+        include_str!("../examples/verified/write_range.xeno"),
         b"",
         b"42\n",
     );
@@ -1750,12 +1750,12 @@ fn range_diagnostics(session: &Session) {
 
 fn sequence_contracts(session: &Session) {
     session.expect(
-        include_str!("../examples/verified/drain.vela"),
+        include_str!("../examples/verified/drain.xeno"),
         b"",
         b"42\n",
     );
     session.expect(
-        include_str!("../examples/verified/text_bytes.vela"),
+        include_str!("../examples/verified/text_bytes.xeno"),
         b"",
         b"42\n",
     );
@@ -1850,7 +1850,7 @@ fn sequence_inputs(session: &Session) {
 }
 
 fn returned_vector_contracts(session: &Session) {
-    let example = include_str!("../examples/verified/returned.vela");
+    let example = include_str!("../examples/verified/returned.xeno");
     session.expect(example, b"", b"42\n");
     session.trap(
         &example.replace("value);", "value + 1);"),
@@ -2187,7 +2187,7 @@ fn text_and_byte_streams(session: &Session) {
     );
     let bytes = [0, 255, 128, 2, 17, 0, 41, 12, 255, 4, 2, 3, 4, 5, 6, 7, 8];
     session.expect(
-        include_str!("../examples/bytes.vela"),
+        include_str!("../examples/bytes.xeno"),
         &bytes,
         &bytes.into_iter().rev().collect::<Vec<_>>(),
     );
@@ -2452,7 +2452,7 @@ fn fixed_width_bits(session: &Session) {
         b"",
         b"65535\n",
     );
-    session.expect(include_str!("../examples/integers.vela"), b"", b"42\n");
+    session.expect(include_str!("../examples/integers.xeno"), b"", b"42\n");
     let dynamic = "fn main() -> i64 {
         let high = u64(io::read()) << 63;
         let low = u8(io::read());
@@ -2504,7 +2504,7 @@ fn fixed_width_bits(session: &Session) {
 fn the_c_backend_built_by_stage_two_reconstructs_the_native_fixed_point() {
     let output = Command::new("scripts/bootstrap-native.sh")
         .arg("--cross")
-        .env("VELA", env!("CARGO_BIN_EXE_vela"))
+        .env("XENO", env!("CARGO_BIN_EXE_xeno"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");

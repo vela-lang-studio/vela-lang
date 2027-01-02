@@ -698,7 +698,7 @@ fn project_sources(input: Vec<i64>, types: &mut Vec<i64>) -> Vec<i64> {
         validate_utf8(&input, 0);
         return input;
     }
-    let magic = "#!vela-project-v1\n";
+    let magic = "#!xeno-project-v1\n";
     let mut p = 0;
     while p < text::len(magic) {
         check(byte(&input, p) == text::byte(magic, p), p, "invalid project header");
@@ -2313,16 +2313,16 @@ fn compile_source(input: Vec<i64>) {
 // C11 backend
 fn c_type(ty: i64) -> str {
     if is_owner(ty) {
-        return "vela_rt_vec";
+        return "xeno_rt_vec";
     }
     if is_vector_borrow(ty) && !is_exclusive(ty) {
-        return "const vela_rt_vec *";
+        return "const xeno_rt_vec *";
     }
     if is_vector_borrow(ty) {
-        return "vela_rt_vec *";
+        return "xeno_rt_vec *";
     }
     if ty == 3 {
-        return "vela_rt_str";
+        return "xeno_rt_str";
     }
     if ty == 0 {
         return "void";
@@ -2504,12 +2504,12 @@ fn write_arguments(args: &Vec<i64>) {
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
     declare(id);
     if matches(s, name, "vec") && matches(s, member, "new") {
-        io::println("(vela_rt_vec){0};");
+        io::println("(xeno_rt_vec){0};");
         return;
     }
     if matches(s, member, "len") {
         if matches(s, name, "vec") {
-            io::print("vela_rt_vec_len(");
+            io::print("xeno_rt_vec_len(");
             write_arguments(args);
             io::println(");");
         } else {
@@ -2518,7 +2518,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         }
         return;
     }
-    io::print("vela_rt_");
+    io::print("xeno_rt_");
     let printing = matches(s, member, "print") || matches(s, member, "println");
     if printing {
         if type_of(vec::get(args, 0)) == 14 {
@@ -2798,7 +2798,7 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
     let ty = type_of(id);
     let original = vec::get(state, i + 1);
     if is_owner(ty) {
-        io::print("vela_rt_take(");
+        io::print("xeno_rt_take(");
     }
     if is_owner(original) {
         io::print("&");
@@ -2814,14 +2814,14 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
 
 fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) {
     let name = vec::get(state, i);
-    io::print("vela_rt_drop(&x");
+    io::print("xeno_rt_drop(&x");
     io::print(name);
     io::println(");");
     return;
 }
 
 fn trap(pos: i64, reason: str) {
-    io::print(")vela_rt_fail(");
+    io::print(")xeno_rt_fail(");
     io::print(pos);
     io::print(",\"");
     io::print(reason);
@@ -2852,9 +2852,9 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         declare(id);
         if is_signed(ty) {
             if left {
-                io::print("vela_rt_signed_shl(");
+                io::print("xeno_rt_signed_shl(");
             } else {
-                io::print("vela_rt_signed_shr(");
+                io::print("xeno_rt_signed_shr(");
             }
             temp(a);
             io::print(",");
@@ -2953,7 +2953,7 @@ fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
 
 fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
     declare(id);
-    io::print("(vela_rt_str){(const unsigned char *)\"");
+    io::print("(xeno_rt_str){(const unsigned char *)\"");
     let mut i = 0;
     while i < vec::len(bytes) {
         let ch = vec::get(bytes, i);
@@ -3149,14 +3149,14 @@ fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     io::print("int main(void){");
     if vec::get(functions, entry + 1) == 14 {
-        io::print("vela_rt_print_i64(");
+        io::print("xeno_rt_print_i64(");
         function_name(functions, entry);
         io::println("(),1,0);");
     } else {
         function_name(functions, entry);
         io::println("();");
     }
-    io::println("if(fflush(stdout)==EOF)vela_rt_fail(0,\"output error\");");
+    io::println("if(fflush(stdout)==EOF)xeno_rt_fail(0,\"output error\");");
     io::println("return 0;}");
     return;
 }

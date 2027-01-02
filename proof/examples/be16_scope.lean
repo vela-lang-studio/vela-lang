@@ -1,4 +1,4 @@
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : text.length = 279 ∧ subject.codeBound = 875 ∧ subject.stackWords = 8 := by decide
@@ -63,7 +63,7 @@ theorem cannotUseByteShiftLimit : ¬ Meets (otherLayout .u8 .u8) := by
   change none = some v at done
   contradiction
 
-end Vela
-#print axioms Vela.be16Packed
-#print axioms Vela.cannotReadMoreThanAByte
-#print axioms Vela.cannotUseByteShiftLimit
+end Xeno
+#print axioms Xeno.be16Packed
+#print axioms Xeno.cannotReadMoreThanAByte
+#print axioms Xeno.cannotUseByteShiftLimit

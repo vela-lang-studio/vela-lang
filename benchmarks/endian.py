@@ -38,11 +38,11 @@ def measure():
             for name in order:
                 root = Path(folder) / str(i) / name
                 root.mkdir(parents=True)
-                lang = "rust" if name.startswith("rust") else "vela"
-                src = Path(__file__).with_suffix(".rs" if lang == "rust" else ".vela")
+                lang = "rust" if name.startswith("rust") else "xeno"
+                src = Path(__file__).with_suffix(".rs" if lang == "rust" else ".xeno")
                 exe = root / "app"
-                env = dict(os.environ, VELA_CACHE_DIR=str(root / "cache"))
-                if lang == "vela":
+                env = dict(os.environ, XENO_CACHE_DIR=str(root / "cache"))
+                if lang == "xeno":
                     env["CC"] = name
                 command = bench.build_cmd(lang, src, exe, "release")
                 if name == "rust_matched":
@@ -64,7 +64,7 @@ def measure():
         row["relative_to_matched"] = row["median_ms"]["execute"] / matched
     return {
         "commit": bench.version("git", "rev-parse", "HEAD"),
-        "vela_sha256": hashlib.sha256(bench.VELA.read_bytes()).hexdigest(),
+        "xeno_sha256": hashlib.sha256(bench.XENO.read_bytes()).hexdigest(),
         "system": platform.platform(),
         "cpu": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text()
                     .splitlines() if line.startswith("model name")),

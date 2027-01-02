@@ -7,18 +7,18 @@ pub(super) struct Source {
 const LIBRARIES: &[Source] = &[
     Source {
         name: "math",
-        path: "std/math.vela",
-        text: include_str!("../std/math.vela"),
+        path: "std/math.xeno",
+        text: include_str!("../std/math.xeno"),
     },
     Source {
         name: "mem",
-        path: "std/mem.vela",
-        text: include_str!("../std/mem.vela"),
+        path: "std/mem.xeno",
+        text: include_str!("../std/mem.xeno"),
     },
     Source {
         name: "bytes",
-        path: "std/bytes.vela",
-        text: include_str!("../std/bytes.vela"),
+        path: "std/bytes.xeno",
+        text: include_str!("../std/bytes.xeno"),
     },
 ];
 

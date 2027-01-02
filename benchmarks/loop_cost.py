@@ -56,10 +56,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     options = parser.parse_args()
-    tools = {"before": options.before.resolve(), "current": bench.VELA}
+    tools = {"before": options.before.resolve(), "current": bench.XENO}
     hashes = {k: hashlib.sha256(path.read_bytes()).hexdigest() for k, path in tools.items()}
     if len(set(hashes.values())) != 2:
-        parser.error("supply distinct release builds of the Vela seed")
+        parser.error("supply distinct release builds of the Xeno seed")
     cold = list(permutations([*tools, "rust_dev"]))
     runtime = list(permutations([*tools, "rust_opt"]))
     data = {

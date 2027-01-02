@@ -2,21 +2,21 @@ use std::process::Command;
 
 #[test]
 fn check_does_not_run_programs_and_run_interprets_main() {
-    let vela = env!("CARGO_BIN_EXE_vela");
-    let path = "examples/count.vela";
-    let checked = Command::new(vela).args(["check", path]).output().unwrap();
+    let xeno = env!("CARGO_BIN_EXE_xeno");
+    let path = "examples/count.xeno";
+    let checked = Command::new(xeno).args(["check", path]).output().unwrap();
     assert!(checked.status.success(), "{checked:?}");
     assert!(checked.stdout.is_empty());
-    let run = Command::new(vela).args(["run", path]).output().unwrap();
+    let run = Command::new(xeno).args(["run", path]).output().unwrap();
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, b"42\n");
 }
 
 #[test]
 fn malformed_programs_report_source_location_and_context() {
-    let path = std::env::temp_dir().join(format!("vela-bad-{}.vela", std::process::id()));
+    let path = std::env::temp_dir().join(format!("xeno-bad-{}.xeno", std::process::id()));
     std::fs::write(&path, "fn main()->i64 {\n    return 42\n}\n").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vela"))
+    let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
         .arg("check")
         .arg(&path)
         .output()
@@ -32,10 +32,10 @@ fn malformed_programs_report_source_location_and_context() {
 
 #[test]
 fn checking_an_assertion_never_executes_it() {
-    let path = std::env::temp_dir().join(format!("vela-assert-{}.vela", std::process::id()));
+    let path = std::env::temp_dir().join(format!("xeno-assert-{}.xeno", std::process::id()));
     std::fs::write(&path, "fn main() { assert false; return; }").unwrap();
     let invoke = |command: &str| {
-        Command::new(env!("CARGO_BIN_EXE_vela"))
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
             .arg(command)
             .arg(&path)
             .output()
@@ -55,9 +55,9 @@ fn checking_an_assertion_never_executes_it() {
 
 #[test]
 fn verify_emits_replayable_obligations_without_running_the_program() {
-    let output = std::env::temp_dir().join(format!("vela-proof-{}.smt2", std::process::id()));
-    let result = Command::new(env!("CARGO_BIN_EXE_vela"))
-        .args(["verify", "examples/verified/clamp.vela", "--emit-smt"])
+    let output = std::env::temp_dir().join(format!("xeno-proof-{}.smt2", std::process::id()));
+    let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+        .args(["verify", "examples/verified/clamp.xeno", "--emit-smt"])
         .arg(&output)
         .output()
         .unwrap();
@@ -87,24 +87,24 @@ fn verify_emits_replayable_obligations_without_running_the_program() {
 
 #[test]
 fn tool_failures_do_not_implicate_the_first_line_of_valid_source() {
-    let result = Command::new(env!("CARGO_BIN_EXE_vela"))
-        .args(["verify", "examples/count.vela"])
+    let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+        .args(["verify", "examples/count.xeno"])
         .env("PATH", "")
         .output()
         .unwrap();
     let err = String::from_utf8(result.stderr).unwrap();
     assert!(!result.status.success());
     assert!(err.starts_with("error: cannot run z3"), "{err}");
-    assert!(!err.contains("count.vela"));
+    assert!(!err.contains("count.xeno"));
 }
 
 #[test]
 fn emitted_smt_evidence_never_creates_a_project_lock_or_source_file() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["Vela.lock", "Vela.toml", "module.vela"] {
+    for name in ["Xeno.lock", "Xeno.toml", "module.xeno"] {
         let path = dir.path().join(name);
-        let result = Command::new(env!("CARGO_BIN_EXE_vela"))
-            .args(["verify", "examples/count.vela", "--emit-smt"])
+        let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .args(["verify", "examples/count.xeno", "--emit-smt"])
             .arg(&path)
             .output()
             .unwrap();

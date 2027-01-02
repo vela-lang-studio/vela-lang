@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[path = "native_run.rs"]
@@ -6,7 +6,7 @@ mod native_run;
 
 pub fn check(src: &str, expected: &[u8]) {
     let p = compile(src).unwrap();
-    for run in [vela::Program::run, vela::Program::run_jit] {
+    for run in [xeno::Program::run, xeno::Program::run_jit] {
         let mut out = vec![];
         run(&p, &mut &b""[..], &mut out).unwrap();
         assert_eq!(out, expected);
@@ -21,7 +21,7 @@ pub fn check(src: &str, expected: &[u8]) {
 
 pub fn trapped(src: &str, offset: usize, why: &str, expected: &[u8]) {
     let p = compile(src).unwrap();
-    for run in [vela::Program::run, vela::Program::run_jit] {
+    for run in [xeno::Program::run, xeno::Program::run_jit] {
         let mut out = vec![];
         let err = run(&p, &mut &b""[..], &mut out).unwrap_err();
         assert_eq!(err.offset, Some(offset));
@@ -37,7 +37,7 @@ pub fn trapped(src: &str, offset: usize, why: &str, expected: &[u8]) {
             String::from_utf8_lossy(&out.stderr),
             format!(
                 "{} byte {offset}: {why}\n",
-                if direct { "error at" } else { "vela:" }
+                if direct { "error at" } else { "xeno:" }
             )
         );
     }

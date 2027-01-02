@@ -3,7 +3,7 @@
 mod certificate_support;
 
 use certificate_support::{replay, run_c};
-use vela::certify;
+use xeno::certify;
 
 #[test]
 fn byte_input_ignores_all_unused_register_bits() {
@@ -29,7 +29,7 @@ fn byte_input_ignores_all_unused_register_bits() {
     );
 }
 
-const BE16: &str = include_str!("../proof/examples/be16.vela");
+const BE16: &str = include_str!("../proof/examples/be16.xeno");
 
 #[test]
 fn big_endian_fields_match_all_byte_pairs_with_dirty_high_bits() {
@@ -60,15 +60,15 @@ fn big_endian_hand_proof_covers_all_raw_register_inputs() {
         &cert.lean,
         include_str!("../proof/examples/be16_scope.lean"),
         &[
-            "Vela.object_correct",
-            "Vela.be16Packed",
-            "Vela.cannotReadMoreThanAByte",
-            "Vela.cannotUseByteShiftLimit",
+            "Xeno.object_correct",
+            "Xeno.be16Packed",
+            "Xeno.cannotReadMoreThanAByte",
+            "Xeno.cannotUseByteShiftLimit",
         ],
     );
 }
 
-const OCTET: &str = include_str!("../proof/examples/checked_octet.vela");
+const OCTET: &str = include_str!("../proof/examples/checked_octet.xeno");
 
 #[test]
 fn narrowing_requires_a_proven_range_and_traps_outside_it() {
@@ -106,14 +106,14 @@ fn checked_narrowing_has_a_manual_proof_and_an_independent_counterexample() {
         &cert.lean,
         include_str!("../proof/examples/checked_octet_scope.lean"),
         &[
-            "Vela.object_correct",
-            "Vela.checkedOctetRejectsOverflow",
-            "Vela.cannotIgnoreUpperByte",
+            "Xeno.object_correct",
+            "Xeno.checkedOctetRejectsOverflow",
+            "Xeno.cannotIgnoreUpperByte",
         ],
     );
 }
 
-const SUM: &str = include_str!("../proof/examples/field_sum.vela");
+const SUM: &str = include_str!("../proof/examples/field_sum.xeno");
 
 #[test]
 fn six_narrow_registers_ignore_dirty_padding_and_extend_by_signedness() {
@@ -149,7 +149,7 @@ fn mixed_width_hand_proof_establishes_the_complete_sum_range() {
     replay(
         &cert.lean,
         include_str!("../proof/examples/field_sum_scope.lean"),
-        &["Vela.object_correct", "Vela.cannotSignExtendOneMoreByte"],
+        &["Xeno.object_correct", "Xeno.cannotSignExtendOneMoreByte"],
     );
 }
 
@@ -243,7 +243,7 @@ fn narrow_division_checks_the_quotient_even_for_remainder_and_restores_rdx() {
     replay(
         &certificate.lean,
         r#"
-        namespace Vela
+        namespace Xeno
         theorem minRemainderTraps (k : Narrow) (signed : k.signed = true)
             (s : CPU) (ready : s.skip = 0)
             (arg : s.rax.toInt = (Format.narrow k).min) (divisor : s.r11.toInt = -1) :
@@ -253,9 +253,9 @@ fn narrow_division_checks_the_quotient_even_for_remainder_and_restores_rdx() {
             cases k <;> first | decide | contradiction
           simpa only [Op.eval, arg, divisor, bad, Computed] using trap
         #print axioms minRemainderTraps
-        end Vela
+        end Xeno
         "#,
-        &["Vela.object_correct", "Vela.minRemainderTraps"],
+        &["Xeno.object_correct", "Xeno.minRemainderTraps"],
     );
     run_c(
         &certificate.object,
@@ -341,7 +341,7 @@ fn all_integer_signatures_replay_one_hand_proof_and_preserve_c_boundary_values()
                 continue;
             }
             for mode in [None, Some(proof)] {
-                let error = vela::check_certificate(source, object, mode).unwrap_err();
+                let error = xeno::check_certificate(source, object, mode).unwrap_err();
                 assert!(
                     error.message.contains("certified object mismatch"),
                     "{error:?}"
@@ -504,7 +504,7 @@ fn a_counted_loop_keeps_signed_state_and_an_unsigned_remaining_count() {
     );
 }
 
-const ECHO: &str = include_str!("../proof/examples/wide_echo.vela");
+const ECHO: &str = include_str!("../proof/examples/wide_echo.xeno");
 const ECHO_PROOF: &str = include_str!("../proof/examples/wide_echo.lean");
 
 #[test]
@@ -517,10 +517,10 @@ fn narrow_abi_return_is_extended_when_received_by_a_continuation() {
                 &hand.lean,
                 include_str!("../proof/examples/wide_echo_scope.lean"),
                 &[
-                    "Vela.object_correct",
-                    "Vela.receiveAnyByte",
-                    "Vela.cannotOmitExtension",
-                    "Vela.cannotReceiveExtraByte",
+                    "Xeno.object_correct",
+                    "Xeno.receiveAnyByte",
+                    "Xeno.cannotOmitExtension",
+                    "Xeno.cannotReceiveExtraByte",
                 ],
             );
         }

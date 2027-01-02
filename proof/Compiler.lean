@@ -1,7 +1,7 @@
 import Std
 import Lean.Elab.Term
 
-namespace Vela
+namespace Xeno
 
 abbrev Word := BitVec 64
 

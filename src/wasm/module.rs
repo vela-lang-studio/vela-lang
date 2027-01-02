@@ -34,7 +34,7 @@ impl TypeIds {
     }
 }
 
-// Imported functions precede every Vela function in the Wasm index space.
+// Imported functions precede every Xeno function in the Wasm index space.
 #[derive(Default)]
 struct Usage {
     read: bool,
@@ -123,7 +123,7 @@ fn uses_vectors(f: &Function) -> bool {
 impl Program {
     /// Encode a checked module, including libraries without a main function.
     pub fn emit_wasm(&self) -> Result<Vec<u8>, Diagnostic> {
-        self.require_vela_abi()?;
+        self.require_xeno_abi()?;
         let mut types = wasm::TypeSection::new();
         let mut functions = wasm::FunctionSection::new();
         let mut exports = wasm::ExportSection::new();
@@ -158,12 +158,12 @@ impl Program {
         let value_type = |ty| ids.value(ty);
         let mut imports = wasm::ImportSection::new();
         if used.read {
-            imports.import("vela", "read", wasm::EntityType::Function(types.len()));
+            imports.import("xeno", "read", wasm::EntityType::Function(types.len()));
             types.ty().function([], [I32]);
         }
         let write_id = imports.len();
         if used.write {
-            imports.import("vela", "write", wasm::EntityType::Function(types.len()));
+            imports.import("xeno", "write", wasm::EntityType::Function(types.len()));
             types.ty().function([I32], []);
         }
 
@@ -255,9 +255,9 @@ impl Program {
                 &wasm::ConstExpr::i64_const(0),
             );
             module.section(&globals);
-            exports.export("vela.fault", wasm::ExportKind::Global, 0);
+            exports.export("xeno.fault", wasm::ExportKind::Global, 0);
             module.section(&wasm::CustomSection {
-                name: "vela.errors".into(),
+                name: "xeno.errors".into(),
                 data: errors.join("\0").into_bytes().into(),
             });
         }

@@ -21,7 +21,7 @@ impl Program {
                 "-e",
                 include_str!("../../scripts/wasm.cjs"),
                 "--",
-                "vela-pipe",
+                "xeno-pipe",
             ])
             .arg(entry.pos.to_string())
             .stdin(Stdio::piped())

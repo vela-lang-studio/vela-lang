@@ -1,7 +1,7 @@
 use std::io::{self, Write};
-use vela::project::{Project, ProjectTest};
+use xeno::project::{Project, ProjectTest};
 
-fn failure(test: &ProjectTest<'_>, err: vela::Diagnostic) -> String {
+fn failure(test: &ProjectTest<'_>, err: xeno::Diagnostic) -> String {
     format!(
         "test {} failed\n{}",
         test.path().display(),
@@ -82,7 +82,7 @@ impl Options {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn native(test: &ProjectTest<'_>, program: &vela::Program) -> Result<(), String> {
+fn native(test: &ProjectTest<'_>, program: &xeno::Program) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
     let bytes = program.emit_elf().map_err(|e| failure(test, e))?;
@@ -110,7 +110,7 @@ fn native(test: &ProjectTest<'_>, program: &vela::Program) -> Result<(), String>
     {
         return Err(failure(
             test,
-            vela::Diagnostic {
+            xeno::Diagnostic {
                 offset: Some(at),
                 message: reason.into(),
             },

@@ -1,18 +1,18 @@
 use std::fs;
 use tempfile::tempdir;
-use vela::project::init;
+use xeno::project::init;
 
 #[test]
 fn init_creates_an_application_that_can_run() {
     let temp = tempdir().unwrap();
     let app = temp.path().join("demo");
     init(&app, "demo").unwrap();
-    let manifest = fs::read_to_string(app.join("Vela.toml")).unwrap();
+    let manifest = fs::read_to_string(app.join("Xeno.toml")).unwrap();
     assert!(manifest.contains("name = \"demo\""));
     assert!(manifest.contains("version = \"0.1.0\""));
-    let source = fs::read_to_string(app.join("src/main.vela")).unwrap();
+    let source = fs::read_to_string(app.join("src/main.xeno")).unwrap();
     let mut output = Vec::new();
-    vela::compile(&source)
+    xeno::compile(&source)
         .unwrap()
         .run(&mut &b""[..], &mut output)
         .unwrap();
@@ -21,14 +21,14 @@ fn init_creates_an_application_that_can_run() {
 
 #[test]
 fn init_leaves_existing_projects_and_partial_files_untouched() {
-    for existing in ["src/main.vela", "Vela.toml", "Vela.lock"] {
+    for existing in ["src/main.xeno", "Xeno.toml", "Xeno.lock"] {
         let temp = tempdir().unwrap();
         let root = temp.path();
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join(existing), "mine").unwrap();
         let error = init(root, "demo").unwrap_err();
         assert!(error.contains(existing), "{error}");
-        for file in ["src/main.vela", "Vela.toml", "Vela.lock"] {
+        for file in ["src/main.xeno", "Xeno.toml", "Xeno.lock"] {
             if file == existing {
                 assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "mine");
             } else {
@@ -64,27 +64,27 @@ fn init_does_not_follow_a_link_to_an_unrelated_source_directory() {
     std::os::unix::fs::symlink(unrelated.path(), temp.path().join("src")).unwrap();
     let error = init(temp.path(), "demo").unwrap_err();
     assert!(error.contains("symlink"), "{error}");
-    assert!(!unrelated.path().join("main.vela").exists());
-    assert!(!temp.path().join("Vela.toml").exists());
+    assert!(!unrelated.path().join("main.xeno").exists());
+    assert!(!temp.path().join("Xeno.toml").exists());
 }
 
-use vela::project::{LockMode, resolve};
+use xeno::project::{LockMode, resolve};
 
 #[test]
 fn resolving_an_app_loads_its_manifest_source_and_lock() {
     let temp = tempdir().unwrap();
     let root = temp.path();
     init(root, "hello").unwrap();
-    let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
+    let project = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(project.root(), root.canonicalize().unwrap());
     assert_eq!(project.packages().len(), 1);
     let app = project.app();
     assert_eq!(app.name, "hello");
     assert_eq!(app.version, "0.1.0");
     assert!(app.dependencies.is_empty());
-    assert_eq!(app.path, project.root().join("src/main.vela"));
+    assert_eq!(app.path, project.root().join("src/main.xeno"));
     assert!(app.source.contains("return 42;"));
-    let lock = fs::read_to_string(root.join("Vela.lock")).unwrap();
+    let lock = fs::read_to_string(root.join("Xeno.lock")).unwrap();
     assert!(lock.contains("hello"));
     assert!(!lock.contains(root.to_str().unwrap()));
 }
@@ -94,10 +94,10 @@ fn locked_mode_requires_an_existing_matching_graph_and_never_writes() {
     let temp = tempdir().unwrap();
     let root = temp.path();
     init(root, "hello").unwrap();
-    let manifest = root.join("Vela.toml");
-    let lock = root.join("Vela.lock");
+    let manifest = root.join("Xeno.toml");
+    let lock = root.join("Xeno.lock");
     let error = resolve(&manifest, LockMode::Locked).unwrap_err();
-    assert!(error.contains("Vela.lock"), "{error}");
+    assert!(error.contains("Xeno.lock"), "{error}");
     assert!(!lock.exists());
     resolve(&manifest, LockMode::Default).unwrap();
     let original = fs::read_to_string(&lock).unwrap();
@@ -107,7 +107,7 @@ fn locked_mode_requires_an_existing_matching_graph_and_never_writes() {
         .replace("0.1.0", "0.2.0");
     fs::write(&manifest, contents).unwrap();
     let error = resolve(&manifest, LockMode::Locked).unwrap_err();
-    assert!(error.contains("Vela.lock"), "{error}");
+    assert!(error.contains("Xeno.lock"), "{error}");
     assert_eq!(fs::read_to_string(&lock).unwrap(), original);
     resolve(&manifest, LockMode::Default).unwrap();
     assert!(fs::read_to_string(&lock).unwrap().contains("0.2.0"));
@@ -118,7 +118,7 @@ use std::path::Path;
 fn package(dir: &Path, name: &str, version: &str, deps: &str, entry: &str) {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(
-        dir.join("Vela.toml"),
+        dir.join("Xeno.toml"),
         format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n[dependencies]\n{deps}\n"),
     )
     .unwrap();
@@ -127,7 +127,7 @@ fn package(dir: &Path, name: &str, version: &str, deps: &str, entry: &str) {
     } else {
         ("lib", "pub fn value() -> i64 { return 7; }")
     };
-    fs::write(dir.join(format!("src/{file}.vela")), source).unwrap();
+    fs::write(dir.join(format!("src/{file}.xeno")), source).unwrap();
 }
 
 #[test]
@@ -153,14 +153,14 @@ fn path_diamond_is_dependency_first_and_portable() {
             );
         }
         package(&root.join("shared"), "shared", "1.2.0", "", "lib");
-        let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
+        let project = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
         let names: Vec<_> = project.packages().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["shared", "left", "right", "app"]);
         assert_eq!(project.app().dependencies, ["left", "right"]);
         assert_eq!(project.packages()[1].dependencies, ["shared"]);
-        assert!(project.packages()[0].path.ends_with("shared/src/lib.vela"));
+        assert!(project.packages()[0].path.ends_with("shared/src/lib.xeno"));
         assert!(project.packages()[0].source.contains("pub fn value"));
-        let lock = fs::read_to_string(root.join("Vela.lock")).unwrap();
+        let lock = fs::read_to_string(root.join("Xeno.lock")).unwrap();
         assert!(!lock.contains(root.to_str().unwrap()));
         locks.push(lock);
     }
@@ -186,12 +186,12 @@ fn dependency_cycles_report_the_chain_and_leave_no_lock() {
         "first = { path = '../first' }",
         "lib",
     );
-    let error = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap_err();
+    let error = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap_err();
     assert!(
         error.contains("cycle") && error.contains("first -> second -> first"),
         "{error}"
     );
-    assert!(!root.join("Vela.lock").exists());
+    assert!(!root.join("Xeno.lock").exists());
 }
 
 #[test]
@@ -207,9 +207,9 @@ fn path_dependency_must_match_the_declared_name_and_version() {
     );
     for (name, version) in [("wrong", "1.2.0"), ("calc", "2.0.0")] {
         package(&root.join("lib"), name, version, "", "lib");
-        let error = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap_err();
+        let error = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap_err();
         assert!(error.contains("calc") && error.contains("app"), "{error}");
-        assert!(!root.join("Vela.lock").exists());
+        assert!(!root.join("Xeno.lock").exists());
     }
 }
 
@@ -234,12 +234,12 @@ fn one_name_cannot_refer_to_two_path_sources() {
         );
         package(&root.join(name).join("calc"), "calc", "1.0.0", "", "lib");
     }
-    let error = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap_err();
+    let error = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap_err();
     assert!(
         error.contains("calc") && error.contains("left") && error.contains("right"),
         "{error}"
     );
-    assert!(!root.join("Vela.lock").exists());
+    assert!(!root.join("Xeno.lock").exists());
 }
 
 fn vendor(root: &Path, name: &str, version: &str, deps: &str) {
@@ -260,10 +260,10 @@ fn vendor_prefers_the_highest_compatible_semantic_version_offline() {
     for version in ["1.9.0", "1.10.0", "1.11.0-rc.1", "2.0.0"] {
         vendor(root, "calc", version, "");
     }
-    let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
+    let project = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(project.packages()[0].version, "1.10.0");
     assert_eq!(project.app().dependencies, ["calc"]);
-    let lock = fs::read_to_string(root.join("Vela.lock")).unwrap();
+    let lock = fs::read_to_string(root.join("Xeno.lock")).unwrap();
     assert!(lock.contains("vendor:calc/1.10.0"), "{lock}");
 }
 
@@ -282,7 +282,7 @@ fn a_later_constraint_can_change_an_earlier_transitive_choice() {
     vendor(root, "beta", "1.0.0", "shared = '=1.1.0'");
     vendor(root, "shared", "1.1.0", "");
     vendor(root, "shared", "1.9.0", "");
-    let project = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
+    let project = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(project.packages().len(), 4);
     assert_eq!(project.packages()[0].name, "shared");
     assert_eq!(project.packages()[0].version, "1.1.0");
@@ -292,8 +292,8 @@ fn a_later_constraint_can_change_an_earlier_transitive_choice() {
 fn a_pinned_vendor_graph_changes_only_on_update() {
     let temp = tempdir().unwrap();
     let root = temp.path();
-    let manifest = root.join("Vela.toml");
-    let lock = root.join("Vela.lock");
+    let manifest = root.join("Xeno.toml");
+    let lock = root.join("Xeno.lock");
     package(root, "app", "0.1.0", "calc = '1'", "app");
     vendor(root, "calc", "1.0.0", "units = '2'");
     vendor(root, "units", "2.0.0", "");
@@ -320,10 +320,10 @@ fn vendor_manifest_and_source_edits_need_an_explicit_update() {
     let root = temp.path();
     package(root, "app", "0.1.0", "calc = '1'", "app");
     vendor(root, "calc", "1.0.0", "");
-    let manifest = root.join("Vela.toml");
-    let lock = root.join("Vela.lock");
+    let manifest = root.join("Xeno.toml");
+    let lock = root.join("Xeno.lock");
     resolve(&manifest, LockMode::Default).unwrap();
-    for file in ["src/lib.vela", "Vela.toml"] {
+    for file in ["src/lib.xeno", "Xeno.toml"] {
         let path = root.join("vendor/calc/1.0.0").join(file);
         let original = fs::read(&lock).unwrap();
         let changed = fs::read_to_string(&path).unwrap() + "\n";
@@ -349,16 +349,16 @@ fn changed_vendor_edges_cannot_silently_select_an_older_release() {
     package(root, "app", "0.1.0", "calc = '1'", "app");
     vendor(root, "calc", "1.0.0", "");
     vendor(root, "calc", "1.1.0", "");
-    let manifest = root.join("Vela.toml");
+    let manifest = root.join("Xeno.toml");
     resolve(&manifest, LockMode::Default).unwrap();
-    let lock = fs::read(root.join("Vela.lock")).unwrap();
+    let lock = fs::read(root.join("Xeno.lock")).unwrap();
     vendor(root, "calc", "1.1.0", "unavailable = '1'");
     let error = resolve(&manifest, LockMode::Default).unwrap_err();
     assert!(
         error.contains("checksum") && error.contains("calc"),
         "{error}"
     );
-    assert_eq!(fs::read(root.join("Vela.lock")).unwrap(), lock);
+    assert_eq!(fs::read(root.join("Xeno.lock")).unwrap(), lock);
 }
 
 #[test]
@@ -370,15 +370,15 @@ fn incompatible_requirements_report_both_parents_and_preserve_the_last_lock() {
     vendor(root, "beta", "1.0.0", "data = '^2.0'");
     vendor(root, "data", "1.0.0", "");
     vendor(root, "data", "2.0.0", "");
-    let manifest = root.join("Vela.toml");
+    let manifest = root.join("Xeno.toml");
     resolve(&manifest, LockMode::Default).unwrap();
-    let lock = fs::read(root.join("Vela.lock")).unwrap();
+    let lock = fs::read(root.join("Xeno.lock")).unwrap();
     package(root, "app", "0.1.0", "alpha = '1'\nbeta = '1'", "app");
     let error = resolve(&manifest, LockMode::Update).unwrap_err();
     for part in ["version conflict", "alpha", "beta", "data", "^1.0", "^2.0"] {
         assert!(error.contains(part), "{error}");
     }
-    assert_eq!(fs::read(root.join("Vela.lock")).unwrap(), lock);
+    assert_eq!(fs::read(root.join("Xeno.lock")).unwrap(), lock);
     vendor(root, "alpha", "1.2.0", "data = '^2'");
     let project = resolve(&manifest, LockMode::Default).unwrap();
     assert_eq!(project.packages()[0].version, "2.0.0");
@@ -405,11 +405,11 @@ fn editing_a_path_dependency_invalidates_only_its_reverse_dependencies() {
     for name in ["color", "other"] {
         package(&root.join(name), name, "1.0.0", "", "lib");
     }
-    let manifest = root.join("Vela.toml");
+    let manifest = root.join("Xeno.toml");
     let before = resolve(&manifest, LockMode::Default).unwrap();
-    let lock = fs::read(root.join("Vela.lock")).unwrap();
+    let lock = fs::read(root.join("Xeno.lock")).unwrap();
     fs::write(
-        root.join("color/src/lib.vela"),
+        root.join("color/src/lib.xeno"),
         "pub fn value() -> i64 { return 9; }",
     )
     .unwrap();
@@ -421,7 +421,7 @@ fn editing_a_path_dependency_invalidates_only_its_reverse_dependencies() {
         }
     }
     assert_eq!(changed, ["color", "ui", "app"]);
-    assert_eq!(fs::read(root.join("Vela.lock")).unwrap(), lock);
+    assert_eq!(fs::read(root.join("Xeno.lock")).unwrap(), lock);
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn invalid_lock_files_are_never_replaced_even_by_update() {
     let temp = tempdir().unwrap();
     let root = temp.path();
     init(root, "demo").unwrap();
-    let path = root.join("Vela.lock");
+    let path = root.join("Xeno.lock");
     for original in [
         "format = 1\n[[package]]\nname='shared'\nversion='1.0.0'\nsource='path:shared'\ndependencies=[]\n[[package]]\nname='demo'\nversion='1.0.0'\nsource='.'\ndependencies=['shared','shared']",
         "format = 1\n[[package]]\nname='shared'\nversion='1.0.0'\nsource='path:shared'\ndependencies=[]\n[[package]]\nname='demo'\nversion='1.0.0'\nsource='.'\ndependencies=[]",
@@ -439,8 +439,8 @@ fn invalid_lock_files_are_never_replaced_even_by_update() {
         "format = 1\n[[package]]\nname='demo'\nversion='1.0.0'\nsource='vendor:demo/1.0.0'\ndependencies=[]",
     ] {
         fs::write(&path, original).unwrap();
-        let error = resolve(&root.join("Vela.toml"), LockMode::Update).unwrap_err();
-        assert!(error.contains("Vela.lock"), "{error}");
+        let error = resolve(&root.join("Xeno.toml"), LockMode::Update).unwrap_err();
+        assert!(error.contains("Xeno.lock"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 }
@@ -451,7 +451,7 @@ fn unchanged_builds_reuse_the_output_without_calling_the_emitter() {
     let cache = tempdir().unwrap();
     let root = temp.path();
     init(root, "demo").unwrap();
-    let manifest = root.join("Vela.toml");
+    let manifest = root.join("Xeno.toml");
     let fresh = resolve(&manifest, LockMode::Default)
         .unwrap()
         .build_in(&cache.path().join("cache"), "wasm", b"debug", |output| {
@@ -477,7 +477,7 @@ fn a_corrupt_cache_entry_is_not_used_or_overwritten() {
     let temp = tempdir().unwrap();
     let cache = tempdir().unwrap();
     init(temp.path(), "check").unwrap();
-    let project = resolve(&temp.path().join("Vela.toml"), LockMode::Default).unwrap();
+    let project = resolve(&temp.path().join("Xeno.toml"), LockMode::Default).unwrap();
     let build = || {
         project
             .build_in(&cache.path().join("cache"), "native", b"", |p| {
@@ -502,8 +502,8 @@ fn cache_root_must_be_outside_application_and_dependency_trees() {
     let dep = root.join("dep");
     package(&app, "app", "0.1.0", "dep = {path='../dep'}", "app");
     package(&dep, "dep", "0.1.0", "", "lib");
-    let project = resolve(&app.join("Vela.toml"), LockMode::Default).unwrap();
-    for cache in [app.join(".vela"), dep.join(".cache")] {
+    let project = resolve(&app.join("Xeno.toml"), LockMode::Default).unwrap();
+    for cache in [app.join(".xeno"), dep.join(".cache")] {
         let err = project
             .build_in(&cache, "native", b"", |_| panic!("invalid cache accepted"))
             .unwrap_err();
@@ -514,9 +514,9 @@ fn cache_root_must_be_outside_application_and_dependency_trees() {
 
 #[test]
 fn separate_tool_processes_share_the_user_build_cache() {
-    const ROOT: &str = "VELA_TEST_PROJECT_ROOT";
+    const ROOT: &str = "XENO_TEST_PROJECT_ROOT";
     if let Some(root) = std::env::var_os(ROOT) {
-        let project = resolve(&Path::new(&root).join("Vela.toml"), LockMode::Default).unwrap();
+        let project = resolve(&Path::new(&root).join("Xeno.toml"), LockMode::Default).unwrap();
         let result = project
             .build("wasm", b"debug", |output| {
                 fs::write(output, b"emitted wasm").map_err(|e| e.to_string())
@@ -524,12 +524,12 @@ fn separate_tool_processes_share_the_user_build_cache() {
             .unwrap();
         assert_eq!(
             result.cached,
-            std::env::var("VELA_TEST_HIT").unwrap() == "yes"
+            std::env::var("XENO_TEST_HIT").unwrap() == "yes"
         );
         assert!(
             result
                 .path
-                .starts_with(std::env::var_os("VELA_CACHE_DIR").unwrap())
+                .starts_with(std::env::var_os("XENO_CACHE_DIR").unwrap())
         );
         return;
     }
@@ -543,8 +543,8 @@ fn separate_tool_processes_share_the_user_build_cache() {
                 "separate_tool_processes_share_the_user_build_cache",
             ])
             .env(ROOT, &root)
-            .env("VELA_CACHE_DIR", temp.path().join("cache"))
-            .env("VELA_TEST_HIT", hit)
+            .env("XENO_CACHE_DIR", temp.path().join("cache"))
+            .env("XENO_TEST_HIT", hit)
             .output()
             .unwrap();
         assert!(
@@ -560,7 +560,7 @@ fn a_failed_or_empty_build_cannot_poison_a_later_retry() {
     let temp = tempdir().unwrap();
     let cache = tempdir().unwrap();
     init(temp.path(), "demo").unwrap();
-    let project = resolve(&temp.path().join("Vela.toml"), LockMode::Default).unwrap();
+    let project = resolve(&temp.path().join("Xeno.toml"), LockMode::Default).unwrap();
     let result = project.build_in(&cache.path().join("cache"), "native", b"", |out| {
         fs::write(out, "partial output").unwrap();
         Err("link failed".to_owned())
@@ -589,9 +589,9 @@ fn links_at_manifest_lock_source_and_output_paths_are_not_followed() {
     let root = temp.path().join("app");
     let cache = temp.path().join("cache");
     init(&root, "demo").unwrap();
-    let manifest = root.join("Vela.toml");
+    let manifest = root.join("Xeno.toml");
     let project = resolve(&manifest, LockMode::Default).unwrap();
-    for relative in ["Vela.toml", "Vela.lock", "src/main.vela"] {
+    for relative in ["Xeno.toml", "Xeno.lock", "src/main.xeno"] {
         let file = root.join(relative);
         let other = temp.path().join("unrelated");
         fs::rename(&file, &other).unwrap();
@@ -621,7 +621,7 @@ fn lost_native_execution_permissions_trigger_a_rebuild() {
     let temp = tempdir().unwrap();
     let project_dir = temp.path().join("app");
     init(&project_dir, "demo").unwrap();
-    let project = resolve(&project_dir.join("Vela.toml"), LockMode::Default).unwrap();
+    let project = resolve(&project_dir.join("Xeno.toml"), LockMode::Default).unwrap();
     let build = || {
         project
             .build_in(&temp.path().join("cache"), "native", b"", |out| {
@@ -656,7 +656,7 @@ fn build_changes_with_target_options_or_transitive_source_and_reuses_previous_in
         "lib",
     );
     package(&root.join("color"), "color", "1.0.0", "", "lib");
-    let manifest = root.join("Vela.toml");
+    let manifest = root.join("Xeno.toml");
     let build = |target: &str, flags: &[u8]| {
         let project = resolve(&manifest, LockMode::Default).unwrap();
         project
@@ -670,7 +670,7 @@ fn build_changes_with_target_options_or_transitive_source_and_reuses_previous_in
     assert!(!build("native", b"debug").cached);
     assert!(!build("wasm", b"release").cached);
     assert!(build("wasm", b"debug").cached);
-    let src = root.join("color/src/lib.vela");
+    let src = root.join("color/src/lib.xeno");
     let original = fs::read(&src).unwrap();
     fs::write(&src, "pub fn value() -> i64 { return 9; }").unwrap();
     let edited = build("wasm", b"debug");
@@ -721,18 +721,18 @@ fn language_keywords_types_and_builtin_names_cannot_shadow_packages() {
             "{err}"
         );
         package(root, "demo", "1.0.0", &format!("{reserved} = '1'"), "app");
-        let error = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap_err();
+        let error = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap_err();
         assert!(
             error.contains("package name") && error.contains(reserved),
             "{error}"
         );
-        assert!(!root.join("Vela.lock").exists());
+        assert!(!root.join("Xeno.lock").exists());
     }
 }
 
 #[test]
 fn offline_example_is_self_contained_and_uses_its_checked_in_lock() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/offline/Vela.toml");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/offline/Xeno.toml");
     let project = resolve(&manifest, LockMode::Locked).unwrap();
     let names: Vec<_> = project.packages().iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["units", "scale", "answer"]);
@@ -750,7 +750,7 @@ fn missing_transitive_versions_skip_unrelated_alternatives() {
     vendor(root, "a", "1.1.0", "");
     // The older version of 'a' need not even be opened to rule out 'z' 1.1.0.
     fs::create_dir(root.join("vendor/a/1.0.0")).unwrap();
-    let p = resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
+    let p = resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(p.packages()[0].version, "1.1.0");
     assert_eq!(p.packages()[1].version, "1.0.0");
 }
@@ -758,10 +758,10 @@ fn missing_transitive_versions_skip_unrelated_alternatives() {
 #[test]
 fn a_renamed_package_can_refresh_a_lock_written_before_its_name_was_reserved() {
     let temp = tempdir().unwrap();
-    let manifest = temp.path().join("Vela.toml");
+    let manifest = temp.path().join("Xeno.toml");
     init(temp.path(), "memory_tools").unwrap();
     resolve(&manifest, LockMode::Default).unwrap();
-    let lock = temp.path().join("Vela.lock");
+    let lock = temp.path().join("Xeno.lock");
     let valid = fs::read_to_string(&lock).unwrap();
     let previous = valid.replace("memory_tools", "mem");
     fs::write(&lock, &previous).unwrap();

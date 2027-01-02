@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time the same four-package edit with two Vela builds and Cargo."""
+"""Time the same four-package edit with two Xeno builds and Cargo."""
 import argparse
 import hashlib
 import itertools
@@ -14,17 +14,17 @@ import bench
 
 def check_relocation(root, size):
     # Remove the private function so all the callers have new addresses.
-    leaf = root / "shared/src/lib.vela"
+    leaf = root / "shared/src/lib.xeno"
     leaf.write_text("pub fn base(x:i64)->i64 { return x + 2; }\n")
     app = root / "app"
-    exe = app / ".vela/app"
+    exe = app / ".xeno/app"
     images = []
     for cache, expected in [
         ("cache", "compiled=1 reused=3 checked_functions=1"),
         ("clean", f"compiled=4 reused=0 checked_functions={2 * size + 4}"),
     ]:
-        env = dict(os.environ, VELA_CACHE_DIR=str(root / cache))
-        _, _, status = bench.run([bench.VELA, "build", "--locked"], cwd=app, env=env)
+        env = dict(os.environ, XENO_CACHE_DIR=str(root / cache))
+        _, _, status = bench.run([bench.XENO, "build", "--locked"], cwd=app, env=env)
         if f"ELF packages {expected}" not in status.decode().splitlines():
             raise RuntimeError(f"unexpected package counts: {status!r}")
         bench.execute(exe, 21, 46)
@@ -41,8 +41,8 @@ def compare(options, size, current):
         for name in orders[index % len(orders)]:
             with tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                bench.VELA = tools[name] or current
-                timings = bench.project_trial(root, "rust" if name == "cargo" else "vela", size)
+                bench.XENO = tools[name] or current
+                timings = bench.project_trial(root, "rust" if name == "cargo" else "xeno", size)
                 for stage, elapsed in timings.items():
                     bench.record(rows[name], stage, elapsed, index >= 0)
                 if name == "incremental":
@@ -53,12 +53,12 @@ def compare(options, size, current):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("before", type=Path, help="path to the previous Vela compiler")
+    parser.add_argument("before", type=Path, help="path to the previous Xeno compiler")
     parser.add_argument("--sizes", type=int, nargs="+", default=[256, 2048])
     parser.add_argument("--samples", type=int, default=12)
     options = parser.parse_args()
     options.before = options.before.resolve()
-    current = bench.VELA
+    current = bench.XENO
     if options.samples < 1 or min(options.sizes) < 1:
         parser.error("sample counts and sizes must be positive")
     tools = {"before": options.before, "incremental": current}

@@ -4,7 +4,7 @@ use std::{
     process::{Command, Output, Stdio},
     time::Duration,
 };
-use vela::{NativeTarget, Program};
+use xeno::{NativeTarget, Program};
 
 pub fn execute(program: &Program, direct: bool, input: &[u8]) -> Output {
     let dir = tempfile::tempdir().unwrap();

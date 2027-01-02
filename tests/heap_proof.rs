@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn fresh_vectors_are_empty_with_both_verification_modes() {
@@ -356,7 +356,7 @@ fn owned_arguments_transfer_input_facts_and_unconstrained_results_need_a_guard()
 
 #[test]
 fn recursive_borrows_compare_the_new_length_with_the_entrance_length() {
-    let source = include_str!("../examples/verified/drain.vela");
+    let source = include_str!("../examples/verified/drain.xeno");
     let program = compile(source).unwrap();
     program.verify_total().unwrap();
     let mut output = Vec::new();
@@ -513,7 +513,7 @@ fn verification_marks_sequence_use_even_for_in_place_literal_observations() {
 fn copying_utf8_bytes_to_a_vector_produces_replayable_sequence_obligations() {
     use std::{fs, process::Command};
 
-    let program = compile(include_str!("../examples/verified/text_bytes.vela")).unwrap();
+    let program = compile(include_str!("../examples/verified/text_bytes.xeno")).unwrap();
     let proof = program.verify_total().unwrap();
     assert!(proof.uses_sequences);
     let dir = tempfile::tempdir().unwrap();
@@ -537,20 +537,20 @@ fn copying_utf8_bytes_to_a_vector_produces_replayable_sequence_obligations() {
 
 #[test]
 fn a_returned_vector_contract_transfers_length_and_contents_to_its_owner() {
-    let source = include_str!("../examples/verified/returned.vela");
-    let program = vela::compile(source).unwrap();
+    let source = include_str!("../examples/verified/returned.xeno");
+    let program = xeno::compile(source).unwrap();
     program.verify_total().unwrap();
     let mut out = Vec::new();
     program.run(&mut &b""[..], &mut out).unwrap();
     assert_eq!(out, b"42\n");
     let bad = source.replace("values, value", "values, 0");
-    let error = vela::compile(&bad).unwrap().verify().unwrap_err();
+    let error = xeno::compile(&bad).unwrap().verify().unwrap_err();
     assert!(
         error.message.contains("postcondition") && error.message.contains("singleton"),
         "{error:?}"
     );
     let unsafe_read = source.replace("ensures vec::len(&result) == 1;", "");
-    let error = vela::compile(&unsafe_read).unwrap().verify().unwrap_err();
+    let error = xeno::compile(&unsafe_read).unwrap().verify().unwrap_err();
     assert!(
         error.message.contains("vector index out of bounds"),
         "{error:?}"
@@ -565,7 +565,7 @@ fn the_result_borrow_is_shared_only_and_requires_a_returned_owner() {
         "fn f()->Vec<i64> requires vec::len(&result)==0; {return vec::new();}",
         "fn f()->Vec<i64> ensures vec::pop(&result)==0; {return vec::new();}",
     ] {
-        let error = vela::compile(source).unwrap_err();
+        let error = xeno::compile(source).unwrap_err();
         assert!(error.offset.is_some(), "{source}: {error:?}");
     }
 }

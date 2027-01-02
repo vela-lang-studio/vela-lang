@@ -1,4 +1,4 @@
-//! Local Vela packages and reproducible builds.
+//! Local Xeno packages and reproducible builds.
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -62,8 +62,8 @@ fn lock_directory(root: &Path, mode: LockMode) -> Result<fs::File, String> {
     Ok(dir)
 }
 
-const APPLICATION: &str = "src/main.vela";
-const LIBRARY: &str = "src/lib.vela";
+const APPLICATION: &str = "src/main.xeno";
+const LIBRARY: &str = "src/lib.xeno";
 
 pub fn init(root: &Path, name: &str) -> Result<(), String> {
     init_package(
@@ -128,7 +128,7 @@ fn init_package(root: &Path, name: &str, entry: &str, source: &str) -> Result<()
     validate_name(name)?;
     reject_linked_components(root)?;
     reject_link(&root.join("src"))?;
-    for file in ["Vela.toml", "Vela.lock", APPLICATION, LIBRARY] {
+    for file in ["Xeno.toml", "Xeno.lock", APPLICATION, LIBRARY] {
         let path = root.join(file);
         if entry_exists(&path)? {
             return Err(format!("{} already exists", path.display()));
@@ -137,7 +137,7 @@ fn init_package(root: &Path, name: &str, entry: &str, source: &str) -> Result<()
     let src = root.join("src");
     fs::create_dir_all(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
-    create(&root.join("Vela.toml"), &manifest)?;
+    create(&root.join("Xeno.toml"), &manifest)?;
     create(&root.join(entry), source)
 }
 
@@ -151,7 +151,7 @@ pub enum LockMode {
 /// A resolved snapshot. The sources and their cache fingerprints change together.
 ///
 /// ```compile_fail
-/// fn tamper(project: &mut vela::project::Project) {
+/// fn tamper(project: &mut xeno::project::Project) {
 ///     project.packages[0].source.clear();
 /// }
 /// ```

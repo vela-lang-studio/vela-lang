@@ -28,7 +28,7 @@ fn reserved_c_symbol(name: &str) -> bool {
         memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat
         strncat strchr strstr strerror strtok strspn strcspn strpbrk strrchr strcoll strxfrm";
     name.starts_with('_')
-        || name.starts_with("vela_rt_")
+        || name.starts_with("xeno_rt_")
         || (name.ends_with("_t") && (name.starts_with("int") || name.starts_with("uint")))
         || matches!(
             name.split(|c: char| c.is_ascii_digit() || c == '_').next(),
@@ -358,11 +358,11 @@ impl<'s> Parser<'s, '_> {
             self.expect("\"C\"")?;
             if public { Abi::ExportC } else { Abi::ImportC }
         } else {
-            Abi::Vela
+            Abi::Xeno
         };
         self.expect("fn")?;
         let name = self.ident()?;
-        if abi != Abi::Vela && reserved_c_symbol(name.text) {
+        if abi != Abi::Xeno && reserved_c_symbol(name.text) {
             return Err(Diagnostic::new(
                 name.pos,
                 format!("reserved C symbol '{}'", name.text),
@@ -395,13 +395,13 @@ impl<'s> Parser<'s, '_> {
             }
             self.expect(":")?;
             let ty = self.ty()?;
-            if ptr_len && (abi == Abi::Vela || !matches!(ty, Ty::Slice(_))) {
+            if ptr_len && (abi == Abi::Xeno || !matches!(ty, Ty::Slice(_))) {
                 return Err(Diagnostic::new(
                     param.pos,
                     "#[ptr_len] requires a C ABI slice parameter",
                 ));
             }
-            if !ptr_len && abi != Abi::Vela && matches!(ty, Ty::Slice(_)) {
+            if !ptr_len && abi != Abi::Xeno && matches!(ty, Ty::Slice(_)) {
                 return Err(Diagnostic::new(
                     param.pos,
                     "C ABI slice parameters require #[ptr_len]",
@@ -430,7 +430,7 @@ impl<'s> Parser<'s, '_> {
                 "public signature uses a private struct",
             ));
         }
-        if abi != Abi::Vela {
+        if abi != Abi::Xeno {
             for (index, ty) in locals.iter().map(|p| p.ty).chain([ret]).enumerate() {
                 match ty {
                     Ty::Slice(_) if index < locals.len() => {}

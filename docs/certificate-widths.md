@@ -1,8 +1,8 @@
 # 定宽整数的 AMD64 机器码证书
 
-[大端字节组合](../proof/examples/be16.vela)把两个 `uint8_t` 拼成一个 `uint16_t`。这里先把高字节扩成 16 位，左移 8 位才有定义。把移位留在 `u8` 上，即使输入为零，移位量也会越界。
+[大端字节组合](../proof/examples/be16.xeno)把两个 `uint8_t` 拼成一个 `uint16_t`。这里先把高字节扩成 16 位，左移 8 位才有定义。把移位留在 `u8` 上，即使输入为零，移位量也会越界。
 
-```vela
+```xeno
 pub extern "C" fn be16(hi:u8, lo:u8) -> u16
     ensures result >> 8 == u16(hi);
     ensures (result & u16(255)) == u16(lo);
@@ -20,24 +20,24 @@ pub extern "C" fn be16(hi:u8, lo:u8) -> u16
 ```sh
 set -e
 cargo build --locked
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
 out=$(mktemp -d)
 for name in be16 checked_octet field_sum wide_echo
 do
-  src="proof/examples/$name.vela"
+  src="proof/examples/$name.xeno"
   proof="proof/examples/$name.lean"
-  "$vela" build "$src" --emit certified-obj -o "$out/$name.o" \
+  "$xeno" build "$src" --emit certified-obj -o "$out/$name.o" \
     --proof "$proof" --emit-lean "$out/$name.lean"
-  "$vela" verify "$src" --object "$out/$name.o" --proof "$proof"
+  "$xeno" verify "$src" --object "$out/$name.o" --proof "$proof"
   cat "$out/$name.lean" "proof/examples/${name}_scope.lean" > "$out/Scope.lean"
   lean -DwarningAsError=true "$out/Scope.lean"
   objdump -d -Mintel "$out/$name.o"
   readelf -r "$out/$name.o"
-  "$vela" build "$src" --emit certified-obj -o "$out/$name-auto.o"
+  "$xeno" build "$src" --emit certified-obj -o "$out/$name-auto.o"
   cmp "$out/$name.o" "$out/$name-auto.o"
 done
 cargo test --locked --test certificate_widths
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 [链接脚本](../scripts/check-certificates.py)用 [C 调用者](../proof/examples/linked.c)执行所有示例，核对 Lean 中的 `text`、ELF 对象和链接后可执行文件中的同名符号。四组手写和自动对象分别逐字节一致，没有重定位项。手写路径中的 `object_correct` 是 `Certified` 或 `Calls.Certified`，覆盖契约与字节执行。自动路径先用 Z3 对有类型 IR 做总正确性检查，独立 Lean 文件证明 `Preserves` 或 `Calls.Preserves`。单独运行 Lean 检查文件内的程序与字节。要绑定磁盘上的源码和整个目标文件，仍要执行 `verify --object`。
@@ -71,11 +71,11 @@ python3 scripts/check-certificates.py "$vela"
 
 ## 契约、上界与反证
 
-[受检缩窄](../proof/examples/checked_octet.vela)要求 `value ≤ 255`，并保证结果扩大后等于原值。[手证](../proof/examples/checked_octet.lean)保护了函数体中的转换。[附加证明](../proof/examples/checked_octet_scope.lean)量化全部原始输入，证明低 16 位在 256 至 65,535 时，执行这些字节必定陷阱。在这份程序中，失败首先发生在入口检查。
+[受检缩窄](../proof/examples/checked_octet.xeno)要求 `value ≤ 255`，并保证结果扩大后等于原值。[手证](../proof/examples/checked_octet.lean)保护了函数体中的转换。[附加证明](../proof/examples/checked_octet_scope.lean)量化全部原始输入，证明低 16 位在 256 至 65,535 时，执行这些字节必定陷阱。在这份程序中，失败首先发生在入口检查。
 
-[六个字段求和](../proof/examples/field_sum.vela)覆盖全部六个参数寄存器、六种窄整数、`u64` 中间值和 `i64` 结果。[手证](../proof/examples/field_sum.lean)分别检查五次加法，再证明最终结果位于闭区间 `[−2147516544, 6442549626]`。
+[六个字段求和](../proof/examples/field_sum.xeno)覆盖全部六个参数寄存器、六种窄整数、`u64` 中间值和 `i64` 结果。[手证](../proof/examples/field_sum.lean)分别检查五次加法，再证明最终结果位于闭区间 `[−2147516544, 6442549626]`。
 
-[辅助函数返回字节](../proof/examples/wide_echo.vela)展示了为什么[调用后绑定](certificate-resume.md)需要显式扩展。输入为 0 时，返回字 256 的低八位也是 0。[手证](../proof/examples/wide_echo.lean)只依据辅助函数规格，证明**任意**满足该规格的返回字都能正确宽化。`Calls.Binding.width` 为 `some .u8`，调用方在保存原始返回字后、压栈前读取低八位。`receiveAnyByte` 直接证明 `Calls.nextValue` 对任意返回字都给出该低字节。旧的 64 位调用使用 `none`，不增加指令。
+[辅助函数返回字节](../proof/examples/wide_echo.xeno)展示了为什么[调用后绑定](certificate-resume.md)需要显式扩展。输入为 0 时，返回字 256 的低八位也是 0。[手证](../proof/examples/wide_echo.lean)只依据辅助函数规格，证明**任意**满足该规格的返回字都能正确宽化。`Calls.Binding.width` 为 `some .u8`，调用方在保存原始返回字后、压栈前读取低八位。`receiveAnyByte` 直接证明 `Calls.nextValue` 对任意返回字都给出该低字节。旧的 64 位调用使用 `none`，不增加指令。
 
 | 示例 | 实际代码 | Lean 代码上界 | Lean 额外栈上界 | 下方 GDB 实测峰值 |
 | --- | ---: | ---: | ---: | ---: |
@@ -102,7 +102,7 @@ python3 scripts/check-certificates.py "$vela"
 
 ## 可信边界
 
-沿用[机器码证书](certificates.md)的可信基。Lean 检查反射程序和机器码之间的对应。Vela 前端、IR 类型和反射、ELF 封装与提取、工具链、机器模型与真实硬件的一致性仍须信任。自动模式还信任 IR 验证器和 Z3。调用方须遵守声明的 ABI、提供有效的返回地址和足够的栈空间。模型把失败统一观察为陷阱。操作系统信号和下面的调试记录是实测。
+沿用[机器码证书](certificates.md)的可信基。Lean 检查反射程序和机器码之间的对应。Xeno 前端、IR 类型和反射、ELF 封装与提取、工具链、机器模型与真实硬件的一致性仍须信任。自动模式还信任 IR 验证器和 Z3。调用方须遵守声明的 ABI、提供有效的返回地址和足够的栈空间。模型把失败统一观察为陷阱。操作系统信号和下面的调试记录是实测。
 
 布尔值可用于条件和普通局部，跨 ABI 的参数与返回值只允许整数。循环仍须显式给出不变式和 `i64` 终止度量，循环局部只允许整数。未建模的函数级度量、`old`、`modifies`、外部导入、堆、数组、结构体、递归及循环与调用混用均拒绝。签名类型不相容、未建模构造、求解未知、超时和证明失败都不能得到已核验的目标文件。
 

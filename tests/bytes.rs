@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 fn verified(source: &str) {
     let program = compile(source).unwrap();
@@ -83,7 +83,7 @@ fn writing_then_reading_preserves_every_bit_at_any_valid_offset() {
 
 #[test]
 fn a_stored_counter_can_be_sent_in_network_order() {
-    verified(include_str!("../examples/verified/byte_order.vela"));
+    verified(include_str!("../examples/verified/byte_order.xeno"));
 }
 
 #[test]
@@ -114,8 +114,8 @@ fn invalid_bytes_and_ranges_fail_at_the_call_boundary() {
         assert_eq!(fault.message, "precondition failed", "{call}");
         assert!(
             fault
-                .render("main.vela", &source)
-                .starts_with("std/bytes.vela:")
+                .render("main.xeno", &source)
+                .starts_with("std/bytes.xeno:")
         );
         let err = program.verify_total().unwrap_err();
         assert_eq!(err.offset, source.find("bytes::"), "{call}");
@@ -127,7 +127,7 @@ fn invalid_bytes_and_ranges_fail_at_the_call_boundary() {
 fn adjacent_fields_keep_their_sentinels_and_wire_bytes_on_each_backend() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        dir.path().join("fields.vela"),
+        dir.path().join("fields.xeno"),
         "fn main() {
             let mut buf = vec::new();
             while vec::len(&buf) < 35 { vec::push(&mut buf, 0x55); }
@@ -165,14 +165,14 @@ fn adjacent_fields_keep_their_sentinels_and_wire_bytes_on_each_backend() {
         assert!(out.status.success(), "{exe} {args:?}: {out:?}");
         out.stdout
     };
-    let vela = env!("CARGO_BIN_EXE_vela");
-    assert_eq!(run(vela, &["run", "fields.vela"]), expected);
-    assert_eq!(run(vela, &["run", "fields.vela", "--jit"]), expected);
+    let xeno = env!("CARGO_BIN_EXE_xeno");
+    assert_eq!(run(xeno, &["run", "fields.xeno"]), expected);
+    assert_eq!(run(xeno, &["run", "fields.xeno", "--jit"]), expected);
     run(
-        vela,
+        xeno,
         &[
             "build",
-            "fields.vela",
+            "fields.xeno",
             "--emit",
             "wasm",
             "-o",
@@ -182,13 +182,13 @@ fn adjacent_fields_keep_their_sentinels_and_wire_bytes_on_each_backend() {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/wasm.cjs");
     assert_eq!(run("node", &[script, "fields.wasm"]), expected);
     run(
-        vela,
-        &["build", "fields.vela", "--release", "-o", "release"],
+        xeno,
+        &["build", "fields.xeno", "--release", "-o", "release"],
     );
     assert_eq!(run("./release", &[]), expected);
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        run(vela, &["build", "fields.vela", "-o", "dev"]);
+        run(xeno, &["build", "fields.xeno", "-o", "dev"]);
         assert_eq!(run("./dev", &[]), expected);
     }
 }

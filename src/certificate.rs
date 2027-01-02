@@ -93,8 +93,8 @@ fn build(
     let (function, helper) = match &program.functions[program.exported.clone()] {
         [f] if f.abi == Abi::ExportC => (f, None),
         [f] => return Err(Diagnostic::new(f.pos, "unsupported certified function")),
-        [f, h] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first + 1, h))),
-        [h, f] if f.abi == Abi::ExportC && h.abi == Abi::Vela => (f, Some((first, h))),
+        [f, h] if f.abi == Abi::ExportC && h.abi == Abi::Xeno => (f, Some((first + 1, h))),
+        [h, f] if f.abi == Abi::ExportC && h.abi == Abi::Xeno => (f, Some((first, h))),
         _ => return Err(Diagnostic::tool("unsupported certified function set")),
     };
     check_signature(function)?;
@@ -210,7 +210,7 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
         )
     };
     let mut lean = format!(
-        "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\n{stack_measure}def text : List Nat := {text:?}\n\n{theorem}\n\nend Vela\n",
+        "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\n{stack_measure}def text : List Nat := {text:?}\n\n{theorem}\n\nend Xeno\n",
         model = include_str!("../proof/Compiler.lean")
     );
     lean::check(&mut lean, loop_pos.is_some())?;

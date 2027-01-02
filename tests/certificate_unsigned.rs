@@ -3,7 +3,7 @@
 mod certificate_support;
 
 use certificate_support::{replay, run_c};
-use vela::certify;
+use xeno::certify;
 
 #[test]
 fn full_width_unsigned_literals_and_logic_keep_the_high_bit_across_c() {
@@ -78,7 +78,7 @@ fn a_nested_conversion_checks_the_inner_range_even_if_the_outer_type_matches() {
     );
 }
 
-const CAP: &str = include_str!("../proof/examples/cap_size.vela");
+const CAP: &str = include_str!("../proof/examples/cap_size.xeno");
 
 #[test]
 fn unsigned_comparisons_order_both_halves_of_the_word_as_c_does() {
@@ -109,9 +109,9 @@ fn hand_proof_covers_all_unsigned_values_and_rejects_signed_substitutions() {
         &cert.lean,
         checks,
         &[
-            "Vela.object_correct",
-            "Vela.cannotCompareSigned",
-            "Vela.cannotAssertSignedBound",
+            "Xeno.object_correct",
+            "Xeno.cannotCompareSigned",
+            "Xeno.cannotAssertSignedBound",
         ],
     );
 }
@@ -153,7 +153,7 @@ fn unsigned_shifts_zero_fill_and_check_the_entire_signed_count() {
     }
 }
 
-const WINDOW: &str = include_str!("../proof/examples/window_end.vela");
+const WINDOW: &str = include_str!("../proof/examples/window_end.xeno");
 
 #[test]
 fn checked_unsigned_arithmetic_crosses_the_sign_bit_and_restores_rdx() {
@@ -203,12 +203,12 @@ fn manual_window_proof_cross_checks_multiplication_and_shift_without_wrapping() 
         &cert.lean,
         include_str!("../proof/examples/window_end_scope.lean"),
         &[
-            "Vela.object_correct",
-            "Vela.cannotUseSignedOverflow",
-            "Vela.cannotUseSignedSubtract",
-            "Vela.cannotOmitProductBound",
-            "Vela.cannotOmitOffsetBound",
-            "Vela.cannotOmitTrimBound",
+            "Xeno.object_correct",
+            "Xeno.cannotUseSignedOverflow",
+            "Xeno.cannotUseSignedSubtract",
+            "Xeno.cannotOmitProductBound",
+            "Xeno.cannotOmitOffsetBound",
+            "Xeno.cannotOmitTrimBound",
         ],
     );
 }
@@ -315,11 +315,11 @@ fn counted_loop_shifts_unsigned_state_with_a_signed_decreasing_measure() {
         &cert.lean,
         "",
         &[
-            "Vela.object_correct",
-            "Vela.Loop.countCorrect",
-            "Vela.Loop.countBound",
-            "Vela.Loop.returnWithCount",
-            "Vela.Loop.countStable",
+            "Xeno.object_correct",
+            "Xeno.Loop.countCorrect",
+            "Xeno.Loop.countBound",
+            "Xeno.Loop.returnWithCount",
+            "Xeno.Loop.countStable",
         ],
     );
     run_c(
@@ -375,7 +375,7 @@ fn identical_instruction_bytes_do_not_authorize_a_different_source_signature() {
     let b = certify(unsigned, None).unwrap();
     assert_ne!(a.object, b.object);
     for (source, other) in [(signed, &b), (unsigned, &a)] {
-        let err = vela::check_certificate(source, &other.object, None).unwrap_err();
+        let err = xeno::check_certificate(source, &other.object, None).unwrap_err();
         assert!(err.message.contains("certified object mismatch"), "{err:?}");
     }
 }

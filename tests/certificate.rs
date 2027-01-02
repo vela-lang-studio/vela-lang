@@ -1,7 +1,7 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::certify;
+use xeno::certify;
 
 struct Build(tempfile::TempDir);
 
@@ -34,7 +34,7 @@ fn an_unused_parameter_still_binds_its_type_and_rejects_unmodeled_abi_values() {
     let source = r#"pub extern "C" fn fixed(x:u8)->i64 { return 42; }"#;
     let cert = certify(source, None).unwrap();
     let changed = source.replace("u8", "u16");
-    let error = vela::check_certificate(&changed, &cert.object, None).unwrap_err();
+    let error = xeno::check_certificate(&changed, &cert.object, None).unwrap_err();
     assert!(error.message.contains("certified object mismatch"));
 
     let unsupported =
@@ -101,7 +101,7 @@ fn the_proof_replays_on_exact_machine_bytes() {
         .unwrap();
     let output = String::from_utf8(checked.stdout).unwrap();
     assert!(checked.status.success(), "{output}");
-    assert!(output.contains("Vela.object_correct"), "{output}");
+    assert!(output.contains("Xeno.object_correct"), "{output}");
     assert!(!output.contains("sorryAx"));
     let changed = cert
         .lean
@@ -120,21 +120,21 @@ fn the_proof_replays_on_exact_machine_bytes() {
 fn rechecking_rejects_stale_sources_changed_code_and_changed_elf_tables() {
     let source = r#"pub extern "C" fn first(x:i64,y:i64) -> i64 { return x; }"#;
     let cert = certify(source, None).unwrap();
-    vela::check_certificate(source, &cert.object, None).unwrap();
+    xeno::check_certificate(source, &cert.object, None).unwrap();
     for edited in [
         source.replace("return x", "return y"),
         format!("{source}\n// new revision"),
     ] {
-        let err = vela::check_certificate(&edited, &cert.object, None).unwrap_err();
+        let err = xeno::check_certificate(&edited, &cert.object, None).unwrap_err();
         assert!(err.message.contains("object mismatch"), "{err:?}");
     }
     for offset in [66, 18, cert.object.len() - 1] {
         let mut bytes = cert.object.clone();
         bytes[offset] ^= 8;
-        let err = vela::check_certificate(source, &bytes, None).unwrap_err();
+        let err = xeno::check_certificate(source, &bytes, None).unwrap_err();
         assert!(err.message.contains("object mismatch"), "{err:?}");
     }
-    assert!(vela::check_certificate(source, &cert.object[..40], None).is_err());
+    assert!(xeno::check_certificate(source, &cert.object[..40], None).is_err());
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn manual_proofs_discharge_a_fixed_contract_and_replay_with_the_actual_object() 
 "#;
     let cert = certify(source, Some(proof)).unwrap();
     assert!(cert.lean.contains("Certified subject text"));
-    vela::check_certificate(source, &cert.object, Some(proof)).unwrap();
+    xeno::check_certificate(source, &cert.object, Some(proof)).unwrap();
     let changed = source.replace("result == x", "result != x");
     let err = certify(&changed, Some(proof)).unwrap_err();
     assert!(err.message.contains("Lean certificate rejected"), "{err:?}");
@@ -260,7 +260,7 @@ def subject := True"##,
 
 #[test]
 fn a_handwritten_overflow_argument_proves_the_returned_word_is_larger() {
-    let source = std::fs::read_to_string("proof/examples/successor.vela").unwrap();
+    let source = std::fs::read_to_string("proof/examples/successor.xeno").unwrap();
     let proof = std::fs::read_to_string("proof/examples/successor.lean").unwrap();
     let report = certify(&source, Some(&proof)).unwrap();
     let dir = Build::new();
@@ -518,7 +518,7 @@ fn assertions_require_a_proof_on_each_reached_path() {
 
 #[test]
 fn a_hand_proof_establishes_both_branches_return_the_maximum() {
-    let source = fs::read_to_string("proof/examples/maximum.vela").unwrap();
+    let source = fs::read_to_string("proof/examples/maximum.xeno").unwrap();
     let term = fs::read_to_string("proof/examples/maximum.lean").unwrap();
     let cert = certify(&source, Some(&term)).unwrap();
     let dir = Build::new();
@@ -560,7 +560,7 @@ fn long_statement_sequences_are_rejected_before_recursive_lowering() {
 #[test]
 fn missing_failed_or_inconclusive_lean_never_issues_a_certificate() {
     use std::os::unix::fs::PermissionsExt;
-    if let Ok(expected) = std::env::var("VELA_EXPECT_CERT_ERROR") {
+    if let Ok(expected) = std::env::var("XENO_EXPECT_CERT_ERROR") {
         let source = r#"pub extern "C" fn identity(x:i64) -> i64 { return x; }"#;
         let err = certify(source, Some("by sorry")).expect_err("certificate was accepted");
         assert!(err.message.contains(&expected), "{err:?}");
@@ -574,15 +574,15 @@ fn missing_failed_or_inconclusive_lean_never_issues_a_certificate() {
         ("/usr/bin/head -c 65537 /dev/zero", "Lean output limit"),
         ("/usr/bin/head -c 65537 /dev/zero >&2", "Lean output limit"),
         (
-            r#"echo "'Vela.object_correct' depends on axioms: [sorryAx]""#,
+            r#"echo "'Xeno.object_correct' depends on axioms: [sorryAx]""#,
             "Lean certificate rejected",
         ),
         (
-            r#"echo "'Vela.object_correct' depends on axioms: [propext]"; exit 1"#,
+            r#"echo "'Xeno.object_correct' depends on axioms: [propext]"; exit 1"#,
             "Lean certificate rejected",
         ),
         (
-            r#"echo "'Vela.object_correct' depends on axioms: [propext]"; echo "timeout" >&2"#,
+            r#"echo "'Xeno.object_correct' depends on axioms: [propext]"; echo "timeout" >&2"#,
             "Lean certificate rejected",
         ),
     ] {
@@ -595,7 +595,7 @@ fn missing_failed_or_inconclusive_lean_never_issues_a_certificate() {
                 "--exact",
                 "missing_failed_or_inconclusive_lean_never_issues_a_certificate",
             ])
-            .env("VELA_EXPECT_CERT_ERROR", expected)
+            .env("XENO_EXPECT_CERT_ERROR", expected)
             .env("PATH", tmp.path())
             .output()
             .unwrap();
@@ -616,7 +616,7 @@ fn stalled_lean_and_inherited_pipes_have_a_deadline() {
         &lean,
         r#"#!/bin/sh
 /bin/sleep 32 &
-echo "'Vela.object_correct' depends on axioms: [propext]"
+echo "'Xeno.object_correct' depends on axioms: [propext]"
 "#,
     )
     .unwrap();
@@ -626,7 +626,7 @@ echo "'Vela.object_correct' depends on axioms: [propext]"
             "--exact",
             "missing_failed_or_inconclusive_lean_never_issues_a_certificate",
         ])
-        .env("VELA_EXPECT_CERT_ERROR", "Lean timeout")
+        .env("XENO_EXPECT_CERT_ERROR", "Lean timeout")
         .env("PATH", tmp.path())
         .output()
         .unwrap();
@@ -743,7 +743,7 @@ fn assignment_reads_the_old_value_then_updates_only_its_binding() {
 
 #[test]
 fn a_hand_proof_tracks_swapped_bindings_and_detects_offset_changes() {
-    let source = fs::read_to_string("proof/examples/swap.vela").unwrap();
+    let source = fs::read_to_string("proof/examples/swap.xeno").unwrap();
     let proof = fs::read_to_string("proof/examples/swap.lean").unwrap();
     let cert = certify(&source, Some(&proof)).unwrap();
     let dir = Build::new();
@@ -794,7 +794,7 @@ example : decode [72, 139, 132, 36, 256, 0, 0, 0] = none := by rfl
 example : decode [72, 184, 0, 0, 0, 0, 0, 0, 0, 256] = none := by rfl
 example : decode [15, 132, 256, 0, 0, 0] = none := by rfl
 example : decode [233, 256, 0, 0, 0] = none := by rfl
-end Vela
+end Xeno
 "#
     );
     fs::write(dir.0.path().join("Bytes.lean"), model).unwrap();
@@ -814,7 +814,7 @@ fn unmodeled_function_measures_cannot_disappear_from_a_certificate_request() {
         let error = certify(&source, None).unwrap_err();
         assert!(error.message.contains("decreases"), "{error:?}");
         assert_eq!(error.offset, source.find(&format!("{rank};")));
-        let check = vela::check_certificate(&source, b"", None).unwrap_err();
+        let check = xeno::check_certificate(&source, b"", None).unwrap_err();
         assert_eq!(error.message, check.message);
     }
 }

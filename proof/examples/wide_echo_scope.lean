@@ -1,4 +1,4 @@
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : (subject.layout continuation).resume = 38 ∧ (subject.layout continuation).target = 130 ∧
@@ -37,7 +37,7 @@ theorem cannotOmitExtension : ¬ Calls.Meets subject (receiving none) :=
 theorem cannotReceiveExtraByte : ¬ Calls.Meets subject (receiving (some .u16)) :=
   cannotPassPadding (some .u16) rfl
 
-end Vela
-#print axioms Vela.receiveAnyByte
-#print axioms Vela.cannotOmitExtension
-#print axioms Vela.cannotReceiveExtraByte
+end Xeno
+#print axioms Xeno.receiveAnyByte
+#print axioms Xeno.cannotOmitExtension
+#print axioms Xeno.cannotReceiveExtraByte

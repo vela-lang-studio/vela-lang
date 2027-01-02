@@ -2,11 +2,11 @@ use super::Session;
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
-use vela::project::{self, LockMode, Project};
+use xeno::project::{self, LockMode, Project};
 
 fn bundle(project: &Project) -> String {
     let packages = project.packages();
-    let mut input = format!("#!vela-project-v1\n{}\n", packages.len());
+    let mut input = format!("#!xeno-project-v1\n{}\n", packages.len());
     for p in packages {
         write!(
             input,
@@ -39,13 +39,13 @@ fn packages(base: &str, calc: &str, main: &str) -> Project {
         };
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(
-            dir.join("Vela.toml"),
+            dir.join("Xeno.toml"),
             format!("[package]\nname='{name}'\nversion='1.0.0'\n[dependencies]\n{deps}\n"),
         )
         .unwrap();
-        fs::write(dir.join(format!("src/{entry}.vela")), source).unwrap();
+        fs::write(dir.join(format!("src/{entry}.xeno")), source).unwrap();
     }
-    project::resolve(&tmp.path().join("Vela.toml"), LockMode::Default).unwrap()
+    project::resolve(&tmp.path().join("Xeno.toml"), LockMode::Default).unwrap()
 }
 
 fn run(session: &Session, project: &Project, input: &[u8]) -> std::process::Output {
@@ -69,7 +69,7 @@ fn reject(session: &Session, project: &Project, why: &str) {
 
 pub(super) fn check(session: &Session) {
     let offline =
-        project::resolve(Path::new("examples/offline/Vela.toml"), LockMode::Locked).unwrap();
+        project::resolve(Path::new("examples/offline/Xeno.toml"), LockMode::Locked).unwrap();
     assert_eq!(run(session, &offline, b"").stdout, b"42\n");
     let base =
         "pub fn value()->i64{return helper();} fn helper()->i64{return math::min(42,21);} // 末尾";
@@ -164,7 +164,7 @@ fn malformed_inputs(session: &Session) {
     for name in [
         "fs", "env", "io", "text", "vec", "std", "math", "bytes", "mem", "fn", "u8",
     ] {
-        let source = format!("#!vela-project-v1\n1\n{name} {} 0\n{app}\n", app.len());
+        let source = format!("#!xeno-project-v1\n1\n{name} {} 0\n{app}\n", app.len());
         session.reject_bytes(source.as_bytes(), "invalid package name");
     }
     for (header, why) in [
@@ -180,11 +180,11 @@ fn malformed_inputs(session: &Session) {
         ("1\nx 99999999999999999999 0\n", "project field too large"),
         ("1\nx -1 0\n", "expected decimal project field"),
     ] {
-        let input = format!("#!vela-project-v1\n{header}");
+        let input = format!("#!xeno-project-v1\n{header}");
         session.reject_bytes(input.as_bytes(), why);
     }
     session.reject_bytes(
-        b"#!vela-project-v1\n1\nx 1 0\n\xff\n",
+        b"#!xeno-project-v1\n1\nx 1 0\n\xff\n",
         "#error byte 0 invalid UTF-8",
     );
 }

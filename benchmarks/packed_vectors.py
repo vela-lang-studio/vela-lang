@@ -26,13 +26,13 @@ def source(ty, n):
     }
     x = total;
 """.replace("COUNT", str(n))
-    vela = (body.replace("NEW", f"vec::new({ty})")
+    xeno = (body.replace("NEW", f"vec::new({ty})")
             .replace("PUSH", f"vec::push(&mut v, {ty}(byte))")
             .replace("LEN", "vec::len(&v)").replace("POP", "i64(vec::pop(&mut v))"))
     rust = (body.replace("NEW", f"Vec::<{ty}>::new()")
             .replace("PUSH", f"v.push({ty}::try_from(byte).unwrap())")
             .replace("LEN", "v.len()").replace("POP", "i64::try_from(v.pop().unwrap()).unwrap()"))
-    return {"vela": bench.programs("", vela)["vela"], "rust": bench.programs("", rust)["rust"]}
+    return {"xeno": bench.programs("", xeno)["xeno"], "rust": bench.programs("", rust)["rust"]}
 
 
 def measure(width, n, orders):
@@ -44,8 +44,8 @@ def measure(width, n, orders):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name in orders[0]:
-            lang = "rust" if name == "rust_opt" else "vela"
-            path = root / ("main.rs" if lang == "rust" else "main.vela")
+            lang = "rust" if name == "rust_opt" else "xeno"
+            path = root / ("main.rs" if lang == "rust" else "main.xeno")
             path.write_text(sources[lang])
             binary = root / name
             stage = "build" if name == "direct" else "release"
@@ -71,7 +71,7 @@ if __name__ == "__main__":
     orders = list(permutations(["direct", "release", "rust_opt"])) * args.rounds
     data = {
         "commit": bench.version("git", "rev-parse", "HEAD"),
-        "seed_sha256": hashlib.sha256(bench.VELA.read_bytes()).hexdigest(),
+        "seed_sha256": hashlib.sha256(bench.XENO.read_bytes()).hexdigest(),
         "system": platform.platform(),
         "cpu": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text()
                     .splitlines() if line.startswith("model name")),

@@ -24,7 +24,7 @@ impl Program {
         &self,
         modules: impl IntoIterator<Item = (crate::parse::Group, Fragment)>,
     ) -> Result<Vec<u8>, Diagnostic> {
-        self.require_vela_abi()?;
+        self.require_xeno_abi()?;
         let function = &self.functions[self.entry()?];
         let mut code = Emitter {
             program: self,
@@ -82,7 +82,7 @@ struct Emitter<'a> {
     relocations: Option<fragment::Relocations>,
 }
 
-// These registers are untouched by the runtime. Preserve them across Vela calls.
+// These registers are untouched by the runtime. Preserve them across Xeno calls.
 const SAVED: [u8; 4] = [13, 14, 15, 3]; // r13, r14, r15, rbx
 
 fn local_register(f: &Function, id: usize) -> Option<u8> {

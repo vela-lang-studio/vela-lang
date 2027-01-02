@@ -1,8 +1,8 @@
 # 循环内的分支与机器码证书
 
-[quota_grant.vela](../proof/examples/quota_grant.vela) 按请求逐个分配名额，额度用完时提前结束分配。对任意非负 `i64` 参数，[手写 Lean 证明](../proof/examples/quota_grant.lean)和[独立重放测试](../tests/certificate_state.rs)证明目标函数在最多 `requested + 1` 次循环头访问内返回 `min(requested, capacity)`。最后一次访问计入退出检查，机器码没有迭代次数限制。
+[quota_grant.xeno](../proof/examples/quota_grant.xeno) 按请求逐个分配名额，额度用完时提前结束分配。对任意非负 `i64` 参数，[手写 Lean 证明](../proof/examples/quota_grant.lean)和[独立重放测试](../tests/certificate_state.rs)证明目标函数在最多 `requested + 1` 次循环头访问内返回 `min(requested, capacity)`。最后一次访问计入退出检查，机器码没有迭代次数限制。
 
-```vela
+```xeno
 pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
     requires requested >= 0;
     requires capacity >= 0;
@@ -76,21 +76,21 @@ pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
 
 ```sh
 cargo build --locked
-vela=target/debug/vela
-src=proof/examples/quota_grant.vela
+xeno=target/debug/xeno
+src=proof/examples/quota_grant.xeno
 proof=proof/examples/quota_grant.lean
 out=$(mktemp -d)
-"$vela" verify "$src" --total --emit-smt "$out/total.smt2"
+"$xeno" verify "$src" --total --emit-smt "$out/total.smt2"
 z3 "$out/total.smt2"
-"$vela" build "$src" --emit certified-obj -o "$out/manual.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/manual.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/manual.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/manual.o" --proof "$proof"
 lean -DwarningAsError=true "$out/Replay.lean"
-"$vela" build "$src" --emit certified-obj -o "$out/auto.o"
+"$xeno" build "$src" --emit certified-obj -o "$out/auto.o"
 cmp "$out/manual.o" "$out/auto.o"
 objdump --disassemble=quota_grant --insn-width=16 "$out/manual.o"
 cargo test --locked --test certificate_loops --test certificate_state -- --test-threads=2
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 自动模式要求总正确性验证通过。实测 19 条查询中前置可满足性为一次 `sat`，其余为 18 次 `unsat`。独立 Lean 重放自动证书只得到 `Loop.Preserves`，包含翻译正确性、栈和字节上界。手写模式在固定目标 `Loop.Meets subject` 上验收证明项，得到 `Loop.Certified`，包含合法输入上的终止性和功能契约。手证失败直接拒绝发证。实测自动和手证的两个 ELF 文件逐字节一致。

@@ -11,31 +11,31 @@ elif [ "$#" -ne 0 ]; then
 fi
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/vela-bootstrap-native.XXXXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/xeno-bootstrap-native.XXXXXXXX")
 work=$(CDPATH= cd -- "$work" && pwd)
 trap 'rm -r -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 export LC_ALL=C
-if [ -n "${VELA:-}" ]; then
-    cp -- "$(command -v "$VELA")" "$work/vela"
+if [ -n "${XENO:-}" ]; then
+    cp -- "$(command -v "$XENO")" "$work/xeno"
 else
-    (cd "$root" && cargo build --locked --bin vela --target-dir "$work/seed")
-    mv "$work/seed/debug/vela" "$work/vela"
+    (cd "$root" && cargo build --locked --bin xeno --target-dir "$work/seed")
+    mv "$work/seed/debug/xeno" "$work/xeno"
     rm -r -- "$work/seed"
 fi
 cd "$work"
-"$root/scripts/bootstrap-native-source.py" > compiler.vela
+"$root/scripts/bootstrap-native-source.py" > compiler.xeno
 if [ "$cross" = true ]; then
-    "$root/scripts/bootstrap-native-source.py" --c > velac.vela
+    "$root/scripts/bootstrap-native-source.py" --c > xenoc.xeno
 fi
-./vela build compiler.vela -o stage1
-rm -- ./vela
-unset VELA CARGO_TARGET_DIR CC
+./xeno build compiler.xeno -o stage1
+rm -- ./xeno
+unset XENO CARGO_TARGET_DIR CC
 
 # Only the compiler reads source and writes ELF. Host tools check the artifacts.
-PATH=/nonexistent ./stage1 < compiler.vela > stage2
+PATH=/nonexistent ./stage1 < compiler.xeno > stage2
 chmod +x stage2
-PATH=/nonexistent ./stage2 < compiler.vela > stage3
+PATH=/nonexistent ./stage2 < compiler.xeno > stage3
 chmod +x stage3
 cmp stage2 stage3
 sha256sum stage2 stage3
@@ -56,7 +56,7 @@ reject() {
     fi
 }
 
-cat > sample.vela <<'VELA'
+cat > sample.xeno <<'XENO'
 fn main() -> i64 {
     let mut input = vec::new();
     vec::push(&mut input, io::read());
@@ -78,11 +78,11 @@ fn decimal(digits: Vec<i64>) -> i64
     }
     return total;
 }
-VELA
+XENO
 
 printf '42\n' > expected
 for compiler in stage2 stage3; do
-    PATH=/nonexistent "./$compiler" < sample.vela > sample
+    PATH=/nonexistent "./$compiler" < sample.xeno > sample
     chmod +x sample
     printf 42 | PATH=/nonexistent ./sample > actual
     cmp expected actual
@@ -92,7 +92,7 @@ for compiler in stage2 stage3; do
     test ! -s actual
     grep -q '^error at byte [0-9][0-9]*: assertion failed$' trap.err
     for example in alignment packed_frame owned_bytes; do
-        PATH=/nonexistent "./$compiler" < "$root/examples/verified/$example.vela" > library
+        PATH=/nonexistent "./$compiler" < "$root/examples/verified/$example.xeno" > library
         chmod +x library
         PATH=/nonexistent ./library > actual
         cmp expected actual
@@ -106,22 +106,22 @@ for compiler in stage2 stage3; do
 done
 
 # A recompiled diagnostic must change. Rebuilding the original must restore it.
-sed 's/"missing main"/"missing bootstrap entry"/' compiler.vela > changed.vela
-PATH=/nonexistent ./stage3 < changed.vela > changed
+sed 's/"missing main"/"missing bootstrap entry"/' compiler.xeno > changed.xeno
+PATH=/nonexistent ./stage3 < changed.xeno > changed
 chmod +x changed
 reject stage3 'fn helper(){return;}' 'missing main'
 reject changed 'fn helper(){return;}' 'missing bootstrap entry'
-PATH=/nonexistent ./changed < compiler.vela > restored
+PATH=/nonexistent ./changed < compiler.xeno > restored
 cmp stage3 restored
 echo "Native ELF fixed point, independent programs, rejections and source mutation passed"
 
 if [ "$cross" = true ]; then
     # Rebuild the C emitter using only the native compiler, then reverse roles.
-    PATH=/nonexistent ./stage2 < velac.vela > emit-c
+    PATH=/nonexistent ./stage2 < xenoc.xeno > emit-c
     chmod +x emit-c
-    PATH=/nonexistent ./emit-c < compiler.vela > native.c
+    PATH=/nonexistent ./emit-c < compiler.xeno > native.c
     "$host_cc" -std=c11 -O3 -I"$root/src/native" -x c - -o via-c < native.c
-    PATH=/nonexistent ./via-c < compiler.vela > cross-compiled
+    PATH=/nonexistent ./via-c < compiler.xeno > cross-compiled
     cmp stage2 cross-compiled
     echo "C and direct ELF paths agree"
 fi

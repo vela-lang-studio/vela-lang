@@ -1,5 +1,5 @@
 -- Append to a complete cap_size replay. Neither counterexample uses user_contract.
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : text.length = 300 ∧ subject.codeBound = 847 ∧ subject.stackWords = 6 := by decide
@@ -38,6 +38,6 @@ theorem cannotAssertSignedBound : ¬ Meets signedBound := by
   have bad : conditions a 1 signedBound.post = some false := rfl
   exact Bool.false_ne_true (Option.some.inj (bad.symm.trans post))
 
-end Vela
-#print axioms Vela.cannotCompareSigned
-#print axioms Vela.cannotAssertSignedBound
+end Xeno
+#print axioms Xeno.cannotCompareSigned
+#print axioms Xeno.cannotAssertSignedBound

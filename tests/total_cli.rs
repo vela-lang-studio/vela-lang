@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn vela(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vela"))
+fn xeno(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(dir)
         .args(args)
         .output()
@@ -15,15 +15,15 @@ fn total_verification_exports_its_own_replayable_obligations() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
-        dir.join("count.vela"),
-        include_str!("../examples/verified/termination.vela"),
+        dir.join("count.xeno"),
+        include_str!("../examples/verified/termination.xeno"),
     )
     .unwrap();
-    let out = vela(
+    let out = xeno(
         dir,
         &[
             "verify",
-            "count.vela",
+            "count.xeno",
             "--total",
             "--emit-smt",
             "count.smt2",
@@ -56,9 +56,9 @@ fn total_verification_exports_its_own_replayable_obligations() {
 #[test]
 fn total_verification_does_not_alias_a_machine_proof() {
     let temp = tempfile::tempdir().unwrap();
-    let out = vela(
+    let out = xeno(
         temp.path(),
-        &["verify", "inc.vela", "--object", "inc.o", "--total"],
+        &["verify", "inc.xeno", "--object", "inc.o", "--total"],
     );
     assert!(!out.status.success());
     let err = String::from_utf8(out.stderr).unwrap();
@@ -69,17 +69,17 @@ fn total_verification_does_not_alias_a_machine_proof() {
 fn a_total_build_cannot_reuse_a_partially_verified_artifact_for_a_stalled_loop() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    assert!(vela(dir, &["init", "app"]).status.success());
+    assert!(xeno(dir, &["init", "app"]).status.success());
     let app = dir.join("app");
     fs::write(
-        app.join("src/main.vela"),
+        app.join("src/main.xeno"),
         "fn main() { while true decreases 1; {} return; }",
     )
     .unwrap();
     let build = |option: &str| {
-        Command::new(env!("CARGO_BIN_EXE_vela"))
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
             .current_dir(&app)
-            .env("VELA_CACHE_DIR", dir.join("cache"))
+            .env("XENO_CACHE_DIR", dir.join("cache"))
             .args(["build", option, "--emit", "wasm", "-o", "program.wasm"])
             .output()
             .unwrap()
@@ -102,15 +102,15 @@ fn total_builds_run_the_verified_example_and_distinguish_unsupported_modes() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
-        dir.join("count.vela"),
-        include_str!("../examples/verified/termination.vela"),
+        dir.join("count.xeno"),
+        include_str!("../examples/verified/termination.xeno"),
     )
     .unwrap();
-    let out = vela(
+    let out = xeno(
         dir,
         &[
             "build",
-            "count.vela",
+            "count.xeno",
             "--verified",
             "--total",
             "--release",
@@ -126,9 +126,9 @@ fn total_builds_run_the_verified_example_and_distinguish_unsupported_modes() {
     let result = Command::new(dir.join("program")).output().unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"42\n");
-    let rejected = vela(
+    let rejected = xeno(
         dir,
-        &["build", "count.vela", "--total", "--emit", "certified-obj"],
+        &["build", "count.xeno", "--total", "--emit", "certified-obj"],
     );
     assert!(!rejected.status.success());
     let err = String::from_utf8(rejected.stderr).unwrap();
@@ -143,15 +143,15 @@ fn callers_see_sequence_coverage_when_a_proof_depends_on_the_heap_model() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
-        dir.join("text_bytes.vela"),
-        include_str!("../examples/verified/text_bytes.vela"),
+        dir.join("text_bytes.xeno"),
+        include_str!("../examples/verified/text_bytes.xeno"),
     )
     .unwrap();
-    let verify = vela(
+    let verify = xeno(
         dir,
         &[
             "verify",
-            "text_bytes.vela",
+            "text_bytes.xeno",
             "--total",
             "--emit-smt",
             "sequence.smt2",
@@ -168,11 +168,11 @@ fn callers_see_sequence_coverage_when_a_proof_depends_on_the_heap_model() {
         smt.contains("(set-logic QF_AUFBV)")
             && smt.contains("total correctness of scalar and sequence IR")
     );
-    let build = vela(
+    let build = xeno(
         dir,
         &[
             "build",
-            "text_bytes.vela",
+            "text_bytes.xeno",
             "--verified",
             "--emit",
             "wasm",
@@ -192,7 +192,7 @@ fn callers_see_sequence_coverage_when_a_proof_depends_on_the_heap_model() {
 fn cached_unchecked_code_cannot_hide_an_out_of_frame_write() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    assert!(vela(dir, &["init", "app"]).status.success());
+    assert!(xeno(dir, &["init", "app"]).status.success());
     let app = dir.join("app");
     let source = "fn put(xs:&mut Vec<i64>) requires vec::len(xs) == 1;
         modifies xs[0..0]; { vec::set(xs, 0, 42); return; }
@@ -202,11 +202,11 @@ fn cached_unchecked_code_cannot_hide_an_out_of_frame_write() {
             put(&mut data);
             return vec::get(&data, 0);
         }";
-    fs::write(app.join("src/main.vela"), source).unwrap();
+    fs::write(app.join("src/main.xeno"), source).unwrap();
     let build = |options: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_vela"))
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
             .current_dir(&app)
-            .env("VELA_CACHE_DIR", dir.join("cache"))
+            .env("XENO_CACHE_DIR", dir.join("cache"))
             .arg("build")
             .args(options)
             .args(["-o", "program"])

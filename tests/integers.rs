@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn explicit_conversions_preserve_values_across_calls_and_bindings() {

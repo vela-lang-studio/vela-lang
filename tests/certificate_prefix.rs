@@ -3,9 +3,9 @@
 mod certificate_support;
 
 use certificate_support::{replay, run_c};
-use vela::{certify, check_certificate};
+use xeno::{certify, check_certificate};
 
-const SOURCE: &str = include_str!("../proof/examples/framed_size.vela");
+const SOURCE: &str = include_str!("../proof/examples/framed_size.xeno");
 const PROOF: &str = include_str!("../proof/examples/framed_size.lean");
 
 #[test]
@@ -52,12 +52,12 @@ fn manual_proof_covers_the_prefix_actuals_and_live_local_on_return() {
         &cert.lean,
         checks,
         &[
-            "Vela.object_correct",
-            "Vela.cannotOmitPrefix",
-            "Vela.cannotSkipAssertion",
-            "Vela.cannotOverflowPrefix",
-            "Vela.cannotPassStaleValue",
-            "Vela.cannotForgetLocal",
+            "Xeno.object_correct",
+            "Xeno.cannotOmitPrefix",
+            "Xeno.cannotSkipAssertion",
+            "Xeno.cannotOverflowPrefix",
+            "Xeno.cannotPassStaleValue",
+            "Xeno.cannotForgetLocal",
         ],
     );
 }
@@ -81,14 +81,14 @@ fn direct_call_reads_two_locals_after_saving_registers_and_earlier_arguments() {
     replay(
         &cert.lean,
         r#"
-        namespace Vela
+        namespace Xeno
         set_option maxRecDepth 16384 in
         example : prologue.depth = 2 ∧ pushes (subject.before prologue) = 20 ∧
             subject.helper.stackWords = 6 ∧ pushes (subject.after continuation prologue) = 0 ∧
             objectStackWords = 20 := by decide
-        end Vela
+        end Xeno
         "#,
-        &["Vela.object_correct"],
+        &["Xeno.object_correct"],
     );
     run_c(
         &cert.object,
@@ -133,14 +133,14 @@ fn resumed_branches_read_and_write_integer_and_boolean_prefix_slots() {
     replay(
         &cert.lean,
         r#"
-        namespace Vela
+        namespace Xeno
         set_option maxRecDepth 16384 in
         example : prologue.depth = 4 ∧ pushes (subject.before prologue) = 15 ∧
             subject.helper.stackWords = 3 ∧ pushes (subject.after continuation prologue) = 14 ∧
             objectStackWords = 19 := by decide
-        end Vela
+        end Xeno
         "#,
-        &["Vela.object_correct"],
+        &["Xeno.object_correct"],
     );
     run_c(
         &cert.object,

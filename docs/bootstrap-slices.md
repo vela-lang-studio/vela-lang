@@ -1,6 +1,6 @@
 # 自举编译器的调用借用切片
 
-[Vela 编写的前端](../bootstrap/velac.vela)可把含 `&[T]` 和 `&mut [T]` 的单个源文件编译成 C 或独立的 Linux x86-64 ELF。两种[切片](slices.md)都可以从定长数组、结构体内的数组字段或现有切片取得，元素覆盖八种定宽整数。下面的调用只改写原数组中间的一个字节，结果为 `42`。
+[Xeno 编写的前端](../bootstrap/xenoc.xeno)可把含 `&[T]` 和 `&mut [T]` 的单个源文件编译成 C 或独立的 Linux x86-64 ELF。两种[切片](slices.md)都可以从定长数组、结构体内的数组字段或现有切片取得，元素覆盖八种定宽整数。下面的调用只改写原数组中间的一个字节，结果为 `42`。
 
 ```rust
 fn put(s: &mut [u8])
@@ -37,13 +37,13 @@ fn main() -> i64 {
 
 `Operand` 把根绑定和源码位置与延迟加载的局部槽分开。括号和字段投影即使已经生成中间值，也能追溯到原绑定。前端据此区分转交独占切片、短时共享读取和立即取得的副本。向量、切片和隐式读取共用 `access` 与 `release_loans`。嵌套调用只能释放本次调用取得的借用。所有权冲突在函数内完成语法和类型检查后报告，多处错误的首报顺序仍可能与种子不同。
 
-两条路径都按值传递内部的地址与长度。C 路径给共享切片使用指向只读元素的指针，显式把下标和长度转成 `uint64_t`。[直接 ELF 路径](../bootstrap/x86_64.vela)在栈上保留两个机器字，按完整 64 位做无符号比较，通过后才移动地址。写入跨过右值中的调用时，栈上保留描述符和已检查的下标。数组仍受 65,536 字节上限约束。临时值和按值副本仍可能占用较多栈空间。
+两条路径都按值传递内部的地址与长度。C 路径给共享切片使用指向只读元素的指针，显式把下标和长度转成 `uint64_t`。[直接 ELF 路径](../bootstrap/x86_64.xeno)在栈上保留两个机器字，按完整 64 位做无符号比较，通过后才移动地址。写入跨过右值中的调用时，栈上保留描述符和已检查的下标。数组仍受 65,536 字节上限约束。临时值和按值副本仍可能占用较多栈空间。
 
 [切片回归](../tests/bootstrap/slices.rs)通过同一个 [Session](../tests/bootstrap.rs) 编译并运行二代产物，对照种子解释器。复查时补上了隐式读、端点保护、写入右值和括号投影的冲突检查，并将 C 生成物的符号比较警告作为测试错误。引入可存储引用或分离字段借用前需要重新论证作用域和别名规则。
 
 ## 重建与升级
 
-编译器源码继续使用[数组版](bootstrap-arrays.md)可以解析的语法。初始打包依赖 Python、GNU binutils 和固定运行时，C 路径还需要宿主 C 编译器及运行时头文件。有旧二代 ELF 和完整新版源码时可直接执行 `./old < new.vela > upgraded && chmod +x upgraded`。
+编译器源码继续使用[数组版](bootstrap-arrays.md)可以解析的语法。初始打包依赖 Python、GNU binutils 和固定运行时，C 路径还需要宿主 C 编译器及运行时头文件。有旧二代 ELF 和完整新版源码时可直接执行 `./old < new.xeno > upgraded && chmod +x upgraded`。
 
 沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设 `new=59aff75`，分别用数组版 `old=630ef31` 和只读切片版 `old=f8d1ec0`。每组用 `CC=gcc` 和 `CC=clang` 各跑一次。在脚本的 `cd "$work"` 前加入以下命令，取出该版测试中的独占切片程序。示例循环改为 `for name in inline_frame packet slice; do`。
 
@@ -68,8 +68,8 @@ print(body.split("let source = \"", 1)[1].split("\";", 1)[0])
 
 ```sh
 set -eu
-cargo build --locked --bin vela
-export VELA="${CARGO_TARGET_DIR:-target}/debug/vela"
+cargo build --locked --bin xeno
+export XENO="${CARGO_TARGET_DIR:-target}/debug/xeno"
 for cc in gcc clang; do
     CC="$cc" cargo test --locked --test bootstrap --test slices --test mut_slices \
         --test bytes --test arrays --test ownership --test entry_values \
@@ -83,4 +83,4 @@ done
 
 额外本地抽样共 4,835 组类型、窗口、借用、写入和契约组合。直接二代、由它构建的 C 发射器、GCC 和 Clang 构建的 C 发射器均与种子一致，接受 1,533 组，拒绝 3,302 组，首个错误字节偏移一致。Clang 地址和未定义行为消毒器还覆盖了两种发射器的重建、上述动态窗口、八种宽度、容量上限和按值快照。
 
-早期切片版本的测试夹具为[报文样例](../examples/verified/packed_frame.vela)移除 `bytes::` 前缀并拼入 [bytes 标准库](../std/bytes.vela)。[装入标准库后](bootstrap-stdlib.md)直接使用原文件，同样输出 `42`。用户包解析、项目构建、对外 C 接口、解释器、Wasm 和证明工具仍依赖种子。差分与固定点不能排除各代共有的缺陷。
+早期切片版本的测试夹具为[报文样例](../examples/verified/packed_frame.xeno)移除 `bytes::` 前缀并拼入 [bytes 标准库](../std/bytes.xeno)。[装入标准库后](bootstrap-stdlib.md)直接使用原文件，同样输出 `42`。用户包解析、项目构建、对外 C 接口、解释器、Wasm 和证明工具仍依赖种子。差分与固定点不能排除各代共有的缺陷。

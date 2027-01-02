@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn vela(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vela"))
+fn xeno(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(dir)
         .args(args)
         .output()
@@ -11,7 +11,7 @@ fn vela(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn ok(dir: &Path, args: &[&str]) -> Output {
-    let out = vela(dir, args);
+    let out = xeno(dir, args);
     assert!(out.status.success(), "{args:?}: {out:?}");
     out
 }
@@ -22,7 +22,7 @@ fn report_text(out: &Output) -> String {
 }
 
 fn rejected(dir: &Path, args: &[&str], reason: &str) -> Output {
-    let out = vela(dir, args);
+    let out = xeno(dir, args);
     assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
     let report = report_text(&out);
     assert!(
@@ -44,9 +44,9 @@ fn a_library_test_calls_the_public_package_through_its_existing_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let calc = library_with_tests(root);
-    let before = fs::read(calc.join("Vela.lock")).unwrap();
+    let before = fs::read(calc.join("Xeno.lock")).unwrap();
     fs::write(
-        calc.join("tests/answer.vela"),
+        calc.join("tests/answer.xeno"),
         "fn main() { assert calc::answer() == 42; io::println(calc::answer()); return; }",
     )
     .unwrap();
@@ -54,11 +54,11 @@ fn a_library_test_calls_the_public_package_through_its_existing_lock() {
     assert_eq!(out.stdout, b"42\n");
     let report = report_text(&out);
     assert!(
-        report.contains("tests/answer.vela") && report.contains("1 passed"),
+        report.contains("tests/answer.xeno") && report.contains("1 passed"),
         "{report}"
     );
-    assert_eq!(before, fs::read(calc.join("Vela.lock")).unwrap());
-    assert!(!calc.join(".vela").exists());
+    assert_eq!(before, fs::read(calc.join("Xeno.lock")).unwrap());
+    assert!(!calc.join(".xeno").exists());
 }
 
 #[test]
@@ -70,12 +70,12 @@ fn application_tests_import_direct_dependencies_but_not_the_application_entry() 
     let app = root.join("app");
     ok(&app, &["add", "units", "--path", "../units"]);
     fs::write(
-        app.join("src/main.vela"),
+        app.join("src/main.xeno"),
         "pub fn hidden() -> i64 { return 9; } fn main() { assert false; return; }",
     )
     .unwrap();
     fs::create_dir(app.join("tests")).unwrap();
-    let path = app.join("tests/check.vela");
+    let path = app.join("tests/check.xeno");
     fs::write(&path, "fn main() { assert app::hidden() == 9; return; }").unwrap();
     rejected(
         &app,
@@ -83,7 +83,7 @@ fn application_tests_import_direct_dependencies_but_not_the_application_entry() 
         "'app' is not a direct dependency",
     );
     fs::write(&path, "fn main() { io::println(units::answer()); return; }").unwrap();
-    let out = ok(root, &["test", "app/Vela.toml", "--locked"]);
+    let out = ok(root, &["test", "app/Xeno.toml", "--locked"]);
     assert_eq!(out.stdout, b"42\n");
 }
 
@@ -94,17 +94,17 @@ fn a_dual_project_tests_its_library_without_leaking_private_symbols() {
     ok(root, &["init", "dual"]);
     let dual = root.join("dual");
     fs::write(
-        dual.join("src/main.vela"),
+        dual.join("src/main.xeno"),
         "fn main() { assert false; return; }",
     )
     .unwrap();
     fs::write(
-        dual.join("src/lib.vela"),
+        dual.join("src/lib.xeno"),
         "fn hidden() -> i64 { return 9; } pub fn get() -> i64 { return hidden(); }",
     )
     .unwrap();
     fs::create_dir(dual.join("tests")).unwrap();
-    let path = dual.join("tests/public.vela");
+    let path = dual.join("tests/public.xeno");
     fs::write(&path, "fn main() { io::println(dual::get()); return; }").unwrap();
     assert_eq!(ok(&dual, &["test", "--locked"]).stdout, b"9\n");
     fs::write(
@@ -115,7 +115,7 @@ fn a_dual_project_tests_its_library_without_leaking_private_symbols() {
     rejected(
         &dual,
         &["test", "--locked"],
-        "tests/public.vela:2:17: error: function 'dual::hidden' is private",
+        "tests/public.xeno:2:17: error: function 'dual::hidden' is private",
     );
 }
 
@@ -129,7 +129,7 @@ fn missing_and_empty_test_directories_never_report_success() {
     rejected(&calc, &["test"], reason);
     fs::create_dir_all(calc.join("tests/nested")).unwrap();
     fs::write(calc.join("tests/notes.txt"), "info").unwrap();
-    fs::write(calc.join("tests/nested/skip.vela"), "fn main() { return; }").unwrap();
+    fs::write(calc.join("tests/nested/skip.xeno"), "fn main() { return; }").unwrap();
     rejected(&calc, &["test", "--locked"], reason);
 }
 
@@ -140,17 +140,17 @@ fn each_sorted_test_has_an_independent_main_and_all_compile_before_execution() {
     ok(root, &["init", "app"]);
     let app = root.join("app");
     fs::create_dir(app.join("tests")).unwrap();
-    let last = app.join("tests/z-last.vela");
+    let last = app.join("tests/z-last.xeno");
     fs::write(&last, "fn helper() { return; }").unwrap();
     fs::write(
-        app.join("tests/a-first.vela"),
+        app.join("tests/a-first.xeno"),
         "fn helper() { io::println(11); return; } fn main() { helper(); return; }",
     )
     .unwrap();
     let out = rejected(
         &app,
         &["test"],
-        "tests/z-last.vela:1:1: error: missing main function",
+        "tests/z-last.xeno:1:1: error: missing main function",
     );
     assert!(out.stdout.is_empty(), "{out:?}");
     fs::write(
@@ -169,11 +169,11 @@ fn verified_tests_check_even_uncalled_helpers_before_running_any_test() {
     let root = tmp.path();
     let calc = library_with_tests(root);
     fs::write(
-        calc.join("tests/a.vela"),
+        calc.join("tests/a.xeno"),
         "fn main() -> i64 { assert calc::answer() == 42; return 7; }",
     )
     .unwrap();
-    let last = calc.join("tests/b.vela");
+    let last = calc.join("tests/b.xeno");
     fs::write(
         &last,
         "fn main() { return; }\nfn unused() { assert false; return; }",
@@ -184,7 +184,7 @@ fn verified_tests_check_even_uncalled_helpers_before_running_any_test() {
     let out = rejected(
         &calc,
         &args,
-        "tests/b.vela:2:22: error: assertion obligation counterexample",
+        "tests/b.xeno:2:22: error: assertion obligation counterexample",
     );
     assert!(out.stdout.is_empty(), "{out:?}");
     assert!(!report_text(&out).contains("ok "));
@@ -206,16 +206,16 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
     let calc = library_with_tests(root);
     ok(&calc, &["add", "dep", "--path", "../dep"]);
     fs::write(
-        calc.join("src/main.vela"),
+        calc.join("src/main.xeno"),
         "fn main() { assert false; return; }",
     )
     .unwrap();
     fs::write(
-        calc.join("tests/math.vela"),
+        calc.join("tests/math.xeno"),
         "fn main() -> i64 { return calc::answer(); }",
     )
     .unwrap();
-    let dep = root.join("dep/src/lib.vela");
+    let dep = root.join("dep/src/lib.xeno");
     fs::write(&dep, "fn unused() { while false {} return; }").unwrap();
     assert_eq!(ok(&calc, &["test", "--verified"]).stdout, b"42\n");
     let args = ["test", "--locked", "--total"];
@@ -223,8 +223,8 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
     let report = report_text(&out);
     assert!(
         out.stdout.is_empty()
-            && report.contains("dep/src/lib.vela")
-            && report.contains("tests/math.vela"),
+            && report.contains("dep/src/lib.xeno")
+            && report.contains("tests/math.xeno"),
         "{out:?}"
     );
     fs::write(&dep, "fn unused() { while false decreases 0; {} return; }").unwrap();
@@ -233,8 +233,8 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
     let report = report_text(&out);
     assert!(
         report.contains("total correctness")
-            && report.contains("calc/src/lib.vela")
-            && !report.contains("main.vela"),
+            && report.contains("calc/src/lib.xeno")
+            && !report.contains("main.xeno"),
         "{report}"
     );
 }
@@ -245,17 +245,17 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
     let root = tmp.path();
     let calc = library_with_tests(root);
     fs::write(
-        calc.join("src/lib.vela"),
+        calc.join("src/lib.xeno"),
         "pub fn checked() {\n    assert false;\n    return;\n}",
     )
     .unwrap();
     fs::write(
-        calc.join("tests/a.vela"),
+        calc.join("tests/a.xeno"),
         "fn main() { io::println(17); checked(); return; } fn checked() { calc::checked(); return; }",
     )
     .unwrap();
     fs::write(
-        calc.join("tests/b.vela"),
+        calc.join("tests/b.xeno"),
         "fn main() { io::println(23); return; }",
     )
     .unwrap();
@@ -263,16 +263,16 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
         let out = rejected(
             &calc,
             args,
-            "calc/src/lib.vela:2:12: error: assertion failed",
+            "calc/src/lib.xeno:2:12: error: assertion failed",
         );
         let report = report_text(&out);
         assert!(
-            report.contains("tests/a.vela") && !report.contains("tests/b.vela"),
+            report.contains("tests/a.xeno") && !report.contains("tests/b.xeno"),
             "{report}"
         );
         assert_eq!(out.stdout, b"17\n");
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+    let out = Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(&calc)
         .env("PATH", "")
         .args(["test", "--jit"])
@@ -296,12 +296,12 @@ fn c_exports_support_verified_interpreter_tests_and_explain_other_engines() {
     let tmp = tempfile::tempdir().unwrap();
     let calc = library_with_tests(tmp.path());
     fs::write(
-        calc.join("src/lib.vela"),
+        calc.join("src/lib.xeno"),
         r#"pub extern "C" fn value() -> i64 ensures result == 17; { return 17; }"#,
     )
     .unwrap();
     fs::write(
-        calc.join("tests/check.vela"),
+        calc.join("tests/check.xeno"),
         "fn main() -> i64 { assert calc::value() == 17; return calc::value(); }",
     )
     .unwrap();
@@ -316,9 +316,9 @@ fn c_exports_support_verified_interpreter_tests_and_explain_other_engines() {
         );
         let report = report_text(&out);
         assert!(
-            report.contains("src/lib.vela:1:19")
+            report.contains("src/lib.xeno:1:19")
                 && report.contains("interpreter")
-                && report.contains("vela build --emit obj")
+                && report.contains("xeno build --emit obj")
                 && out.stdout.is_empty(),
             "{report}"
         );
@@ -330,13 +330,13 @@ fn c_imports_require_external_linkage_even_when_a_library_also_exports_functions
     let tmp = tempfile::tempdir().unwrap();
     let calc = library_with_tests(tmp.path());
     fs::write(
-        calc.join("src/lib.vela"),
+        calc.join("src/lib.xeno"),
         r#"pub extern "C" fn value() -> i64 { return external(); }
 extern "C" fn external() -> i64;"#,
     )
     .unwrap();
     fs::write(
-        calc.join("tests/check.vela"),
+        calc.join("tests/check.xeno"),
         "fn main() -> i64 { return calc::value(); }",
     )
     .unwrap();
@@ -354,8 +354,8 @@ extern "C" fn external() -> i64;"#,
         let out = rejected(&calc, &["test", "--locked", engine], "C ABI imports");
         let report = report_text(&out);
         assert!(
-            report.contains("src/lib.vela:2:15")
-                && report.contains("vela build --release --allow-ffi")
+            report.contains("src/lib.xeno:2:15")
+                && report.contains("xeno build --release --allow-ffi")
                 && !report.contains("interpreter")
                 && out.stdout.is_empty(),
             "{report}"
@@ -368,7 +368,7 @@ extern "C" fn external() -> i64;"#,
 fn failed_output_points_to_the_test_entry_or_explicit_write() {
     let tmp = tempfile::tempdir().unwrap();
     let calc = library_with_tests(tmp.path());
-    let test = calc.join("tests").join("aa.vela");
+    let test = calc.join("tests").join("aa.xeno");
     for (source, location) in [
         ("fn main() -> i64 { return 17; }", "1:4"),
         ("fn main() {\n    io::println(17);\n    return;\n}", "2:5"),
@@ -384,7 +384,7 @@ fn failed_output_points_to_the_test_entry_or_explicit_write() {
                 .write(true)
                 .open("/dev/full")
                 .unwrap();
-            let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+            let out = Command::new(env!("CARGO_BIN_EXE_xeno"))
                 .current_dir(&calc)
                 .stdout(full)
                 .args(args)
@@ -409,14 +409,14 @@ fn native_tests_run_temporary_elf_files_and_translate_traps_to_source_locations(
     let calc = library_with_tests(root);
     let scratch = root.join("scratch");
     fs::create_dir(&scratch).unwrap();
-    let path = calc.join("tests/probe.vela");
+    let path = calc.join("tests/probe.xeno");
     fs::write(
         &path,
         "fn main() -> i64 { assert calc::answer() == 42; return 42; }",
     )
     .unwrap();
     let args = ["test", "--native", "--locked"];
-    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+    let out = Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(&calc)
         .env("TMPDIR", &scratch)
         .env("PATH", "")
@@ -426,14 +426,14 @@ fn native_tests_run_temporary_elf_files_and_translate_traps_to_source_locations(
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"42\n");
     assert!(fs::read_dir(&scratch).unwrap().next().is_none());
-    assert!(!calc.join(".vela").exists());
+    assert!(!calc.join(".xeno").exists());
     let out = ok(&calc, &["test", "--native", "--total"]);
     assert_eq!(out.stdout, b"42\n");
     fs::write(&path, "fn main() {\n    assert false;\n    return;\n}").unwrap();
     rejected(
         &calc,
         &args,
-        "tests/probe.vela:2:12: error: assertion failed",
+        "tests/probe.xeno:2:12: error: assertion failed",
     );
 }
 
@@ -441,13 +441,13 @@ fn native_tests_run_temporary_elf_files_and_translate_traps_to_source_locations(
 fn test_only_accepts_project_inputs_and_rejects_invalid_modes_before_resolving() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    vela::project::init(root, "app").unwrap();
-    fs::write(root.join("invalid.vela"), [0xff]).unwrap();
-    for file in ["src/main.vela", "invalid.vela", "absent.vela"] {
+    xeno::project::init(root, "app").unwrap();
+    fs::write(root.join("invalid.xeno"), [0xff]).unwrap();
+    for file in ["src/main.xeno", "invalid.xeno", "absent.xeno"] {
         rejected(
             root,
             &["test", file],
-            "test requires a project directory or Vela.toml",
+            "test requires a project directory or Xeno.toml",
         );
     }
     for options in [
@@ -464,5 +464,5 @@ fn test_only_accepts_project_inputs_and_rejects_invalid_modes_before_resolving()
     ] {
         rejected(root, &["test", options[0], options[1]], "test option");
     }
-    assert!(!root.join("Vela.lock").exists());
+    assert!(!root.join("Xeno.lock").exists());
 }

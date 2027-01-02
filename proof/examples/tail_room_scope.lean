@@ -1,5 +1,5 @@
 -- Counterexamples to whole-contract claims, independent of the supplied proof term.
-namespace Vela
+namespace Xeno
 
 def badPre : Calls.Function :=
   {subject with helper := {subject.helper with pre :=
@@ -46,8 +46,8 @@ theorem cannotWeakenLeafContract : ¬Calls.Meets weak := by
   have invalid := post 1 rfl
   rw [bad] at invalid
   cases Option.some.inj invalid
-end Vela
-#print axioms Vela.cannotIgnoreUncalledInputs
-#print axioms Vela.cannotIgnoreUnreturnedResults
-#print axioms Vela.cannotIgnoreInvalidInput
-#print axioms Vela.cannotWeakenLeafContract
+end Xeno
+#print axioms Xeno.cannotIgnoreUncalledInputs
+#print axioms Xeno.cannotIgnoreUnreturnedResults
+#print axioms Xeno.cannotIgnoreInvalidInput
+#print axioms Xeno.cannotWeakenLeafContract

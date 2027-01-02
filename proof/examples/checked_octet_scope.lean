@@ -1,4 +1,4 @@
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : text.length = 157 ∧ subject.codeBound = 483 ∧ subject.stackWords = 2 := by decide
@@ -27,6 +27,6 @@ theorem cannotIgnoreUpperByte : ¬ Meets weakOctet := by
   change none = some v at done
   contradiction
 
-end Vela
-#print axioms Vela.checkedOctetRejectsOverflow
-#print axioms Vela.cannotIgnoreUpperByte
+end Xeno
+#print axioms Xeno.checkedOctetRejectsOverflow
+#print axioms Xeno.cannotIgnoreUpperByte

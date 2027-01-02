@@ -1,6 +1,6 @@
 # 用自举编译器构建定宽整数向量
 
-[共享前端](../bootstrap/velac.vela)与两个后端都能直接编译 [owned_bytes.vela](../examples/verified/owned_bytes.vela)。程序把一个 16 位字拆成两个字节，独占修改首字节，移动向量再弹出尾字节，输出 `42`。
+[共享前端](../bootstrap/xenoc.xeno)与两个后端都能直接编译 [owned_bytes.xeno](../examples/verified/owned_bytes.xeno)。程序把一个 16 位字拆成两个字节，独占修改首字节，移动向量再弹出尾字节，输出 `42`。
 
 ## 元素与访问权限
 
@@ -13,7 +13,7 @@
 
 类型标签低四位保留整数种类，向量另记所有者、共享或独占权限。复查时将栈上传递的聚合值、可查询布局的值和向量分开判定，避免把高位标签当成结构体表索引。借用、移动、返回值和两个后端都使用同一组判定。保留旧的 C 临时变量编号，避免升级时仅因类型编码变化产生源码差异。
 
-C 发射器按元素类型选择[运行时](../src/native/runtime.h)函数，保留原来的 `i64` 函数名。容量按元素数计，分配字节数为容量乘元素宽度。[直接 ELF](../bootstrap/x86_64.vela)的所有者是一个映射指针，空向量可为空指针。映射头用 16 字节保存逻辑长度与映射字节数。读写先检查完整下标再按宽度寻址，窄元素读取后按符号扩展或补零。压入时若映射为空或已满，通过[固定运行时](../src/fast/runtime.S)扩容，使用返回的新地址并更新所有者槽。两条路径都按源码顺序求值实参，再执行内建操作的边界检查。
+C 发射器按元素类型选择[运行时](../src/native/runtime.h)函数，保留原来的 `i64` 函数名。容量按元素数计，分配字节数为容量乘元素宽度。[直接 ELF](../bootstrap/x86_64.xeno)的所有者是一个映射指针，空向量可为空指针。映射头用 16 字节保存逻辑长度与映射字节数。读写先检查完整下标再按宽度寻址，窄元素读取后按符号扩展或补零。压入时若映射为空或已满，通过[固定运行时](../src/fast/runtime.S)扩容，使用返回的新地址并更新所有者槽。两条路径都按源码顺序求值实参，再执行内建操作的边界检查。
 
 ## 重建与回归
 
@@ -21,8 +21,8 @@ C 发射器按元素类型选择[运行时](../src/native/runtime.h)函数，保
 
 ```sh
 set -eu
-cargo build --locked --bin vela
-export VELA="${CARGO_TARGET_DIR:-target}/debug/vela"
+cargo build --locked --bin xeno
+export XENO="${CARGO_TARGET_DIR:-target}/debug/xeno"
 for cc in gcc clang; do
     CC="$cc" cargo test --locked --test bootstrap --test standard --test bytes \
         --test project_driver --test ownership --test mut_slices --test slices \
@@ -49,16 +49,16 @@ GCC 和 Clang 各通过 135 项测试。两个脚本在移除临时种子后重�
 set -eu
 w=$(mktemp -d)
 cc=${CC:-gcc}
-scripts/bootstrap-native-source.py >"$w/new.vela"
-scripts/bootstrap-native-source.py --c >"$w/new-c.vela"
-PATH=/nonexistent "$OLD_NATIVE" <"$w/new.vela" >"$w/1"
-PATH=/nonexistent "$OLD_C" <"$w/new-c.vela" >"$w/1.c"
+scripts/bootstrap-native-source.py >"$w/new.xeno"
+scripts/bootstrap-native-source.py --c >"$w/new-c.xeno"
+PATH=/nonexistent "$OLD_NATIVE" <"$w/new.xeno" >"$w/1"
+PATH=/nonexistent "$OLD_C" <"$w/new-c.xeno" >"$w/1.c"
 for i in 1 2 3; do
     chmod +x "$w/$i"
     "$cc" -std=c11 -O3 -Isrc/native -x c - -o "$w/c$i" <"$w/$i.c"
     if test "$i" -lt 3; then
-        PATH=/nonexistent "$w/$i" <"$w/new.vela" >"$w/$((i+1))"
-        PATH=/nonexistent "$w/c$i" <"$w/new-c.vela" >"$w/$((i+1)).c"
+        PATH=/nonexistent "$w/$i" <"$w/new.xeno" >"$w/$((i+1))"
+        PATH=/nonexistent "$w/c$i" <"$w/new-c.xeno" >"$w/$((i+1)).c"
     fi
 done
 cmp "$w/2" "$w/3"

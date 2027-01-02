@@ -1,6 +1,6 @@
 # 本地辅助函数的机器码证书
 
-[tail_room](../proof/examples/tail_room.vela) 计算缓冲区在已用部分后再预留一个字节还能放多少数据。入口接受 `used`、`capacity`，要求 `0 <= used && used < capacity`，执行 `return distance(capacity, used + 1);`。辅助函数要求 `0 <= start && start <= end`，保证返回 `end - start`。这次调用调换了形参位置，还要证明加一不会溢出。
+[tail_room](../proof/examples/tail_room.xeno) 计算缓冲区在已用部分后再预留一个字节还能放多少数据。入口接受 `used`、`capacity`，要求 `0 <= used && used < capacity`，执行 `return distance(capacity, used + 1);`。辅助函数要求 `0 <= start && start <= end`，保证返回 `end - start`。这次调用调换了形参位置，还要证明加一不会溢出。
 
 ## 复核
 
@@ -8,17 +8,17 @@
 
 ```sh
 cargo build --locked
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
-src=proof/examples/tail_room.vela
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
+src=proof/examples/tail_room.xeno
 proof=proof/examples/tail_room.lean
 out=$(mktemp -d)
-"$vela" build "$src" --emit certified-obj -o "$out/room.o" \
+"$xeno" build "$src" --emit certified-obj -o "$out/room.o" \
   --proof "$proof" --emit-lean "$out/Replay.lean"
-"$vela" verify "$src" --object "$out/room.o" --proof "$proof"
+"$xeno" verify "$src" --object "$out/room.o" --proof "$proof"
 lean -DwarningAsError=true "$out/Replay.lean"
 readelf -sWr "$out/room.o"
 objdump -d -Mintel "$out/room.o"
-python3 scripts/check-certificates.py "$vela"
+python3 scripts/check-certificates.py "$xeno"
 ```
 
 省略 `--proof` 时，自动模式调用总正确性验证器和 Z3 检查两函数的义务。Lean 在两条路径都证明 `Calls.Preserves`，包含可能陷阱时的语义保持、代码长度、栈上界和对齐。两条路径对这份源码生成的目标文件逐字节相同。重放导出的 Lean 文件检查其中固定的定理，重新关联当前源码及对象要执行 `verify --object`。
@@ -29,10 +29,10 @@ python3 scripts/check-certificates.py "$vela"
 
 [手证](../proof/examples/tail_room.lean) 证明 `Calls.Meets subject`，分成两部分。
 
-1. 用已有的 `Vela.Meets` 对所有参数证明辅助函数。前置条件有解且总能安全求值。满足前置时，后置表达式安全，函数体正常返回并满足规格。
+1. 用已有的 `Xeno.Meets` 对所有参数证明辅助函数。前置条件有解且总能安全求值。满足前置时，后置表达式安全，函数体正常返回并满足规格。
 2. 证明入口前置有解且总能安全求值。在合法入口上证明后置表达式安全、实参全部求值成功、辅助函数前置成立。对**任意**满足辅助函数后置的结果，推出入口后置。即使辅助函数体未变，单把辅助函数承诺改弱为 `result >= 0` 也会使这份手证失败。
 
-`Calls.link` 将以上结论与机器码精化合成 `Calls.Certified`。对任意合法输入、代码基址、临时寄存器、外层返回地址和调用者栈，得到满足入口后置的正常返回值，同时返回到原来的地址并保留外层栈。签发时检查固定定理 `Vela.object_correct` 的实际公理依赖。这个例子只用到 `propext`、`Classical.choice` 和 `Quot.sound`。
+`Calls.link` 将以上结论与机器码精化合成 `Calls.Certified`。对任意合法输入、代码基址、临时寄存器、外层返回地址和调用者栈，得到满足入口后置的正常返回值，同时返回到原来的地址并保留外层栈。签发时检查固定定理 `Xeno.object_correct` 的实际公理依赖。这个例子只用到 `propext`、`Classical.choice` 和 `Quot.sound`。
 
 [独立反证](../proof/examples/tail_room_scope.lean)分别证明四个变体的 `¬Calls.Meets`。它们在入口不会传入的参数上引入不安全的辅助前置条件，在辅助函数不会返回的结果上引入不安全的后置条件，交换调用实参，或把辅助承诺减弱为仅保证结果非负。这些反证直接否定对应命题，独立于原证明项是否还能通过。运行 `cargo test --locked --test certificate_calls manual_call_links` 会重放反证并逐项核对公理依赖。
 
@@ -73,6 +73,6 @@ python3 scripts/check-certificates.py "$vela"
 
 ## 边界
 
-- 本路径接受一个 `pub extern "C"` 入口和一个同文件的 Vela 辅助函数，声明顺序任意。二者各有零到六个整数参数并返回整数，分别遵循[证书的类型限制](certificates.md)。辅助函数只供目标文件内部直接调用。本页讨论入口函数体仅含一条 `return helper(...);` 的情形。还可[在调用前准备局部值并保留到返回后](certificate-prefix.md)，或[保存返回值并继续执行](certificate-resume.md)。辅助函数支持[原有标量语句](certificates.md)，包括局部、分支、断言及共同后续语句，沿用 256 个嵌套语句的预算。
+- 本路径接受一个 `pub extern "C"` 入口和一个同文件的 Xeno 辅助函数，声明顺序任意。二者各有零到六个整数参数并返回整数，分别遵循[证书的类型限制](certificates.md)。辅助函数只供目标文件内部直接调用。本页讨论入口函数体仅含一条 `return helper(...);` 的情形。还可[在调用前准备局部值并保留到返回后](certificate-prefix.md)，或[保存返回值并继续执行](certificate-resume.md)。辅助函数支持[原有标量语句](certificates.md)，包括局部、分支、断言及共同后续语句，沿用 256 个嵌套语句的预算。
 - 嵌套调用、递归、外部 C 导入、标准库调用、在本路径中使用循环、函数级 `decreases`、`old` 和 `modifies` 都会被拒绝。已有[循环证书](certificate-loops.md)和[指令计数](certificate-steps.md)保留独立路径。本页没有给出调用的动态指令数或运行时间定理。
 - 沿用[证书可信基](certificates.md#支持范围与可信基)，包括前端及 IR 到 Lean 表达式的反映、ELF 封装和提取、Lean 工具链与标准公理、机器模型和真实 ISA 的对应。自动模式另信任 IR 验证器与 Z3。要求入口遵循 ABI，代码连续装入且地址有效，外层返回地址有效，栈空间充足且与代码分离，无异步干扰。链接后字节相同及 GDB 记录属于实测，链接器、装载器、硬件、外部实现和通用后端仍在定理之外。

@@ -4,7 +4,7 @@ use std::fs::{self, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output, Stdio};
-use vela::compile;
+use xeno::compile;
 
 fn execute(source: &str, input: &[u8]) -> Output {
     let mut child = spawn(source, Stdio::piped(), Stdio::piped());
@@ -89,7 +89,7 @@ fn checked_arithmetic_and_boolean_branches_are_lowered_to_instructions() {
 #[test]
 fn bitfield_edits_and_shift_counts_use_all_sixty_four_bits() {
     result(
-        include_str!("../examples/verified/bitfield.vela"),
+        include_str!("../examples/verified/bitfield.xeno"),
         b"",
         b"42\n",
     );
@@ -108,9 +108,9 @@ fn bitfield_edits_and_shift_counts_use_all_sixty_four_bits() {
 
 #[test]
 fn native_frames_keep_arguments_locals_and_contracts_separate() {
-    result(include_str!("../examples/count.vela"), b"", b"42\n");
+    result(include_str!("../examples/count.xeno"), b"", b"42\n");
     result(
-        include_str!("../examples/verified/clamp.vela"),
+        include_str!("../examples/verified/clamp.xeno"),
         b"",
         b"42\n",
     );
@@ -123,7 +123,7 @@ fn native_frames_keep_arguments_locals_and_contracts_separate() {
         b"",
         b"55\n",
     );
-    let count = include_str!("../examples/count.vela");
+    let count = include_str!("../examples/count.xeno");
     for (from, to, reason) in [
         ("n >= 0", "n < 0", "precondition"),
         ("result == n", "result != n", "postcondition"),
@@ -176,7 +176,7 @@ fn native_byte_streams_and_text_include_embedded_zeros() {
 #[test]
 fn owned_vectors_survive_growth_transfer_and_early_return() {
     result(
-        include_str!("../examples/bytes.vela"),
+        include_str!("../examples/bytes.xeno"),
         b"\x80\0a",
         b"a\0\x80",
     );
@@ -325,7 +325,7 @@ fn narrow_arithmetic_reports_the_overflowing_operator() {
 
 #[test]
 fn fixed_width_shifts_discard_high_bits_and_check_counts_before_shifting() {
-    result(include_str!("../examples/integers.vela"), b"", b"42\n");
+    result(include_str!("../examples/integers.xeno"), b"", b"42\n");
     result(
         "fn main()->i64 { return i64(i8(1) << 7 >> 2); }",
         b"",
@@ -381,7 +381,7 @@ fn unsigned_operations_use_the_high_bit_for_magnitude() {
 
 #[test]
 fn result_contracts_borrow_the_return_slot_without_consuming_it() {
-    let src = include_str!("../examples/verified/returned.vela");
+    let src = include_str!("../examples/verified/returned.xeno");
     let got = execute(src, b"");
     assert!(got.status.success(), "{got:?}");
     assert_eq!(got.stdout, b"42\n");
@@ -396,12 +396,12 @@ fn result_contracts_borrow_the_return_slot_without_consuming_it() {
 #[test]
 fn a_direct_elf_returns_records_into_the_caller_and_copies_mutable_slots() {
     result(
-        include_str!("../examples/verified/counter.vela"),
+        include_str!("../examples/verified/counter.xeno"),
         b"",
         b"42\n",
     );
     result(
-        include_str!("../examples/record_io.vela"),
+        include_str!("../examples/record_io.xeno"),
         &[2, 39],
         b"42\n",
     );
@@ -450,7 +450,7 @@ fn packed_field_loads_extend_at_the_declared_width_and_return_to_the_right_frame
 #[test]
 fn a_nested_record_copy_keeps_padding_and_sibling_offsets() {
     result(
-        include_str!("../examples/verified/packet.vela"),
+        include_str!("../examples/verified/packet.xeno"),
         b"",
         b"42\n",
     );
@@ -458,5 +458,5 @@ fn a_nested_record_copy_keeps_padding_and_sibling_offsets() {
 
 #[test]
 fn entry_values_survive_an_exclusive_call_and_the_normal_return_epilogue() {
-    result(include_str!("../examples/verified/take.vela"), b"", b"42\n");
+    result(include_str!("../examples/verified/take.xeno"), b"", b"42\n");
 }

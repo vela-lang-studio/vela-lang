@@ -38,9 +38,9 @@ pub fn destination(input: &Input<'_>, output: &Path) -> Result<(), String> {
         .is_some_and(|s| s.ends_with(std::path::is_separator))
         || matches!(
             output.file_name().and_then(|n| n.to_str()),
-            Some("Vela.toml" | "Vela.lock")
+            Some("Xeno.toml" | "Xeno.lock")
         )
-        || output.extension().is_some_and(|ext| ext == "vela")
+        || output.extension().is_some_and(|ext| ext == "xeno")
         || output
             .symlink_metadata()
             .is_ok_and(|m| !m.is_file() || output.extension().is_some_and(|ext| ext == "lean"))

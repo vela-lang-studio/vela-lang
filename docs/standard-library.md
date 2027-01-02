@@ -1,6 +1,6 @@
 # 标准库
 
-当前内核随编译器提供下列函数。无返回值的调用是独立语句，值调用的结果必须使用。完整程序见 [bytes.vela](../examples/bytes.vela)。
+当前内核随编译器提供下列函数。无返回值的调用是独立语句，值调用的结果必须使用。完整程序见 [bytes.xeno](../examples/bytes.xeno)。
 
 | 调用 | 语义 |
 | --- | --- |
@@ -18,11 +18,11 @@
 | `vec::push(xs: &mut Vec<T>, v: T)` | 追加一个元素，允许重新分配内存 |
 | `vec::pop(xs: &mut Vec<T>) -> T` | 移除并返回末元素，空向量陷阱 |
 
-`T` 在表中代表 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64` 或 `u64`。源码写具体类型名。例如 `let mut bytes = vec::new(u8);` 创建一个 `Vec<u8>`，追加一个字节写作 `vec::push(&mut bytes, u8(42));`。构造时确定的类型随所有权移动和调用借用传递。省略类型一律使用 `i64`。参见[整数向量](typed-vectors.md)和[完整示例](../examples/verified/owned_bytes.vela)。
+`T` 在表中代表 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64` 或 `u64`。源码写具体类型名。例如 `let mut bytes = vec::new(u8);` 创建一个 `Vec<u8>`，追加一个字节写作 `vec::push(&mut bytes, u8(42));`。构造时确定的类型随所有权移动和调用借用传递。省略类型一律使用 `i64`。参见[整数向量](typed-vectors.md)和[完整示例](../examples/verified/owned_bytes.xeno)。
 
 ## 数值与对齐
 
-[数值库](../std/math.vela)和[内存对齐](../std/mem.vela)用 Vela 编写，参数和返回值均为 `i64`。在单文件和项目中直接使用模块名。无需额外依赖或宿主库。完整用例见[对齐一个数据区](../examples/verified/alignment.vela)。
+[数值库](../std/math.xeno)和[内存对齐](../std/mem.xeno)用 Xeno 编写，参数和返回值均为 `i64`。在单文件和项目中直接使用模块名。无需额外依赖或宿主库。完整用例见[对齐一个数据区](../examples/verified/alignment.xeno)。
 
 | 调用 | 结果与调用条件 |
 | --- | --- |
@@ -36,15 +36,15 @@
 两个对齐函数都要求非负偏移、严格为正且为二的幂的对齐量。向上对齐还要求 `offset <= 9223372036854775807 - (alignment - 1)`。例如把 37 向上对齐至 8 的倍数，需填充 3 字节，结果为 40。这里仅计算字节偏移，不授予内存访问权限。
 
 ```sh
-vela verify std/math.vela --total
-vela verify std/mem.vela --total
-vela verify examples/verified/alignment.vela --total
-vela run examples/verified/alignment.vela
+xeno verify std/math.xeno --total
+xeno verify std/mem.xeno --total
+xeno verify examples/verified/alignment.xeno --total
+xeno run examples/verified/alignment.xeno
 ```
 
 验证示例时，前置条件由调用方证明。每个引入的库函数也会单独证明自己的实现和后置条件。示例完成 68 条查询，7 条入口可满足，61 条找不到反例。运行时检查仍然保留。普通程序只带入实际需要的标准库函数，包括它们调用的辅助函数。单独验证上面两份库文件时，每份完整源码各有 24 条查询。
 
-命令行的解释器和 JIT 能定位到标准库源码，验证器的调用前置条件失败会标出用户调用点。独立原生程序和 Wasm 陷阱使用拼接后的字节位置。先按依赖顺序排列用户文件，再按 `std/math.vela`、`std/mem.vela`、`std/bytes.vela` 的固定顺序计算库位置。每份文件末尾为 EOF 单独保留一个位置，前一份库未使用也保留其位置。[单文件自举编译器](bootstrap-stdlib.md)打包相同的三份库，按可达性检查和生成函数体，机器码证书暂不支持外部函数调用。
+命令行的解释器和 JIT 能定位到标准库源码，验证器的调用前置条件失败会标出用户调用点。独立原生程序和 Wasm 陷阱使用拼接后的字节位置。先按依赖顺序排列用户文件，再按 `std/math.xeno`、`std/mem.xeno`、`std/bytes.xeno` 的固定顺序计算库位置。每份文件末尾为 EOF 单独保留一个位置，前一份库未使用也保留其位置。[单文件自举编译器](bootstrap-stdlib.md)打包相同的三份库，按可达性检查和生成函数体，机器码证书暂不支持外部函数调用。
 
 ## 布局常量
 
@@ -52,7 +52,7 @@ vela run examples/verified/alignment.vela
 
 ## 字节序
 
-[字节序库](bytes.md)提供 12 个用 Vela 编写的向量函数，按大端或小端读取和写入 16、32、64 位无符号整数。允许任意合法偏移。`Vec<i64>` 的每个元素保存一个逻辑字节。读取检查范围和字节值，写入借用可变缓冲区。参见[从磁盘字节序转换到网络字节序](../examples/verified/byte_order.vela)。
+[字节序库](bytes.md)提供 12 个用 Xeno 编写的向量函数，按大端或小端读取和写入 16、32、64 位无符号整数。允许任意合法偏移。`Vec<i64>` 的每个元素保存一个逻辑字节。读取检查范围和字节值，写入借用可变缓冲区。参见[从磁盘字节序转换到网络字节序](../examples/verified/byte_order.xeno)。
 
 ## 文本
 

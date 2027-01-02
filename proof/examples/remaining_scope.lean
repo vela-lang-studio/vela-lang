@@ -1,6 +1,6 @@
 -- Append to the complete replay. These statements refute altered obligations
 -- without using the example's contract proof.
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : (subject.layout continuation).resume = 136 ∧
@@ -46,7 +46,7 @@ theorem cannotUseWeakGrant : ¬Calls.Meets weakGrant continuation := by
   have bad : conditions (request 2) 2 weakGrant.post = some false := rfl
   exact Bool.false_ne_true (Option.some.inj (bad.symm.trans post))
 
-end Vela
-#print axioms Vela.cannotIgnoreGrant
-#print axioms Vela.cannotTrapAfterGrant
-#print axioms Vela.cannotUseWeakGrant
+end Xeno
+#print axioms Xeno.cannotIgnoreGrant
+#print axioms Xeno.cannotTrapAfterGrant
+#print axioms Xeno.cannotUseWeakGrant

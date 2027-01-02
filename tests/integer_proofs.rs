@@ -1,4 +1,4 @@
-use vela::compile;
+use xeno::compile;
 
 #[test]
 fn scalar_function_summaries_keep_each_width_without_losing_the_sign_bit() {
@@ -138,7 +138,7 @@ fn arithmetic_checks_the_result_in_the_operands_width_before_widening() {
 
 #[test]
 fn shifts_check_all_count_bits_and_extend_the_right_sign() {
-    compile(include_str!("../examples/integers.vela"))
+    compile(include_str!("../examples/integers.xeno"))
         .unwrap()
         .verify_total()
         .unwrap();

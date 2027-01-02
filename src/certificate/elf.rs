@@ -24,7 +24,7 @@ pub(super) fn object(source: &str, name: &str, code: &[u8]) -> Vec<u8> {
     let digest = obj.len();
     obj.extend_from_slice(&Sha256::digest(source));
     let strings = obj.len();
-    let names = b"\0.text\0.symtab\0.strtab\0.note.GNU-stack\0.vela.source\0";
+    let names = b"\0.text\0.symtab\0.strtab\0.note.GNU-stack\0.xeno.source\0";
     obj.extend_from_slice(names);
     obj.extend_from_slice(name.as_bytes());
     obj.push(0);

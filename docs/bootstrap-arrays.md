@@ -1,6 +1,6 @@
 # 自举编译器的定长整数数组
 
-[共享前端](../bootstrap/velac.vela)可以把含[定长数组](arrays.md)的单个 Vela 源文件编译成 C 或独立的 Linux x86-64 ELF。两条路径都能原样编译[八字节报文](../examples/verified/inline_frame.vela)。程序在偏移 5 写入大端 `0x802a`，检查原值、通道号和其余字节，输出 `42`。
+[共享前端](../bootstrap/xenoc.xeno)可以把含[定长数组](arrays.md)的单个 Xeno 源文件编译成 C 或独立的 Linux x86-64 ELF。两条路径都能原样编译[八字节报文](../examples/verified/inline_frame.xeno)。程序在偏移 5 写入大端 `0x802a`，检查原值、通道号和其余字节，输出 `42`。
 
 ## 值语义与边界
 
@@ -17,15 +17,15 @@
 
 C 发射器把数组包在只有一个数组成员的结构体里，保留按值参数与返回。字段或函数签名用到的类型在文件作用域声明，生成 `_Static_assert` 对照大小、对齐及字段偏移。只在局部出现的类型使用匿名结构体。副本经独立的临时值和 `__builtin_memcpy` 写入。下标转为 `uint64_t` 后与长度比较，负数也会被拒绝。
 
-[直接 ELF 发射器](../bootstrap/x86_64.vela)沿用私有的栈上传值和调用者预留返回区。只有独立栈槽向上取整到 8 字节，写入字段严格按布局字节数。重复初始化按宽度使用 `rep stos`。列表遇到第一项时预留栈空间，读到右方括号再填入总大小。下标在完整的 64 位上作无符号比较，通过后按元素宽度寻址。带调用的右值不会覆盖已经检查的下标。
+[直接 ELF 发射器](../bootstrap/x86_64.xeno)沿用私有的栈上传值和调用者预留返回区。只有独立栈槽向上取整到 8 字节，写入字段严格按布局字节数。重复初始化按宽度使用 `rep stos`。列表遇到第一项时预留栈空间，读到右方括号再填入总大小。下标在完整的 64 位上作无符号比较，通过后按元素宽度寻址。带调用的右值不会覆盖已经检查的下标。
 
-数组、包含它的结构体和入口快照都可能增加栈占用。前端用 Vela 自己的 `struct Operand` 区分已经求出的值与仍在局部槽内的值。对 `a[i]`、`p.inner.a[i]` 和对应的 `.len()`，两种发射器都可以直接访问局部或形参，避免为每一层下标复制整份数组。下标先求值并检查，读取的整数立刻成为独立值。函数返回的数组、按值传参、`old(a)` 和括号隔开的中间聚合值仍可占用整份存储。尚无一般栈资源上界。
+数组、包含它的结构体和入口快照都可能增加栈占用。前端用 Xeno 自己的 `struct Operand` 区分已经求出的值与仍在局部槽内的值。对 `a[i]`、`p.inner.a[i]` 和对应的 `.len()`，两种发射器都可以直接访问局部或形参，避免为每一层下标复制整份数组。下标先求值并检查，读取的整数立刻成为独立值。函数返回的数组、按值传参、`old(a)` 和括号隔开的中间聚合值仍可占用整份存储。尚无一般栈资源上界。
 
 ## 固定点与旧二代升级
 
-自举编译器首次用自身语言的结构体实现局部值投影。升级起点需要能解析 `struct` 的旧二代。初始打包沿用[原生自举](bootstrap-native.md)的 Python、GNU binutils 和固定运行时。已经有旧二代 ELF 和新版完整源码时，`./old < new.vela > upgraded && chmod +x upgraded` 即可升级。C 路径仍需宿主 C 编译器和运行时头文件。
+自举编译器首次用自身语言的结构体实现局部值投影。升级起点需要能解析 `struct` 的旧二代。初始打包沿用[原生自举](bootstrap-native.md)的 Python、GNU binutils 和固定运行时。已经有旧二代 ELF 和新版完整源码时，`./old < new.xeno > upgraded && chmod +x upgraded` 即可升级。C 路径仍需宿主 C 编译器和运行时头文件。
 
-沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设置 `new=630ef31`，将示例循环改为 `for name in inline_frame packet take; do`。分别用 `old=ad76573` 和 `old=0ad79c7`，每个旧版用 `CC=gcc` 和 `CC=clang` 各运行一次。两版旧二代编译 `inline_frame.vela` 都在字节 37 报 `expected type`。移除临时种子后，升级的两条路径均能编译三个示例，执行结果均为 `42`。
+沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设置 `new=630ef31`，将示例循环改为 `for name in inline_frame packet take; do`。分别用 `old=ad76573` 和 `old=0ad79c7`，每个旧版用 `CC=gcc` 和 `CC=clang` 各运行一次。两版旧二代编译 `inline_frame.xeno` 都在字节 37 报 `expected type`。移除临时种子后，升级的两条路径均能编译三个示例，执行结果均为 `42`。
 
 `ad76573` 已携带相同的运行时，升级的直接 ELF 与独立构建的新版二代逐字节相同。`0ad79c7` 携带的运行时少 39 字节，过渡 ELF 也小 39 字节。再重建两次，后两代和独立构建的新版二代一致。旧二代为结构体副本生成 `memcpy` 与 `<string.h>`，新二代使用 `__builtin_memcpy`。因此两组过渡 C 源码彼此相同，但不同于新版固定点。再次用过渡编译器重建后，新版连续两代和独立种子产生的二代逐字节相同。C 可执行文件仅在同一工具链内比较。
 
@@ -44,8 +44,8 @@ C 发射器把数组包在只有一个数组成员的结构体里，保留按值
 
 ```sh
 set -eu
-cargo build --locked --bin vela
-export VELA="${CARGO_TARGET_DIR:-target}/debug/vela"
+cargo build --locked --bin xeno
+export XENO="${CARGO_TARGET_DIR:-target}/debug/xeno"
 for cc in gcc clang; do
     CC="$cc" cargo test --locked --test bootstrap --test arrays --test records
     CC="$cc" scripts/bootstrap.sh

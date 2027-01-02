@@ -56,19 +56,19 @@ fn put(s: &mut [u8], x: u8)
 
 直接接收调用者的数组见[原生缓冲区](c-buffers.md)。下面的例子展示按值传入带固定数组的结构体。
 
-[公开接口](../examples/ffi/header.vela)接收九字节的结构体，借用偏移之后的字节，读出大端整数或返回写入指定数值后的新结构体。[C 调用者](../examples/ffi/header.c)对八个合法位置分别枚举全部 65,536 个值，核对读回结果与九个字节。切片不会出现在生成的头文件里。以下命令从仓库根目录运行。
+[公开接口](../examples/ffi/header.xeno)接收九字节的结构体，借用偏移之后的字节，读出大端整数或返回写入指定数值后的新结构体。[C 调用者](../examples/ffi/header.c)对八个合法位置分别枚举全部 65,536 个值，核对读回结果与九个字节。切片不会出现在生成的头文件里。以下命令从仓库根目录运行。
 
 ```sh
 set -eu
 cargo build --locked
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
 d=$(mktemp -d)
-source=examples/ffi/header.vela
-"$vela" verify "$source" --total --emit-smt "$d/header.smt2"
+source=examples/ffi/header.xeno
+"$xeno" verify "$source" --total --emit-smt "$d/header.smt2"
 z3 "$d/header.smt2" | sort | uniq -c
-"$vela" build "$source" --emit header -o "$d/header.h"
+"$xeno" build "$source" --emit header -o "$d/header.h"
 for backend in gcc clang; do
-    CC="$backend" "$vela" build "$source" --total --emit freestanding -o "$d/header.o"
+    CC="$backend" "$xeno" build "$source" --total --emit freestanding -o "$d/header.o"
     test -z "$(nm -u "$d/header.o")"
     nm -g --defined-only "$d/header.o"
     for client in gcc clang; do

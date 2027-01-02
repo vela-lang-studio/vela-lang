@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack Vela library sources and, for native output, the fixed runtime."""
+"""Pack Xeno library sources and, for native output, the fixed runtime."""
 
 import argparse
 import sys
@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 
 # Preserve all UTF-8 bytes, including CRLF, for the compiler's source positions.
-def vela_string(data):
+def xeno_string(data):
     escapes = {"\\": "\\\\", '"': '\\"', "\t": "\\t", "\r": "\\r", "\n": "\\n", "\0": "\\0"}
     return '"' + "".join(escapes.get(c, c) for c in data.decode("utf-8")) + '"'
 
@@ -19,10 +19,10 @@ cli.add_argument("--c", action="store_true", help="pack the C emitter without as
 args = cli.parse_args()
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 root = Path(__file__).resolve().parents[1]
-source = (root / "bootstrap/velac.vela").read_text(encoding="utf-8")
+source = (root / "bootstrap/xenoc.xeno").read_text(encoding="utf-8")
 if not args.c:
     source, _ = source.split("\n// C11 backend\n")
-    source += "\n" + (root / "bootstrap/x86_64.vela").read_text(encoding="utf-8")
+    source += "\n" + (root / "bootstrap/x86_64.xeno").read_text(encoding="utf-8")
 
 # The order defines the logical source ranges after the user's input file.
 libraries = ("math", "mem", "bytes")
@@ -31,8 +31,8 @@ print(f"fn library_count() -> i64 {{ return {len(libraries)}; }}")
 for part in ("name", "source"):
     print(f"fn library_{part}(id: i64) -> str {{")
     for index, name in enumerate(libraries, 1):
-        text = name.encode() if part == "name" else (root / f"std/{name}.vela").read_bytes()
-        print(f"    if id == {index} {{ return {vela_string(text)}; }}")
+        text = name.encode() if part == "name" else (root / f"std/{name}.xeno").read_bytes()
+        print(f"    if id == {index} {{ return {xeno_string(text)}; }}")
     print('    return "";\n}')
 if args.c:
     sys.exit(0)

@@ -584,7 +584,7 @@ fn slice_limits(session: &Session) {
 
 fn packed_frame(session: &Session) {
     session.expect(
-        include_str!("../../examples/verified/packed_frame.vela"),
+        include_str!("../../examples/verified/packed_frame.xeno"),
         b"",
         b"42\n",
     );

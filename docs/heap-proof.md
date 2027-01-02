@@ -4,19 +4,19 @@
 
 ## 复现
 
-[drain.vela](../examples/verified/drain.vela) 在循环里放入六个 7，证明首元素保持不变，再通过独占借用递归清空向量。删掉 `vec::pop(xs)` 所在的一行，递归调用就无法证明长度严格下降。[text_bytes.vela](../examples/verified/text_bytes.vela) 逐字节复制非空字符串，每次写入都检查写入值，并用不变式证明首字节保持不变。
+[drain.xeno](../examples/verified/drain.xeno) 在循环里放入六个 7，证明首元素保持不变，再通过独占借用递归清空向量。删掉 `vec::pop(xs)` 所在的一行，递归调用就无法证明长度严格下降。[text_bytes.xeno](../examples/verified/text_bytes.xeno) 逐字节复制非空字符串，每次写入都检查写入值，并用不变式证明首字节保持不变。
 
 ```sh
 set -eu
 cargo test --locked --test heap_proof
 out=$(mktemp -d)
 for example in drain text_bytes returned; do
-    src="examples/verified/$example.vela"
-    vela verify "$src" --total --emit-smt "$out/$example.smt2"
+    src="examples/verified/$example.xeno"
+    xeno verify "$src" --total --emit-smt "$out/$example.smt2"
     sed -n 's/^; .*expect //p' "$out/$example.smt2" > "$out/expected"
     z3 "$out/$example.smt2" > "$out/actual"
     diff -u "$out/expected" "$out/actual"
-    vela build "$src" --total --release -o "$out/$example"
+    xeno build "$src" --total --release -o "$out/$example"
     "$out/$example"
 done
 ```
@@ -51,7 +51,7 @@ fn put(xs: &mut Vec<i64>, x: i64)
 - 形参为 `&Vec<T>` 时，调用者可以保留输入的长度和内容。将独占借用传给只读形参也遵循这条规则。
 - 形参为 `&mut Vec<T>` 时，后置条件读取返回时的向量。验证器在每个实际返回处证明这些条款。未声明[写入范围](write-ranges.md)时，调用者得到任意合法的新向量，只能依靠已证明的后置条件了解它。有范围时，调用者还知道长度和所有范围外的元素保持不变。上例删掉第二条后置后，调用者就无法从契约推断首元素等于 `x`。
 - 验证器还独立检查后置条款能否按书写顺序安全求值，即使函数体不返回也会检查。此时返回值和独占借用的输出都取任意合法值。上例第一条后置给出了第二条所需的下标范围，调换顺序会导致越界义务失败。
-- 按值传递 `Vec<T>` 会转移所有权。前置条件和函数度量可借用输入 `&xs`。后置条件不能直接借用可能已移走的输入，但可以用 [`old(vec::len(&xs))`](entry-values.md) 在入口捕获其原长度。[按值返回](../examples/verified/returned.vela)的向量可在后置条件里通过共享借用 `&result` 读取。先写 `ensures vec::len(&result) == 1;`，再写 `ensures vec::get(&result, 0) == value;`，调用者就能安全地读取首元素并使用这个等式。省略契约时，调用者只知道长度是非负 `i64`。不能独占借用结果、改变其内容或提前转移所有权。`str` 可以直接使用 `text::len(result)` 和有范围保证的 `text::byte(result, i)`。
+- 按值传递 `Vec<T>` 会转移所有权。前置条件和函数度量可借用输入 `&xs`。后置条件不能直接借用可能已移走的输入，但可以用 [`old(vec::len(&xs))`](entry-values.md) 在入口捕获其原长度。[按值返回](../examples/verified/returned.xeno)的向量可在后置条件里通过共享借用 `&result` 读取。先写 `ensures vec::len(&result) == 1;`，再写 `ensures vec::get(&result, 0) == value;`，调用者就能安全地读取首元素并使用这个等式。省略契约时，调用者只知道长度是非负 `i64`。不能独占借用结果、改变其内容或提前转移所有权。`str` 可以直接使用 `text::len(result)` 和有范围保证的 `text::byte(result, i)`。
 
 ## 向量和控制流
 

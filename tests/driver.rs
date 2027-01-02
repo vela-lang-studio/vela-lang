@@ -2,17 +2,17 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn vela(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vela"))
+fn xeno(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xeno"))
         .args(args)
         .current_dir(dir)
-        .env("VELA_CACHE_DIR", dir.join(".test-cache"))
+        .env("XENO_CACHE_DIR", dir.join(".test-cache"))
         .output()
         .unwrap()
 }
 
 fn ok(dir: &Path, args: &[&str]) -> Output {
-    let result = vela(dir, args);
+    let result = xeno(dir, args);
     assert!(result.status.success(), "{args:?}: {result:?}");
     result
 }
@@ -23,17 +23,17 @@ fn init_creates_a_locked_project_without_overwriting_existing_files() {
     let root = dir.path();
     ok(root, &["init", "test-app"]);
     let project = root.join("test-app");
-    let name = fs::read_to_string(project.join("Vela.toml")).unwrap();
+    let name = fs::read_to_string(project.join("Xeno.toml")).unwrap();
     assert!(name.contains("name = \"test_app\""), "{name}");
-    assert!(project.join("Vela.lock").is_file());
-    let entry = project.join("src/main.vela");
+    assert!(project.join("Xeno.lock").is_file());
+    let entry = project.join("src/main.xeno");
     assert!(fs::read_to_string(&entry).unwrap().contains("return 42;"));
     fs::write(&entry, "preserve").unwrap();
-    assert!(!vela(root, &["init", "test-app"]).status.success());
+    assert!(!xeno(root, &["init", "test-app"]).status.success());
     assert_eq!(fs::read_to_string(entry).unwrap(), "preserve");
     ok(root, &["init", "--name", "custom", "folder"]);
     assert!(
-        fs::read_to_string(root.join("folder/Vela.toml"))
+        fs::read_to_string(root.join("folder/Xeno.toml"))
             .unwrap()
             .contains("name = \"custom\"")
     );
@@ -51,7 +51,7 @@ fn commands_resolve_a_project_from_the_current_directory_directory_or_manifest()
         &[
             "verify",
             "--locked",
-            "demo/Vela.toml",
+            "demo/Xeno.toml",
             "--emit-smt",
             "demo.smt2",
         ],
@@ -62,15 +62,15 @@ fn commands_resolve_a_project_from_the_current_directory_directory_or_manifest()
         ok(repo, &["run", "examples/offline", "--offline", "--locked"]).stdout,
         b"42\n"
     );
-    fs::write(project.join("src/main.vela"), "fn main(){ return }").unwrap();
-    let out = vela(&project, &["check", "--locked"]);
+    fs::write(project.join("src/main.xeno"), "fn main(){ return }").unwrap();
+    let out = xeno(&project, &["check", "--locked"]);
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("src/main.vela:1:"),
+        String::from_utf8_lossy(&out.stderr).contains("src/main.xeno:1:"),
         "{out:?}"
     );
     assert!(
-        !vela(&project, &["check", "src/main.vela", "--locked"])
+        !xeno(&project, &["check", "src/main.xeno", "--locked"])
             .status
             .success()
     );
@@ -82,7 +82,7 @@ fn lock_tree_and_update_manage_a_real_offline_graph() {
     let root = temp.path();
     ok(root, &["init", "demo"]);
     let app = root.join("demo");
-    let manifest = app.join("Vela.toml");
+    let manifest = app.join("Xeno.toml");
     let mut text = fs::read_to_string(&manifest).unwrap();
     text.push_str("bits = '^1.0'\n");
     fs::write(manifest, text).unwrap();
@@ -90,26 +90,26 @@ fn lock_tree_and_update_manage_a_real_offline_graph() {
         let vendor = app.join("vendor/bits").join(v);
         fs::create_dir_all(vendor.join("src")).unwrap();
         fs::write(
-            vendor.join("Vela.toml"),
+            vendor.join("Xeno.toml"),
             format!("[package]\nname='bits'\nversion='{v}'\n"),
         )
         .unwrap();
         fs::write(
-            vendor.join("src/lib.vela"),
+            vendor.join("src/lib.xeno"),
             "pub fn answer()->i64 { return 42; }",
         )
         .unwrap();
     };
     add("1.0.0");
-    assert!(!vela(&app, &["tree", "--locked"]).status.success());
+    assert!(!xeno(&app, &["tree", "--locked"]).status.success());
     ok(&app, &["lock"]);
     add("1.1.0");
     let tree = || String::from_utf8(ok(&app, &["tree", "--locked"]).stdout).unwrap();
     assert_eq!(tree(), "bits 1.0.0\ndemo 0.1.0 -> bits\n");
     ok(&app, &["update", "--offline"]);
     assert_eq!(tree(), "bits 1.1.0\ndemo 0.1.0 -> bits\n");
-    assert!(!vela(&app, &["update", "--locked"]).status.success());
-    assert!(!vela(&app, &["lock", "src/main.vela"]).status.success());
+    assert!(!xeno(&app, &["update", "--locked"]).status.success());
+    assert!(!xeno(&app, &["lock", "src/main.xeno"]).status.success());
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn jit_runs_project_code_and_never_silently_falls_back() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let args = ["run", "--jit", "--locked", "examples/offline"];
     assert_eq!(ok(repo, &args).stdout, b"42\n");
-    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+    let out = Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(repo)
         .env("PATH", "")
         .args(args)
@@ -135,25 +135,25 @@ fn jit_runs_project_code_and_never_silently_falls_back() {
 fn build_writes_a_runnable_program_and_preserves_inputs_on_failure() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let src = dir.join("answer.vela");
+    let src = dir.join("answer.xeno");
     let file = dir.join("answer");
     let run = || Command::new(&file).output().unwrap().stdout;
     let source = "fn main()->i64 { return 42; }";
     fs::write(&src, source).unwrap();
-    ok(dir, &["build", "answer.vela", "-o", "answer"]);
+    ok(dir, &["build", "answer.xeno", "-o", "answer"]);
     assert_eq!(run(), b"42\n");
     assert!(
-        !vela(dir, &["build", "answer.vela", "-o", "./answer.vela"])
+        !xeno(dir, &["build", "answer.xeno", "-o", "./answer.xeno"])
             .status
             .success()
     );
     assert_eq!(fs::read_to_string(&src).unwrap(), source);
-    let other = dir.join("also.vela");
+    let other = dir.join("also.xeno");
     fs::write(&other, "preserve").unwrap();
     std::os::unix::fs::symlink(&other, dir.join("symlink")).unwrap();
-    for output in ["also.vela", "symlink", "Vela.toml", "Vela.lock"] {
+    for output in ["also.xeno", "symlink", "Xeno.toml", "Xeno.lock"] {
         assert!(
-            !vela(dir, &["build", "answer.vela", "-o", output])
+            !xeno(dir, &["build", "answer.xeno", "-o", output])
                 .status
                 .success(),
             "{output}"
@@ -161,11 +161,11 @@ fn build_writes_a_runnable_program_and_preserves_inputs_on_failure() {
     }
     assert_eq!(fs::read_to_string(&other).unwrap(), "preserve");
     fs::write(&src, "fn main()->i64 { return 99; }").unwrap();
-    ok(dir, &["build", "answer.vela", "-o", "answer"]);
+    ok(dir, &["build", "answer.xeno", "-o", "answer"]);
     assert_eq!(run(), b"99\n");
     fs::write(&src, "not a program").unwrap();
     assert!(
-        !vela(dir, &["build", "answer.vela", "-o", "answer"])
+        !xeno(dir, &["build", "answer.xeno", "-o", "answer"])
             .status
             .success()
     );
@@ -182,23 +182,23 @@ fn project_build_reuses_real_machine_code_until_a_dependency_changes() {
     let lib = root.join("scale");
     fs::create_dir_all(lib.join("src")).unwrap();
     fs::write(
-        lib.join("Vela.toml"),
+        lib.join("Xeno.toml"),
         "[package]\nname='scale'\nversion='1.0.0'",
     )
     .unwrap();
     fs::write(
-        root.join("Vela.toml"),
+        root.join("Xeno.toml"),
         "[package]\nname='demo'\nversion='1.0.0'\n[dependencies]\nscale={path='scale'}",
     )
     .unwrap();
     fs::write(
-        root.join("src/main.vela"),
+        root.join("src/main.xeno"),
         "fn main()->i64{return scale::answer();}",
     )
     .unwrap();
     let edit = |n| {
         fs::write(
-            lib.join("src/lib.vela"),
+            lib.join("src/lib.xeno"),
             format!("pub fn answer()->i64{{return {n};}}"),
         )
         .unwrap()
@@ -209,12 +209,12 @@ fn project_build_reuses_real_machine_code_until_a_dependency_changes() {
             String::from_utf8_lossy(&out.stderr).contains(status),
             "{out:?}"
         );
-        let output = Command::new(root.join(".vela/demo")).output().unwrap();
+        let output = Command::new(root.join(".xeno/demo")).output().unwrap();
         assert_eq!(output.stdout, expected);
     };
     edit(42);
     build("built ", b"42\n");
-    fs::remove_file(root.join(".vela/demo")).unwrap();
+    fs::remove_file(root.join(".xeno/demo")).unwrap();
     build("cached ", b"42\n");
     edit(43);
     build("built ", b"43\n");
@@ -242,7 +242,7 @@ fn wasm_builds_and_runs_in_an_independent_process_for_files_and_projects() {
         dir,
         &[
             "build",
-            "demo/src/main.vela",
+            "demo/src/main.xeno",
             "--target",
             "wasm",
             "-o",
@@ -256,10 +256,10 @@ fn wasm_builds_and_runs_in_an_independent_process_for_files_and_projects() {
             String::from_utf8_lossy(&out.stderr).starts_with(status),
             "{out:?}"
         );
-        run("demo/.vela/demo.wasm");
+        run("demo/.xeno/demo.wasm");
     }
     assert!(
-        !vela(
+        !xeno(
             dir,
             &["build", "--emit", "wasm", "demo", "--target", "wasm"]
         )
@@ -273,25 +273,25 @@ fn release_builds_and_c_linkage_require_explicit_trust() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     for (file, data) in [
-        ("app.vela", include_str!("../examples/ffi/use_host.vela")),
+        ("app.xeno", include_str!("../examples/ffi/use_host.xeno")),
         ("host.c", include_str!("../examples/ffi/host.c")),
-        ("demo.vela", include_str!("../examples/count.vela")),
+        ("demo.xeno", include_str!("../examples/count.xeno")),
     ] {
         fs::write(dir.join(file), data).unwrap();
     }
     let answer = || Command::new(dir.join("app")).output().unwrap().stdout;
-    ok(dir, &["build", "demo.vela", "--release", "-o", "app"]);
+    ok(dir, &["build", "demo.xeno", "--release", "-o", "app"]);
     assert_eq!(answer(), b"42\n");
     let args = [
         "build",
-        "app.vela",
+        "app.xeno",
         "--release",
         "-o",
         "app",
         "--link",
         "host.c",
     ];
-    let err = vela(dir, &args);
+    let err = xeno(dir, &args);
     assert!(!err.status.success());
     assert!(String::from_utf8_lossy(&err.stderr).contains("--allow-ffi"));
     let mut trusted = args.to_vec();
@@ -300,17 +300,17 @@ fn release_builds_and_c_linkage_require_explicit_trust() {
     assert_eq!(answer(), b"42\n");
     let mut invalid = trusted.clone();
     invalid[4] = "host.c";
-    assert!(!vela(dir, &invalid).status.success());
+    assert!(!xeno(dir, &invalid).status.success());
     assert!(
         fs::read_to_string(dir.join("host.c"))
             .unwrap()
             .contains("c_add")
     );
     fs::write(dir.join("host.c"), "int c_add(void) {return 7;}").unwrap();
-    assert!(!vela(dir, &trusted).status.success());
+    assert!(!xeno(dir, &trusted).status.success());
     assert_eq!(answer(), b"42\n");
     assert!(
-        !vela(dir, &["build", "app.vela", "--emit", "wasm", "--release"])
+        !xeno(dir, &["build", "app.xeno", "--emit", "wasm", "--release"])
             .status
             .success()
     );
@@ -322,8 +322,8 @@ fn c_callers_and_independent_entries_link_the_emitted_objects() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
-        dir.join("add.vela"),
-        include_str!("../examples/ffi/math.vela"),
+        dir.join("add.xeno"),
+        include_str!("../examples/ffi/math.xeno"),
     )
     .unwrap();
     fs::write(
@@ -337,18 +337,18 @@ fn c_callers_and_independent_entries_link_the_emitted_objects() {
     )
     .unwrap();
     fs::write(
-        dir.join("demo.vela"),
-        include_str!("../examples/count.vela"),
+        dir.join("demo.xeno"),
+        include_str!("../examples/count.xeno"),
     )
     .unwrap();
     for (mode, name) in [
-        ("header", "vela_math.h"),
+        ("header", "xeno_math.h"),
         ("obj", "add.o"),
         ("freestanding", "bare.o"),
     ] {
-        ok(dir, &["build", "add.vela", "--emit", mode, "-o", name]);
+        ok(dir, &["build", "add.xeno", "--emit", mode, "-o", name]);
     }
-    ok(dir, &["build", "demo.vela", "--emit", "c", "-o", "demo.c"]);
+    ok(dir, &["build", "demo.xeno", "--emit", "c", "-o", "demo.c"]);
     for (args, exe) in [
         (vec!["caller.c", "add.o", "-o", "call"], "call"),
         (
@@ -385,11 +385,11 @@ fn verified_builds_discharge_ir_obligations_even_on_cache_hits() {
     let args = ["build", "--verified", "--emit", "wasm", "demo", "--locked"];
     let out = ok(dir, &args);
     assert!(String::from_utf8_lossy(&out.stderr).contains("verified scalar IR"));
-    let artifact = dir.join("demo/.vela/demo.wasm");
+    let artifact = dir.join("demo/.xeno/demo.wasm");
     let previous = fs::read(&artifact).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+    let out = Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(dir)
-        .env("VELA_CACHE_DIR", dir.join(".test-cache"))
+        .env("XENO_CACHE_DIR", dir.join(".test-cache"))
         .env("PATH", "")
         .args(args)
         .output()
@@ -400,11 +400,11 @@ fn verified_builds_discharge_ir_obligations_even_on_cache_hits() {
         "{out:?}"
     );
     fs::write(
-        dir.join("demo/src/main.vela"),
+        dir.join("demo/src/main.xeno"),
         "fn main()->i64 ensures result == 43; { return 42; }",
     )
     .unwrap();
-    let out = vela(dir, &args);
+    let out = xeno(dir, &args);
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("counterexample"),
@@ -418,9 +418,9 @@ fn a_missing_smt_output_path_cannot_consume_a_lock_option() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     ok(dir, &["init", "demo"]);
-    let lock = dir.join("demo/Vela.lock");
+    let lock = dir.join("demo/Xeno.lock");
     fs::remove_file(&lock).unwrap();
-    let out = vela(dir, &["verify", "demo", "--emit-smt", "--locked"]);
+    let out = xeno(dir, &["verify", "demo", "--emit-smt", "--locked"]);
     assert!(!out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--emit-smt"));
     assert!(!lock.exists());
@@ -432,7 +432,7 @@ fn invalid_link_modes_fail_before_creating_project_files() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     ok(dir, &["init", "demo"]);
-    let lock = dir.join("demo/Vela.lock");
+    let lock = dir.join("demo/Xeno.lock");
     fs::remove_file(&lock).unwrap();
     for args in [
         &["build", "demo", "--link", "host.c"][..],
@@ -447,7 +447,7 @@ fn invalid_link_modes_fail_before_creating_project_files() {
             "--verified",
         ],
     ] {
-        let out = vela(dir, args);
+        let out = xeno(dir, args);
         assert!(!out.status.success(), "{out:?}");
         assert!(!lock.exists(), "{args:?}");
     }
@@ -463,16 +463,16 @@ fn reporting_errors_do_not_panic_or_invalidate_published_output() {
         (&["tree", "demo"][..], true, 1),
         (&["verify", "demo"], true, 1),
         (&["--help"], true, 1),
-        (&["check", "absent.vela"], false, 1),
+        (&["check", "absent.xeno"], false, 1),
         (&["build", "demo", "--verified", "--emit", "wasm"], false, 0),
     ] {
         let full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")
             .unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vela"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_xeno"));
         cmd.current_dir(dir)
-            .env("VELA_CACHE_DIR", dir.join(".test-cache"))
+            .env("XENO_CACHE_DIR", dir.join(".test-cache"))
             .args(args);
         if stdout {
             cmd.stdout(full);
@@ -482,7 +482,7 @@ fn reporting_errors_do_not_panic_or_invalidate_published_output() {
         let out = cmd.output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
     }
-    assert!(dir.join("demo/.vela/demo.wasm").is_file());
+    assert!(dir.join("demo/.xeno/demo.wasm").is_file());
 }
 
 #[test]
@@ -492,8 +492,8 @@ fn freestanding_publication_rejects_host_references_introduced_by_the_toolchain(
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::write(
-        root.join("math.vela"),
-        include_str!("../examples/ffi/math.vela"),
+        root.join("math.xeno"),
+        include_str!("../examples/ffi/math.xeno"),
     )
     .unwrap();
     fs::write(
@@ -506,12 +506,12 @@ fn freestanding_publication_rejects_host_references_introduced_by_the_toolchain(
     fs::set_permissions(&cc, fs::Permissions::from_mode(0o700)).unwrap();
     let out = root.join("bare.o");
     fs::write(&out, b"existing output").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_vela"))
+    let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
         .current_dir(root)
         .env("CC", cc)
         .args([
             "build",
-            "math.vela",
+            "math.xeno",
             "--emit",
             "freestanding",
             "-o",

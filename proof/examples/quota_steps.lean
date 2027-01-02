@@ -1,5 +1,5 @@
 -- Append this theorem to the quota_grant replay built with its hand proof.
-open Vela
+open Xeno
 set_option maxRecDepth 8192 in
 theorem quotaBound (a : Inputs) (s : CPU) (ra : Word) (stack : List Word)
     (pre : conditions a s.r10 subject.pre = some true) :

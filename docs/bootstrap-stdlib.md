@@ -1,27 +1,27 @@
 # 自举编译器加载标准库
 
-两条自举路径可以直接编译调用 `math::`、`mem::` 和 `bytes::` 的单文件程序。[对齐](../examples/verified/alignment.vela)、[向量字节序](../examples/verified/byte_order.vela)、[写入范围](../examples/verified/write_range.vela)和[紧凑报文](../examples/verified/packed_frame.vela)都以原文件作为输入，输出 `42`。库内的算术、位操作、借用和契约由同一套 Vela 前端检查，函数体由所选后端生成。
+两条自举路径可以直接编译调用 `math::`、`mem::` 和 `bytes::` 的单文件程序。[对齐](../examples/verified/alignment.xeno)、[向量字节序](../examples/verified/byte_order.xeno)、[写入范围](../examples/verified/write_range.xeno)和[紧凑报文](../examples/verified/packed_frame.xeno)都以原文件作为输入，输出 `42`。库内的算术、位操作、借用和契约由同一套 Xeno 前端检查，函数体由所选后端生成。
 
 ## 从源码重建
 
-[打包脚本](../scripts/bootstrap-native-source.py)将[数值](../std/math.vela)、[对齐](../std/mem.vela)和[字节序](../std/bytes.vela)三个文件的原始 UTF-8 字节编码为 Vela 字符串。模块名、数量和原文随编译器一起重建。修改库时只编辑对应的 `std/*.vela` 文件，然后重新打包。`bootstrap/velac.vela` 是共享前端与 C 发射器的模板，准备完整的 C 发射器源码需要 `--c`。默认路径还会拼入[直接 ELF 发射器](../bootstrap/x86_64.vela)和[固定运行时](bootstrap-native.md)。
+[打包脚本](../scripts/bootstrap-native-source.py)将[数值](../std/math.xeno)、[对齐](../std/mem.xeno)和[字节序](../std/bytes.xeno)三个文件的原始 UTF-8 字节编码为 Xeno 字符串。模块名、数量和原文随编译器一起重建。修改库时只编辑对应的 `std/*.xeno` 文件，然后重新打包。`bootstrap/xenoc.xeno` 是共享前端与 C 发射器的模板，准备完整的 C 发射器源码需要 `--c`。默认路径还会拼入[直接 ELF 发射器](../bootstrap/x86_64.xeno)和[固定运行时](bootstrap-native.md)。
 
 从仓库根目录运行下面的命令即可用种子生成第一代，再用二代编译原样报文。拿到旧二代和完整的新源码时可以省去种子，按[旧二代升级](#旧二代升级)的步骤重建。
 
 ```sh
 set -eu
 work=$(mktemp -d)
-cargo build --locked --bin vela
-seed="${CARGO_TARGET_DIR:-target}/debug/vela"
-scripts/bootstrap-native-source.py > "$work/native.vela"
-scripts/bootstrap-native-source.py --c > "$work/emit-c.vela"
-"$seed" build "$work/native.vela" -o "$work/native1"
-"$seed" build "$work/emit-c.vela" --release -o "$work/emit-c1"
-PATH=/nonexistent "$work/native1" < "$work/native.vela" > "$work/native2"
+cargo build --locked --bin xeno
+seed="${CARGO_TARGET_DIR:-target}/debug/xeno"
+scripts/bootstrap-native-source.py > "$work/native.xeno"
+scripts/bootstrap-native-source.py --c > "$work/emit-c.xeno"
+"$seed" build "$work/native.xeno" -o "$work/native1"
+"$seed" build "$work/emit-c.xeno" --release -o "$work/emit-c1"
+PATH=/nonexistent "$work/native1" < "$work/native.xeno" > "$work/native2"
 chmod +x "$work/native2"
-PATH=/nonexistent "$work/emit-c1" < "$work/emit-c.vela" > "$work/emit-c2.c"
+PATH=/nonexistent "$work/emit-c1" < "$work/emit-c.xeno" > "$work/emit-c2.c"
 cc -std=c11 -O3 -Isrc/native "$work/emit-c2.c" -o "$work/emit-c2"
-src=examples/verified/packed_frame.vela
+src=examples/verified/packed_frame.xeno
 PATH=/nonexistent "$work/native2" < "$src" > "$work/native-app"
 chmod +x "$work/native-app"
 PATH=/nonexistent "$work/emit-c2" < "$src" > "$work/app.c"
@@ -35,14 +35,14 @@ PATH=/nonexistent "$work/c-app"
 - 用户文件中的 `math::min` 和本地 `min` 可同时存在。库函数按所属模块查找未限定的名字，允许前向调用和私有递归助手。调用者只能访问公开函数。调用者的同名函数和结构体在库中不可见。
 - 词法扫描跳过字符串和注释，允许模块名、`::` 和成员之间出现 ASCII 空白或注释。`mem::size_of`、`mem::align_of` 和 `mem::offset_of` 是布局查询，单独使用它们时，自举前端不会装入对齐库。种子前端会在这些查询中装入 `mem`。普通库调用不能放入契约。
 - 每个文件独占一个结束位置。用户源码长度为 `n` 时，数值库起点为 `n + 1`，后续依次为对齐库、字节序库，按前一文件的起点加字节数再加一计算。跳过模块也保留其位置。用户程序中的名字和实参错误指向用户输入，库内前置条件失败指向对应的库源码。二代编译器报告绝对字节偏移。
-- [共享前端](../bootstrap/velac.vela)保留全部用户函数，先读被引用模块的声明，再从限定调用出发追踪库内助手，每个可达函数只处理一次。按声明顺序生成选中的签名与函数体。选择阶段跳过函数契约，避免把入口观察 `old(...)` 当成同名助手。代码中的正常同名调用仍会解析。未选中的库函数体只做声明扫描。种子前端会检查已装入模块中的全部函数体。修改标准库后，要对各模块单独运行种子验证。
+- [共享前端](../bootstrap/xenoc.xeno)保留全部用户函数，先读被引用模块的声明，再从限定调用出发追踪库内助手，每个可达函数只处理一次。按声明顺序生成选中的签名与函数体。选择阶段跳过函数契约，避免把入口观察 `old(...)` 当成同名助手。代码中的正常同名调用仍会解析。未选中的库函数体只做声明扫描。种子前端会检查已装入模块中的全部函数体。修改标准库后，要对各模块单独运行种子验证。
 
 ## 两条固定点与回归
 
 ```sh
 set -eu
-cargo build --locked --bin vela
-export VELA="${CARGO_TARGET_DIR:-target}/debug/vela"
+cargo build --locked --bin xeno
+export XENO="${CARGO_TARGET_DIR:-target}/debug/xeno"
 for cc in gcc clang; do
     CC="$cc" cargo test --locked --test bootstrap --test standard --test bytes \
         --test project_driver --test ownership --test mut_slices --test slices \
@@ -60,7 +60,7 @@ done
 
 ## 旧二代升级
 
-已有旧原生二代与新版完整源码时，直接执行 `./old < new.vela > upgraded && chmod +x upgraded`。C 路径使用 `--c` 打包的完整源码，并用同一套宿主 C 工具链编译输出。
+已有旧原生二代与新版完整源码时，直接执行 `./old < new.xeno > upgraded && chmod +x upgraded`。C 路径使用 `--c` 打包的完整源码，并用同一套宿主 C 工具链编译输出。
 
 下面从 Git 历史还原切片版 `0e8e7e6` 和标准库版 `31d9fb7`。用 `CC=gcc` 和 `CC=clang` 各复验一次。种子只构建两版的第一代。随后移除临时种子，旧版二代应在字节 227 拒绝紧凑报文，升级后六个程序均应输出 `42`。
 
@@ -70,7 +70,7 @@ old=0e8e7e6
 new=31d9fb7
 cc=${CC:-gcc}
 work=$(mktemp -d)
-cargo build --locked --bin vela --target-dir "$work/seed"
+cargo build --locked --bin xeno --target-dir "$work/seed"
 for rev in "$old" "$new"; do
     mkdir "$work/$rev"
     git archive "$rev" bootstrap std scripts/bootstrap-native-source.py src/fast/runtime.S src/native/runtime.h |
@@ -81,8 +81,8 @@ for rev in "$old" "$new"; do
     else
         cp "$work/$rev/bootstrap/velac.vela" "$work/$rev-c.vela"
     fi
-    "$work/seed/debug/vela" build "$work/$rev.vela" -o "$work/$rev-stage1"
-    "$work/seed/debug/vela" build "$work/$rev-c.vela" --release -o "$work/$rev-c1"
+    "$work/seed/debug/xeno" build "$work/$rev.vela" -o "$work/$rev-stage1"
+    "$work/seed/debug/xeno" build "$work/$rev-c.vela" --release -o "$work/$rev-c1"
 done
 git archive "$new" examples/verified | tar -x -C "$work"
 cd "$work"
@@ -146,7 +146,7 @@ done
 
 独立复核另测 2141 个输入。共同子集的 1988 个输入中，种子与四种二代都接受 746 个、拒绝 1242 个，错误偏移一致。其余 144 个使用非 ASCII 空白的输入被自举前端拒绝。9 个尝试使用限定结构体的输入均失败，种子在类型名处拒绝，自举前端在期待函数调用的位置报错。修改模块的临时副本还确认，单独调用布局查询和未选中的错误库函数体会触发两代装载范围的差异。
 
-用种子对 `std/{math,mem,bytes}.vela` 以及 `examples/verified` 下的 `alignment`、`byte_order`、`write_range` 和 `packed_frame` 执行总正确性验证。Z3 独立重放的查询数依次为 24、24、1338、68、614、92、419，共 2579 条。验证范围为相应程序的受检 IR，不包含打包工具和自举生成物。
+用种子对 `std/{math,mem,bytes}.xeno` 以及 `examples/verified` 下的 `alignment`、`byte_order`、`write_range` 和 `packed_frame` 执行总正确性验证。Z3 独立重放的查询数依次为 24、24、1338、68、614、92、419，共 2579 条。验证范围为相应程序的受检 IR，不包含打包工具和自举生成物。
 
 ## 支持边界
 

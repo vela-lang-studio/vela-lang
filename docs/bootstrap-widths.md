@@ -1,6 +1,6 @@
 # 自举编译器的定宽整数
 
-[单文件 C11 自举](bootstrap.md)和 [Linux x86-64 直接 ELF 自举](bootstrap-native.md)都支持 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64`、`u64`。两条路径共用 [Vela 前端](../bootstrap/velac.vela)，检查参数、返回值、局部绑定、赋值、表达式和契约。各代编译器独立完成类型检查和代码生成。
+[单文件 C11 自举](bootstrap.md)和 [Linux x86-64 直接 ELF 自举](bootstrap-native.md)都支持 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64`、`u64`。两条路径共用 [Xeno 前端](../bootstrap/xenoc.xeno)，检查参数、返回值、局部绑定、赋值、表达式和契约。各代编译器独立完成类型检查和代码生成。
 
 ## 类型与边界
 
@@ -16,11 +16,11 @@
 
 C 发射器生成 `stdint.h` 的对应类型。转换利用加零的溢出检查，普通算术使用目标类型的受检内建运算。无符号左移先将左操作数转成 `uint64_t`，避免窄整数提升后发生有符号溢出。有符号移位使用[运行时](../src/native/runtime.h)的按宽度左移和算术右移。
 
-[原生发射器](../bootstrap/x86_64.vela)对窄值按符号扩展或零扩展到 64 位栈槽。转换和算术检查扩展前后的数值是否相同。跨越 `u64` 与有符号类型时另查符号位。机器算术先检查有符号溢出标志或无符号进位标志，比较、乘法、除法与右移按符号选择指令。左移和取反后重新扩展低位。栈槽仍占八字节，这些规则只定义数值语义。
+[原生发射器](../bootstrap/x86_64.xeno)对窄值按符号扩展或零扩展到 64 位栈槽。转换和算术检查扩展前后的数值是否相同。跨越 `u64` 与有符号类型时另查符号位。机器算术先检查有符号溢出标志或无符号进位标志，比较、乘法、除法与右移按符号选择指令。左移和取反后重新扩展低位。栈槽仍占八字节，这些规则只定义数值语义。
 
 ## 复验
 
-[集成测试](../tests/bootstrap.rs)在两套第二代编译器上运行相同用例，包括 [integers.vela](../examples/integers.vela)。手算结果与种子解释器共同核对输出，陷阱逐项核对退出状态、原因和源字节位置。可用以下命令检查固定点及整型行为。
+[集成测试](../tests/bootstrap.rs)在两套第二代编译器上运行相同用例，包括 [integers.xeno](../examples/integers.xeno)。手算结果与种子解释器共同核对输出，陷阱逐项核对退出状态、原因和源字节位置。可用以下命令检查固定点及整型行为。
 
 ```sh
 cargo test --locked --test bootstrap
@@ -29,7 +29,7 @@ CC=clang cargo test --locked --test bootstrap
 
 ### 从旧编译器升级
 
-新版编译器的源码仍使用旧编译器可读的子集。已保留上一版的第二代可执行文件和新版完整源码时，只需执行 `./old < new.vela > upgraded` 并在成功后设置执行权限。下面的复验从本地 Git 历史还原两个版本，同时用 Rust 种子建立一条独立对照。环境要求与[原生自举](bootstrap-native.md)相同，另需 Git 和 tar。
+新版编译器的源码仍使用旧编译器可读的子集。已保留上一版的第二代可执行文件和新版完整源码时，只需执行 `./old < new.xeno > upgraded` 并在成功后设置执行权限。下面的复验从本地 Git 历史还原两个版本，同时用 Rust 种子建立一条独立对照。环境要求与[原生自举](bootstrap-native.md)相同，另需 Git 和 tar。
 
 ```sh
 set -e
@@ -41,10 +41,10 @@ for rev in 0394f20 eda196d; do
     "$work/$rev/scripts/bootstrap-native-source.py" > "$work/$rev.vela"
 done
 git show eda196d:examples/integers.vela > "$work/integers.vela"
-cargo build --locked --bin vela --target-dir "$work/seed"
+cargo build --locked --bin xeno --target-dir "$work/seed"
 cd "$work"
-./seed/debug/vela build 0394f20.vela -o old-stage1
-./seed/debug/vela build eda196d.vela -o fresh-stage1
+./seed/debug/xeno build 0394f20.vela -o old-stage1
+./seed/debug/xeno build eda196d.vela -o fresh-stage1
 rm -r -- ./seed
 PATH=/nonexistent ./old-stage1 < 0394f20.vela > old
 PATH=/nonexistent ./fresh-stage1 < eda196d.vela > reference

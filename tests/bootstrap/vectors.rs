@@ -2,7 +2,7 @@ use super::Session;
 
 pub(super) fn check(session: &Session) {
     session.expect(
-        include_str!("../../examples/verified/owned_bytes.vela"),
+        include_str!("../../examples/verified/owned_bytes.xeno"),
         b"",
         b"42\n",
     );
@@ -152,7 +152,7 @@ fn runtime_checks(session: &Session) {
             }
         }
     }
-    let source = include_str!("../../examples/verified/owned_bytes.vela");
+    let source = include_str!("../../examples/verified/owned_bytes.xeno");
     session.expect_erased(source, "modifies data[at..at + 1];");
     session.trap(
         &source.replace("== next;", "!= next;"),

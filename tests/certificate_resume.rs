@@ -1,9 +1,9 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::{fs, process::Command};
-use vela::certify;
+use xeno::certify;
 
-const SOURCE: &str = include_str!("../proof/examples/remaining.vela");
+const SOURCE: &str = include_str!("../proof/examples/remaining.xeno");
 const PROOF: &str = include_str!("../proof/examples/remaining.lean");
 
 #[test]
@@ -68,7 +68,7 @@ fn the_manual_contract_covers_the_computation_after_the_call() {
         "cannotTrapAfterGrant",
         "cannotUseWeakGrant",
     ] {
-        let expected = format!("'Vela.{name}' depends on axioms: [propext]");
+        let expected = format!("'Xeno.{name}' depends on axioms: [propext]");
         assert!(report.lines().any(|line| line == expected), "{report}");
     }
 }
@@ -94,7 +94,7 @@ fn updated_call_result_survives_conditional_writes_and_a_shared_return() {
     replay(
         &cert.lean,
         r#"
-        namespace Vela
+        namespace Xeno
         set_option maxRecDepth 16384 in
         example : pushes subject.before = 9 ∧ subject.helper.stackWords = 3 ∧
             pushes (subject.after continuation) = 13 ∧ subject.stackWords continuation = 14 ∧
@@ -107,7 +107,7 @@ fn updated_call_result_survives_conditional_writes_and_a_shared_return() {
           have delta := congrArg Calls.Image.offset (Prod.mk.inj valid).2
           have bad : (Calls.read subject.layout text).offset ≠ (Calls.expected subject).offset := by decide
           exact bad delta
-        end Vela
+        end Xeno
         "#,
     );
     run_c(
@@ -200,10 +200,10 @@ fn direct_call_replays_without_having_to_supply_a_continuation_or_an_expected_ty
     replay(
         &cert.lean,
         r#"
-        namespace Vela
+        namespace Xeno
         set_option maxRecDepth 16384 in
         #check Calls.translation subject text (by rfl)
-        end Vela
+        end Xeno
         "#,
     );
 }

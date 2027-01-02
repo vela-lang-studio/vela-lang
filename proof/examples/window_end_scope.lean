@@ -1,5 +1,5 @@
 -- The same ADD writes both OF and CF. The branch determines which guard runs.
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : text.length = 342 ∧ subject.codeBound = 959 ∧ subject.stackWords = 15 := by decide
@@ -52,9 +52,9 @@ theorem cannotOmitTrimBound : ¬ Meets {subject with pre := subject.pre.take 2} 
   change none = some v at done
   contradiction
 
-end Vela
-#print axioms Vela.cannotUseSignedOverflow
-#print axioms Vela.cannotUseSignedSubtract
-#print axioms Vela.cannotOmitProductBound
-#print axioms Vela.cannotOmitOffsetBound
-#print axioms Vela.cannotOmitTrimBound
+end Xeno
+#print axioms Xeno.cannotUseSignedOverflow
+#print axioms Xeno.cannotUseSignedSubtract
+#print axioms Xeno.cannotOmitProductBound
+#print axioms Xeno.cannotOmitOffsetBound
+#print axioms Xeno.cannotOmitTrimBound

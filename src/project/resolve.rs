@@ -81,7 +81,7 @@ struct Node {
 }
 
 fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<Node, String> {
-    let manifest_path = dir.join("Vela.toml");
+    let manifest_path = dir.join("Xeno.toml");
     let (raw, entry) = if dir == root {
         (choices.root_manifest.to_owned(), choices.entry)
     } else {
@@ -206,7 +206,7 @@ impl Choices<'_> {
         reject_link(&root.join("vendor"))?;
         reject_link(&root.join("vendor").join(name))?;
         let versions = if self.mode == LockMode::Locked {
-            let package = locked.ok_or_else(|| format!("Vela.lock does not satisfy {request}"))?;
+            let package = locked.ok_or_else(|| format!("Xeno.lock does not satisfy {request}"))?;
             vec![package.version.clone()]
         } else {
             let mut available =
@@ -219,7 +219,7 @@ impl Choices<'_> {
                     .position(|v| v == &pin.version)
                     .ok_or_else(|| {
                         format!(
-                            "{} {} pinned in Vela.lock is missing, restore it or update",
+                            "{} {} pinned in Xeno.lock is missing, restore it or update",
                             name, pin.version
                         )
                     })?;
@@ -402,8 +402,8 @@ fn attempt(root: &Path, choices: &mut Choices) -> Result<Vec<Node>, Failure> {
 }
 
 pub(super) fn project_root(manifest: &Path) -> Result<PathBuf, String> {
-    if manifest.file_name() != Some("Vela.toml".as_ref()) {
-        return Err(format!("{}: expected Vela.toml", manifest.display()));
+    if manifest.file_name() != Some("Xeno.toml".as_ref()) {
+        return Err(format!("{}: expected Xeno.toml", manifest.display()));
     }
     let dir = manifest
         .parent()
@@ -421,9 +421,9 @@ impl Entry {
         let root = project_root(manifest)?;
         #[cfg(unix)]
         let _guard = super::lock_directory(&root, mode)?;
-        let lock_path = root.join("Vela.lock");
+        let lock_path = root.join("Xeno.lock");
         let previous = Lock::read(&lock_path, mode)?;
-        let text = read_text(&root.join("Vela.toml"))?;
+        let text = read_text(&root.join("Xeno.toml"))?;
         let (project, lock) = plan(
             &root,
             &text,
@@ -463,7 +463,7 @@ pub(super) fn plan(
         let Identity { name, version } = manifest.package;
         let dependencies: Vec<_> = manifest.dependencies.into_keys().collect();
         let children = dependencies.iter().map(|dep| fingerprints[dep].as_bytes());
-        // Renaming unchanged source between main.vela and lib.vela changes entry rules.
+        // Renaming unchanged source between main.xeno and lib.xeno changes entry rules.
         let entry = path.file_name().unwrap().as_encoded_bytes();
         let fingerprint = digest(
             [content.as_bytes(), source.as_bytes(), entry]

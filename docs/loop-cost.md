@@ -4,7 +4,7 @@
 
 ## 运行与体积
 
-[第一轮](../benchmarks/loop_cost/run-1.json)及[第二轮](../benchmarks/loop_cost/run-2.json)各有 48 次运行样本。耗时为两轮合并后每个工具的中位数，单位毫秒。各轮比值用该轮 Vela 新版的中位数除以同轮优化 Rust 的中位数。按未舍入时间计算。
+[第一轮](../benchmarks/loop_cost/run-1.json)及[第二轮](../benchmarks/loop_cost/run-2.json)各有 48 次运行样本。耗时为两轮合并后每个工具的中位数，单位毫秒。各轮比值用该轮 Xeno 新版的中位数除以同轮优化 Rust 的中位数。按未舍入时间计算。
 
 | 负载 | 旧版 | 新版 | 优化 Rust | 合并比值 | 第一轮 / 第二轮 | ELF 字节旧 → 新 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -24,7 +24,7 @@
 
 ## 冷开发构建
 
-各工具每档预热两次，每轮测 12 次，表中汇总两轮的 24 个样本。Rust 使用开发配置，比值为 rustc 的中位数除以新版 Vela 的中位数。
+各工具每档预热两次，每轮测 12 次，表中汇总两轮的 24 个样本。Rust 使用开发配置，比值为 rustc 的中位数除以新版 Xeno 的中位数。
 
 | 单文件规模 | 旧版毫秒 | 新版毫秒 | rustc 毫秒 | 比值 | ELF 字节旧 → 新 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -62,7 +62,7 @@
 
 ## 复验
 
-测试机为 Intel Core i5-14490F，Linux x86-64，rustc 1.99.1，CPU 4 使用 powersave，未锁频。计时包含独立进程启动和退出，输入生成、构建种子、验证运行答案均在对应计时之外。单文件冷构建每次从空目录开始。Rust 使用 `-C panic=abort -C overflow-checks=yes -C debuginfo=0`，冷构建加 `-C opt-level=0`，运行对照加 `-C opt-level=3`。两版 Vela 都运行普通 `vela build`。输入来自标准输入，返回值写至标准输出，每次均核对退出状态、标准输出和错误流。
+测试机为 Intel Core i5-14490F，Linux x86-64，rustc 1.99.1，CPU 4 使用 powersave，未锁频。计时包含独立进程启动和退出，输入生成、构建种子、验证运行答案均在对应计时之外。单文件冷构建每次从空目录开始。Rust 使用 `-C panic=abort -C overflow-checks=yes -C debuginfo=0`，冷构建加 `-C opt-level=0`，运行对照加 `-C opt-level=3`。两版 Xeno 都运行普通 `xeno build`。输入来自标准输入，返回值写至标准输出，每次均核对退出状态、标准输出和错误流。
 
 [测量脚本](../benchmarks/loop_cost.py)交错轮转三种工具的六种排列。运行前分别用 17、59 各预热一次，每种排列重复四次，每次都运行这两个输入。两轮的工具次序与样本一同保存。合并时先拼接同一工具的两组原始样本再取中位数，最后计算比值。原始文件中的 `median_ms` 是单轮中位数。
 
@@ -107,7 +107,7 @@ done
 
 ```sh
 cargo test --locked --offline --test fast_loop_cost --test fast --test fast_integers --test direct_vectors --test incremental --test slices --test mut_slices
-python3 -B benchmarks/loop_cost_check.py "$VELA"
+python3 -B benchmarks/loop_cost_check.py "$XENO"
 scripts/bootstrap-native.sh --cross
 ```
 

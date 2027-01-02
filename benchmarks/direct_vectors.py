@@ -112,10 +112,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     args = parser.parse_args()
-    compilers = {"before": args.before.resolve(), "current": bench.VELA}
+    compilers = {"before": args.before.resolve(), "current": bench.XENO}
     hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in compilers.items()}
     if len(set(hashes.values())) != 2:
-        parser.error("supply distinct Vela builds")
+        parser.error("supply distinct Xeno builds")
     cold_orders = list(permutations([*compilers, "rust_dev"]))
     run_orders = list(permutations([*compilers, "rust_opt"])) * 4
     batch, repeats = 1000, 4000

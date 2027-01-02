@@ -1,18 +1,18 @@
 # 按包增量构建开发 ELF
 
-在 Linux x86-64 上，`vela build` 先查整个应用的缓存。整图输入发生变化时，可以复用未改变的包中已经检查过的函数体和相应机器码。以下命令在[离线示例](../examples/offline)的临时副本上移动应用的源码起点，原项目和锁文件不变。
+在 Linux x86-64 上，`xeno build` 先查整个应用的缓存。整图输入发生变化时，可以复用未改变的包中已经检查过的函数体和相应机器码。以下命令在[离线示例](../examples/offline)的临时副本上移动应用的源码起点，原项目和锁文件不变。
 
 ```sh
 cargo build --release --locked --offline
-vela="${CARGO_TARGET_DIR:-target}/release/vela"
+xeno="${CARGO_TARGET_DIR:-target}/release/xeno"
 d=$(mktemp -d)
 cp -R examples/offline "$d/demo"
-export VELA_CACHE_DIR="$d/cache"
-"$vela" build "$d/demo" --locked
-printf '\n// new source offset\n' >> "$d/demo/scale/src/lib.vela"
-"$vela" build "$d/demo" --locked
-"$d/demo/.vela/answer"
-"$vela" build "$d/demo" --verified --locked
+export XENO_CACHE_DIR="$d/cache"
+"$xeno" build "$d/demo" --locked
+printf '\n// new source offset\n' >> "$d/demo/scale/src/lib.xeno"
+"$xeno" build "$d/demo" --locked
+"$d/demo/.xeno/answer"
+"$xeno" build "$d/demo" --verified --locked
 ```
 
 首次构建报告 `ELF packages compiled=3 reused=0 checked_functions=3`。修改后报告 `compiled=1 reused=2 checked_functions=1`，程序仍输出 `42`。最后一次命令重新验证了 8 个查询，然后命中整个应用。计数只包括清单中的包，`checked_functions` 统计本次重新检查正文的函数数。整应用命中时只打印 `cached` 和路径。
@@ -55,14 +55,14 @@ Linux x86-64，Intel Core i5-14490F，逻辑 CPU 2，powersave，rustc 与 Cargo
 
 | 每库辅助函数 | 工具 | 首次 | 无编辑 | 修改共享库 | 恢复原内容 |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 64 | Vela ae1f411 | 2.575 | 2.174 | 2.375 | 2.065 |
-| 64 | Vela 1b1b761 | 2.665 | 2.210 | 2.381 | 2.094 |
+| 64 | Xeno ae1f411 | 2.575 | 2.174 | 2.375 | 2.065 |
+| 64 | Xeno 1b1b761 | 2.665 | 2.210 | 2.381 | 2.094 |
 | 64 | Cargo 与 rustc | 143.444 | 33.442 | 109.841 | 111.488 |
-| 256 | Vela ae1f411 | 3.435 | 2.238 | 3.268 | 2.112 |
-| 256 | Vela 1b1b761 | 3.684 | 2.264 | 2.848 | 2.186 |
+| 256 | Xeno ae1f411 | 3.435 | 2.238 | 3.268 | 2.112 |
+| 256 | Xeno 1b1b761 | 3.684 | 2.264 | 2.848 | 2.186 |
 | 256 | Cargo 与 rustc | 193.013 | 32.937 | 124.002 | 125.498 |
-| 2,048 | Vela ae1f411 | 12.743 | 3.475 | 12.181 | 3.274 |
-| 2,048 | Vela 1b1b761 | 13.629 | 3.485 | 7.843 | 3.292 |
+| 2,048 | Xeno ae1f411 | 12.743 | 3.475 | 12.181 | 3.274 |
+| 2,048 | Xeno 1b1b761 | 13.629 | 3.485 | 7.843 | 3.292 |
 | 2,048 | Cargo 与 rustc | 701.799 | 34.434 | 265.713 | 268.013 |
 
 在这三个负载上，首次构建写入额外片段，中位耗时增加 3.5% 至 7.2%。修改共享库后，最小项目没有测到收益，另外两档中位耗时分别减少 12.8% 和 35.6%。未编辑和恢复原内容时仍走整应用缓存。每次编辑仍需读取并核对源码、分词、检查签名和链接，较小项目中这些固定开销占比高。

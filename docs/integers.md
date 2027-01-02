@@ -1,6 +1,6 @@
 # 定宽整数
 
-[大端字节示例](../examples/integers.vela)把 `0x81` 和 `0xea` 两个字节拼成 `0x81ea`，再取最低六位，得到 `42`。它用显式转换区分两种意图。拼接前用 `u16(high)` 扩大左移的位宽，掩码之后再用 `u8(...)` 检查结果能否装进一个字节。
+[大端字节示例](../examples/integers.xeno)把 `0x81` 和 `0xea` 两个字节拼成 `0x81ea`，再取最低六位，得到 `42`。它用显式转换区分两种意图。拼接前用 `u16(high)` 扩大左移的位宽，掩码之后再用 `u8(...)` 检查结果能否装进一个字节。
 
 ```rust
 fn be16(high: u8, low: u8) -> u16 {
@@ -18,7 +18,7 @@ fn main() -> i64 {
 
 整数可用于参数、返回值、局部绑定和契约表达式。以下大小和对齐按字节计，针对已测的 Linux x86-64 System V C ABI。各整数按值传递，头文件引用 `<stdint.h>`。[结构体](records.md)按这些大小和对齐值排列整数成员。
 
-| Vela 类型 | 最小值 | 最大值 | C 类型 | 大小 / 对齐 |
+| Xeno 类型 | 最小值 | 最大值 | C 类型 | 大小 / 对齐 |
 | --- | ---: | ---: | --- | --- |
 | `i8` | −128 | 127 | `int8_t` | 1 / 1 |
 | `u8` | 0 | 255 | `uint8_t` | 1 / 1 |
@@ -66,22 +66,22 @@ fn main() -> i64 {
 
 ```sh
 cargo build
-vela="${CARGO_TARGET_DIR:-target}/debug/vela"
+xeno="${CARGO_TARGET_DIR:-target}/debug/xeno"
 d=$(mktemp -d)
-"$vela" run examples/integers.vela
-"$vela" run examples/integers.vela --jit
-"$vela" build examples/integers.vela -o "$d/dev"
+"$xeno" run examples/integers.xeno
+"$xeno" run examples/integers.xeno --jit
+"$xeno" build examples/integers.xeno -o "$d/dev"
 "$d/dev"
-"$vela" build examples/integers.vela --release -o "$d/release"
+"$xeno" build examples/integers.xeno --release -o "$d/release"
 "$d/release"
-"$vela" build examples/integers.vela --emit wasm -o "$d/example.wasm"
+"$xeno" build examples/integers.xeno --emit wasm -o "$d/example.wasm"
 node scripts/wasm.cjs "$d/example.wasm"
 ```
 
 [整数测试](../tests/integers.rs)覆盖值域、类型拒绝和陷阱位置。[开发 ELF](../tests/fast.rs)实际执行机器码。[原生测试](../tests/native.rs)检查混合宽度的八参数 C 回调、无宿主符号表和越界陷阱。[Wasm 测试](../tests/wasm.rs)使用独立引擎和 `BigInt` 对照高位、溢出和除余结果。[证书测试](../tests/certificate.rs)检查未使用参数的类型变化和条件中无符号常量的顺序。[定宽证书测试](../tests/certificate_widths.rs)用 C 核对八种签名、嵌套转换、窄除余、局部调用和计数循环，重放手写证明和反证。
 
 ```sh
-"$vela" verify examples/integers.vela --total
+"$xeno" verify examples/integers.xeno --total
 cargo test --test integers --test integer_proofs --test fast --test native --test wasm
 CC=clang cargo test --test native
 cargo test --test certificate -- an_unused_parameter_still_binds a_signed_result_preserves

@@ -1,7 +1,7 @@
 #[path = "support/slices.rs"]
 mod support;
 use support::{check, trapped};
-use vela::compile;
+use xeno::compile;
 
 const EXCHANGE: &str = "
 fn change(s:&mut [u8], x:u8) -> u8 {
@@ -81,7 +81,7 @@ fn element_writes_in_a_loop_preserve_length_unless_another_path_can_resize() {
 
 #[test]
 fn a_field_exchange_preserves_the_owner_length_and_the_rest_of_the_packet() {
-    let src = std::fs::read_to_string("examples/verified/vector_window.vela").unwrap();
+    let src = std::fs::read_to_string("examples/verified/vector_window.xeno").unwrap();
     check(&src, b"42\n");
     compile(&src).unwrap().verify_total().unwrap();
     for (before, after, reason) in [

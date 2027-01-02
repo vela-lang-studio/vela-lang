@@ -1,4 +1,4 @@
-namespace Vela
+namespace Xeno
 
 set_option maxRecDepth 16384 in
 example : text.length = 238 ∧ subject.codeBound = 959 ∧ subject.stackWords = 7 := by decide
@@ -32,5 +32,5 @@ theorem cannotSignExtendOneMoreByte : ¬ Meets extraByte := by
   have bad : conditions a 6442582266 subject.post = some false := by rfl
   exact Bool.false_ne_true (Option.some.inj (bad.symm.trans post))
 
-end Vela
-#print axioms Vela.cannotSignExtendOneMoreByte
+end Xeno
+#print axioms Xeno.cannotSignExtendOneMoreByte
