@@ -1,6 +1,7 @@
 // Before the ELF bytes, out holds the image start, return label, argument
 // words and runtime start. Function labels use 3 + the signature offset,
 // leaving the type table's reserved slots available for file metadata.
+// Slots 6..8 hold the last positive i64 immediate. Signature offsets start at 16.
 
 fn machine(out: &mut Vec<i64>, hex: str) {
     let mut i = 0;
