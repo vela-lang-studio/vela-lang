@@ -428,12 +428,17 @@ impl Emitter<'_> {
                 self.runtime.process = true;
                 "xeno_rt_process_write_stderr"
             }
+            Builtin::Host(HostOp::ProcessImage) => {
+                self.runtime.process = true;
+                "xeno_rt_process_image"
+            }
             Builtin::Host(HostOp::ProcessRun(mode)) => {
                 self.runtime.process = true;
                 match mode {
                     ProcessMode::Path => "xeno_rt_process_run",
                     ProcessMode::Quiet => "xeno_rt_process_run_quiet",
                     ProcessMode::Image => "xeno_rt_process_run_image",
+                    ProcessMode::Files => "xeno_rt_process_run_files",
                 }
             }
             Builtin::Host(HostOp::File(op)) => {
@@ -441,12 +446,14 @@ impl Emitter<'_> {
                 match op {
                     FileOp::CurrentDir => "xeno_rt_fs_cwd",
                     FileOp::CreateDir => "xeno_rt_fs_mkdir",
+                    FileOp::PrivateDir => "xeno_rt_fs_private_dir",
                     FileOp::ReplaceFile => "xeno_rt_fs_replace",
                     FileOp::CreateFile => "xeno_rt_fs_create",
                     FileOp::PublishFile => "xeno_rt_fs_publish",
                     FileOp::SameFile => "xeno_rt_fs_same_file",
                     FileOp::ListDir => "xeno_rt_fs_list",
                     FileOp::ReadFile => "xeno_rt_fs_read",
+                    FileOp::ReadPrivate => "xeno_rt_fs_read_private",
                     FileOp::Lock => "xeno_rt_fs_lock",
                     FileOp::Unlock => "xeno_rt_fs_unlock",
                 }

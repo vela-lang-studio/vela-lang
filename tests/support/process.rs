@@ -9,54 +9,6 @@ pub fn ok(cmd: &mut Command) -> Vec<u8> {
     result.stdout
 }
 
-pub fn check_variable(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-    let temp = tempfile::tempdir().unwrap();
-    let source = r#"
-        fn main()->i64 {
-            let name=env::arg(0);
-            let empty=env::arg(1);
-            let mut value=vec::new(u8);
-            assert env::var(&name,&mut value);
-            assert vec::len(&value)==8193;
-            assert vec::get(&value,0)==u8(255);
-            assert vec::get(&value,8192)==u8(61);
-            vec::set(&mut value,0,u8(42));
-            let mut invalid=vec::new(u8);
-            assert !env::var(&invalid,&mut value);
-            vec::push(&mut invalid,u8(65));
-            assert !env::var(&invalid,&mut value);
-            vec::push(&mut invalid,u8(61));
-            assert !env::var(&invalid,&mut value);
-            vec::push(&mut invalid,u8(0));
-            assert !env::var(&invalid,&mut value);
-            assert vec::len(&value)==8193 && vec::get(&value,0)==u8(42);
-            assert env::var(&name,&mut value);
-            assert vec::get(&value,0)==u8(255);
-            let mut terminated=env::arg(0);
-            vec::push(&mut terminated,u8(0));
-            assert !env::var(&terminated,&mut value);
-            assert env::var(&empty,&mut value);
-            assert vec::len(&value)==0;
-            assert !env::var(&value,&mut terminated);
-            return vec::len(&value);
-        }
-    "#;
-    let key = OsStr::from_bytes(b"A\xfe");
-    let mut raw = vec![b'='; 8193];
-    raw[0] = 255;
-    for mut cmd in hosted(temp.path(), source) {
-        cmd.env_clear()
-            .env("AB", "prefix")
-            .env("C", "")
-            .env(key, OsStr::from_bytes(&raw))
-            .arg(key)
-            .arg("C");
-        assert_eq!(ok(&mut cmd), b"0\n");
-    }
-}
-
 const PROBE: &str = r#"
     fn main() {
         let command_path=env::arg(0);
@@ -177,6 +129,46 @@ pub fn check_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
     }
 }
 
+pub fn check_files(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let files = |parts: &[&[u8]]| {
+        let mut input = Vec::new();
+        for part in parts {
+            input.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            input.extend_from_slice(part);
+        }
+        input
+    };
+    let source = PROBE.replace("process::run", "process::run_files");
+    fs::write(dir.join("named file"), b"middle").unwrap();
+    for mut run in hosted(dir, &source) {
+        run.args(["cmd", "data"]);
+        for (args, payload, expected) in [
+            (
+                b"/bin/cat\0\0named file\0\0-\0\0".as_slice(),
+                files(&[b"\xff\0", b"", b"tail"]),
+                b"0\n\xff\0middletail".as_slice(),
+            ),
+            (b"/bin/cat\0\0", files(&[b""]), b"0\n"),
+            (b"/bin/cat\0-\0", vec![], b"0\n"),
+            (b"./missing\0\0", files(&[b"test"]), b"-2\n*"),
+            (b"cat\0\0", files(&[b"test"]), b"-22\n*"),
+            (b"/bin/cat\0\0", vec![], b"-22\n*"),
+            (b"/bin/cat\0\0", vec![0; 7], b"-22\n*"),
+            (b"/bin/cat\0\0", vec![255; 8], b"-22\n*"),
+            (b"/bin/cat\0\0", vec![1, 0, 0, 0, 0, 0, 0, 0], b"-22\n*"),
+            (b"/bin/cat\0\0\0", files(&[b"one"]), b"-22\n*"),
+            (b"/bin/cat\0", files(&[b"extra"]), b"-22\n*"),
+            (b"/bin/cat\0\0", files(&[b"yes", b"extra"]), b"-22\n*"),
+        ] {
+            fs::write(dir.join("cmd"), args).unwrap();
+            fs::write(dir.join("data"), payload).unwrap();
+            assert_eq!(ok(&mut run), expected, "{run:?}, {args:?}");
+        }
+    }
+}
+
 pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
@@ -259,12 +251,12 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         int main(int argc, char **argv) {
             if (argc < 3) return 10;
             int mask=atoi(argv[1]);
-            struct rlimit limit = {mask==8 ? 5 : 16, 16};
+            struct rlimit limit = {mask==9 ? 4 : mask==8 ? 5 : 16, 16};
             if (setrlimit(RLIMIT_NOFILE,&limit)!=0) return 11;
             for (int i=3; i<16; ++i) close(i);
-            if (mask!=8 && (dup2(1,15)!=15 || dup2(1,14)!=14 || fcntl(14,F_SETFD,FD_CLOEXEC))) return 12;
+            if (mask<8 && (dup2(1,15)!=15 || dup2(1,14)!=14 || fcntl(14,F_SETFD,FD_CLOEXEC))) return 12;
             signal(SIGPIPE,SIG_IGN);
-            for (int i=0; i<3; ++i) if (mask & (1<<i)) close(i);
+            for (int i=0; i<3; ++i) if (mask<8 && (mask & (1<<i))) close(i);
             execv(argv[2],argv+2);
             return 13;
         }
@@ -310,6 +302,16 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             let mut data=vec::new(u8);
             vec::push(&mut data,u8(255));
             let mut output=vec::new(u8);
+            if env::count()==5 {
+                assert fs::lock(&here,false);
+                vec::push(&mut output,u8(42));
+                assert !process::image(&mut output);
+                assert vec::len(&output)==1 && vec::pop(&mut output)==u8(42);
+                assert fs::unlock();
+                assert process::image(&mut output);
+                assert vec::get(&output,0)==u8(127);
+                return;
+            }
             if env::count()==4 {
                 vec::push(&mut output,u8(42));
                 assert process::run(&command,&data,&mut output)== -24;
@@ -341,8 +343,8 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         }
     "#;
     for run in hosted(dir, program) {
-        // Eight closed-stdio masks, then leave just two available descriptors.
-        for mask in 0..=8 {
+        // Eight closed-stdio masks, then leave two or one available descriptors.
+        for mask in 0..=9 {
             let mut launch = Command::new(dir.join("launcher"));
             launch
                 .current_dir(dir)
@@ -354,6 +356,8 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 .args(["cmd", ".", "child"]);
             if mask == 8 {
                 launch.arg("expect EMFILE");
+            } else if mask == 9 {
+                launch.args(["reserve last descriptor", "expect EMFILE"]);
             }
             let output = child::output(&mut launch);
             assert!(output.status.success(), "{launch:?} -> {output:?}");

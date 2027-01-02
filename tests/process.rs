@@ -6,6 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/host_inputs.rs"]
+mod host_inputs;
 #[path = "support/linked_image.rs"]
 mod linked_image;
 #[path = "support/process.rs"]
@@ -33,8 +35,28 @@ fn hosted(dir: &Path, source: &str) -> Vec<Command> {
 }
 
 #[test]
+fn private_reads_reject_shared_files_and_preserve_ordinary_read_semantics() {
+    host_inputs::check_private_file(hosted);
+    check_host_only(
+        "let a=vec::new(u8);let mut b=vec::new(u8);if fs::read_private(&a,&mut b){return 1;}return 0;",
+    );
+}
+
+#[test]
+fn private_directory_checks_the_owner_mode_and_type_without_following_links() {
+    host_inputs::check_private_dir(hosted);
+    check_host_only("let a=vec::new(u8);if fs::private_dir(&a){return 1;}return 0;");
+}
+
+#[test]
+fn image_is_the_complete_executing_host_artifact() {
+    host_inputs::check_self_image(hosted);
+    check_host_only("let mut a=vec::new(u8);if process::image(&mut a){return 1;}return 0;");
+}
+
+#[test]
 fn environment_values_are_owned_bytes_and_failed_lookups_preserve_the_output() {
-    process::check_variable(hosted);
+    host_inputs::check_variable(hosted);
     check_host_only(
         "let a=vec::new(u8);let mut b=vec::new(u8);if env::var(&a,&mut b){return 1;}return 0;",
     );
@@ -57,6 +79,11 @@ fn a_linked_test_image_receives_only_its_own_input() {
 #[test]
 fn all_hosted_backends_run_linked_images_and_reject_scripts_and_empty_input() {
     process::check_image(hosted);
+}
+
+#[test]
+fn separate_anonymous_inputs_are_passed_in_argument_order() {
+    process::check_files(hosted);
 }
 
 #[test]
@@ -100,7 +127,7 @@ fn child_can_write_large_output_before_consuming_large_input() {
 
 #[test]
 fn process_is_a_host_call_with_two_shared_arguments_and_an_exclusive_result() {
-    for operation in ["run", "run_quiet", "run_image"] {
+    for operation in ["run", "run_quiet", "run_image", "run_files"] {
         check_process_call(operation);
     }
 }

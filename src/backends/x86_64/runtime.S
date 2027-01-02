@@ -18,15 +18,7 @@ print_i64:
     dec rsi
     mov byte ptr [rsi], 10
 .Ldigits:
-    mov ecx, 10
-.Ldigit:
-    xor edx, edx
-    div rcx
-    add dl, 48
-    dec rsi
-    mov byte ptr [rsi], dl
-    test rax, rax
-    jnz .Ldigit
+    call .Ldecimal
     test r8, r8
     jns .Lpositive
     dec rsi
@@ -37,6 +29,19 @@ print_i64:
     sub rdx, rsi
     call .Lwrite
     add rsp, 32
+    ret
+
+# Format unsigned rax backwards from rsi, returning the first byte in rsi.
+.Ldecimal:
+    mov ecx, 10
+.Ldigit:
+    xor edx, edx
+    div rcx
+    add dl, 48
+    dec rsi
+    mov byte ptr [rsi], dl
+    test rax, rax
+    jnz .Ldigit
     ret
 
 # Linux write may complete only part of a request or be interrupted.
@@ -475,7 +480,11 @@ fs_same_file:
 
 # Open an existing file (rdi = path, esi = flags) without following any symlink.
 .Lopen:
-    or esi, 0x80900         # O_NOCTTY | O_NONBLOCK | O_CLOEXEC
+    or esi, 0x80000         # O_CLOEXEC
+    test esi, 0x200000      # O_PATH rejects status flags
+    jnz .Lopen_how
+    or esi, 0x900           # O_NOCTTY | O_NONBLOCK
+.Lopen_how:
     push 4                  # RESOLVE_NO_SYMLINKS
     push 0                  # no create mode
     push rsi
@@ -572,13 +581,28 @@ fs_same_file:
 
 # Read into a temporary mapping. Only replace the caller's owner on success.
 # rdi = path slot, rsi = output slot, rcx = source position.
+.Lself_path:
+    .asciz "/proc/self/exe"
+.global process_image
+process_image:
+    mov rsi, rdi
+    mov edx, -1
+    jmp .Lread_open
 .global fs_read
 fs_read:
     xor edx, edx
     jmp .Lread_open
+.global fs_read_private
+fs_read_private:
+    mov edx, -2
+    jmp .Lread_open
 .global fs_list
 fs_list:
     mov edx, 0x10000        # O_DIRECTORY
+    jmp .Lread_open
+.global fs_private_dir
+fs_private_dir:
+    mov edx, 0x210000       # O_PATH | O_DIRECTORY
 .Lread_open:
     push rbx
     mov ebx, edx
@@ -588,29 +612,68 @@ fs_list:
     push 0                  # temporary vector
     mov r14, rsi
     mov r15, rcx
+    cmp ebx, -1
+    jne .Lread_path
+    xor ebx, ebx
+    lea rdi, [rip + .Lself_path]
+    mov esi, 0x80000        # O_RDONLY | O_CLOEXEC
+    mov eax, 2              # open fixed image link
+    syscall
+    jmp .Lread_fd
+.Lread_path:
     sub rsp, 4096
     mov rsi, rsp
     call .Lpath
     test rax, rax
     jz .Lbad_read_path
     mov rdi, rsp
+    xor esi, esi
+    test ebx, ebx
+    js .Lread_resolve
     mov esi, ebx
+.Lread_resolve:
     call .Lopen
     add rsp, 4096
+.Lread_fd:
     test rax, rax
     js .Lread_failed
     mov r13, rax
-    test ebx, ebx
-    jnz .Lread_contents
+    cmp ebx, 0x10000
+    je .Lread_contents
     sub rsp, 144            # x86-64 struct stat
     mov rdi, r13
     mov rsi, rsp
     mov eax, 5              # fstat
     syscall
+    mov r8, [rsp + 16]      # st_nlink
     mov edx, [rsp + 24]     # st_mode
+    mov esi, [rsp + 28]     # st_uid
     add rsp, 144
     test rax, rax
     js .Lread_abort
+    test ebx, ebx
+    jz .Lread_regular
+    test edx, 0x12          # group or other write access
+    jnz .Lread_abort
+    mov eax, 107            # geteuid
+    syscall
+    cmp eax, esi
+    jne .Lread_abort
+    cmp ebx, -2
+    jne .Lprivate_directory
+    cmp r8, 1
+    jne .Lread_abort
+    xor ebx, ebx
+    jmp .Lread_regular
+.Lprivate_directory:
+    mov rdi, r13
+    mov eax, 3              # close
+    syscall
+    test rax, rax
+    sete al
+    movzx eax, al
+    jmp .Lread_return
+.Lread_regular:
     and edx, 0xf000
     cmp edx, 0x8000         # S_IFREG
     jne .Lread_abort
@@ -1197,7 +1260,13 @@ process_write_stderr:
 .equ .Lpr_stderr, 64
 .equ .Lpr_mode, 72
 .equ .Lpr_image, 80
-.equ .Lpr_frame, 96
+.equ .Lpr_files, 88
+.equ .Lpr_next, 96
+.equ .Lpr_frame, 112
+.global process_run_files
+process_run_files:
+    mov r8d, 3
+    jmp .Lpr_enter
 .global process_run_image
 process_run_image:
     mov r8d, 2
@@ -1222,6 +1291,8 @@ process_run:
     mov qword ptr [rsp + .Lpr_stdout], -1
     mov qword ptr [rsp + .Lpr_stderr], -1
     mov qword ptr [rsp + .Lpr_image], -1
+    mov qword ptr [rsp + .Lpr_files], 0
+    mov qword ptr [rsp + .Lpr_next], 0
     mov [rsp + .Lpr_mode], r8d
     mov r15, [rsi]
     mov r14, rdx
@@ -1258,7 +1329,12 @@ process_run:
     jne .Lpr_path
 
     mov r13, rax
+    xor ebx, ebx
 .Lpr_argument:
+    cmp byte ptr [rsi], 0
+    jne .Lpr_arg_value
+    inc rbx
+.Lpr_arg_value:
     mov rdi, rsp
     mov rcx, [rsp + .Lpr_pos]
     call vec_push
@@ -1272,6 +1348,91 @@ process_run:
     xor esi, esi
     mov rcx, [rsp + .Lpr_pos]
     call vec_push
+    cmp dword ptr [rsp + .Lpr_mode], 3
+    jne .Lpr_input
+
+    # Reserve five words (fd and a 32-byte pathname) after argv's final
+    # null for each empty argument. Do not move the vector after this.
+    mov rax, [rsp + .Lpr_argv]
+    mov r13, [rax]
+    lea rbx, [rbx + rbx*4]
+    test rbx, rbx
+    jz .Lpr_records
+.Lpr_reserve:
+    mov rdi, rsp
+    mov rcx, [rsp + .Lpr_pos]
+    call vec_push
+    dec rbx
+    jnz .Lpr_reserve
+.Lpr_records:
+    mov rax, [rsp + .Lpr_argv]
+    lea rsi, [rax + r13*8 + 16]
+    mov [rsp + .Lpr_files], rsi
+    mov [rsp + .Lpr_next], rsi
+    lea r13, [rax + 24]
+.Lpr_record:
+    mov rax, [r13]
+    test rax, rax
+    jz .Lpr_end_files
+    cmp byte ptr [rax], 0
+    jne .Lpr_advance
+    test r15, r15
+    jz .Lpr_malformed
+    mov rax, [r15]
+    sub rax, rbx
+    cmp rax, 8
+    jb .Lpr_malformed
+    sub rax, 8
+    cmp rax, [r15 + rbx + 16]
+    jb .Lpr_malformed
+    lea rdi, [rip + .Lpr_name]
+    mov esi, 3              # MFD_CLOEXEC | MFD_ALLOW_SEALING
+    mov eax, 319
+    syscall
+    test rax, rax
+    js .Lpr_failed
+    mov rdi, [rsp + .Lpr_next]
+    mov [rdi], rax
+    add qword ptr [rsp + .Lpr_next], 40
+    mov rdi, rax
+    mov rdx, [r15 + rbx + 16]
+    lea rsi, [r15 + rbx + 24]
+    lea rbx, [rbx + rdx + 8]
+    call .Lwrite_all
+    test rax, rax
+    js .Lpr_failed
+    mov eax, 72             # fcntl(F_ADD_SEALS)
+    mov esi, 1033
+    mov edx, 15             # SEAL | SHRINK | GROW | WRITE
+    syscall
+    test rax, rax
+    js .Lpr_failed
+    mov rsi, [rsp + .Lpr_next]
+    dec rsi
+    mov byte ptr [rsi], 0
+    mov rax, rdi
+    call .Ldecimal
+    sub rsi, 4
+    mov dword ptr [rsi], 0x2f64662f     # /fd/
+    mov eax, 39             # getpid
+    syscall
+    call .Ldecimal
+    sub rsi, 6
+    mov dword ptr [rsi], 0x6f72702f     # /pro
+    mov word ptr [rsi + 4], 0x2f63      # c/
+    mov [r13], rsi
+.Lpr_advance:
+    add r13, 8
+    jmp .Lpr_record
+.Lpr_malformed:
+    mov rbx, -22
+    jmp .Lpr_done
+.Lpr_end_files:
+    test r15, r15
+    jz .Lpr_input
+    cmp rbx, [r15]
+    jne .Lpr_malformed
+    xor r15d, r15d          # empty stdin
 
 .Lpr_input:
     call .Lpr_memfd
@@ -1295,6 +1456,8 @@ process_run:
     js .Lpr_failed
     mov [rsp + .Lpr_stdout], rax
     cmp dword ptr [rsp + .Lpr_mode], 0
+    je .Lpr_pipe_open
+    cmp dword ptr [rsp + .Lpr_mode], 3
     je .Lpr_pipe_open
     cmp dword ptr [rsp + .Lpr_mode], 2
     jne .Lpr_quiet
@@ -1403,6 +1566,15 @@ process_run:
 .Lpr_failed:
     mov rbx, rax
 .Lpr_done:
+    mov r13, [rsp + .Lpr_files]
+.Lpr_close_files:
+    cmp r13, [rsp + .Lpr_next]
+    je .Lpr_close_streams
+    mov rdi, [r13]
+    call .Lpr_close
+    add r13, 40
+    jmp .Lpr_close_files
+.Lpr_close_streams:
     mov rdi, [rsp + .Lpr_image]
     call .Lpr_close
     mov rdi, [rsp + .Lpr_stderr]
