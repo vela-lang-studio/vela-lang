@@ -1,0 +1,8 @@
+fn link_address(address: i64, bss: i64) -> i64
+    requires address >= 0 || (bss >= 0 && -1 - address <= 9223372036854775807 - bss);
+    ensures address < 0 || result == address;
+    ensures address >= 0 || result == bss + (-1 - address);
+{
+    if address < 0 { return bss + (-1 - address); }
+    return address;
+}
