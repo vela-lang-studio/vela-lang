@@ -4,6 +4,9 @@ use std::fs;
 use std::path::Path;
 use xeno::project::{self, LockMode};
 
+#[path = "bootstrap_interpreter/pack.rs"]
+mod interpreter;
+
 fn project_layer() -> String {
     let mut source = String::new();
     for item in include_str!("../bootstrap/targets/driver").lines() {
@@ -63,6 +66,122 @@ fn list(root: &Path) -> Result<Vec<u8>, String> {
             return;
         }";
     execute(&source, root)
+}
+
+fn bundles(root: &Path) -> Result<String, String> {
+    let source = project_layer()
+        + "
+        fn main() {
+            let mut root=vec::new();
+            let mut b=io::read();
+            while b>=0 {vec::push(&mut root,b);b=io::read();}
+            let tests=project_tests(&root);
+            if project_test_library(&tests) {io::println(1);}else{io::println(0);}
+            io::println(project_test_base(&tests));
+            let mut i=0;
+            while i<project_test_count(&tests) {
+                let bundle=project_test_bundle(&tests,i);
+                let mut j=0;
+                while j<vec::len(&bundle) {io::write(vec::get(&bundle,j));j=j+1;}
+                i=i+1;
+            }
+            return;
+        }";
+    execute(&source, root).map(|out| String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn the_test_entry_never_shadows_a_user_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project::init_library(root, "xeno_test").unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(
+        root.join("tests/answer.xeno"),
+        "fn main()->i64{return xeno_test::answer();}",
+    )
+    .unwrap();
+    let data = bundles(root).unwrap();
+    let frame = data.splitn(3, '\n').nth(2).unwrap();
+    let vm = xeno::compile(&interpreter::packed()).unwrap();
+    let mut out = Vec::new();
+    let status = vm.run(&mut frame.as_bytes(), &mut out);
+    assert!(status.is_ok(), "{}", String::from_utf8_lossy(&out));
+    assert_eq!(out, b"42\n");
+}
+
+#[test]
+fn a_dual_root_exposes_the_library_and_direct_dependencies() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    project::init_library(root, "calc").unwrap();
+    project::init_library(&root.join("units"), "units").unwrap();
+    let manifest = root.join("Xeno.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname='calc'\nversion='1.0.0'\n[dependencies]\nunits={path='units'}\n",
+    )
+    .unwrap();
+    let lib = "pub fn value()->i64{return units::answer();}";
+    fs::write(root.join("src/lib.xeno"), lib).unwrap();
+    let dep = fs::read_to_string(root.join("units/src/lib.xeno")).unwrap();
+    project::resolve(&manifest, LockMode::Default).unwrap();
+    fs::write(root.join("src/main.xeno"), [0xff]).unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    let test = "fn main(){assert calc::value()==units::answer();return;}";
+    fs::write(root.join("tests/math.xeno"), test).unwrap();
+    let frame = bundles(root).unwrap();
+    let header = format!(
+        "1\n{}\n#!xeno-project-v1\n3\nunits {} 0\n{dep}\ncalc {} 1 0\n{lib}\n",
+        dep.len() + lib.len() + 2,
+        dep.len(),
+        lib.len()
+    );
+    assert!(frame.starts_with(&header), "{frame}");
+    assert!(
+        frame.ends_with(&format!(" {} 2 0 1\n{test}\n", test.len())),
+        "{frame}"
+    );
+}
+
+#[test]
+fn an_application_is_replaced_by_each_independent_test_entry() {
+    let project = application();
+    let root = project.path();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(
+        root.join("src/main.xeno"),
+        "fn main(){assert false;return;}",
+    )
+    .unwrap();
+    let first = "fn main(){return;}";
+    let last = "fn main()->i64{return 42;}";
+    fs::write(root.join("tests/aa.xeno"), first).unwrap();
+    fs::write(root.join("tests/bb.xeno"), last).unwrap();
+    let data = bundles(root).unwrap();
+    let mut frames = data
+        .strip_prefix("0\n0\n")
+        .unwrap()
+        .split("#!xeno-project-v1\n");
+    assert_eq!(frames.next(), Some(""));
+    for expected in [first, last] {
+        let frame = frames.next().unwrap();
+        let (header, tail) = frame.split_once(' ').unwrap();
+        assert!(header.starts_with("1\n"));
+        assert_eq!(tail, format!("{} 0\n{expected}\n", expected.len()));
+    }
+    assert!(frames.next().is_none());
+}
+
+#[test]
+fn test_discovery_validates_the_existing_project_lock() {
+    let project = application();
+    let root = project.path();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(root.join("tests/a.xeno"), "fn main(){return;}").unwrap();
+    fs::write(root.join("Xeno.lock"), "format = 2\n").unwrap();
+    assert!(list(root).unwrap_err().contains("unsupported lock format"));
 }
 
 #[test]

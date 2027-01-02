@@ -19,6 +19,10 @@ fn lock_next(entries: &Vec<i64>, start: i64) -> pkg_span {
 
 // An unreadable application must never silently fall back to the library.
 fn lock_library(root: &Vec<i64>, library: bool) -> bool {
+    return lock_select_library(root, library, false);
+}
+
+fn lock_select_library(root: &Vec<i64>, library: bool, prefer: bool) -> bool {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let dir = pkg_join(root, "src");
     let entries = lock_listing(&dir);
@@ -32,6 +36,7 @@ fn lock_library(root: &Vec<i64>, library: bool) -> bool {
         i = entry.end + 1;
     }
     if library { pkg_check(lib, "expected src/lib.xeno"); }
+    if prefer && lib { return true; }
     if app && !library { return false; }
     pkg_check(lib, "expected src/main.xeno or src/lib.xeno");
     return true;
