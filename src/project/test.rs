@@ -1,5 +1,5 @@
 use super::{Project, read_text, reject_link};
-use crate::{Diagnostic, Program, frontend::Module};
+use crate::{Diagnostic, Program, frontend::Module, ir::Abi};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -78,7 +78,14 @@ impl ProjectTest<'_> {
             source: &self.source,
             base: self.base,
         };
-        crate::frontend::compile_modules(self.project.libraries().chain([test]))
+        let mut program = crate::frontend::compile_modules(self.project.libraries().chain([test]))?;
+        // The test calls library bodies internally, after checking the full C interface.
+        for function in &mut program.functions {
+            if function.pos < self.base && function.abi == Abi::ExportC {
+                function.abi = Abi::Xeno;
+            }
+        }
+        Ok(program)
     }
 
     /// Render an offset against the libraries, test entry and standard library.

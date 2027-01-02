@@ -26,7 +26,7 @@ fn driver_test_plan(options: driver_options, header: &mut Vec<i64>) -> Vec<i64> 
 // independent memories and receive no bytes from the caller's input stream.
 fn driver_test_module(source: Vec<i64>, modules: &mut Vec<i64>) {
     let mut info = vec::new();
-    let body = wasm::for_execution(source, &mut info);
+    let body = wasm::for_test(source, &mut info);
     let entry = vec::get(&info, 0);
     pkg_check(entry >= 0, "missing main function");
     vec::push(modules, entry);

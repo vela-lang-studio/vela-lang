@@ -77,11 +77,15 @@ def exercise(root, compiler, opts):
     proof = ["--total", "--solver", opts.solver]
     jit = ["--jit", "--node", opts.node]
     (project / "tests").mkdir()
-    (project / "tests/amount.xeno").write_text(source)
-    for engine in ([], ["--native"], jit):
-        result = run("test", *locked, *proof, *engine, out=b"42\n")
-        if not result.stderr.endswith(b"1 passed\n"):
-            raise RuntimeError(f"missing test summary: {result!r}")
+
+    def test_all_engines(test, expected):
+        (project / "tests/amount.xeno").write_text(test)
+        for engine in ([], ["--native"], jit):
+            result = run("test", *locked, *proof, *engine, out=expected)
+            if not result.stderr.endswith(b"1 passed\n") or b"total correctness" not in result.stderr:
+                raise RuntimeError(f"missing test summary: {result!r}")
+
+    test_all_engines(source, b"42\n")
     run("run", *locked, *jit, out=b"42\n")
     run("build", *locked, "--emit", "wasm", "-o", "bill.wasm")
     run("--liftoff-only", WASM_RUNNER, "bill.wasm", exe=opts.node, out=b"42\n")
@@ -130,6 +134,7 @@ def exercise(root, compiler, opts):
 
     (project / "src/lib.xeno").write_text(
         'pub extern "C" fn invoice() -> i64 { return scale::pair() + fees::fee(); }\n')
+    test_all_engines("fn main() -> i64 { return bill::invoice(); }\n", b"45\n")
     products = {"header": "bill.h", "obj": "bill-lib.o", "static": "libbill.a", "shared": "libbill.so"}
     (root / "client.xeno").write_text(
         'extern "C" fn invoice() -> i64; fn main() -> i64 { return invoice(); }\n')

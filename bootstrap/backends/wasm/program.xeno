@@ -2,22 +2,24 @@
 // and body passes still enforce application and library rules.
 fn compile_wasm(input: Vec<i64>) -> Vec<i64> {
     let mut info = vec::new();
-    return wasm_program(input, &mut info);
+    return wasm_program(input, &mut info, false);
 }
 
 fn compile_wasm_with_entry(input: Vec<i64>, entry: &mut Vec<i64>) -> Vec<i64> {
     let mut info = vec::new();
-    let image = wasm_program(input, &mut info);
+    let image = wasm_program(input, &mut info, false);
     vec::push(entry, vec::get(&info, 0));
     return image;
 }
 
 // Return the root main byte position and whether the module imports input.
-fn wasm_program(input: Vec<i64>, info: &mut Vec<i64>) -> Vec<i64> {
+fn wasm_program(input: Vec<i64>, info: &mut Vec<i64>, testing: bool) -> Vec<i64> {
     let mut functions = type_table();
     vec::set(&mut functions, 6, 2);
     let s = declared_source(input, &mut functions);
     let mut code = vec::new();
+    // Only the test executable can call C exports as internal Xeno functions.
+    if testing { vec::push(&mut code, application(&functions)); }
     let entry = checked_bodies(&mut code, &s, &functions, true);
     let mut pos = -1;
     if entry >= 0 { pos = vec::get(&functions, entry); }
@@ -36,6 +38,8 @@ fn c_linkage() -> bool { return false; }
 // Each signature reserves five words for its ordinal, body range, array
 // and slice scratch slots. end_program replaces this buffer with bytes.
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let mut test_root = 0;
+    if vec::len(out) != 0 { test_root = vec::pop(out); }
     while vec::len(out) < vec::len(functions) + vec::len(s) { vec::push(out, 0); }
     vec::set(out, 5, vec::len(functions));
     wasm_record_table(out, functions);
@@ -44,7 +48,12 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
     let mut count = 0;
     while f < vec::len(functions) {
         let pos = vec::get(functions, f);
-        check(abi(functions, f) == 0, pos, "Wasm does not support C ABI");
+        let kind = abi(functions, f);
+        if kind != 0 {
+            check(test_root != 0, pos, "Wasm does not support C ABI");
+            check(kind == 2, pos, "JIT tests do not support C ABI imports");
+            check(namespace(functions, f) != test_root, pos, "JIT tests do not support C ABI exports in test files, use the interpreter");
+        }
         check(vec::get(functions, f + 3) <= 1000, pos, "Wasm function exceeds 1000 parameters");
         vec::set(out, f, count);
         // A function name and a local declaration occupy distinct source
