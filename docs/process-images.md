@@ -23,7 +23,7 @@ process::run_image(image: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i6
 
 ## 复验
 
-以下命令从仓库根目录执行。使用已设置的 `CARGO_TARGET_DIR`、`TMPDIR` 和 `XENO_CACHE_DIR`，以及已安装的 GNU binutils、GCC、Clang、Node、Z3 和 Lean。
+以下命令从仓库根目录执行。使用已设置的 `CARGO_TARGET_DIR`、`TMPDIR` 和 `XENO_CACHE_DIR`，以及已安装的 Python 3、GNU binutils、GCC、Clang、Node、Z3 和 Lean。
 
 ```sh
 cargo test --release --locked --offline --test process --test bootstrap --test bootstrap_object \
@@ -35,6 +35,13 @@ export XENO="$CARGO_TARGET_DIR/release/xeno"
 CC=gcc scripts/bootstrap-native.sh --cross
 CC=clang scripts/bootstrap-native.sh --cross
 scripts/bootstrap-driver.sh
+```
+
+[嵌入式宿主复验](../tests/support/embedded_image.py)在进程启动后关闭标准描述符，绕过 Rust 程序启动时可能进行的自动补全。原实现中，匿名映像一旦取得编号 0 或 1 就会被子进程的标准流重定向覆盖。修复后，种子解释器仅在映像占用标准描述符时把它复制到编号至少为 3 且执行时关闭的描述符。复测八种关闭组合都得到相同的客体输出与状态。
+
+```sh
+cargo build --release --locked --offline --lib
+python3 tests/support/embedded_image.py "$CARGO_TARGET_DIR/release"
 ```
 
 [公共行为测试](../tests/support/process.rs)从种子和两条二代路径复验脚本拒绝、截断输入、真实退出码、信号、原始字节、八种标准流关闭组合与描述符耗尽。另用[同一测试程序](../tests/support/linked_image.rs)对照种子解释器和分别经 PIE、固定地址和静态链接的[自举应用对象](../tests/bootstrap_object.rs)。[变异测试](../tests/bootstrap/host.rs)只在打包前端增加宿主调用，验证后端拒绝未知名称和跨模块同名调用。
