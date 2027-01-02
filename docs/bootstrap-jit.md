@@ -2,6 +2,10 @@
 
 [适配器](../bootstrap/backends/jit/adapter.xeno)接收[自举 Wasm 生成器](bootstrap-wasm.md)的模块字节，调用 Node.js 的 V8 Liftoff 执行。它与[种子 JIT](wasm.md)共用[运行器](../scripts/wasm.cjs)。引擎不存在、编译失败或响应损坏都会报错，不切换到解释器。
 
+## 统一命令
+
+[多包自举驱动](bootstrap-toolchain.md)支持 `run --jit`。它从同一次受检函数遍历取得入口位置和读取导入标记。没有读取导入时，不等待标准输入。传 `--node /absolute/path/to/node` 可以指定引擎，省略时仅固定命令 `node` 通过 `/usr/bin/env` 查找。显式传入相对程序名、含等号的路径或用户程序参数会失败。
+
 ## 组合方式
 
 - 编译一次。调用 `compile_wasm_with_entry(input, &mut entry)`，传入源码或项目帧和空的 `Vec<i64>`。返回值是完整的 Wasm 模块，每个元素存放一个字节。生成器从同一次检查的声明表取出根包 `main` 标识符的字节位置，追加到 `entry`。没有入口时追加 `-1`，模块仍可独立使用，JIT 拒绝运行。
