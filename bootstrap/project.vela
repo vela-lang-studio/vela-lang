@@ -1,0 +1,161 @@
+// The two host operations supply file bytes and vendor digests.
+// Every span excludes its end and refers to the unmodified input bytes.
+struct pkg_span { start: i64, end: i64 }
+
+fn pkg_check(ok: bool, reason: str) {
+    if !ok {
+        io::print("#error project ");
+        io::println(reason);
+        assert false;
+    }
+    return;
+}
+
+fn pkg_byte(data: &Vec<i64>, i: i64) -> i64 {
+    if i >= vec::len(data) { return -1; }
+    return vec::get(data, i);
+}
+
+fn pkg_append(out: &mut Vec<i64>, data: &Vec<i64>, span: pkg_span) {
+    let mut i = span.start;
+    while i < span.end {
+        vec::push(out, vec::get(data, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_all(data: &Vec<i64>) -> pkg_span {
+    return pkg_span { start: 0, end: vec::len(data) };
+}
+
+fn pkg_text(out: &mut Vec<i64>, text: str) {
+    let mut i = 0;
+    while i < text::len(text) {
+        vec::push(out, text::byte(text, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_number(out: &mut Vec<i64>, n: i64) {
+    if n >= 10 { pkg_number(out, n / 10); }
+    vec::push(out, 48 + n % 10);
+    return;
+}
+
+fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
+    let mut path = vec::new();
+    pkg_append(&mut path, dir, pkg_all(dir));
+    vec::push(&mut path, 47);
+    pkg_text(&mut path, name);
+    let data = project_read(&path);
+    if vec::len(&data) == 1 && pkg_byte(&data, 0) == -1 {
+        io::print("#error project cannot read ");
+        let mut i = 0;
+        while i < vec::len(&path) {
+            io::write(vec::get(&path, i));
+            i = i + 1;
+        }
+        io::write(10);
+        assert false;
+    }
+    return data;
+}
+
+fn pkg_same(a: &Vec<i64>, left: pkg_span, b: &Vec<i64>, right: pkg_span) -> bool {
+    if left.end - left.start != right.end - right.start { return false; }
+    let mut i = 0;
+    while left.start + i < left.end {
+        if vec::get(a, left.start + i) != vec::get(b, right.start + i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pkg_prefix(s: &Vec<i64>, at: i64, word: str) -> bool {
+    let mut i = 0;
+    while i < text::len(word) {
+        if pkg_byte(s, at + i) != text::byte(word, i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pkg_is(s: &Vec<i64>, span: pkg_span, word: str) -> bool {
+    return span.end - span.start == text::len(word) && pkg_prefix(s, span.start, word);
+}
+
+fn pkg_space(s: &Vec<i64>, at: i64) -> i64 {
+    let mut i = at;
+    while pkg_byte(s, i) == 32 || pkg_byte(s, i) == 9 { i = i + 1; }
+    return i;
+}
+
+fn pkg_line(s: &Vec<i64>, at: i64) -> i64 {
+    let mut i = pkg_space(s, at);
+    if i == vec::len(s) { return i; }
+    pkg_check(pkg_byte(s, i) == 10, "expected end of line");
+    while pkg_byte(s, i) == 10 { i = pkg_space(s, i + 1); }
+    return i;
+}
+
+fn pkg_expect(s: &Vec<i64>, at: i64, word: str) -> i64 {
+    pkg_check(pkg_prefix(s, at, word), "unexpected field or unsupported TOML syntax");
+    return pkg_space(s, at + text::len(word));
+}
+
+fn pkg_field(s: &Vec<i64>, at: i64, key: str) -> i64 {
+    return pkg_expect(s, pkg_expect(s, at, key), "=");
+}
+
+fn pkg_string(s: &Vec<i64>, at: i64) -> pkg_span {
+    pkg_check(pkg_byte(s, at) == 34, "expected quoted string");
+    let mut i = at + 1;
+    while pkg_byte(s, i) != 34 {
+        pkg_check(pkg_byte(s, i) >= 32 && pkg_byte(s, i) != 92, "invalid or escaped string");
+        i = i + 1;
+    }
+    return pkg_span { start: at + 1, end: i };
+}
+
+fn pkg_value(s: &Vec<i64>, at: i64, key: str) -> pkg_span {
+    return pkg_string(s, pkg_field(s, at, key));
+}
+
+fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
+    let lock = pkg_file(root, "Vela.lock");
+    let mut p = pkg_field(&lock, 0, "format");
+    pkg_check(pkg_byte(&lock, p) == 49, "unsupported lock format");
+    p = pkg_line(&lock, p + 1);
+    p = pkg_line(&lock, pkg_expect(&lock, p, "[[package]]"));
+    let name = pkg_value(&lock, p, "name");
+    let version = pkg_value(&lock, pkg_line(&lock, name.end + 1), "version");
+    let origin = pkg_value(&lock, pkg_line(&lock, version.end + 1), "source");
+    pkg_check(pkg_is(&lock, origin, "."), "expected application root");
+    p = pkg_field(&lock, pkg_line(&lock, origin.end + 1), "dependencies");
+    p = pkg_line(&lock, pkg_expect(&lock, p, "[]"));
+    pkg_check(p == vec::len(&lock), "unexpected lock entry");
+
+    let manifest = pkg_file(root, "Vela.toml");
+    let mut m = pkg_line(&manifest, pkg_expect(&manifest, 0, "[package]"));
+    let actual = pkg_value(&manifest, m, "name");
+    let revision = pkg_value(&manifest, pkg_line(&manifest, actual.end + 1), "version");
+    pkg_check(pkg_same(&manifest, actual, &lock, name), "package name differs from lock");
+    pkg_check(pkg_same(&manifest, revision, &lock, version), "version differs from lock");
+    m = pkg_line(&manifest, revision.end + 1);
+    if m < vec::len(&manifest) {
+        m = pkg_line(&manifest, pkg_expect(&manifest, m, "[dependencies]"));
+    }
+    pkg_check(m == vec::len(&manifest), "unexpected manifest entry");
+    let source = pkg_file(root, "src/main.vela");
+    let mut out = vec::new();
+    pkg_text(&mut out, "#!vela-project-v1\n1\n");
+    pkg_append(&mut out, &lock, name);
+    vec::push(&mut out, 32);
+    pkg_number(&mut out, vec::len(&source));
+    pkg_text(&mut out, " 0\n");
+    pkg_append(&mut out, &source, pkg_all(&source));
+    vec::push(&mut out, 10);
+    return out;
+}
