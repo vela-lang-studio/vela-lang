@@ -64,9 +64,10 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     ];
     let file = root.path().join("bytes");
     std::fs::write(&file, b"\xff").unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let mut replace = with_path(&file);
     replace.push_str(
-        "let mut old=vec::new(u8);vec::push(&mut old,u8(255));let next=vec::new(u8);
+        "let mut old=vec::new(u8);assert fs::read_private(&path,&mut old);assert vec::get(&old,0)==u8(255);let next=vec::new(u8);
         assert !fs::replace(&path,&next,&next);assert fs::replace(&path,&old,&next);
         assert !fs::replace(&path,&old,&next);assert fs::replace(&path,&next,&old);
         assert fs::publish(&path,&next,true);assert fs::publish(&path,&old,false);return 42;}",

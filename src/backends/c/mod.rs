@@ -451,6 +451,7 @@ impl Emitter<'_> {
                     FileOp::PublishFile => "xeno_rt_fs_publish",
                     FileOp::ListDir => "xeno_rt_fs_list",
                     FileOp::ReadFile => "xeno_rt_fs_read",
+                    FileOp::ReadPrivate => "xeno_rt_fs_read_private",
                     FileOp::Lock => "xeno_rt_fs_lock",
                     FileOp::Unlock => "xeno_rt_fs_unlock",
                 }

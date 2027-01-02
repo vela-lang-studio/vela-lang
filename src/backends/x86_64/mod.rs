@@ -714,6 +714,7 @@ impl<'a> Emitter<'a> {
                     HostOp::EnvVar => rt::ENV_VAR,
                     HostOp::File(op) => match op {
                         FileOp::ReadFile => rt::FS_READ,
+                        FileOp::ReadPrivate => rt::FS_READ_PRIVATE,
                         FileOp::ListDir => rt::FS_LIST,
                         FileOp::ReplaceFile => rt::FS_REPLACE,
                         FileOp::CreateFile => rt::FS_CREATE,

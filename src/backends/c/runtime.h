@@ -358,7 +358,8 @@ static inline _Bool xeno_rt_fs_list(const xeno_rt_vec *path, xeno_rt_vec *out, s
     return 1;
 }
 
-static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+static inline _Bool xeno_rt_read_file(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos,
+                                      _Bool require_private) {
     char name[4096];
     if (!xeno_rt_path(path, name)) return 0;
     int fd = xeno_rt_open(name, O_RDONLY);
@@ -366,7 +367,8 @@ static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, s
     struct stat st;
     xeno_rt_vec v = {0};
     _Bool ok = 0;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+        (!require_private || (xeno_rt_private(&st) && st.st_nlink == 1))) {
         for (;;) {
             if (v.len == v.cap) xeno_rt_vec_grow(&v, 1, pos);
             ssize_t n = read(fd, (unsigned char *)v.data + v.len, v.cap - v.len);
@@ -382,6 +384,14 @@ static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, s
     xeno_rt_drop(out);
     *out = v;
     return 1;
+}
+
+static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+    return xeno_rt_read_file(path, out, pos, 0);
+}
+
+static inline _Bool xeno_rt_fs_read_private(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+    return xeno_rt_read_file(path, out, pos, 1);
 }
 #endif
 

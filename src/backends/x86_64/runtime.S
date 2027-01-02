@@ -545,6 +545,10 @@ process_image:
 fs_read:
     xor edx, edx
     jmp .Lread_open
+.global fs_read_private
+fs_read_private:
+    mov edx, -2
+    jmp .Lread_open
 .global fs_list
 fs_list:
     mov edx, 0x10000        # O_DIRECTORY
@@ -576,7 +580,11 @@ fs_private_dir:
     test rax, rax
     jz .Lbad_read_path
     mov rdi, rsp
+    xor esi, esi
+    test ebx, ebx
+    js .Lread_resolve
     mov esi, ebx
+.Lread_resolve:
     call .Lopen
     add rsp, 4096
 .Lread_fd:
@@ -590,6 +598,7 @@ fs_private_dir:
     mov rsi, rsp
     mov eax, 5              # fstat
     syscall
+    mov r8, [rsp + 16]      # st_nlink
     mov edx, [rsp + 24]     # st_mode
     mov esi, [rsp + 28]     # st_uid
     add rsp, 144
@@ -603,6 +612,13 @@ fs_private_dir:
     syscall
     cmp eax, esi
     jne .Lread_abort
+    cmp ebx, -2
+    jne .Lprivate_directory
+    cmp r8, 1
+    jne .Lread_abort
+    xor ebx, ebx
+    jmp .Lread_regular
+.Lprivate_directory:
     mov rdi, r13
     mov eax, 3              # close
     syscall

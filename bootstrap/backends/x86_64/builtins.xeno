@@ -85,6 +85,7 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "lock") { return rt_fs_lock(); }
         if matches(s, member, "unlock") { return rt_fs_unlock(); }
         if matches(s, member, "read") { return rt_fs_read(); }
+        if matches(s, member, "read_private") { return rt_fs_read_private(); }
         if matches(s, member, "list") { return rt_fs_list(); }
         if matches(s, member, "cwd") { return rt_fs_cwd(); }
         if matches(s, member, "mkdir") { return rt_fs_mkdir(); }

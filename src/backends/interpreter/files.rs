@@ -51,12 +51,12 @@ impl State {
                 };
                 return publish::write(&args[0].elements(), &args[1].elements(), policy);
             }
-            FileOp::ReadFile | FileOp::ListDir => {
+            FileOp::ReadFile | FileOp::ReadPrivate | FileOp::ListDir => {
                 let path = args[0].elements();
                 let data = if op == FileOp::ListDir {
                     list(&path)?
                 } else {
-                    read(&path)?
+                    read(&path, op == FileOp::ReadPrivate)?
                 };
                 *args[1].vector().borrow_mut() = data;
             }
@@ -99,9 +99,10 @@ fn cwd() -> Option<Vec<i64>> {
         .then(|| bytes.iter().copied().map(i64::from).collect())
 }
 
-fn read(path: &[i64]) -> Option<Vec<i64>> {
+fn read(path: &[i64], require_private: bool) -> Option<Vec<i64>> {
     let mut file = open(&path_bytes(path)?, OFlags::RDONLY)?;
-    if !file.metadata().ok()?.is_file() {
+    let info = file.metadata().ok()?;
+    if !info.is_file() || (require_private && (!private(&info) || info.nlink() != 1)) {
         return None;
     }
     let mut bytes = Vec::new();

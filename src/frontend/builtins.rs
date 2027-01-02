@@ -73,6 +73,11 @@ pub(super) fn call(
         ),
         ("fs", "list") => (Host(HostOp::File(FileOp::ListDir)), &[bytes, buffer], Bool),
         ("fs", "read") => (Host(HostOp::File(FileOp::ReadFile)), &[bytes, buffer], Bool),
+        ("fs", "read_private") => (
+            Host(HostOp::File(FileOp::ReadPrivate)),
+            &[bytes, buffer],
+            Bool,
+        ),
         ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
         ("env", "arg") => (Host(HostOp::Arg), &[Ty::I64], Vector(Integer::U8)),
         ("env", "var") => (Host(HostOp::EnvVar), &[bytes, buffer], Bool),
