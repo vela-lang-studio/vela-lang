@@ -1,6 +1,24 @@
 # 自举工具链调用宿主 C 编译器
 
-[Linux 宿主适配](../bootstrap/cli/toolchain/linux_cc.xeno)把 C 编译和最终链接分成两次独立调用。每一步只返回已经复查的字节。调用者负责选择入口、生成 C 和头文件、检查外部链接输入、决定验证范围和发布结果。本页覆盖 Linux x86-64 上的适配接口，命令行接入另行验收。
+[Linux 宿主适配](../bootstrap/cli/toolchain/linux_cc.xeno)把 C 编译和最终链接分成两次独立调用。每一步只返回已经复查的字节。调用者负责选择入口、生成 C 和头文件、检查外部链接输入、决定验证范围和发布结果。当前主机和原生目标均为 Linux x86-64。
+
+## 无宿主目标文件
+
+[统一工具链](bootstrap-toolchain.md)的 `build --emit freestanding` 接受单文件或项目，可用 `--lib` 选取项目库。至少定义一个 `pub extern "C"` 函数。这个目标只导出 C 接口，即使文件中另有 `main` 也不会加入进程入口。允许标量、文本、记录、定长数组和切片。所有函数都受检查，包括未调用的定义。禁止 C 导入、向量、输入输出及宿主操作。不能传入 `--link`。
+
+已有自举工具可将其绝对路径放在 `X`。下例先由 Xeno 检查源码和生成对象，再静态链接无运行库的汇编入口。
+
+```sh
+set -eu
+work=$(mktemp -d)
+"$X" build examples/ffi/math.xeno --emit freestanding --cc "$(command -v clang)" -o "$work/math.o"
+test -z "$(nm -u "$work/math.o")"
+gcc -static -nostdlib examples/ffi/entry_x86_64_linux.s "$work/math.o" -o "$work/bare"
+"$work/bare"
+scripts/bootstrap-freestanding.sh "$X"
+```
+
+`--verified` 和 `--total` 先在同一份源码上检查契约，失败时不启动 C 工具。得到的对象依赖 C 编译器正确性。需要逐条核对实际指令时请使用[受证对象](bootstrap-certificates.md)并遵守该子集的约束。
 
 ## 三个入口
 
@@ -40,3 +58,7 @@ cargo test --offline --locked --test selfhost a_locked_multi_package_toolchain
 另用二代驱动编译同一适配入口和 C 发射器。对 [C 调用示例](../examples/ffi/use_host.xeno)生成 C 源与头文件并编译 [host.c](../examples/ffi/host.c)。两种编译器与两种链接驱动交叉执行，自举静态归档和带 SONAME 的共享库各四组，均输出 `42`。[数学库](../examples/ffi/math.xeno)的两个无宿主对象经 `nm -u` 检查为空，再与[独立汇编入口](../examples/ffi/entry_x86_64_linux.s)静态链接并成功运行。
 
 按 `improve-codebase-architecture` 复查 [V05、V08、V10、V13 至 V18](requirements.md) 后，编译参数、工具状态和输出传输集中在宿主适配中。ELF 类型、程序头范围和函数导出判定与现有链接器共用。仅在临时源码副本中删除对象复查后，`nm -u` 能看到漏过的 `missing` 引用。删除可执行文件复查后，返回零但没有输出的工具导致测试夹具发布空文件。两处复查均保留。
+
+在 `540f7e6` 上，[无宿主复验](../scripts/bootstrap-freestanding.sh)对 `wire` 和 `header` 分别通过 93 和 115 条总正确性查询。GCC 和 Clang 分别生成对象，再分别与两种编译器的 C 客户端交叉链接。四种组合各检查 26 个偏移上的全部 65,536 个值，包括邻接字节的保持。每个静态程序都由独立的 `_start` 进入，无未解析符号、`INTERP` 或 `NEEDED`。另对空缓冲区观察到 `SIGILL`。外部调用者仍须提供有效内存及真实的可访问长度。
+
+七包 Xeno 源码共 1,496,571 字节。三代、保留对象再链接、末代自编和两种 C 重建的原生程序均为 1,630,208 字节，SHA-256 为 `b253e1bafc12c1234bf9ba1836f94dfa86060eeb41cff430949bea81ad2e81c8`。
