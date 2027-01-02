@@ -1,6 +1,6 @@
 // A certificate binds one source file, its export name, and the text of
 // an actual relocatable object. The source bytes never become Lean syntax.
-fn total_proof() -> bool { return true; }
+fn total_proof(out: &Vec<i64>) -> bool { return true; }
 
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     proof_program(out, s, functions, entry);

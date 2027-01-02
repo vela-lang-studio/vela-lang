@@ -1,14 +1,37 @@
-// Only writes to bindings already in scope can survive a back edge. Include
-// writes in nested loops and both arms of a branch, even when one arm returns.
+// A back edge can change values already in scope. One store preserves
+// length (1), but any assignment or possible resize dominates it (2).
+fn note_effect(effects: &mut Vec<i64>, slot: i64, keep_length: bool) {
+    if slot >= vec::len(effects) { return; }
+    if keep_length {
+        if vec::get(effects, slot) == 0 { vec::set(effects, slot, 1); }
+    } else { vec::set(effects, slot, 2); }
+    return;
+}
+
+// Include the guard, nested loops and both arms, even if one returns.
 fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, start: i64, stop: i64) {
+    let mut effects = vec::new();
+    while vec::len(&effects) < vec::len(state) { vec::push(&mut effects, 0); }
     let mut i = start;
     while i < stop {
         let op = proof_step(out, i);
-        if op.kind == 6 && op.a + 2 < vec::len(state) {
-            let ty = type_of(vec::get(state, op.a + 2));
-            vec::set(state, op.a + 2, arbitrary(smt, ty));
+        if op.kind == 6 { note_effect(&mut effects, proof_slot(op.a), false); }
+        if op.kind >= 22 && op.kind <= 24 { note_effect(&mut effects, op.a, op.kind == 24); }
+        if op.kind == 12 || op.kind == 16 {
+            let mut j = 0;
+            while j < op.b {
+                let arg = vec::get(out, i + 5 + j);
+                if arg < 0 { note_effect(&mut effects, -arg, false); }
+                j = j + 1;
+            }
         }
         i = after_step(i, op);
+    }
+    i = proof_slot(0);
+    while i < vec::len(&effects) {
+        let change = vec::get(&effects, i);
+        if change != 0 { freshen_slot(smt, state, i, change == 1); }
+        i = i + 3;
     }
     return;
 }
@@ -16,7 +39,7 @@ fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, star
 fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: ProofFunction,
     start: i64, op: ProofStep) {
     prove_steps(out, smt, state, f, start, op.id, 3);
-    freshen_writes(out, smt, state, op.a, op.b);
+    freshen_writes(out, smt, state, op.id, op.b);
     prove_steps(out, smt, state, f, start, op.id, 4);
     let before = vec::get(state, 1);
     prove_steps(out, smt, state, f, op.id, op.a, 0);
@@ -27,7 +50,7 @@ fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: Proof
     vec::set(&mut body, 0, binary(smt, 2, "and", path_id, test));
     prove_steps(out, smt, &mut body, f, op.a, op.b, 0);
     prove_steps(out, smt, &mut body, f, start, op.id, 5);
-    if total_proof() {
+    if total_proof(out) {
         let smaller = binary(smt, 2, "bvslt", vec::get(&body, 1), before);
         query(smt, vec::get(&body, 0), smaller, op.pos, "loop decrease", false);
     }
