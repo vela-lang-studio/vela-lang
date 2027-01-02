@@ -100,7 +100,7 @@ theorem adapterCall (n : Nat) (room : 8 * Xeno.subject.stackWords ≤ n + 40)
     {cpu with rax := hold} (padStack extra pad (bp :: ra :: args)) post leaf
   refine ⟨v, ?_, ok⟩
   dsimp only
-  unfold viaAdapter relay call
+  unfold viaAdapter relay call resume
   rw [loaded.second, if_neg (fun h => h rfl), adapterArguments n aligned fits extra pad bp ra active request hold cpu tail]
   simp [push, show ¬ n + 48 < 8 by omega]
   rw [ret]
@@ -125,7 +125,7 @@ private theorem throughForward (n : Nat) (room : 8 * Xeno.subject.stackWords ≤
     (0 :: bp :: ra :: args) post leaf
   refine ⟨v, ?_, ok⟩
   dsimp only
-  unfold invoke relay call
+  unfold invoke relay call resume
   rw [loaded.first, if_neg (fun h => h rfl),
     forwardArguments (n + 64 + gap extra) fits pad bp ra active request hold cpu tail]
   have next : n + 64 + gap extra - 8 = n + 56 + gap extra := by omega
