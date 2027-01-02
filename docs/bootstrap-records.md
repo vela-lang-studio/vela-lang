@@ -21,7 +21,7 @@ C 发射器用内部编号命名类型和成员，生成 `_Static_assert` 检查
 
 ## 重建和从旧二代升级
 
-编译器本身仍采用上一代支持的语法，新增结构体语法只用于被编译的程序。直接路径沿用[原生自举](bootstrap-native.md)的运行时打包步骤。已有旧二代 ELF 和新版完整源码时，`./old < new.vela > upgraded && chmod +x upgraded` 即可升级。C 路径用旧二代编译新版 `bootstrap/velac.vela`，再用宿主 C 编译器生成可执行文件。
+编译器本身仍采用上一代支持的语法，新增结构体语法只用于被编译的程序。直接路径沿用[原生自举](bootstrap-native.md)的运行时打包步骤。已有旧二代 ELF 和新版完整源码时，`./old < new.vela > upgraded && chmod +x upgraded` 即可升级。C 路径用旧二代编译一份完整源码，再用宿主 C 编译器生成可执行文件。下文的历史提交可直接使用 `bootstrap/velac.vela`。当前版本须先[打包标准库](bootstrap-stdlib.md)。
 
 复现时沿用[从旧二代升级](bootstrap-observations.md#从旧二代升级)的脚本，设置 `old=eb0689e`、`new=4d0b655`，把最后的示例循环改为 `for name in packet counter take; do`。用 `CC=gcc` 和 `CC=clang` 各运行一次。种子仅建立旧版第一代和新版的独立对照，升级前移除临时种子，Vela 编译器在 `PATH=/nonexistent` 下执行。
 

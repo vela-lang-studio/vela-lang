@@ -2,11 +2,11 @@
 
 单文件编译器共用前端。以下说明生成 C 的路径。另有[直接原生自举](bootstrap-native.md)，打包运行时并产生第一代后，编译器能直接生成 Linux x86-64 ELF。两个发射器可以交叉重建。
 
-[velac.vela](../bootstrap/velac.vela) 是用 Vela 写的单文件编译器。它从标准输入读取一份 UTF-8 源码，向标准输出生成一个 C11 翻译单元。它能编译自身，也能编译新程序。词法分析、签名收集、表达式解析、控制流、类型与所有权检查、临时值和释放代码生成都在这份 Vela 源码中完成。
+[velac.vela](../bootstrap/velac.vela) 是用 Vela 写的编译器模板。先用 [`scripts/bootstrap-native-source.py --c`](bootstrap-stdlib.md) 打包三个标准库模块，得到完整的单文件编译器源码。编译器从标准输入读取一份 UTF-8 源码，向标准输出生成一个 C11 翻译单元。它能编译自身，也能编译新程序。词法分析、签名收集、表达式解析、控制流、类型与所有权检查、临时值和释放代码生成都在这份 Vela 源码中完成。
 
 ## 复验
 
-在 Linux x86-64 的干净工作树中，准备构建种子的 Rust/Cargo、Cargo.lock 中的依赖、GNU binutils、GCC 或 Clang、系统 C 开发环境和常规 shell 工具。临时目录须允许执行。仓库根目录可直接运行以下命令。
+在 Linux x86-64 的干净工作树中，准备构建种子的 Rust/Cargo、Cargo.lock 中的依赖、Python 3、GNU binutils、GCC 或 Clang、系统 C 开发环境和常规 shell 工具。临时目录须允许执行。仓库根目录可直接运行以下命令。
 
 ```sh
 scripts/bootstrap.sh
@@ -16,7 +16,7 @@ cargo test --locked --test bootstrap
 
 [脚本](../scripts/bootstrap.sh)默认把种子构建到独立临时目录并删除构建缓存。已有可信的种子时，可以用 `VELA=/absolute/path/to/vela scripts/bootstrap.sh` 跳过 Cargo。脚本只操作该可执行文件的临时副本。`CC` 应为一个可执行文件名或路径。
 
-1. 用 `vela build bootstrap/velac.vela --release -o stage1` 生成第一代。把自举源码和 [runtime.h](../src/native/runtime.h) 复制到私有临时目录，进入该目录并删除种子副本。
+1. 在私有临时目录打包出 `velac.vela` 并复制 [runtime.h](../src/native/runtime.h)。用 `vela build velac.vela --release -o stage1` 生成第一代，随后删除种子副本。
 2. 第一代从标准输入读取自身源码，产生 `stage2.c`。用 `cc -std=c11 -O3 -I. -x c - -o stage2 < stage2.c` 生成第二代。后续步骤不再调用 Cargo、Rust 前端或种子。
 3. 第二代读取同一份源码，以相同选项生成 `stage3.c` 和第三代可执行文件。两次 C 编译都从标准输入取源码，避免不同文件名写入目标文件。分别用 `cmp` 逐字节比较 C 文件和原生文件，并打印 SHA-256。
 4. 第二代和第三代分别编译一个新的字节流程序。两次读取、前向调用、向量转移和短路运算应产生 `sum=42` 和换行。两代还必须拒绝缺少分号、返回类型错误、移动后使用和借用冲突。每条负例都检查退出码和诊断。
@@ -28,8 +28,9 @@ cargo test --locked --test bootstrap
 set -e
 work=$(mktemp -d)
 cargo build --locked --bin vela --target-dir "$work/seed"
-"$work/seed/debug/vela" build bootstrap/velac.vela --release -o "$work/stage1"
-"$work/stage1" <bootstrap/velac.vela >"$work/stage2.c"
+scripts/bootstrap-native-source.py --c > "$work/velac.vela"
+"$work/seed/debug/vela" build "$work/velac.vela" --release -o "$work/stage1"
+"$work/stage1" < "$work/velac.vela" > "$work/stage2.c"
 cc -std=c11 -O3 -Isrc/native -x c - -o "$work/stage2" <"$work/stage2.c"
 "$work/stage2" <examples/count.vela >"$work/count.c"
 cc -std=c11 -O3 -Isrc/native -x c - -o "$work/count" <"$work/count.c"
@@ -42,7 +43,7 @@ nm -u "$work/stage2"
 ## 支持范围
 
 - 单文件、显式 `return;` 或 `return expr;`、简单语句分号、局部类型推断、`let mut`、赋值、`if`、`else`、`while`、前向引用和递归。入口为无参数的 `fn main()` 或 `fn main() -> i64`。
-- [八种定宽整数和受检转换](bootstrap-widths.md)、`bool`、`str`、`Vec<i64>`、共享和独占调用借用。支持[文本、向量和字节流](standard-library.md)中的操作，尚未装入数值库 `math`、对齐库 `mem` 和字节序库 `bytes`。调用实参和二元操作数依次求值，短路右侧只在需要时执行。支持十进制、十六进制和二进制整数字面量，允许数字间的下划线。普通加减乘与取负检查溢出，除法和取余先检查零及最小值与负一的组合。按位与、或、异或、取反、左右移遵循[整数规则](language.md)，移位量须为非负 `i64`，并小于左操作数的位宽。
+- [八种定宽整数和受检转换](bootstrap-widths.md)、`bool`、`str`、`Vec<i64>`、共享和独占调用借用。支持[文本、向量和字节流](standard-library.md)中的操作，可以调用[数值库 `math`、对齐库 `mem` 和字节序库 `bytes`](bootstrap-stdlib.md)。调用实参和二元操作数依次求值，短路右侧只在需要时执行。支持十进制、十六进制和二进制整数字面量，允许数字间的下划线。普通加减乘与取负检查溢出，除法和取余先检查零及最小值与负一的组合。按位与、或、异或、取反、左右移遵循[整数规则](language.md)，移位量须为非负 `i64`，并小于左操作数的位宽。
 - `requires`、`ensures`、`invariant` 和 `assert` 在运行时检查。后置条件在所有正常返回路径合流后执行，循环不变量在每次判断条件前执行。前三者和度量表达式允许[序列的只读观察](bootstrap-observations.md)，后置条件可以用 `&result` 读取返回的向量，用 [`old`](bootstrap-old.md) 保存入口观察。函数和循环的 [`decreases` 度量](termination.md)及[`modifies` 写入范围](bootstrap-ranges.md)都会检查类型、作用域和借用，不生成执行代码。自举编译器不提供 [SMT 静态验证](verification.md) 或目标代码正确性证明。
 - 语句块最多嵌套 64 层，每个表达式最多 128 次递归解析。源码允许 UTF-8 注释和字面量，词法分隔限 ASCII 空白。参数和实参列表可有一个尾逗号。只编译含入口的独立程序。支持 `pub`、[结构体、字段更新与布局查询](bootstrap-records.md)、[定长整数数组](bootstrap-arrays.md)和[共享与独占切片](bootstrap-slices.md)。尚不支持包、`extern`、JIT、Wasm、无宿主目标或生成目标文件的命令行选项。
 

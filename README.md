@@ -17,7 +17,7 @@ fn main() -> i64 {
 
 ## 从源码运行
 
-使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，机器码证明和完整测试还需要 Lean 4.19.0，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。在仓库根目录执行以下命令。
+使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，机器码证明和完整测试还需要 Lean 4.19.0，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。自举打包需要 Python 3，Linux 上的内存上限测试使用 util-linux 的 `prlimit`。在仓库根目录执行以下命令。
 
 ```sh
 cargo build --release --locked
@@ -58,7 +58,7 @@ scripts/bootstrap.sh
 scripts/bootstrap-native.sh --cross
 ```
 
-用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[调用借用切片](docs/bootstrap-slices.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)与[写入范围声明](docs/bootstrap-ranges.md)。初始打包使用 Python 3 和 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
+用 Vela 编写的[单文件编译器](bootstrap/velac.vela)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[调用借用切片](docs/bootstrap-slices.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)、[写入范围声明](docs/bootstrap-ranges.md)和[数值、对齐与字节序标准库](docs/bootstrap-stdlib.md)。初始打包使用 Python 3，直接路径另需 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
 
 ## 文档
 

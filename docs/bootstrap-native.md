@@ -42,7 +42,7 @@ chmod +x count
 
 ## 单文件源码与可信基
 
-[源码生成器](../scripts/bootstrap-native-source.py)在构建第一代之前执行一次。它取 [velac.vela](../bootstrap/velac.vela) 中 `// C11 backend` 之前的共享前端，接上 [Vela 的 x86-64 发射器](../bootstrap/x86_64.vela)。原文件本身仍可直接走 [C11 路径](bootstrap.md)。两条路径共用签名收集、表达式解析、类型、作用域、所有权和借用检查。检查器按求值顺序调用发射函数，C 后端输出具名临时变量，原生后端生成机器指令。
+[源码生成器](../scripts/bootstrap-native-source.py)在构建第一代之前执行一次。它取 [velac.vela](../bootstrap/velac.vela) 中 `// C11 backend` 之前的共享前端，接上 [Vela 的 x86-64 发射器](../bootstrap/x86_64.vela)。两条路径都把[标准库源码](bootstrap-stdlib.md)打包进编译器。加 `--c` 时保留原模板中的 C 发射器，生成用于 [C11 路径](bootstrap.md)的完整源码。两条路径共用签名收集、表达式解析、类型、作用域、所有权和借用检查。检查器按求值顺序调用发射函数，C 后端输出具名临时变量，原生后端生成机器指令。
 
 生成器仅用 `as`、`ld`、`objcopy` 和 `nm` 处理[固定运行时](../src/fast/runtime.S)。它把从零地址链接的 `.text` 字节编码为一个十六进制 Vela 字符串，把运行时入口偏移编码为 Vela 函数。用相同工具运行生成器两次可用 `cmp` 检查源码一致性。运行时提供字节流、十进制输出、向量映射和错误退出。编译器自身、ELF 文件头、函数体和跳转位移都由 Vela 源码生成。保留 `compiler.vela` 和第一代可执行文件就可以在同一目标平台继续自举。
 
@@ -52,8 +52,8 @@ chmod +x count
 
 ## 覆盖和限制
 
-- 支持[自举子集](bootstrap.md)中的显式 `return`、简单语句分号、分支循环、前向调用与递归、[八种受检整数与转换](bootstrap-widths.md)和位运算、[结构体、布局查询与字段更新](bootstrap-records.md)、[定长数组](bootstrap-arrays.md)、[切片读写](bootstrap-slices.md)、[序列契约](bootstrap-observations.md)、[入口值](bootstrap-old.md)、`bool`、`str`、`Vec<i64>`、调用借用和字节流。前置条件、后置条件、循环不变量和断言运行时检查。[`modifies` 和 `decreases`](bootstrap-ranges.md)检查类型、作用域与借用，不发射表达式或字面量。
-- 只编译含入口的单个文件。包和依赖解析、C ABI、目标文件、跨平台代码生成、解释器、JIT、Wasm、静态验证与证书仍在 Rust 种子的范围内。这里的私有栈调用约定不提供 C 互操作。
+- 支持[自举子集](bootstrap.md)中的显式 `return`、简单语句分号、分支循环、前向调用与递归、[八种受检整数与转换](bootstrap-widths.md)和位运算、[结构体、布局查询与字段更新](bootstrap-records.md)、[定长数组](bootstrap-arrays.md)、[切片读写](bootstrap-slices.md)、[序列契约](bootstrap-observations.md)、[入口值](bootstrap-old.md)、`bool`、`str`、`Vec<i64>`、调用借用、字节流和[标准库](bootstrap-stdlib.md)。前置条件、后置条件、循环不变量和断言运行时检查。[`modifies` 和 `decreases`](bootstrap-ranges.md)检查类型、作用域与借用，不发射表达式或字面量。
+- 接受一个带入口的用户文件，可调用内置的三个函数模块。用户包和依赖解析、C ABI、目标文件、跨平台代码生成、解释器、JIT、Wasm、静态验证与证书仍在 Rust 种子的范围内。这里的私有栈调用约定不提供 C 互操作。
 - 沿用 64 层语句块限制、每个表达式 128 次递归解析预算以及按读取和确定写入判断的循环移动检查。ELF 大小限制为 2 GiB 以下，运行时源码位置按 32 位编码。源码与产物用每字节一个 `i64` 的向量暂存，每字节读写需单独系统调用。内存、栈深度和映射数量受宿主限制。陷阱终止进程，不逐帧释放。
 
 ## 实测证据
