@@ -1,34 +1,71 @@
 use super::{Diagnostic, NativeTarget, Program};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs, io};
 
-// Keep compiler intermediates beside the destination for an atomic final rename.
-struct Staging(PathBuf);
-
-impl Staging {
-    fn new(parent: &Path) -> io::Result<Self> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        loop {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!(".xeno-{}-{id}", std::process::id()));
-            match builder.create(&dir) {
-                Ok(()) => return Ok(Self(dir)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-    }
+fn cc() -> Command {
+    Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()))
 }
 
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+fn run(command: &mut Command, stage: &str, output: &Path) -> io::Result<()> {
+    let result = command.arg("-o").arg(output).output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(format!(
+            "{stage} {}: {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        )));
     }
+    let info = output.symlink_metadata()?;
+    if !info.is_file() || info.len() == 0 {
+        return Err(io::Error::other(format!(
+            "{stage} did not produce a regular artifact"
+        )));
+    }
+    Ok(())
+}
+
+fn compile(
+    source: &Path,
+    object: &Path,
+    target: NativeTarget,
+    header: Option<&Path>,
+) -> io::Result<()> {
+    let mut command = cc();
+    command.args(["-std=c11", "-O3", "-c"]);
+    if target == NativeTarget::Freestanding {
+        command.args([
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-fno-asynchronous-unwind-tables",
+            "-fno-unwind-tables",
+        ]);
+    }
+    if let Some(header) = header {
+        command.arg("-include").arg(header);
+    }
+    run(command.arg(source), "C compiler", object)
+}
+
+fn check_freestanding(binary: &Path) -> io::Result<()> {
+    let symbols = Command::new("nm")
+        .arg("-u")
+        .arg(binary)
+        .output()
+        .map_err(|e| io::Error::other(format!("cannot check freestanding symbols with nm: {e}")))?;
+    if !symbols.status.success() || !symbols.stderr.is_empty() {
+        return Err(io::Error::other(format!(
+            "cannot check freestanding symbols: {}",
+            String::from_utf8_lossy(&symbols.stderr).trim()
+        )));
+    }
+    if !symbols.stdout.is_empty() {
+        return Err(io::Error::other(format!(
+            "undefined symbols in freestanding object: {}",
+            String::from_utf8_lossy(&symbols.stdout).trim()
+        )));
+    }
+    Ok(())
 }
 
 impl Program {
@@ -67,81 +104,56 @@ impl Program {
             return Err(io::Error::other("output must be a regular file"));
         }
         let existing_output = output.canonicalize().ok();
-        let dir = Staging::new(
+        let dir = tempfile::tempdir_in(
             output
                 .parent()
                 .ok_or_else(|| io::Error::other("invalid output path"))?,
         )?;
-        let unit = dir.0.join("program.c");
-        let binary = dir.0.join("artifact");
+        let unit = dir.path().join("program.c");
+        let object = dir.path().join("program.o");
         fs::write(&unit, source)?;
-        let mut command = Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()));
-        command.args(["-std=c11", "-O3"]);
+        compile(&unit, &object, target, None)?;
         if target != NativeTarget::Executable {
-            command.arg("-c");
+            if target == NativeTarget::Freestanding {
+                check_freestanding(&object)?;
+            }
+            return fs::rename(object, output);
         }
-        if target == NativeTarget::Freestanding {
-            command.args([
-                "-ffreestanding",
-                "-fno-stack-protector",
-                "-fno-asynchronous-unwind-tables",
-                "-fno-unwind-tables",
-            ]);
-        }
-        if !link.is_empty() {
-            let header = dir.0.join("api.h");
-            fs::write(&header, self.c_header())?;
-            command.arg("-include").arg(header);
-        }
-        command.arg(unit);
-        for path in link {
+        let mut command = cc();
+        command.arg(object);
+        let header = dir.path().join("api.h");
+        for (i, path) in link.iter().enumerate() {
             // Absolute paths cannot become compiler options or response files.
             let input = path.canonicalize()?;
             if existing_output.as_ref() == Some(&input) {
                 return Err(io::Error::other("cannot overwrite a link input"));
             }
-            if !input.is_file()
-                || !matches!(
-                    input.extension().and_then(|e| e.to_str()),
-                    Some("c" | "o" | "a")
-                )
-            {
+            if !input.is_file() {
                 return Err(io::Error::other(format!(
-                    "expected a regular .c, .o or .a file: {}",
+                    "expected a regular file: {}",
                     path.display()
                 )));
             }
-            command.arg(input);
-        }
-        let result = command.arg("-o").arg(&binary).output()?;
-        if !result.status.success() {
-            return Err(io::Error::other(format!(
-                "C compiler {}: {}",
-                result.status,
-                String::from_utf8_lossy(&result.stderr).trim()
-            )));
-        }
-        if target == NativeTarget::Freestanding {
-            let symbols = Command::new("nm")
-                .arg("-u")
-                .arg(&binary)
-                .output()
-                .map_err(|e| {
-                    io::Error::other(format!("cannot check freestanding symbols with nm: {e}"))
-                })?;
-            if !symbols.status.success() || !symbols.stderr.is_empty() {
-                return Err(io::Error::other(format!(
-                    "cannot check freestanding symbols: {}",
-                    String::from_utf8_lossy(&symbols.stderr).trim()
-                )));
-            }
-            if !symbols.stdout.is_empty() {
-                return Err(io::Error::other(format!(
-                    "undefined symbols in freestanding object: {}",
-                    String::from_utf8_lossy(&symbols.stdout).trim()
-                )));
+            match input.extension().and_then(|s| s.to_str()) {
+                Some("c") => {
+                    fs::write(&header, self.c_header())?;
+                    let host = dir.path().join(format!("host-{i}.o"));
+                    compile(&input, &host, target, Some(&header))?;
+                    command.arg(host);
+                }
+                Some("o" | "a") => {
+                    command.arg(input);
+                }
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "expected a regular .c, .o or .a file: {}",
+                        path.display()
+                    )));
+                }
             }
         }
+        let binary = dir.path().join("artifact");
+        run(&mut command, "linker", &binary)?;
         fs::rename(binary, output)
     }
 }
