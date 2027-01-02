@@ -16,7 +16,8 @@ def xeno_string(data):
 
 
 def paths(file):
-    names = file.read_text(encoding="utf-8").splitlines()
+    data = file.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    names = data.removesuffix("\n").split("\n")
     if not names or not all(re.fullmatch(r"[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*(?:\.xeno)?", name) for name in names):
         raise ValueError(f"invalid source list {file}")
     return names
@@ -71,11 +72,18 @@ def emit_runtime(root, driver):
         print(f'fn runtime_bindings() -> str {{ return {xeno_string(text.encode())}; }}')
 
 
-def emit_models(root):
-    for file in ("Compiler", "Loop", "Steps", "Prefix", "Calls"):
-        name = "model" if file == "Compiler" else file.lower()
-        data = (root / f"proof/{file}.lean").read_bytes()
-        print(f"fn lean_{name}() -> str {{ return {xeno_string(data)}; }}")
+def emit_models(root, target):
+    data = (root / "bootstrap/models").read_bytes().decode("utf-8").replace("\r\n", "\n")
+    for line in data.removesuffix("\n").split("\n"):
+        match = re.fullmatch(
+            r"([a-z][a-z0-9_]*) ([A-Za-z_][A-Za-z0-9_]*) ([A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*\.(?:lean|smt2))", line
+        )
+        if not match:
+            raise ValueError("invalid model entry")
+        owner, name, path = match.groups()
+        if owner == target:
+            contents = (root / path).read_bytes()
+            print(f"fn {name}() -> str {{ return {xeno_string(contents)}; }}")
 
 
 def main():
@@ -95,8 +103,7 @@ def main():
     emit_libraries(root)
     if args.target in ("native", "driver"):
         emit_runtime(root, args.target == "driver")
-    if args.target == "certificate":
-        emit_models(root)
+    emit_models(root, args.target)
 
 
 if __name__ == "__main__":

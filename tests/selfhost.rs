@@ -362,8 +362,9 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         let model = format!("{name}.lean");
         fs::copy(Path::new("proof").join(&model), models.join(model)).unwrap();
     }
-    // Exercise embedding independently of the optional certificate emitter.
-    fs::write(targets.join("certificate"), "cli/stream.xeno\n").unwrap();
+    let utf8 = Path::new("src/verification/utf8.smt2");
+    fs::create_dir_all(dir.join(utf8).parent().unwrap()).unwrap();
+    fs::copy(utf8, dir.join(utf8)).unwrap();
     let assembly = Path::new("src/backends/x86_64/runtime.S");
     fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
     fs::copy(assembly, dir.join(assembly)).unwrap();
@@ -396,11 +397,53 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     ] {
         packed(mode, name);
     }
+    let verification = fs::read_to_string(dir.join("verification.xeno")).unwrap();
+    assert!(verification.contains("fn utf8_model() -> str"));
+    assert!(verification.contains("(define-sort Text"));
+    assert!(!verification.contains("fn lean_model() -> str"));
     let embedded = fs::read_to_string(dir.join("models.xeno")).unwrap();
+    assert!(!embedded.contains("fn utf8_model() -> str"));
+    success(run(
+        dir,
+        &driver,
+        &["build", "models.xeno", "-o", "certifier"],
+    ));
+    let proof = Path::new("proof/examples/successor.lean");
+    let source = Path::new("proof/examples/successor.xeno");
+    let generated = success(
+        Command::new(dir.join("certifier"))
+            .arg("--object")
+            .stdin(fs::File::open(source).unwrap())
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap(),
+    );
+    let expected = xeno::certify(
+        &fs::read_to_string(source).unwrap(),
+        Some(&fs::read_to_string(proof).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(generated, expected.object);
     for part in ["model", "loop", "steps", "prefix", "calls"] {
         assert!(embedded.contains(&format!("fn lean_{part}() -> str")));
     }
     assert!(fs::read(dir.join("c.xeno")).unwrap() == fs::read(dir.join("custom.xeno")).unwrap());
+    for invalid in [
+        "cli/stream.xeno\u{b}cli/stream.xeno\n",
+        "cli/stream.xeno\rcli/stream.xeno\n",
+        "cli/stream.xeno\r",
+        "cli/../cli/stream.xeno\n",
+        "cli//stream.xeno\n",
+        "cli/stream.xeno\n\n",
+    ] {
+        fs::write(targets.join("custom"), invalid).unwrap();
+        let initial = Command::new(&pack).arg("--custom").output().unwrap();
+        assert!(!initial.status.success(), "host accepted {invalid:?}");
+        let result = run(dir, &driver, &["pack", "--custom", "-o", "bad.xeno"]);
+        assert!(!result.status.success(), "driver accepted {invalid:?}");
+        assert!(!dir.join("bad.xeno").exists());
+    }
     success(run(
         dir,
         &driver,

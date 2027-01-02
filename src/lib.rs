@@ -13,5 +13,5 @@ pub use backends::{Certificate, certify, check_certificate};
 pub use diagnostic::Diagnostic;
 pub use frontend::compile;
 pub use ir::Program;
-pub use target::NativeTarget;
+pub use target::{ArtifactFormat, NativeTarget};
 pub use verification::Verification;

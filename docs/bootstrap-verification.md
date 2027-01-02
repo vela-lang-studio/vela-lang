@@ -4,7 +4,7 @@
 
 ## 复验
 
-在 Linux x86-64 上从仓库根目录运行。需要种子编译器、Python 3、GNU binutils 和 Z3。若已保留二代编译器，可直接打包并编译验证器。
+在 Linux x86-64 上从仓库根目录运行。需要种子编译器、Python 3、GNU binutils 和 Z3。若已保留带命令行的二代编译器，可[直接打包并编译验证器](bootstrap-pack.md)，无需 Python 和 GNU binutils。
 
 ```sh
 set -eu
