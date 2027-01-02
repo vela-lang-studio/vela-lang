@@ -15,10 +15,24 @@ if ! "$verifier" "$@" < "$work/source" > "$work/query"; then
     cat "$work/query"
     exit 1
 fi
+if ! count=$(grep -Fxc '(check-sat)' "$work/query"); then
+    echo "missing SMT obligations" >&2
+    exit 1
+fi
 if ! z3 -in -smt2 -t:5000 -T:30 < "$work/query" > "$work/answers" 2> "$work/errors" ||
     [ -s "$work/errors" ]; then
     echo "z3 failed" >&2
     cat "$work/errors" "$work/answers" >&2
     exit 1
 fi
-"$verifier" "$@" --check "$work/answers" < "$work/source"
+if ! "$verifier" "$@" --check "$work/answers" < "$work/source" > "$work/result"; then
+    cat "$work/result"
+    exit 1
+fi
+suffix=
+if [ "$#" -eq 1 ]; then suffix=' (total correctness)'; fi
+if ! printf 'checked %s scalar obligations%s\n' "$count" "$suffix" | cmp -s - "$work/result"; then
+    echo "unexpected SMT verification summary" >&2
+    exit 1
+fi
+cat "$work/result"

@@ -65,6 +65,7 @@ fn self_hosted_reflection_matches_the_checked_machine_code_theorem() {
         fs::read(work.path().join("actual.o")).unwrap()
     );
     rejects_untrusted_axioms(work.path());
+    automatic_verification(work.path());
     source_and_object_are_bound(work.path());
     model_selection(work.path());
 }
@@ -212,4 +213,63 @@ fn model_selection(dir: &Path) {
     ] {
         super::refused(invoke(source), reason);
     }
+}
+
+// Keep the SMT proof separate from the Lean theorem about the actual bytes.
+fn automatic_verification(dir: &Path) {
+    let smt = verifier("verify");
+    let verifier_path = smt.path().join("verify");
+    let input = dir.join("input.xeno");
+    let original = fs::read_to_string(&input).unwrap();
+    let translated = run(Command::new(dir.join("certificate"))
+        .current_dir(dir)
+        .env("PATH", "/nonexistent")
+        .args(["--translate", "actual.o"])
+        .stdin(fs::File::open(&input).unwrap()));
+    let proof = String::from_utf8(translated.stdout).unwrap();
+    assert!(proof.contains("theorem object_correct : Preserves subject text :="));
+    assert!(!proof.contains("theorem user_contract :"));
+    let auto = |verifier: &Path| {
+        Command::new("bootstrap/verification/certificate/build.sh")
+            .arg(dir.join("certificate"))
+            .arg("--auto")
+            .arg(verifier)
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap()
+    };
+    let built = auto(&verifier_path);
+    assert!(
+        built.status.success() && built.stderr.is_empty(),
+        "{built:?}"
+    );
+    assert_eq!(built.stdout, fs::read(dir.join("actual.o")).unwrap());
+    for (source, reason, process) in [
+        (
+            original.clone(),
+            "missing SMT obligations",
+            Path::new("/bin/true"),
+        ),
+        (
+            original.replace("result > x", "result < x"),
+            "postcondition obligation counterexample",
+            verifier_path.as_path(),
+        ),
+        (
+            include_str!("../../proof/examples/advance_by.xeno")
+                .replace("decreases remaining;", "decreases 1;"),
+            "loop decrease obligation counterexample",
+            verifier_path.as_path(),
+        ),
+    ] {
+        fs::write(&input, source).unwrap();
+        let rejected = auto(process);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(
+            rejected.stdout.is_empty()
+                && String::from_utf8_lossy(&rejected.stderr).contains(reason),
+            "{rejected:?}"
+        );
+    }
+    fs::write(input, original).unwrap();
 }

@@ -1,8 +1,8 @@
-# 用自举工具生成和复核有手写证明的机器码
+# 用自举工具生成和复核 AMD64 机器码
 
-对应 [V09b、V09c、V09d、V10、V13、V15、V16、V17、V18](requirements.md)。独立的 `--certificate` 目标接受单文件源码、Linux AMD64 System V 的 ELF64 可重定位文件和手写 Lean 证明。它用 Xeno 生成候选对象，也能复核给定对象的布局与指令，生成可独立审阅的 Lean 文件。外部 Lean 4.19.0 按[同一套机器模型](certificates.md)复核，证明目标包含对象中的指令字节。此路径不使用 Z3。
+对应 [V09b、V09c、V09d、V10、V13、V15、V16、V17、V18](requirements.md)。独立的 `--certificate` 目标接受单文件源码、Linux AMD64 System V 的 ELF64 可重定位文件和手写 Lean 证明。它用 Xeno 生成候选对象，也能复核给定对象的布局与指令，生成可独立审阅的 Lean 文件。外部 Lean 4.19.0 按[同一套机器模型](certificates.md)复核，证明目标包含对象中的指令字节。手写证明路径不使用 Z3。自动路径额外执行一次源级 SMT 总正确性验证。
 
-## 从仓库根目录复验
+## 从仓库根目录复验手写证明
 
 下例需要已有二代编译器，构建方法见[自举验证器](bootstrap-verification.md)。已有证书工具时，只需要手写证明、源码、Lean 和脚本所用的宿主命令即可产生经过复核的可重定位文件。下面也使用 C 编译器链接示例。
 
@@ -22,7 +22,7 @@ cc -std=c11 -O2 proof/examples/linked.c "$work/proved"/*.o -o "$work/linked"
 "$work/linked"
 ```
 
-[构建脚本](../bootstrap/verification/certificate/build.sh)保存一份源码，在临时目录内用 `certificate --object` 生成候选对象，从实际文件读取指令并验证，全部通过后才把字节写到标准输出。失败时 shell 重定向可能留下空文件，调用方须先检查退出状态。单独的 `--object` 不执行任何外部证明检查。
+[构建脚本](../bootstrap/verification/certificate/build.sh)保存一份源码，在临时目录内用 `certificate --object` 生成候选对象，从实际文件读取指令并验证，全部通过后才把字节写到标准输出。重定向 `>` 会在脚本启动前创建或截断文件。示例只使用新临时目录里的新路径，失败后可能留下空文件，调用方须先检查退出状态。单独的 `--object` 不执行任何外部证明检查。
 
 若要复验已有对象或与种子独立比对，可在上述循环中构建后加入以下命令。
 
@@ -36,6 +36,30 @@ cmp "$work/$name.seed.lean" "$work/$name.lean"
 ```
 
 单独运行 `certificate OBJECT PROOF` 只会生成证明材料。要得出验证结论，必须运行[重放脚本](../bootstrap/verification/certificate/check.sh)。它把输入源码固定为一份快照，在新目录内对生成的原文件执行 `lean -DwarningAsError=true`，超时、非零退出和错误流有内容都失败。脚本与种子都给 Lean 限时 30 秒，限制输出文件大小，再由 Xeno 按顺序检查每份定理的公理报告。允许无公理或使用 `propext`、`Classical.choice`、`Quot.sound`。仅运行 `certificate --check REPORT` 只报告比对的定理数量，不能验证报告的来源或对象。
+
+## 自动验证路径
+
+无手写证明时，可以分别验证源级安全与总正确性、目标指令对模型语义的保持。下面使用上一节生成的工具和一个新的临时目录。
+
+```sh
+set -eu
+auto=$(mktemp -d)
+src=proof/examples/successor.xeno
+scripts/bootstrap-native-source.py --verify > "$auto/verify.xeno"
+PATH=/nonexistent "$work/stage2" < "$auto/verify.xeno" > "$auto/verify"
+chmod +x "$auto/verify"
+bootstrap/verification/certificate/build.sh "$work/certificate" --auto "$auto/verify" \
+    < "$src" > "$auto/successor.o"
+bootstrap/verification/certificate/check.sh "$work/certificate" --auto "$auto/verify" \
+    "$auto/successor.o" < "$src"
+"$work/certificate" --translate "$auto/successor.o" < "$src" > "$auto/Translation.lean"
+```
+
+两条 `--auto` 命令都对同一快照执行[自举验证器](bootstrap-verification.md)的 `--total` 路径，并对实际对象按原有预算运行 Lean。自动路径的 `Preserves` 定理证明模型和指令间的语义保持，功能契约仍依赖 Z3。单独运行 `--translate` 只生成精化证明材料。手写路径的 `Certified` 定理还会链接用户提供的 `Meets` 证明。两者使用同一份受检程序结构和对象字节。
+
+自动构建重放十六个示例时，十五个成功，输出对象与独立种子对应产物逐字节相同。[批量取余](../proof/examples/batch_remainder.xeno)在余数不变式收到 `unknown`，构建失败且标准输出为空。改用上一节的手写证明可通过。加一、多个循环局部、窄返回和有前置语句的调用四例的自动 Lean 文件也分别与种子逐字节对照通过。
+
+架构复查发现进程成功退出不代表工具实际执行了检查。用空命令代替 SMT 验证器时，空脚本和空回复一度能通过。现在要求存在真实查询，按查询数核对最终摘要，且必须声明总正确性。Lean 重放也会拒绝空定理和空报告。此检查能发现误配置，无法认证工具身份。验证器、求解器与 Lean 可执行文件仍须来自受信环境。
 
 ## 证明范围
 
