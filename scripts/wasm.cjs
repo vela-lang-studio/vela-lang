@@ -2,7 +2,8 @@
 "use strict";
 
 const fs = require("node:fs");
-const pipe = process.argv[1] === "xeno-pipe";
+const interactive = process.argv[1] === "xeno-pipe";
+const pipe = interactive || process.argv[1] === "xeno-buffer";
 if (!pipe && process.argv.length !== 3) {
     console.error("usage: node scripts/wasm.cjs <file.wasm>");
     process.exit(1);
@@ -34,7 +35,7 @@ function position() {
 }
 
 function read() {
-    if (!pipe) return fs.readSync(0, byte) === 0 ? -1 : byte[0];
+    if (!interactive) return fs.readSync(0, byte) === 0 ? -1 : byte[0];
     send(256, position());
     return readExact(2).readInt16LE();
 }
