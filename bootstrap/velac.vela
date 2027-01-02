@@ -713,21 +713,85 @@ fn library(s: &Vec<i64>, name: i64) -> i64 {
     return 0;
 }
 
-// Only a qualified name in source tokens can request a library.
-fn imports(s: &Vec<i64>) -> Vec<i64> {
-    let mut loaded = vec::new();
-    while vec::len(&loaded) <= library_count() { vec::push(&mut loaded, 0); }
-    let mut p = skip(s, 0);
-    let mut previous = p;
-    while p < vec::len(s) {
-        if matches(s, p, "::") {
-            let id = library(s, previous);
-            if id != 0 { vec::set(&mut loaded, id, 1); }
+fn layout_query(s: &Vec<i64>, name: i64, member: i64) -> bool {
+    return member >= 0 && matches(s, name, "mem") &&
+        (matches(s, member, "size_of") || matches(s, member, "align_of") || matches(s, member, "offset_of"));
+}
+
+// Application calls name a module. A library may call its own helpers by
+// name. Scan tokens without entering strings, comments or field selections.
+fn references(s: &Vec<i64>, module: i64, start: i64, stop: i64, needed: &mut Vec<i64>) {
+    let mut p = start;
+    let mut previous = start;
+    while p < stop && byte(s, p) >= 0 {
+        let next = skip(s, end(s, p));
+        if module == 0 {
+            if matches(s, next, "::") {
+                let id = library(s, p);
+                let member = skip(s, end(s, next));
+                if id != 0 && !layout_query(s, p, member) {
+                    vec::push(needed, id);
+                    vec::push(needed, member);
+                }
+            }
+        } else {
+            if letter(byte(s, p)) && matches(s, next, "(") &&
+                !matches(s, previous, ".") && !matches(s, previous, "::") {
+                vec::push(needed, module);
+                vec::push(needed, p);
+            }
         }
         previous = p;
-        p = skip(s, end(s, p));
+        p = next;
     }
-    return loaded;
+    return;
+}
+
+fn imported(needed: &Vec<i64>, module: i64) -> bool {
+    let mut i = 0;
+    while i < vec::len(needed) {
+        if vec::get(needed, i) == module { return true; }
+        i = i + 2;
+    }
+    return false;
+}
+
+fn function_stop(s: &Vec<i64>, functions: &Vec<i64>, f: i64) -> i64 {
+    let next = next_function(functions, f);
+    if next < vec::len(functions) { return vec::get(functions, next); }
+    return vec::len(s);
+}
+
+// Keep all application functions. Follow library calls once per body,
+// deferring visibility and unknown-name errors to normal call checking.
+fn link_libraries(s: &Vec<i64>, functions: &Vec<i64>, roots: Vec<i64>, types: &mut Vec<i64>) {
+    let mut pending = roots;
+    let mut keep = vec::new();
+    if vec::len(&pending) != 0 {
+        while vec::len(&keep) < vec::len(functions) { vec::push(&mut keep, 0); }
+    }
+    while vec::len(&pending) > 0 {
+        let name = vec::pop(&mut pending);
+        let module = vec::pop(&mut pending);
+        let f = lookup(s, functions, module, name);
+        if f >= 0 && vec::get(&keep, f) == 0 {
+            vec::set(&mut keep, f, 1);
+            references(s, module, vec::get(functions, f + 2), function_stop(s, functions, f), &mut pending);
+        }
+    }
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        let next = next_function(functions, f);
+        if namespace(functions, f) == 0 || vec::get(&keep, f) == 1 {
+            let mut i = f;
+            while i < next {
+                vec::push(types, vec::get(functions, i));
+                i = i + 1;
+            }
+        }
+        f = next;
+    }
+    return;
 }
 
 fn signatures(s: &mut Vec<i64>) -> Vec<i64> {
@@ -741,12 +805,13 @@ fn signatures(s: &mut Vec<i64>) -> Vec<i64> {
     let mut functions = vec::new();
     vec::push(&mut functions, 1);
     declarations(s, &mut types, &mut functions, 0, 0);
-    let loaded = imports(s);
+    let mut needed = vec::new();
+    references(&s, 0, skip(&s, 0), vec::len(&s), &mut needed);
     let mut base = vec::len(s) + 1;
     let mut module = 1;
     while module <= library_count() {
         let source = library_source(module);
-        if vec::get(&loaded, module) != 0 {
+        if imported(&needed, module) {
             // Preserve a distinct EOF and the byte positions of skipped modules.
             while vec::len(s) < base { vec::push(s, -1); }
             let mut i = 0;
@@ -759,11 +824,7 @@ fn signatures(s: &mut Vec<i64>) -> Vec<i64> {
         base = base + text::len(source) + 1;
         module = module + 1;
     }
-    let mut i = 1;
-    while i < vec::len(&functions) {
-        vec::push(&mut types, vec::get(&functions, i));
-        i = i + 1;
-    }
+    link_libraries(s, &functions, needed, &mut types);
     return types;
 }
 
@@ -903,8 +964,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     if member < 0 && mode != 0 && matches(s, name, "old") {
         return entry_value(out, s, functions, state, name);
     }
-    if member >= 0 && matches(s, name, "mem") &&
-        (matches(s, member, "size_of") || matches(s, member, "align_of") || matches(s, member, "offset_of")) {
+    if layout_query(s, name, member) {
         let pos = cursor(state);
         let ty = parse_type(s, functions, state);
         let offset = matches(s, member, "offset_of");
@@ -994,11 +1054,7 @@ fn buckets_start() -> i64 {
 }
 
 fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
-    let next = next_function(functions, f);
-    let mut stop = vec::len(s);
-    if next < vec::len(functions) {
-        stop = vec::get(functions, next);
-    }
+    let stop = function_stop(s, functions, f);
     let mut buckets = 8;
     while buckets < (stop - vec::get(functions, f)) / 16 {
         buckets = buckets * 2;

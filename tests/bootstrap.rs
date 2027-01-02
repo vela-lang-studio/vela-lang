@@ -4,6 +4,8 @@ use tempfile::TempDir;
 
 #[path = "bootstrap/slices.rs"]
 mod slices;
+#[path = "bootstrap/stdlib.rs"]
+mod stdlib;
 
 enum Format {
     C,
@@ -212,33 +214,8 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
     check_programs(Session::bootstrap(Format::Elf));
 }
 
-fn standard_libraries(session: &Session) {
-    for source in [
-        include_str!("../examples/verified/alignment.vela"),
-        include_str!("../examples/verified/byte_order.vela"),
-    ] {
-        session.expect(source, b"", b"42\n");
-    }
-    session.expect(
-        r#"fn min(x:i64,y:i64)->i64 {return x+y;}
-        fn max(x:i64,y:i64)->i64 {return x-y;}
-        fn clamp()->i64 {return 2;}
-        fn main()->i64 {
-            let math = min(1,2);
-            assert math==3 && max(10,3)==7;
-            let x=math // not bytes::store_u32_be()
-                :: clamp(43,0,39);
-            assert x==39 && math::max(10,3)==10 && math::min(10,3)==3;
-            assert mem::size_of(u16)==2 && mem::align_down(47,8)==40;
-            return mem::align_up(x,8)+clamp();
-        }"#,
-        b"",
-        b"42\n",
-    );
-}
-
 fn check_programs(session: Session) {
-    standard_libraries(&session);
+    stdlib::check(&session);
     functions_and_control_flow(&session);
     operand_diagnostics(&session);
     fixed_width_integers(&session);
