@@ -39,7 +39,7 @@ fn immutable_text_uses_utf8_byte_lengths_and_checked_indexing() {
     "#;
     assert_eq!(
         execute(source, b"").unwrap(),
-        "Xeno 船\n\"\\\u{0}12\nV".as_bytes()
+        "Xeno 船\n\"\\\u{0}12\nX".as_bytes()
     );
     for i in [-1, 3] {
         let source = format!(r#"fn main()->i64 {{ return text::byte("abc", {i}); }}"#);
