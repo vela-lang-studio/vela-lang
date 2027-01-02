@@ -1,8 +1,9 @@
+#[path = "child.rs"]
+mod child;
 use std::{
-    fs, io,
+    fs,
     os::unix::fs::PermissionsExt,
-    process::{Command, Output, Stdio},
-    time::Duration,
+    process::{Command, Output},
 };
 use xeno::{NativeTarget, Program};
 
@@ -19,22 +20,5 @@ pub fn execute(program: &Program, direct: bool, input: &[u8]) -> Output {
             .build_native(NativeTarget::Executable, &exe, &[])
             .unwrap();
     }
-    // A concurrent fork can inherit the writable descriptor until its own exec.
-    // Retry only an unstarted executable. Never rerun a program after it starts.
-    let mut attempt = 0;
-    let child = loop {
-        let result = Command::new(&exe)
-            .stdin(fs::File::open(&stdin).unwrap())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        match result {
-            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 6 => {
-                std::thread::sleep(Duration::from_millis(1 << attempt));
-                attempt += 1;
-            }
-            other => break other.unwrap(),
-        }
-    };
-    child.wait_with_output().unwrap()
+    child::output(Command::new(exe).stdin(fs::File::open(stdin).unwrap()))
 }
