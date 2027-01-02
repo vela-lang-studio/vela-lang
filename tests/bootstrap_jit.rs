@@ -134,6 +134,16 @@ fn jit_refuses_a_library_before_starting_node() {
 }
 
 #[test]
+fn a_zero_byte_cannot_split_the_embedded_runner_into_extra_arguments() {
+    let runner = "process.exit(0);\0unexpected";
+    let source = "fn main(){return;}";
+    assert_eq!(
+        run(runner, &node(), source, b""),
+        b"2\n0\n0\nNUL in Wasm JIT runner"
+    );
+}
+
+#[test]
 fn node_must_be_an_explicit_absolute_program_not_an_environment_assignment() {
     let source = "fn main(){return;}";
     for invalid in ["node", "./node", "/tmp/a=b", ""] {
@@ -149,6 +159,16 @@ fn inherited_node_options_cannot_load_code_from_the_project() {
     let source = "fn main()->i64{return 42;}";
     let out = run_with_options(RUNNER, &node(), source, b"", "--require ./unavailable.cjs");
     assert_eq!(out, b"0\n0\n3\n42\n");
+}
+
+#[test]
+fn the_jit_can_reverse_every_byte_across_many_frames() {
+    let source = include_str!("../examples/bytes.xeno");
+    let input: Vec<_> = (0..=255u8).cycle().take(65537).collect();
+    let mut expected = b"0\n0\n65537\n".to_vec();
+    expected.extend(input.iter().rev());
+    let out = run(RUNNER, &node(), source, &input);
+    assert!(out == expected, "unexpected output of length {}", out.len());
 }
 
 #[test]
