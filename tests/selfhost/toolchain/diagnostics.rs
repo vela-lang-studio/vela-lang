@@ -509,3 +509,45 @@ fn verification_and_wasm_use_the_selected_library_and_keep_encoding_errors_byte_
         assert!(!root.join("query.smt2").exists() && !root.join("out.wasm").exists());
     }
 }
+
+#[test]
+fn certificate_frontends_use_the_checked_source_after_validating_their_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let name = "export.xeno";
+    let source = "pub extern \"C\" fn demo()->i64{\r\n  return absent;\r\n}";
+    fs::write(root.join(name), source).unwrap();
+    fs::write(root.join("given.o"), []).unwrap();
+    fs::write(root.join("hand.lean"), []).unwrap();
+    for args in [
+        &["build", name, "--emit", "certified-obj", "-o", "new.o"][..],
+        &["verify", name, "--object", "given.o"],
+        &[
+            "verify",
+            name,
+            "--object",
+            "given.o",
+            "--proof",
+            "hand.lean",
+        ],
+    ] {
+        let mut command = args.to_vec();
+        command.extend_from_slice(&["--emit-lean", "term.lean"]);
+        let out = run(root, &tool, &command);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(out.stdout, b"\n#error byte 41 unknown local\n");
+        assert!(
+            out.stderr.starts_with(b"export.xeno:2:10\n"),
+            "{args:?} {out:?}"
+        );
+        assert!(!root.join("new.o").exists() && !root.join("term.lean").exists());
+    }
+    let missing = run(root, &tool, &["verify", name, "--object", "missing.o"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert_eq!(
+        missing.stdout,
+        b"#error project cannot read certificate input\n"
+    );
+    assert!(!String::from_utf8_lossy(&missing.stderr).contains("export.xeno:"));
+}

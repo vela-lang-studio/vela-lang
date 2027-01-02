@@ -1,3 +1,5 @@
+fn location_byte(byte: i64) -> bool { return io::write_err(byte); }
+
 // Each operation owns its compiler state. The caller retains one immutable
 // source snapshot for object generation, reflection and report checking.
 fn source_copy(input: &Vec<i64>) -> Vec<i64> {

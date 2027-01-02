@@ -1,5 +1,6 @@
 sources
-frontend/stream.xeno
+cli/diagnostics.xeno
+cli/portable.xeno
 ir/erase_ranges.xeno
 verification/program.xeno
 verification/options.xeno

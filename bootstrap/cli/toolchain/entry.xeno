@@ -16,6 +16,7 @@ fn driver_build(source: Vec<i64>, options: driver_options, links: &Vec<i64>, ent
     driver_preserve_tools(path, options);
     let mut input = source;
     if driver_certified(options) {
+        attach_files(&mut input, files);
         driver_build_certified(&input, options, path);
         return false;
     }
