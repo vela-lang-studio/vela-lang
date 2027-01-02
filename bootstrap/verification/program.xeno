@@ -18,17 +18,6 @@ fn proof_function(out: &Vec<i64>, f: i64) -> ProofFunction {
     };
 }
 
-fn option_is(index: i64, name: str) -> bool {
-    let arg = env::arg(index);
-    if vec::len(&arg) != text::len(name) { return false; }
-    let mut i = 0;
-    while i < vec::len(&arg) {
-        if i64(vec::get(&arg, i)) != text::byte(name, i) { return false; }
-        i = i + 1;
-    }
-    return true;
-}
-
 fn c_linkage() -> bool { return true; }
 
 fn proof_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
@@ -233,7 +222,7 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
 }
 
 fn begin_measure(out: &Vec<i64>) -> i64 {
-    if total_proof() { return vec::len(out); }
+    if total_proof(out) { return vec::len(out); }
     return -1;
 }
 
@@ -263,7 +252,7 @@ fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
         if op.kind == 15 { measure_pos = op.pos; }
         i = after_step(i, op);
     }
-    check(!total_proof() || measure_pos >= 0, vec::get(&out, vec::get(&out, 0)), "missing loop decreases clause");
+    check(!total_proof(out) || measure_pos >= 0, vec::get(&out, vec::get(&out, 0)), "missing loop decreases clause");
     let stop = vec::len(out);
     vec::set(out, head + 1, measure_pos);
     vec::set(out, head + 3, done);

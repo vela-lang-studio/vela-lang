@@ -10,13 +10,13 @@ fn arithmetic(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, goal: i64,
     return;
 }
 
-fn extend(id: i64, bits: i64) {
+fn extend(smt: &mut Vec<i64>, id: i64, bits: i64) {
     let ty = type_of(id);
-    if is_signed(ty) { smt_text("((_ sign_extend "); } else { smt_text("((_ zero_extend "); }
-    smt_number(bits - width(ty));
-    smt_text(") ");
-    term(id);
-    smt_text(")");
+    if is_signed(ty) { smt_text(smt, "((_ sign_extend "); } else { smt_text(smt, "((_ zero_extend "); }
+    smt_number(smt, bits - width(ty));
+    smt_text(smt, ") ");
+    term(smt, id);
+    smt_text(smt, ")");
     return;
 }
 
@@ -25,15 +25,15 @@ fn resize(smt: &mut Vec<i64>, src: i64, ty: i64) -> i64 {
     if ty == from { return src; }
     let target = define(smt, ty);
     if width(from) > width(ty) {
-        smt_text("((_ extract ");
-        smt_number(width(ty) - 1);
-        smt_text(" 0) ");
-        term(src);
-        smt_text(")");
+        smt_text(smt, "((_ extract ");
+        smt_number(smt, width(ty) - 1);
+        smt_text(smt, " 0) ");
+        term(smt, src);
+        smt_text(smt, ")");
     } else {
-        extend(src, width(ty));
+        extend(smt, src, width(ty));
     }
-    smt_line(")");
+    smt_line(smt, ")");
     return target;
 }
 
@@ -46,11 +46,11 @@ fn conversion(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, op: ProofS
     }
     // The extra bit distinguishes a negative i64 from a u64 with identical bits.
     let fits = define(smt, 2);
-    smt_text("(= ");
-    extend(src, 65);
-    smt_text(" ");
-    extend(converted, 65);
-    smt_line("))");
+    smt_text(smt, "(= ");
+    extend(smt, src, 65);
+    smt_text(smt, " ");
+    extend(smt, converted, 65);
+    smt_line(smt, "))");
     arithmetic(smt, state, assume, fits, op.pos, "integer overflow");
     return converted;
 }
@@ -75,15 +75,15 @@ fn division(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, op: ProofSte
     return binary(smt, ty, "bvurem", a, b);
 }
 
-fn sign_bit(id: i64) {
+fn sign_bit(smt: &mut Vec<i64>, id: i64) {
     let bit = width(type_of(id)) - 1;
-    smt_text("((_ extract ");
-    smt_number(bit);
-    smt_text(" ");
-    smt_number(bit);
-    smt_text(") ");
-    term(id);
-    smt_text(")");
+    smt_text(smt, "((_ extract ");
+    smt_number(smt, bit);
+    smt_text(smt, " ");
+    smt_number(smt, bit);
+    smt_text(smt, ") ");
+    term(smt, id);
+    smt_text(smt, ")");
     return;
 }
 
@@ -95,15 +95,15 @@ fn add_fits(smt: &mut Vec<i64>, a: i64, b: i64, value_id: i64, subtract: bool) -
         return binary(smt, 2, "bvuge", value_id, a);
     }
     let fits = define(smt, 2);
-    if subtract { smt_text("(or (= "); } else { smt_text("(or (distinct "); }
-    sign_bit(a);
-    smt_text(" ");
-    sign_bit(b);
-    smt_text(") (= ");
-    sign_bit(a);
-    smt_text(" ");
-    sign_bit(value_id);
-    smt_line(")))");
+    if subtract { smt_text(smt, "(or (= "); } else { smt_text(smt, "(or (distinct "); }
+    sign_bit(smt, a);
+    smt_text(smt, " ");
+    sign_bit(smt, b);
+    smt_text(smt, ") (= ");
+    sign_bit(smt, a);
+    smt_text(smt, " ");
+    sign_bit(smt, value_id);
+    smt_line(smt, ")))");
     return fits;
 }
 
@@ -154,13 +154,13 @@ fn operation(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool, op: ProofSt
         let bits = 2 * width(ty);
         let product = binary(smt, ty, "bvmul", a, b);
         let fits = define(smt, 2);
-        smt_text("(= ");
-        extend(product, bits);
-        smt_text(" (bvmul ");
-        extend(a, bits);
-        smt_text(" ");
-        extend(b, bits);
-        smt_line(")))");
+        smt_text(smt, "(= ");
+        extend(smt, product, bits);
+        smt_text(smt, " (bvmul ");
+        extend(smt, a, bits);
+        smt_text(smt, " ");
+        extend(smt, b, bits);
+        smt_line(smt, ")))");
         arithmetic(smt, state, assume, fits, op.pos, "integer overflow");
         return product;
     }
