@@ -363,3 +363,18 @@ fn tool_success_and_complete_compatible_elf_bytes_are_both_required() {
         driver.reject(&link, reason);
     }
 }
+
+#[test]
+fn a_freestanding_library_needs_a_defined_function_and_cannot_import_weak_symbols() {
+    let driver = Driver::new();
+    fs::write(driver.path("empty.c"), "extern int declaration(void);").unwrap();
+    fs::write(
+        driver.path("weak.c"),
+        "extern int optional(void) __attribute__((weak)); int f(void) {return optional();}",
+    )
+    .unwrap();
+    for cc in ["/usr/bin/gcc", "/usr/bin/clang"] {
+        driver.reject(&[cc, "bare", "empty.c", "empty.o"], "exported function");
+        driver.reject(&[cc, "bare", "weak.c", "weak.o"], "undefined symbol");
+    }
+}
