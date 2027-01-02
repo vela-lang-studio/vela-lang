@@ -730,11 +730,18 @@ impl<'a> Emitter<'a> {
                 });
             }
             Read => self.io(rt::READ_BYTE, pos),
-            Write => {
+            Write | WriteErr => {
                 self.expr(&args[0])?;
                 self.bytes.extend([0x48, 0x3d, 0xff, 0, 0, 0]); // cmp rax, 255
                 self.trap(0x87, pos, rt::BYTE_RANGE);
-                self.io(rt::WRITE_BYTE, pos);
+                self.io(
+                    if builtin == WriteErr {
+                        rt::WRITE_ERROR_BYTE
+                    } else {
+                        rt::WRITE_BYTE
+                    },
+                    pos,
+                );
             }
             Print | Println => {
                 self.expr(&args[0])?;

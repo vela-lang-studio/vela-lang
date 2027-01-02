@@ -3,6 +3,7 @@ use crate::{Diagnostic, ir::*};
 mod files;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod process;
+mod streams;
 use std::io::{Read, Write};
 use std::{
     cell::{Ref, RefCell},
@@ -426,9 +427,13 @@ impl Frame<'_, '_, '_> {
                     Err(e) => Err(io_error(e)),
                 };
             }
-            Builtin::Write => {
+            Builtin::Write | Builtin::WriteErr => {
                 let byte = u8::try_from(args[0].number())
                     .map_err(|_| Diagnostic::new(pos, "byte out of range"))?;
+                if builtin == Builtin::WriteErr {
+                    let written = streams::write_stderr(&[byte]);
+                    return Ok(Value::Number(i64::from(written)));
+                }
                 self.io.output.write_all(&[byte]).map_err(io_error)?;
             }
         }

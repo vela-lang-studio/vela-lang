@@ -1,5 +1,7 @@
 # Xeno 自举 JIT
 
+[`io::write_err`](error-stream.md) 经 `xeno.write_err` 导入写到引擎进程的标准错误，返回宿主写入状态。该字节不写入标准输出事件帧。发生在不同流上的输出没有跨流显示顺序保证。
+
 [适配器](../bootstrap/backends/jit/adapter.xeno)接收[自举 Wasm 生成器](bootstrap-wasm.md)的模块字节，调用 Node.js 的 V8 Liftoff 执行。它与[种子 JIT](wasm.md)共用[运行器](../scripts/wasm.cjs)。引擎不存在、编译失败或响应损坏都会报错，不切换到解释器。
 
 ## 统一命令

@@ -181,10 +181,12 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         }
         return;
     }
-    if matches(s, member, "write") {
+    let diagnostic = matches(s, member, "write_err");
+    if diagnostic || matches(s, member, "write") {
         machine(out, "483dff000000"); // cmp rax, 255
         trap(out, 0x87, name, rt_byte_range());
-        stream(out, rt_write_byte(), name);
+        if diagnostic { stream(out, rt_write_error_byte(), name); }
+        else { stream(out, rt_write_byte(), name); }
         return;
     }
     let newline = matches(s, member, "println");

@@ -46,7 +46,7 @@ impl Body<'_> {
         let (text, index) = (self.temp, self.temp + 1);
         let io = matches!(
             builtin,
-            Builtin::Read | Builtin::Write | Builtin::Print | Builtin::Println
+            Builtin::Read | Builtin::Write | Builtin::WriteErr | Builtin::Print | Builtin::Println
         );
         if io {
             self.seq(&[I64Const((pos as i64) << 8), GlobalSet(0)]);
@@ -71,10 +71,23 @@ impl Body<'_> {
                 self.trap_if(pos, "byte out of range");
                 self.emit(LocalGet(self.temp));
             }
-            Builtin::Write => {
+            Builtin::Write | Builtin::WriteErr => {
                 self.seq(&[LocalTee(self.temp), I64Const(255), I64GtU]);
                 self.trap_if(pos, "byte out of range");
-                self.seq(&[LocalGet(self.temp), I32WrapI64, Call(self.write_id)]);
+                self.seq(&[LocalGet(self.temp), I32WrapI64]);
+                if builtin == Builtin::Write {
+                    self.emit(Call(self.write_id));
+                } else {
+                    self.seq(&[
+                        Call(self.write_err_id),
+                        I64ExtendI32U,
+                        LocalTee(self.temp),
+                        I64Const(1),
+                        I64GtU,
+                    ]);
+                    self.trap_if(pos, "invalid write_err result");
+                    self.seq(&[LocalGet(self.temp), I32WrapI64]);
+                }
             }
             Builtin::Print | Builtin::Println => {
                 if args[0].ty == Ty::Str {

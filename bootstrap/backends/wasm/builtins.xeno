@@ -6,12 +6,14 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         wasm_vector(out, s, name, member);
         return;
     }
-    if matches(s, name, "io") && (matches(s, member, "read") || matches(s, member, "write")) {
-        wasm_byte_io(out, matches(s, member, "read"), name);
-        return;
-    }
     if matches(s, name, "io") {
-        wasm_print(out, type_of(vec::get(args, 0)), matches(s, member, "println"), name);
+        let read = matches(s, member, "read");
+        let diagnostic = matches(s, member, "write_err");
+        if read || diagnostic || matches(s, member, "write") {
+            wasm_byte_io(out, read, diagnostic, name);
+        } else {
+            wasm_print(out, type_of(vec::get(args, 0)), matches(s, member, "println"), name);
+        }
         return;
     }
     if matches(s, name, "text") {
