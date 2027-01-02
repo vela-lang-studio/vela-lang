@@ -49,8 +49,9 @@ def verification(root, run, seed):
         run("run", REPO / f"examples/verified/{name}.xeno", out=b"42\n")
     (root / "hidden.xeno").write_text(
         "fn hidden()->i64 ensures result==1; {return 0;} pub fn ok(){return;}")
-    run("verify", "hidden.xeno", "--total", "--emit-smt", "bad.smt2",
-        error=b"postcondition obligation counterexample in hidden()")
+    bad = run("verify", "hidden.xeno", "--total", "--emit-smt", "bad.smt2",
+              error=b"postcondition obligation counterexample in hidden()")
+    require(b"hidden.xeno:1:32" in bad.stderr, bad)
     require(not (root / "bad.smt2").exists(), "published SMT after a failed proof")
     (root / "empty.xeno").write_text("struct Only {field:i64}")
     if seed:
@@ -91,11 +92,12 @@ def commands(root, run, seed):
     for verb in ("check", "build", "verify", "run"):
         bad = run(verb, "bad.xeno", error=b"unknown binding" if seed else b"#error byte 22 unknown local")
         located = b"bad.xeno:1:23" in bad.stderr
-        require(located == (seed or verb in ("check", "build")), (verb, bad))
+        require(located == (seed or verb in ("check", "build", "run")), (verb, bad))
     (root / "trap.xeno").write_text('fn main(){io::println("hello");assert false;return;}')
     for engine in [(), ("--jit",)]:
         trap = run("run", "trap.xeno", *engine, error=b"assertion failed")
         require(trap.stdout.startswith(b"hello\n") and (trap.stdout == b"hello\n") == seed, trap)
+        require(b"trap.xeno:1:39" in trap.stderr, trap)
 
 
 def projects(root, run, seed):

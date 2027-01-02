@@ -616,6 +616,9 @@ mod c_backend;
 #[path = "toolchain/project_tests.rs"]
 mod project_tests;
 
+#[path = "toolchain/diagnostics.rs"]
+mod diagnostics;
+
 #[path = "toolchain/defaults.rs"]
 mod defaults;
 

@@ -39,7 +39,8 @@ fn driver_run_module(modules: &Vec<i64>, offset: i64, options: driver_options) -
     let end = offset + 2 + vec::get(modules, offset + 1);
     let mut body = vec::new();
     pkg_append(&mut body, modules, pkg_span { start: offset + 2, end: end });
-    driver_execute_jit(&body, vec::get(modules, offset), options, false);
+    let source = vec::new();
+    driver_execute_jit(&body, vec::get(modules, offset), options, false, &source);
     return end;
 }
 

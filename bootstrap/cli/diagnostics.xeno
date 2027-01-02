@@ -18,11 +18,21 @@ fn source_length(s: &Vec<i64>) -> i64 {
     return n;
 }
 
+fn source_number(message: &mut Vec<u8>, n: i64) {
+    if n >= 10 { source_number(message, n / 10); }
+    vec::push(message, u8(48 + n % 10));
+    return;
+}
+
 // An invalid source byte may lie inside a truncated UTF-8 sequence.
-fn source_coordinate(message: &mut Vec<i64>, s: &Vec<i64>, start: i64, pos: i64, valid: bool) {
+fn source_coordinate(message: &mut Vec<u8>, s: &Vec<i64>, start: i64, pos: i64, valid: bool) {
     if !valid {
-        pkg_text(message, "byte ");
-        pkg_number(message, pos - start);
+        let mut j = 0;
+        while j < text::len("byte ") {
+            vec::push(message, u8(text::byte("byte ", j)));
+            j = j + 1;
+        }
+        source_number(message, pos - start);
         return;
     }
     let mut line = 1;
@@ -38,9 +48,9 @@ fn source_coordinate(message: &mut Vec<i64>, s: &Vec<i64>, start: i64, pos: i64,
         }
         i = i + 1;
     }
-    pkg_number(message, line);
-    vec::push(message, 58);
-    pkg_number(message, column);
+    source_number(message, line);
+    vec::push(message, u8(58));
+    source_number(message, column);
     return;
 }
 
@@ -52,17 +62,16 @@ fn report_source(s: &Vec<i64>, pos: i64, valid: bool) {
         let end = start + (-1 - vec::get(s, at - 1));
         let path = at - 2 - (-1 - vec::get(s, at - 2));
         if pos >= start && pos <= end {
-            let mut message = vec::new();
+            let mut message = vec::new(u8);
             let mut i = path;
             while i < at - 2 {
-                pkg_display_byte(&mut message, -1 - vec::get(s, i));
+                vec::push(&mut message, u8(-1 - vec::get(s, i)));
                 i = i + 1;
             }
-            vec::push(&mut message, 58);
+            vec::push(&mut message, u8(58));
             source_coordinate(&mut message, s, start, pos, valid);
-            vec::push(&mut message, 10);
-            let bytes = host_bytes(&message, 0);
-            let reported = process::write_stderr(&bytes);
+            vec::push(&mut message, u8(10));
+            let reported = process::write_stderr(&message);
             return;
         }
         at = path;

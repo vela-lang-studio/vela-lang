@@ -12,6 +12,12 @@ pub fn inspect(input: &Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
     return solver_inspect(copy_state(input), total, responses);
 }
 
+// A failed goal appends its original byte position. The SMT request and
+// checked summary retain the same format as the stream interface.
+pub fn inspect_at(input: &Vec<i64>, total: bool, responses: &Vec<u8>, position: &mut Vec<i64>) -> Vec<i64> {
+    return inspect_goal(copy_state(input), total, responses, position);
+}
+
 pub fn diagnose(input: &Vec<i64>, total: bool, responses: &Vec<u8>, replay: &Vec<u8>) {
     solver_diagnose(copy_state(input), total, responses, replay);
     return;
