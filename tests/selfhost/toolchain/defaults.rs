@@ -369,3 +369,51 @@ fn checked_default_objects_can_be_rebuilt_and_cannot_publish_stale_witnesses() {
         source
     );
 }
+
+#[test]
+fn a_tool_located_on_the_search_path_is_also_a_build_input() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let tool = tools(dir);
+    fs::create_dir(dir.join(".xeno")).unwrap();
+    let checkers = dir.join("bin");
+    fs::create_dir(&checkers).unwrap();
+    fs::write(
+        dir.join("check.xeno"),
+        "fn main()->i64 ensures result==42;{return 42;}",
+    )
+    .unwrap();
+    let output = dir.join(".xeno/check");
+    let solver = executable("z3");
+    let original = format!("#!/bin/sh\n: > ran\nexec '{}' \"$@\"\n", solver.display());
+    fs::write(&output, &original).unwrap();
+    fs::set_permissions(&output, fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&output, checkers.join("z3")).unwrap();
+    for search in ["./bin:/bin", ":bin", checkers.to_str().unwrap()] {
+        let result = Command::new(&tool)
+            .current_dir(dir)
+            .args(["build", "check.xeno", "--total"])
+            .env("PATH", search)
+            .output()
+            .unwrap();
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stdout)
+                    .contains("output would replace an input"),
+            "{result:?}"
+        );
+        assert!(!dir.join("ran").exists());
+        assert_eq!(fs::read_to_string(&output).unwrap(), original);
+    }
+    fs::remove_file(checkers.join("z3")).unwrap();
+    symlink(solver, checkers.join("z3")).unwrap();
+    success(
+        Command::new(&tool)
+            .current_dir(dir)
+            .args(["build", "check.xeno", "--total"])
+            .env("PATH", "bin")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(success(run(dir, &output, &[])), b"42\n");
+}
