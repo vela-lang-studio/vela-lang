@@ -102,6 +102,11 @@ fn vector_runtime_calls_and_host_state_move_with_the_caller() {
             vec::push(&mut small, u8(leaf::value()));
             let mut wide = vec::new();
             vec::push(&mut wide, i64(vec::get(&small, 0)));
+            if vec::len(&wide) > 0 {
+                let item = vec::pop(&mut wide);
+                vec::set(&mut small, 0, u8(item + 1));
+                vec::push(&mut wide, item);
+            }
             let arg = env::arg(0);
             io::print("value ");
             return math::abs(scale(vec::get(&wide, 0))) + descend(3) / 5;
