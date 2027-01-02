@@ -1,6 +1,7 @@
 fn wasm_type(section: &mut Vec<i64>, ty: i64, pos: i64) {
     if is_array(ty) { wasm_ref(section, 0); return; }
     if is_vector(ty) { wasm_ref(section, 1); return; }
+    if is_slice(ty) { wasm_ref(section, 2); return; }
     check(ty == 2 || ty == 3 || is_integer(ty), pos, "unsupported Wasm type");
     if ty == 2 { vec::push(section, 0x7f); }
     else { vec::push(section, 0x7e); }

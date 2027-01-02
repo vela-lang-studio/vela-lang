@@ -1,0 +1,101 @@
+// A window stores a shared buffer, an element offset and a length.
+// Nested windows adjust the offset after validating relative endpoints.
+fn wasm_slice_slot(out: &mut Vec<i64>) -> i64 {
+    let key = vec::get(out, 0) + 4;
+    if vec::get(out, key) == 0 {
+        let slot = wasm_local(out, slice_type(14, false));
+        vec::set(out, key, slot + 1);
+    }
+    return vec::get(out, key) - 1;
+}
+
+fn wasm_slice_length(out: &mut Vec<i64>, slot: i64) {
+    wasm_get(out, slot);
+    wasm_field(out, 2, 2);
+    vec::push(out, 0xad);
+    return;
+}
+
+fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
+    let slot = wasm_binding(out, state, binding);
+    wasm_gc_use(out, type_of(id));
+    if is_vector(ty) {
+        wasm_vector_data(out, slot);
+        wasm_i32(out, 0);
+        wasm_vector_len(out, slot);
+    } else {
+        if is_exclusive(type_of(id)) { wasm_split_array(out, slot, ty); }
+        wasm_get(out, slot);
+        wasm_i32(out, 0);
+        wasm_i32(out, array_count(ty));
+    }
+    wasm_gc(out, 0, 2);
+    return;
+}
+
+fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
+    let slice = wasm_slice_slot(out);
+    let first = wasm_scratch(out);
+    let last = first + 1;
+    if stop != 0 { wasm_set(out, last); }
+    if start == 0 { wasm_i64(out, 0); }
+    wasm_set(out, first);
+    wasm_set(out, slice);
+    if stop == 0 {
+        wasm_slice_length(out, slice);
+        wasm_set(out, last);
+    }
+    wasm_get(out, first);
+    wasm_get(out, last);
+    vec::push(out, 0x56);
+    wasm_get(out, last);
+    wasm_slice_length(out, slice);
+    vec::push(out, 0x56);
+    vec::push(out, 0x72);
+    wasm_trap(out, pos, 15);
+    wasm_get(out, slice);
+    wasm_field(out, 2, 0);
+    wasm_get(out, slice);
+    wasm_field(out, 2, 1);
+    wasm_get(out, first);
+    vec::push(out, 0xa7);
+    vec::push(out, 0x6a);
+    wasm_get(out, last);
+    wasm_get(out, first);
+    vec::push(out, 0x7d);
+    vec::push(out, 0xa7);
+    wasm_gc(out, 0, 2);
+    wasm_clear(out, slice, 2);
+    return;
+}
+
+fn emit_window_limit(out: &mut Vec<i64>, id: i64, count: i64, pos: i64) {
+    let slice = wasm_slice_slot(out);
+    wasm_index(out, 0x22, slice);
+    wasm_field(out, 2, 2);
+    wasm_i32(out, count);
+    vec::push(out, 0x4b);
+    wasm_trap(out, pos, 15);
+    wasm_get(out, slice);
+    wasm_clear(out, slice, 2);
+    return;
+}
+
+fn wasm_slice_address(out: &mut Vec<i64>, index: i64, pos: i64) {
+    let slice = wasm_slice_slot(out);
+    wasm_set(out, index);
+    wasm_set(out, slice);
+    wasm_get(out, index);
+    wasm_slice_length(out, slice);
+    vec::push(out, 0x5a);
+    wasm_trap(out, pos, 14);
+    wasm_get(out, slice);
+    wasm_field(out, 2, 0);
+    wasm_get(out, slice);
+    wasm_field(out, 2, 1);
+    wasm_get(out, index);
+    vec::push(out, 0xa7);
+    vec::push(out, 0x6a);
+    wasm_clear(out, slice, 2);
+    return;
+}

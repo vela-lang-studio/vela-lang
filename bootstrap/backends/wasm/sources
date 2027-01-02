@@ -11,4 +11,6 @@ io.xeno
 text.xeno
 gc.xeno
 vectors.xeno
+arrays.xeno
+slices.xeno
 unsupported.xeno

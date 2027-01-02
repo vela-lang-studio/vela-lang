@@ -449,3 +449,55 @@ fn typed_vectors_share_growth_through_loans_and_stay_private_to_wasm() {
         );
     }
 }
+
+#[test]
+fn array_values_copy_independently_and_check_the_full_index_before_assignment() {
+    let generator = compiler();
+    for source in [
+        "fn make(x:i64)->[i64;3]{return [x,x+1,x+2];}
+         fn main()->i64 {
+            let mut a=make(40);let b=a;a[2]=0;
+            assert a[2]==0 && b[2]==42;
+            assert make(1).len()==3;
+            return b[2];
+         }",
+        "fn main()->i64 {let mut a=[u16(42);16];let b=a;a[2]=u16(0);return i64(b[2]);}",
+        "fn main()->i64 {return [42,24][0];}",
+    ] {
+        compare_number(&generator, source);
+    }
+    for source in [
+        "fn main()->i64{return [42,24][-1];}",
+        "fn main()->i64{let a=[42,24];return a[4294967296];}",
+        "fn main(){let mut a=[42,24];a[2]=1/0;return;}",
+    ] {
+        compare_fault(&generator, source);
+    }
+}
+
+#[test]
+fn slice_windows_share_reborrows_and_isolate_existing_array_copies() {
+    let generator = compiler();
+    for source in [
+        include_str!("../examples/verified/packed_frame.xeno"),
+        include_str!("../examples/verified/vector_window.xeno"),
+        include_str!("../examples/verified/byte_order.xeno"),
+        include_str!("../examples/verified/write_range.xeno"),
+        "fn set(w:&mut [i64]){w[0]=42;return;}
+         fn edit(w:&mut [i64]){set(&mut w[1..]);return;}
+         fn main()->i64{let mut a=[0;4];let b=a;edit(&mut a[1..]);assert b[2]==0;return a[2];}",
+        "fn len(x:&[i64])->i64{return x.len();}
+         fn main()->i64{let mut a=vec::new();while vec::len(&a)<8193{vec::push(&mut a,0);}return len(&a[1..]);}",
+    ]{compare_number(&generator,source);}
+    for expr in ["&a[-1..]", "&a[3..2]", "&a[0..4]", "&a[..0]"] {
+        compare_fault(
+            &generator,
+            &format!(
+                "fn first(v:&[i64])->i64{{return v[0];}}
+            fn main()->i64{{let a=[1;3];return first({expr});}}"
+            ),
+        );
+    }
+    compare_fault(&generator,"fn len(v:&[i64],x:i64)->i64{return v.len();}
+        fn main()->i64{let mut a=vec::new();while vec::len(&a)<8193{vec::push(&mut a,0);}return len(&a[..],1/0);}");
+}
