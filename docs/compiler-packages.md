@@ -14,7 +14,7 @@
 | C11 与头文件 | [c](../src/backends/c) | [c](../bootstrap/backends/c) 与 [header](../bootstrap/backends/header) |
 | 解释、Wasm 和即时编译 | [interpreter](../src/backends/interpreter)、[wasm](../src/backends/wasm)、[jit](../src/backends/jit) | [Xeno 解释器](bootstrap-interpreter.md)与其[宿主适配](../bootstrap/backends/interpreter/host.xeno)。Wasm 和 JIT 待迁移 |
 | 受证对象生成 | [certified_amd64](../src/backends/certified_amd64) | [AMD64 编码](../bootstrap/backends/certified_amd64)与[证明重放](../bootstrap/verification/certificate) |
-| 原生目标文件的链接与归档 | [linker](../src/linker) | [应用与库对象](../bootstrap/backends/x86_64/object.xeno)可交给宿主链接器或种子 `xeno link` |
+| 原生目标文件的链接与归档 | [linker](../src/linker) | [自举链接器](bootstrap-linker.md)分离[ELF 格式](../bootstrap/linker/elf64)和[目标平台](../bootstrap/linker/linux_x86_64) |
 
 ## 边界
 
