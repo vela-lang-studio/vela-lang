@@ -13,8 +13,13 @@ fn pack_word(data: &Vec<i64>, start: i64, end: i64, target: bool) -> pkg_span {
 }
 
 fn pack_models(out: &mut Vec<i64>, target: &Vec<i64>) {
+    pack_resources(out, target, "bootstrap/models", false);
+    return;
+}
+
+fn pack_resources(out: &mut Vec<i64>, target: &Vec<i64>, manifest: str, headers: bool) {
     let mut file = vec::new();
-    pkg_text(&mut file, "bootstrap/models");
+    pkg_text(&mut file, manifest);
     let rows = pack_read(&file);
     pkg_check(vec::len(&rows) > 0, "empty model list");
     let base = vec::new();
@@ -24,7 +29,10 @@ fn pack_models(out: &mut Vec<i64>, target: &Vec<i64>) {
         let owner = pack_word(&rows, i, row.end, true);
         let name = pack_word(&rows, owner.end + 1, row.end, false);
         let path = pack_path(&base, &rows, pkg_span { start: name.end + 1, end: row.end });
-        pkg_check(host_suffix(&path, ".lean") || host_suffix(&path, ".smt2") || host_suffix(&path, ".cjs"), "invalid model path");
+        if headers { pkg_check(host_suffix(&path, ".h"), "invalid compiler header path"); }
+        else {
+            pkg_check(host_suffix(&path, ".lean") || host_suffix(&path, ".smt2") || host_suffix(&path, ".cjs"), "invalid model path");
+        }
         if pkg_same(&rows, owner, target, pkg_all(target)) {
             let source = pack_read(&path);
             pkg_text(out, "fn ");

@@ -54,6 +54,7 @@ fn driver_bootstrap() {
         }
         let source = pack_module(&rows, entry, &name);
         pkg_append(&mut sources, &source, pkg_all(&source));
+        pack_resources(&mut sources, &name, "bootstrap/headers", true);
         vec::push(&mut stops, vec::len(&sources));
         i = pack_next(&rows, row);
     }

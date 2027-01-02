@@ -399,7 +399,13 @@ fn package_entries_can_move_inside_a_group_and_cannot_repeat_after_expansion() {
         "src/backends/x86_64/runtime.S",
         "src/verification/utf8.smt2",
         "scripts/wasm.cjs",
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        include_str!("../../bootstrap/headers")
+            .lines()
+            .map(|row| row.split_whitespace().nth(2).unwrap()),
+    ) {
         let file = dir.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::copy(name, file).unwrap();
@@ -516,3 +522,6 @@ fn the_embedded_jit_is_relocatable_keeps_raw_output_and_does_not_fall_back() {
 
 #[path = "toolchain/evidence.rs"]
 mod evidence;
+
+#[path = "toolchain/c_backend.rs"]
+mod c_backend;

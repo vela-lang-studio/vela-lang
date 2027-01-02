@@ -35,7 +35,8 @@ fn pack_path(base: &Vec<i64>, entries: &Vec<i64>, entry: pkg_span) -> Vec<i64> {
                 let source = i + 5 == entry.end && (pkg_prefix(entries, i, ".xeno")
                     || pkg_prefix(entries, i, ".lean") || pkg_prefix(entries, i, ".smt2"));
                 let script = i + 4 == entry.end && pkg_prefix(entries, i, ".cjs");
-                pkg_check(i > first && (source || script),
+                let header = i + 2 == entry.end && pkg_prefix(entries, i, ".h");
+                pkg_check(i > first && (source || script || header),
                     "invalid compiler source file");
             } else {
                 pkg_check(pkg_digit(b) || pkg_letter(b), "invalid compiler source path");

@@ -94,11 +94,15 @@ fn compile_functions_with(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool, i
     return out;
 }
 
+fn library_input(functions: &Vec<i64>) -> bool {
+    return vec::get(functions, 7) != 0;
+}
+
 // Keep the checked entry and the emitted bodies together until the target
 // finalizes them. Some callers also need the program's import information.
 fn checked_bodies(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> i64 {
     let root = application(functions);
-    let library = vec::get(functions, 7) != 0;
+    let library = library_input(functions);
     let mut f = vec::get(functions, 0);
     let mut entry = -1;
     let mut exported = false;

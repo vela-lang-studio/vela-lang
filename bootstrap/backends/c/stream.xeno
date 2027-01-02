@@ -21,6 +21,11 @@ fn c_number(out: &mut Vec<i64>, n: i64) {
     return;
 }
 
+fn c_header(out: &mut Vec<i64>, tag: i64) {
+    c_text(out, c_include(tag));
+    return;
+}
+
 fn main() {
     compile_source(read_source());
     return;

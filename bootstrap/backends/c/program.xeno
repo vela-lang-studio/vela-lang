@@ -42,11 +42,23 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
     return;
 }
 
+// Packed C bytes are always positive. Only the header slots use negative tags.
+fn c_runtime_tag() -> i64 { return -1; }
+fn c_process_tag() -> i64 { return -2; }
+fn c_buffers_tag() -> i64 { return -3; }
+
+fn c_include(tag: i64) -> str {
+    if tag == c_runtime_tag() { return "#include <runtime.h>\n"; }
+    if tag == c_process_tag() { return "#include <process.h>\n"; }
+    assert tag == c_buffers_tag();
+    return "#include <buffers.h>\n";
+}
+
 fn c_declarations(out: &mut Vec<i64>, declared: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>) {
     let host = vec::get(functions, 5);
     if (host & 1) != 0 { c_text(out, "#define xeno_rt_files 1\n"); }
-    c_text(out, "#include <runtime.h>\n");
-    if (host & 2) != 0 { c_text(out, "#include <process.h>\n"); }
+    c_header(out, c_runtime_tag());
+    if (host & 2) != 0 { c_header(out, c_process_tag()); }
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
         write_record(out, declared, s, functions, ty);
@@ -61,7 +73,7 @@ fn c_declarations(out: &mut Vec<i64>, declared: &mut Vec<i64>, s: &Vec<i64>, fun
             let item = vec::get(functions, i + 1);
             declare_sequence(out, declared, functions, item);
             if !buffers && abi(functions, f) == 2 && is_slice(item) {
-                c_text(out, "#include <buffers.h>\n");
+                c_header(out, c_buffers_tag());
                 buffers = true;
             }
             i = i + 2;

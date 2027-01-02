@@ -47,12 +47,46 @@ fn c_number(out: &mut Vec<i64>, n: i64) {
     return;
 }
 
+fn c_header(out: &mut Vec<i64>, tag: i64) {
+    vec::push(out, tag);
+    return;
+}
+
+fn c_header_source(tag: i64) -> str {
+    if tag == c_runtime_tag() { return c_runtime_source(); }
+    if tag == c_process_tag() { return c_process_source(); }
+    assert tag == c_buffers_tag();
+    return c_buffers_source();
+}
+
+// Keep the stream-compatible API for callers with compiler headers available.
 pub fn build(input: Vec<i64>, allow_ffi: bool) -> Vec<u8> {
     let out = compile_artifact(input, false, allow_ffi);
+    return c_render(&out, false);
+}
+
+pub fn translation_unit(input: Vec<i64>, allow_ffi: bool) -> Vec<u8> {
+    let mut functions = type_table();
+    let source = declared_source(input, &mut functions);
+    let out = compile_functions(&source, &functions, allow_ffi);
+    check(library_input(&functions) || vec::get(&out, 0) >= 0, 0, "missing main function");
+    return c_render(&out, true);
+}
+
+fn c_render(out: &Vec<i64>, embed: bool) -> Vec<u8> {
     let mut bytes = vec::new(u8);
-    let mut i = vec::get(&out, 1);
-    while i < vec::len(&out) {
-        let mut word = vec::get(&out, i);
+    let mut i = vec::get(out, 1);
+    while i < vec::len(out) {
+        let mut word = vec::get(out, i);
+        if word < 0 {
+            let mut header = c_include(word);
+            if embed { header = c_header_source(word); }
+            let mut j = 0;
+            while j < text::len(header) {
+                vec::push(&mut bytes, u8(text::byte(header, j)));
+                j = j + 1;
+            }
+        }
         while word > 1 {
             vec::push(&mut bytes, u8(word & 255));
             word = word >> 8;
