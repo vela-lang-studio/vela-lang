@@ -1,0 +1,64 @@
+// A source build puts its generated object first. Only its own public
+// definitions belong to the shared library interface.
+fn link_build(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
+    let first = link_input(inputs, 0);
+    link_check(link_suffix(inputs, first.name, ".o"), "expected a generated object first");
+    return link_output(inputs, output, shared, true);
+}
+
+fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
+    return link_output(inputs, output, shared, false);
+}
+
+fn link_output(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool, source: bool) -> Vec<u8> {
+    let mut out = vec::new(u8);
+    let mut placements = vec::new();
+    vec::push(&mut placements, 0);
+    let mut globals = link_names();
+    let mut units = vec::new();
+    let mut providers = link_names();
+    let mut exports = link_names();
+    let mut libraries = vec::new();
+    link_fill(&mut out, link_text_start());
+    let entry = vec::len(&out);
+    let mut site = 0;
+    if !shared { site = link_start(&mut out); }
+
+    let whole = shared && !link_has_object(inputs);
+    let mut at = 0;
+    while at < vec::len(inputs) {
+        let file = link_input(inputs, at);
+        if link_is_library(inputs, file.name) {
+            link_dependency(inputs, file, &mut libraries, &mut providers);
+        } else {
+            if link_suffix(inputs, file.name, ".a") {
+                link_extract(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals, &providers, shared, whole);
+            } else {
+                link_check(link_suffix(inputs, file.name, ".o"), "expected an object, archive or shared library");
+                link_unit(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals);
+            }
+        }
+        if source && shared && at == 0 { link_exports(&mut exports, inputs, &globals); }
+        at = file.data.end;
+    }
+    let target = link_main(inputs, &globals);
+    if shared {
+        link_check(target == 0, "a shared library cannot contain main");
+        if source { link_hide_helpers(&mut globals, inputs, &exports); }
+    } else {
+        link_check(target > 0, "missing main");
+        link_bind_entry(&mut out, site, target);
+    }
+    link_imports(&mut out, inputs, &mut globals, &providers);
+    if shared || vec::len(&libraries) != 0 {
+        let tables = link_tables(&mut out, inputs, &globals, &libraries, output, vec::get(&placements, 0), shared);
+        link_relocate(&mut out, inputs, &units, &placements, &globals, tables.bss.start);
+        let mut initial = 0;
+        if !shared { initial = entry; }
+        link_dynamic_segments(&mut out, tables, initial);
+        link_sections(&mut out, tables);
+        return out;
+    }
+    link_static_program(&mut out, inputs, &units, &placements, &globals, entry);
+    return out;
+}

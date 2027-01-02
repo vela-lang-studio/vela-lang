@@ -1,0 +1,105 @@
+// The driver chooses the product. File layouts and relocations stay in the linker.
+fn emit_exe() -> i64 { return 0; }
+fn emit_object() -> i64 { return 1; }
+fn emit_header() -> i64 { return 2; }
+fn emit_archive() -> i64 { return 3; }
+fn emit_shared() -> i64 { return 4; }
+
+fn driver_format(name: &Vec<i64>, linking: bool) -> i64 {
+    if driver_is(name, "shared") { return emit_shared(); }
+    if driver_is(name, "static") { return emit_archive(); }
+    if linking && driver_is(name, "exe") { return emit_exe(); }
+    if !linking && driver_is(name, "obj") { return emit_object(); }
+    if !linking && driver_is(name, "header") { return emit_header(); }
+    pkg_fail_at("unsupported --emit option ", name, pkg_all(name));
+    return -1;
+}
+
+fn driver_publish(index: i64, data: &Vec<u8>, format: i64) {
+    let path = env::arg(index);
+    pkg_check(fs::create(&path, data, format == emit_exe()), "cannot create output");
+    return;
+}
+
+fn driver_shadows(inputs: &Vec<u8>) {
+    let bytes = link_shadows(inputs);
+    let paths = host_values(&bytes);
+    let mut i = 0;
+    while i < vec::len(&paths) {
+        let mut path = vec::new();
+        while vec::get(&paths, i) != 0 {
+            vec::push(&mut path, vec::get(&paths, i));
+            i = i + 1;
+        }
+        let name = host_filename(&path);
+        let parent = driver_root(&path, true);
+        let entries = lock_listing(&parent);
+        let mut j = 0;
+        while j < vec::len(&entries) {
+            let entry = lock_next(&entries, j);
+            if pkg_same(&path, name, &entries, entry) { pkg_fail_at("shadowed library ", &path, name); }
+            j = entry.end + 1;
+        }
+        i = i + 1;
+    }
+    return;
+}
+
+fn driver_link_bytes(initial: Vec<u8>, links: &Vec<i64>, output: i64, format: i64, source: bool) -> Vec<u8> {
+    let mut inputs = initial;
+    let mut cwd = vec::new(u8);
+    pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
+    let mut i = 0;
+    while i < vec::len(links) {
+        let path = env::arg(vec::get(links, i));
+        let mut data = vec::new(u8);
+        if !fs::read(&path, &mut data) {
+            let text = host_values(&path);
+            pkg_fail_at("cannot read link input ", &text, pkg_all(&text));
+        }
+        let absolute = link_absolute(&cwd, &path);
+        link_add(&mut inputs, &absolute, &data);
+        i = i + 1;
+    }
+    if format == emit_archive() { return link_archive(&inputs); }
+    let path = env::arg(output);
+    let absolute = link_absolute(&cwd, &path);
+    driver_shadows(&inputs);
+    if source { return link_build(&inputs, &absolute, format == emit_shared()); }
+    return link_image(&inputs, &absolute, format == emit_shared());
+}
+
+fn driver_link() {
+    let mut format = -1;
+    let mut output = -1;
+    let mut links = vec::new();
+    let mut flags = true;
+    let mut i = 1;
+    while i < env::count() {
+        let arg = driver_arg(i);
+        if flags && driver_is(&arg, "--") {
+            flags = false;
+        } else {
+            if flags && pkg_byte(&arg, 0) == 45 {
+                i = i + 1;
+                pkg_check(i < env::count(), "expected a link option value");
+                let value = driver_arg(i);
+                pkg_check(pkg_byte(&value, 0) != 45, "missing link option value");
+                if driver_is(&arg, "-o") && output < 0 {
+                    driver_output(&value);
+                    output = i;
+                } else {
+                    pkg_check(driver_is(&arg, "--emit") && format < 0, "invalid link option");
+                    format = driver_format(&value, true);
+                }
+            } else {
+                vec::push(&mut links, i);
+            }
+        }
+        i = i + 1;
+    }
+    pkg_check(format >= 0 && output >= 0 && vec::len(&links) > 0, "link requires --emit, -o and input files");
+    let image = driver_link_bytes(vec::new(u8), &links, output, format, false);
+    driver_publish(output, &image, format);
+    return;
+}

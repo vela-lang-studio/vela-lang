@@ -112,7 +112,10 @@ fn an_independent_driver_rebuilds_itself_and_a_locked_offline_project() {
             &["build", "--verified", "small.xeno", "-o", "failed"][..],
             "option",
         ),
-        (&["build", "--emit", "shared", "-o", "failed"][..], "option"),
+        (
+            &["build", "--emit", "unknown", "-o", "failed"][..],
+            "option",
+        ),
     ] {
         let result = run(dir, &driver, args);
         assert!(!result.status.success(), "{args:?}");
@@ -570,3 +573,6 @@ fn init_refuses_conflicting_entries_before_publishing_any_source() {
 
 #[path = "selfhost/edits.rs"]
 mod edits;
+
+#[path = "selfhost/link.rs"]
+mod link;

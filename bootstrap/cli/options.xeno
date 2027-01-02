@@ -48,12 +48,12 @@ fn driver_option(arg: &Vec<i64>, options: driver_options, compiler: bool) -> dri
     return next;
 }
 
-fn driver_options_for(build: bool, compiler: bool) -> driver_options {
-    let mut options = driver_options { input: -1, output: -1, locked: 0, library: 0, emit: 0, ffi: 0 };
+fn driver_options_for(build: bool, compiler: bool, links: &mut Vec<i64>) -> driver_options {
+    let mut options = driver_options { input: -1, output: -1, locked: 0, library: 0, emit: -1, ffi: 0 };
     let mut i = 1;
     while i < env::count() {
         let arg = driver_arg(i);
-        if driver_is(&arg, "-o") || driver_is(&arg, "--emit") {
+        if driver_is(&arg, "-o") || driver_is(&arg, "--emit") || driver_is(&arg, "--link") {
             i = i + 1;
             pkg_check(build && i < env::count(), "expected a build option value");
             let value = driver_arg(i);
@@ -63,10 +63,12 @@ fn driver_options_for(build: bool, compiler: bool) -> driver_options {
                 driver_output(&value);
                 options.output = i;
             } else {
-                pkg_check(options.emit == 0, "duplicate --emit option");
-                if driver_is(&value, "obj") { options.emit = 1; }
-                if driver_is(&value, "header") { options.emit = 2; }
-                pkg_check(options.emit != 0, "unsupported --emit option");
+                if driver_is(&arg, "--link") {
+                    vec::push(links, i);
+                } else {
+                    pkg_check(options.emit < 0, "duplicate --emit option");
+                    options.emit = driver_format(&value, false);
+                }
             }
         } else {
             if pkg_byte(&arg, 0) == 45 {
@@ -80,5 +82,10 @@ fn driver_options_for(build: bool, compiler: bool) -> driver_options {
     }
     pkg_check(!build || options.output >= 0, "build requires -o FILE");
     pkg_check(build || options.ffi == 0, "--allow-ffi requires build");
+    if options.emit < 0 { options.emit = emit_exe(); }
+    if vec::len(links) > 0 {
+        pkg_check(options.ffi != 0, "link inputs require --allow-ffi");
+        pkg_check(options.emit == emit_exe() || options.emit == emit_shared(), "cannot link this output format");
+    }
     return options;
 }

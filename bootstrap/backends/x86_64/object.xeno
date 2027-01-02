@@ -191,3 +191,17 @@ fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     check(vec::len(out) - h <= 0x7fffffff, 0, "object exceeds the 2 GiB relative-address range");
     return;
 }
+
+// Only this backend knows the internal object mode and the image prefix.
+fn native_object(input: Vec<i64>, application: bool, library: bool, allow_ffi: bool) -> Vec<u8> {
+    let image = compile_artifact(input, true, allow_ffi);
+    check(!application || vec::get(&image, 4) == 2, 0, "an executable requires main");
+    check(!library || vec::get(&image, 4) == 1, 0, "a library cannot define main");
+    let mut bytes = vec::new(u8);
+    let mut i = image_start(&image);
+    while i < vec::len(&image) {
+        vec::push(&mut bytes, u8(vec::get(&image, i)));
+        i = i + 1;
+    }
+    return bytes;
+}

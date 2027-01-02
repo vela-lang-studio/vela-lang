@@ -1,0 +1,68 @@
+// Placement zero means a non-loaded section. Positive addresses are in
+// the executable segment. A negative address encodes -(bss_offset + 1)
+// until the final text size is known. Element zero holds total BSS size.
+fn link_place(out: &mut Vec<u8>, data: &Vec<u8>, elf: link_elf, placements: &mut Vec<i64>) {
+    let mut p = elf.sections.start;
+    while p < elf.sections.end {
+        let kind = link_read(data, p + 4, 4);
+        let flags = link_read(data, p + 8, 8);
+        let n = link_read(data, p + 32, 8);
+        let mut addr = 0;
+        if (flags & 2) != 0 && n != 0 {
+            let align = link_read(data, p + 48, 8);
+            link_check(n > 0 && n <= 0x7fff_ffff && (flags & 0x400) == 0, "unsupported ELF section size or TLS");
+            if kind == 8 && (flags & 7) == 3 {
+                let offset = link_align(vec::get(placements, 0), align);
+                link_check(offset <= 0x7fff_ffff - n, "linked program too large");
+                vec::set(placements, 0, offset + n);
+                addr = -offset - 1;
+            } else {
+                link_check(link_readonly_section(kind) && (flags & 1) == 0, "unsupported allocated ELF section");
+                addr = link_align(vec::len(out), align);
+                link_check(addr <= 0x7fff_ffff - n, "linked program too large");
+                link_fill(out, addr);
+                link_copy(out, data, link_contents(data, elf.image, p));
+            }
+        }
+        vec::push(placements, addr);
+        p = p + 64;
+    }
+    return;
+}
+
+fn link_definition(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, base: i64, symbol: link_symbol) -> i64 {
+    let section = symbol.section;
+    let p = link_section(elf.sections, section);
+    let size = link_read(data, p + 32, 8);
+    let value = symbol.value;
+    let n = symbol.size;
+    link_check(value >= 0 && value <= size && n >= 0 && n <= size - value, "invalid ELF symbol extent");
+    let start = vec::get(placements, base + section);
+    link_check(start != 0, "symbol outside loadable section");
+    if start < 0 { return start - value; }
+    return start + value;
+}
+
+fn link_unit(out: &mut Vec<u8>, data: &Vec<u8>, image: link_span, units: &mut Vec<i64>,
+             placements: &mut Vec<i64>, globals: &mut Vec<i64>) {
+    let elf = link_object(data, image);
+    let base = vec::len(placements);
+    vec::push(units, image.start);
+    vec::push(units, image.end);
+    vec::push(units, base);
+    link_place(out, data, elf, placements);
+    let mut i = elf.symbols.start;
+    while i < elf.symbols.end {
+        let symbol = link_symbol_at(data, elf, i);
+        let binding = symbol.binding;
+        let defined = symbol.section != 0;
+        if binding != 0 && (defined || binding == 1) {
+            link_check(binding == 1 || binding == 2, "unsupported ELF symbol binding");
+            let mut address = 0;
+            if defined { address = link_definition(data, elf, placements, base, symbol); }
+            link_define(globals, data, symbol.name, address, symbol.size, symbol.info);
+        }
+        i = i + 24;
+    }
+    return;
+}

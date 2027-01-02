@@ -1,0 +1,53 @@
+struct link_symbol {
+    name: link_span,
+    info: i64,
+    binding: i64,
+    section: i64,
+    value: i64,
+    size: i64
+}
+
+// All consumers walk a bounded table of ELF64 symbols.
+fn link_symbol_at(data: &Vec<u8>, elf: link_elf, pos: i64) -> link_symbol {
+    let info = link_read(data, pos + 4, 2);
+    let section = link_read(data, pos + 6, 2);
+    let count = (elf.sections.end - elf.sections.start) / 64;
+    link_check(section < count || section == 0xfff1 || section == 0xfff2, "invalid ELF section index");
+    let name = link_string(data, elf.strings, link_read(data, pos, 4));
+    let binding = (info >> 4) & 15;
+    link_check(binding == 0 || name.start < name.end, "empty ELF symbol name");
+    let value = link_read(data, pos + 8, 8);
+    if (info & 15) == 2 && section > 0 && section < count {
+        let p = link_section(elf.sections, section);
+        let mut base = 0;
+        if link_read(data, elf.image.start + 16, 2) == 3 { base = link_read(data, p + 16, 8); }
+        link_check((link_read(data, p + 8, 8) & 6) == 6 && base >= 0 && value >= base &&
+                   value - base < link_read(data, p + 32, 8), "invalid ELF function section");
+    }
+    return link_symbol { name: name, info: info, binding: binding, section: section,
+                         value: value, size: link_read(data, pos + 16, 8) };
+}
+
+// Collect each indexed definition as (name start, end, relative member offset).
+fn link_index_definitions(data: &Vec<u8>, image: link_span, offsets: &mut Vec<i64>, strong: &mut Vec<i64>, member: i64) -> i64 {
+    let elf = link_object(data, image);
+    let mut bytes = 0;
+    let mut i = elf.symbols.start;
+    while i < elf.symbols.end {
+        let symbol = link_symbol_at(data, elf, i);
+        let binding = symbol.binding;
+        let section = symbol.section;
+        if section != 0 && (binding == 1 || binding == 2 || binding == 10) {
+            let name = symbol.name;
+            if binding == 1 && section != 0xfff2 {
+                link_unique(strong, data, name, "duplicate strong archive symbol");
+            }
+            vec::push(offsets, name.start);
+            vec::push(offsets, name.end);
+            vec::push(offsets, member);
+            bytes = bytes + name.end - name.start + 1;
+        }
+        i = i + 24;
+    }
+    return bytes;
+}
