@@ -288,6 +288,25 @@ fn private_cache_directories_must_be_separate_from_all_packages() {
         assert!(!dir.join(path).exists(), "{path}");
     }
     built(build(dir, &tool, &cache, &[]), true);
+
+    let lock = project.join("Xeno.lock");
+    let text = fs::read_to_string(&lock).unwrap();
+    fs::write(
+        &lock,
+        text.replace("path:../other", r"path:\x2e.\u002foth\x65r"),
+    )
+    .unwrap();
+    let previous = fs::read(&product).unwrap();
+    let hidden = dir.join("other/cache");
+    let denied = build(dir, &tool, &hidden, &[]);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(
+        String::from_utf8(denied.stdout)
+            .unwrap()
+            .contains("cache must be outside all packages")
+    );
+    assert!(!hidden.exists());
+    assert!(fs::read(&product).unwrap() == previous);
 }
 
 #[test]
