@@ -430,6 +430,7 @@ pub struct Function {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOp {
     WriteStderr,
+    ProcessImage,
     ProcessRun(ProcessMode),
     ArgCount,
     Arg,
@@ -449,6 +450,8 @@ pub enum FileOp {
     Lock,
     Unlock,
     ReadFile,
+    ReadPrivate,
+    PrivateDir,
     ListDir,
     CreateFile,
     PublishFile,

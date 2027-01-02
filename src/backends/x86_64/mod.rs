@@ -705,6 +705,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.runtime(match op {
                     HostOp::WriteStderr => rt::PROCESS_WRITE_STDERR,
+                    HostOp::ProcessImage => rt::PROCESS_IMAGE,
                     HostOp::ProcessRun(ProcessMode::Path) => rt::PROCESS_RUN,
                     HostOp::ProcessRun(ProcessMode::Quiet) => rt::PROCESS_RUN_QUIET,
                     HostOp::ProcessRun(ProcessMode::Image) => rt::PROCESS_RUN_IMAGE,
@@ -713,12 +714,14 @@ impl<'a> Emitter<'a> {
                     HostOp::EnvVar => rt::ENV_VAR,
                     HostOp::File(op) => match op {
                         FileOp::ReadFile => rt::FS_READ,
+                        FileOp::ReadPrivate => rt::FS_READ_PRIVATE,
                         FileOp::ListDir => rt::FS_LIST,
                         FileOp::ReplaceFile => rt::FS_REPLACE,
                         FileOp::CreateFile => rt::FS_CREATE,
                         FileOp::PublishFile => rt::FS_PUBLISH,
                         FileOp::SameFile => rt::FS_SAME_FILE,
                         FileOp::CreateDir => rt::FS_MKDIR,
+                        FileOp::PrivateDir => rt::FS_PRIVATE_DIR,
                         FileOp::CurrentDir => rt::FS_CWD,
                         FileOp::Lock => rt::FS_LOCK,
                         FileOp::Unlock => rt::FS_UNLOCK,

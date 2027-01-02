@@ -53,6 +53,10 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         return vm_flag(process::write_stderr(&bytes));
     }
     let mut data = vec::new(u8);
+    if kind == 29 {
+        if vm_work_left(heap) == 0 || !process::image(&mut data) { return 0; }
+        return vm_flag(vm_try_from_bytes(heap, arg, &data, pos));
+    }
     if kind == 15 {
         if !fs::cwd(&mut data) { return 0; }
         vm_from_bytes(heap, arg, &data, pos);
@@ -73,10 +77,11 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         let other = vm_to_bytes(heap, second, pos);
         return vm_flag(fs::same_file(&path, &other));
     }
-    if kind == 28 {
-        if !env::var(&path, &mut data) { return 0; }
-        vm_from_bytes(heap, second, &data, pos);
-        return 1;
+    if kind == 30 { return vm_flag(fs::private_dir(&path)); }
+    if kind == 28 || kind == 31 {
+        if kind == 28 && !env::var(&path, &mut data) { return 0; }
+        if kind == 31 && !fs::read_private(&path, &mut data) { return 0; }
+        return vm_flag(vm_try_from_bytes(heap, second, &data, pos));
     }
     if kind == 22 {
         let expected = vm_to_bytes(heap, second, pos);
@@ -97,12 +102,9 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         if kind == 27 { return vm_flag(fs::publish(&path, &input, third != 0)); }
         return vm_flag(fs::create(&path, &input, third != 0));
     }
-    if kind == 17 {
-        if !fs::read(&path, &mut data) { return 0; }
-    } else {
-        assert kind == 18;
-        if !fs::list(&path, &mut data) { return 0; }
-    }
+    assert kind == 17 || kind == 18;
+    if kind == 17 && !fs::read(&path, &mut data) { return 0; }
+    if kind == 18 && !fs::list(&path, &mut data) { return 0; }
     vm_from_bytes(heap, second, &data, pos);
     return 1;
 }

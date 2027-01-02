@@ -33,7 +33,9 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
     if matches(s, name, "fs") {
         if matches(s, member, "cwd") { return 15; }
         if matches(s, member, "mkdir") { return 16; }
+        if matches(s, member, "private_dir") { return 30; }
         if matches(s, member, "read") { return 17; }
+        if matches(s, member, "read_private") { return 31; }
         if matches(s, member, "list") { return 18; }
         if matches(s, member, "create") { return 19; }
         if matches(s, member, "publish") { return 27; }
@@ -47,6 +49,7 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "run_quiet") { return 24; }
         if matches(s, member, "run_image") { return 25; }
         if matches(s, member, "write_stderr") { return 26; }
+        if matches(s, member, "image") { return 29; }
     }
     error(name, "unsupported builtin in interpreter", "");
     return 0;

@@ -41,6 +41,7 @@ pub(super) fn call(
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
         ("process", "write_stderr") => (Host(HostOp::WriteStderr), &[bytes], Bool),
+        ("process", "image") => (Host(HostOp::ProcessImage), &[buffer], Bool),
         ("process", "run" | "run_quiet" | "run_image") => (
             Host(HostOp::ProcessRun(match name {
                 "run_image" => ProcessMode::Image,
@@ -54,6 +55,7 @@ pub(super) fn call(
         ("fs", "unlock") => (Host(HostOp::File(FileOp::Unlock)), &[], Bool),
         ("fs", "cwd") => (Host(HostOp::File(FileOp::CurrentDir)), &[buffer], Bool),
         ("fs", "mkdir") => (Host(HostOp::File(FileOp::CreateDir)), &[bytes], Bool),
+        ("fs", "private_dir") => (Host(HostOp::File(FileOp::PrivateDir)), &[bytes], Bool),
         ("fs", "replace") => (
             Host(HostOp::File(FileOp::ReplaceFile)),
             &[bytes, bytes, bytes],
@@ -72,6 +74,11 @@ pub(super) fn call(
         ("fs", "list") => (Host(HostOp::File(FileOp::ListDir)), &[bytes, buffer], Bool),
         ("fs", "same_file") => (Host(HostOp::File(FileOp::SameFile)), &[bytes, bytes], Bool),
         ("fs", "read") => (Host(HostOp::File(FileOp::ReadFile)), &[bytes, buffer], Bool),
+        ("fs", "read_private") => (
+            Host(HostOp::File(FileOp::ReadPrivate)),
+            &[bytes, buffer],
+            Bool,
+        ),
         ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
         ("env", "arg") => (Host(HostOp::Arg), &[Ty::I64], Vector(Integer::U8)),
         ("env", "var") => (Host(HostOp::EnvVar), &[bytes, buffer], Bool),

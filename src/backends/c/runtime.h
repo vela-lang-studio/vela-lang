@@ -144,11 +144,27 @@ static inline _Bool xeno_rt_fs_same_file(const xeno_rt_vec *left, const xeno_rt_
 }
 
 static inline int xeno_rt_open(const char *path, int flags) {
+    if (!(flags & O_PATH)) flags |= O_NOCTTY | O_NONBLOCK;
     struct open_how how = {
-        .flags = (unsigned)(flags | O_NOCTTY | O_NONBLOCK | O_CLOEXEC),
+        .flags = (unsigned)(flags | O_CLOEXEC),
         .resolve = RESOLVE_NO_SYMLINKS
     };
     return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof how);
+}
+
+static inline _Bool xeno_rt_private(const struct stat *st) {
+    return st->st_uid == geteuid() && !(st->st_mode & 0022);
+}
+
+static inline _Bool xeno_rt_fs_private_dir(const xeno_rt_vec *path, size_t pos) {
+    (void)pos;
+    char name[4096];
+    if (!xeno_rt_path(path, name)) return 0;
+    int dir = xeno_rt_open(name, O_PATH | O_DIRECTORY);
+    if (dir < 0) return 0;
+    struct stat st;
+    _Bool ok = fstat(dir, &st) == 0 && xeno_rt_private(&st);
+    return close(dir) == 0 && ok;
 }
 
 static inline int xeno_rt_parent(const xeno_rt_vec *path, char name[4096], const char **entry) {
@@ -352,7 +368,8 @@ static inline _Bool xeno_rt_fs_list(const xeno_rt_vec *path, xeno_rt_vec *out, s
     return 1;
 }
 
-static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+static inline _Bool xeno_rt_read_file(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos,
+                                      _Bool require_private) {
     char name[4096];
     if (!xeno_rt_path(path, name)) return 0;
     int fd = xeno_rt_open(name, O_RDONLY);
@@ -360,7 +377,8 @@ static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, s
     struct stat st;
     xeno_rt_vec v = {0};
     _Bool ok = 0;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+        (!require_private || (xeno_rt_private(&st) && st.st_nlink == 1))) {
         for (;;) {
             if (v.len == v.cap) xeno_rt_vec_grow(&v, 1, pos);
             ssize_t n = read(fd, (unsigned char *)v.data + v.len, v.cap - v.len);
@@ -376,6 +394,14 @@ static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, s
     xeno_rt_drop(out);
     *out = v;
     return 1;
+}
+
+static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+    return xeno_rt_read_file(path, out, pos, 0);
+}
+
+static inline _Bool xeno_rt_fs_read_private(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+    return xeno_rt_read_file(path, out, pos, 1);
 }
 #endif
 

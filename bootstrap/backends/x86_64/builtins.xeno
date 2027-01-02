@@ -76,6 +76,7 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
     }
     if matches(s, name, "process") {
         if matches(s, member, "write_stderr") { return rt_process_write_stderr(); }
+        if matches(s, member, "image") { return rt_process_image(); }
         if matches(s, member, "run") { return rt_process_run(); }
         if matches(s, member, "run_quiet") { return rt_process_run_quiet(); }
         if matches(s, member, "run_image") { return rt_process_run_image(); }
@@ -84,9 +85,11 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "lock") { return rt_fs_lock(); }
         if matches(s, member, "unlock") { return rt_fs_unlock(); }
         if matches(s, member, "read") { return rt_fs_read(); }
+        if matches(s, member, "read_private") { return rt_fs_read_private(); }
         if matches(s, member, "list") { return rt_fs_list(); }
         if matches(s, member, "cwd") { return rt_fs_cwd(); }
         if matches(s, member, "mkdir") { return rt_fs_mkdir(); }
+        if matches(s, member, "private_dir") { return rt_fs_private_dir(); }
         if matches(s, member, "replace") { return rt_fs_replace(); }
         if matches(s, member, "create") { return rt_fs_create(); }
         if matches(s, member, "publish") { return rt_fs_publish(); }
