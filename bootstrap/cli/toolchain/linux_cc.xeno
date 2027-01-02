@@ -1,0 +1,38 @@
+fn driver_cc_path(command: &mut Vec<u8>, path: &Vec<u8>, message: str) {
+    link_check(vec::len(path) != 0 && link_byte(path, 0) == 47, message);
+    let mut i = 0;
+    while i < vec::len(path) {
+        let byte = vec::get(path, i);
+        link_check(byte != u8(0), message);
+        vec::push(command, byte);
+        i = i + 1;
+    }
+    vec::push(command, u8(0));
+    return;
+}
+
+// Keep TMPDIR for compiler-owned scratch files. The hosted tools need as and ld
+// even when the caller has deliberately removed its own command search path.
+fn driver_cc_command(cc: &Vec<u8>) -> Vec<u8> {
+    let mut command = vec::new(u8);
+    link_text(&mut command, "/usr/bin/env\0-u\0LD_RUN_PATH\0--\0PATH=/usr/bin:/bin\0");
+    if vec::len(cc) == 0 {
+        link_text(&mut command, "/usr/bin/cc\0");
+    } else {
+        driver_cc_path(&mut command, cc, "expected an absolute C compiler path");
+    }
+    return command;
+}
+
+fn driver_cc_compile(cc: &Vec<u8>, source: &Vec<u8>, bare: bool) -> Vec<u8> {
+    let mut command = driver_cc_command(cc);
+    if bare {
+        link_text(&mut command, "-ffreestanding\0-fno-stack-protector\0-fno-asynchronous-unwind-tables\0-fno-unwind-tables\0");
+    }
+    link_text(&mut command, "-std=c11\0-O3\0-pipe\0-c\0-x\0c\0-\0-o\0/proc/self/fd/1\0");
+    let mut object = vec::new(u8);
+    let status = process::run(&command, source, &mut object);
+    link_check(status == 0, "C compiler failed");
+    link_check_object(&object, bare);
+    return object;
+}
