@@ -18,3 +18,61 @@ fn project_init_source(library: bool) -> Vec<i64> {
     }
     return out;
 }
+
+// Distinguish an absent file from an unreadable one. The planner validates
+// these bytes before using any old selection or preparing replacement data.
+fn project_previous(root: &Vec<i64>) -> Vec<i64> {
+    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
+    let entries = lock_listing(root);
+    let mut present = false;
+    let mut i = 0;
+    while i < vec::len(&entries) {
+        let entry = lock_next(&entries, i);
+        if pkg_is(&entries, entry, "Xeno.lock") { present = true; }
+        i = entry.end + 1;
+    }
+    if present { return pkg_file(root, "Xeno.lock"); }
+    let mut missing = vec::new();
+    vec::push(&mut missing, -1);
+    return missing;
+}
+
+// Existing comments and formatting survive a no-op resolution. Edge IDs
+// are comparable because both graphs have the same canonical visit order.
+fn edit_unchanged(previous: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, next: &Vec<i64>) -> bool {
+    let mut packages = vec::new();
+    let mut direct = vec::new();
+    pkg_lock(next, &mut packages, &mut direct);
+    if pkg_count(nodes) != pkg_count(&packages) || !pkg_same(edges, pkg_all(edges), &direct, pkg_all(&direct)) {
+        return false;
+    }
+    let mut i = 0;
+    while i < pkg_count(nodes) {
+        let a = pkg_at(nodes, i);
+        let b = pkg_at(&packages, i);
+        if a.edges.end != b.edges.end || !pkg_same(previous, a.name, next, b.name)
+            || !pkg_same(previous, a.version, next, b.version) || !pkg_same(previous, a.origin, next, b.origin)
+            || !pkg_same(previous, a.checksum, next, b.checksum) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn project_plan(root: &Vec<i64>, manifest: &Vec<i64>, previous: &Vec<i64>, update: bool) -> Vec<i64> {
+    let mut nodes = vec::new();
+    let mut edges = vec::new();
+    if vec::len(previous) != 1 || pkg_byte(previous, 0) != -1 {
+        pkg_check(pkg_utf8(previous), "invalid UTF-8 in lock");
+        pkg_lock(previous, &mut nodes, &mut edges);
+        pkg_check(update, "existing lock requires an explicit update");
+    }
+    pkg_check(pkg_utf8(manifest), "invalid UTF-8 in manifest");
+    let next = lock_resolve(root, manifest, lock_library(root, false));
+    if pkg_count(&nodes) == 0 || pkg_same(previous, pkg_all(previous), &next, pkg_all(&next)) { return next; }
+    if edit_unchanged(previous, &nodes, &edges, &next) {
+        let mut preserved = vec::new();
+        pkg_append(&mut preserved, previous, pkg_all(previous));
+        return preserved;
+    }
+    return next;
+}

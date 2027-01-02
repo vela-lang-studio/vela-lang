@@ -77,34 +77,31 @@ fn lock_order(manifest: &Vec<i64>, requests: &Vec<i64>) -> Vec<i64> {
     return order;
 }
 
-fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, entry: str,
+fn lock_package(manifest: &Vec<i64>, source: &Vec<i64>, origin: &Vec<i64>,
     data: &mut Vec<i64>, requests: &mut Vec<i64>) -> pkg_node {
-    let dir = pkg_dir(root, origin, pkg_all(origin));
-    let manifest = pkg_file(&dir, "Xeno.toml");
-    let source = pkg_file(&dir, entry);
     let mut raw = vec::new();
-    let identity = pkg_parse_manifest(&manifest, &mut raw);
-    let name = lock_copy(data, &manifest, identity.name);
-    let version = lock_copy(data, &manifest, identity.version);
+    let identity = pkg_parse_manifest(manifest, &mut raw);
+    let name = lock_copy(data, manifest, identity.name);
+    let version = lock_copy(data, manifest, identity.version);
     let path = lock_copy(data, origin, pkg_all(origin));
     let mut sum = pkg_span { start: 0, end: 0 };
     if pkg_vendor(data, path) {
-        let digest = project_checksum(&manifest, &source);
+        let digest = project_checksum(manifest, source);
         sum = lock_copy(data, &digest, pkg_all(&digest));
         pkg_pin(data, path, name, version, sum);
     }
     let start = pkg_requests(requests);
-    let order = lock_order(&manifest, &raw);
+    let order = lock_order(manifest, &raw);
     let mut i = 0;
     while i < vec::len(&order) {
         let request = pkg_request_at(&raw, vec::get(&order, i));
-        pkg_save_span(requests, lock_copy(data, &manifest, request.name));
+        pkg_save_span(requests, lock_copy(data, manifest, request.name));
         let mut location = request.path;
         let mut constraint = request.req;
-        if location.start != 0 { location = lock_copy(data, &manifest, location); }
+        if location.start != 0 { location = lock_copy(data, manifest, location); }
         if constraint.start != 0 {
-            let valid = pkg_matches(&manifest, constraint, &manifest, pkg_no_version());
-            constraint = lock_copy(data, &manifest, constraint);
+            let valid = pkg_matches(manifest, constraint, manifest, pkg_no_version());
+            constraint = lock_copy(data, manifest, constraint);
         }
         pkg_save_span(requests, location);
         pkg_save_span(requests, constraint);
@@ -223,7 +220,10 @@ fn lock_cached(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>,
         if pkg_same(data, node.origin, origin, pkg_all(origin)) { return node; }
         i = i + 1;
     }
-    let node = lock_open(root, origin, "src/lib.xeno", data, requests);
+    let dir = pkg_dir(root, origin, pkg_all(origin));
+    let manifest = pkg_file(&dir, "Xeno.toml");
+    let source = pkg_file(&dir, "src/lib.xeno");
+    let node = lock_package(&manifest, &source, origin, data, requests);
     pkg_store_node(cache, node);
     return node;
 }
@@ -465,15 +465,16 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
     return true;
 }
 
-fn project_lock(root: &Vec<i64>) -> Vec<i64> {
+fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool) -> Vec<i64> {
     let mut entry = "src/main.xeno";
-    if lock_library(root, false) { entry = "src/lib.xeno"; }
+    if library { entry = "src/lib.xeno"; }
     let mut data = vec::new();
     let mut cache = vec::new();
     let mut requests = vec::new();
     let mut origin = vec::new();
     pkg_text(&mut origin, ".");
-    let app = lock_open(root, &origin, entry, &mut data, &mut requests);
+    let source = pkg_file(root, entry);
+    let app = lock_package(manifest, &source, &origin, &mut data, &mut requests);
     pkg_store_node(&mut cache, app);
     let mut choices = vec::new();
     let mut dirs = vec::new();
@@ -484,4 +485,10 @@ fn project_lock(root: &Vec<i64>) -> Vec<i64> {
         }
     }
     return vec::new();
+}
+
+fn project_lock(root: &Vec<i64>) -> Vec<i64> {
+    let library = lock_library(root, false);
+    let manifest = pkg_file(root, "Xeno.toml");
+    return lock_resolve(root, &manifest, library);
 }

@@ -197,8 +197,11 @@ fn pkg_lock(lock: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) {
         if p == vec::len(lock) {
             pkg_check(pkg_is(lock, origin, "."), "expected application root");
         } else {
-            pkg_check(pkg_vendor(lock, origin) || pkg_prefix(lock, origin.start, "path:"),
-                "unsupported dependency source");
+            if !pkg_vendor(lock, origin) {
+                pkg_check(pkg_prefix(lock, origin.start, "path:"), "unsupported dependency source");
+                let path = origin.start + text::len("path:");
+                pkg_check(path < origin.end && vec::get(lock, path) != 47, "invalid path source in lock");
+            }
         }
         pkg_store_node(nodes, pkg_node {
             name: name, version: version, origin: origin, checksum: sum,
