@@ -676,6 +676,15 @@ fn local_writes_and_expression_order_match_the_seed() {
 #[test]
 fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failure() {
     let vm = interpreter();
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("application");
+    let guest = xeno::compile(
+        "fn main()->i64{assert env::count()==0;io::write(io::read());return io::read();}",
+    )
+    .unwrap()
+    .emit_elf()
+    .unwrap();
+    std::fs::write(&file, guest).unwrap();
     let source = b"fn main()->i64 {
         let mut args=env::arg(0);
         vec::push(&mut args,u8(0));
@@ -694,13 +703,24 @@ fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failu
         assert vec::get(&out,1)==u8(255);
         assert process::run_quiet(&args,&bad,&mut out)==0;
         assert vec::len(&out)==0;
+        let mut image=vec::new(u8);
+        let file=env::arg(2);
+        assert fs::read(&file,&mut image);
+        assert process::run_image(&image,&data,&mut out)==0;
+        assert vec::len(&out)==5 && vec::get(&out,0)==u8(0);
+        assert process::run_image(&bad,&data,&mut out)==-8;
+        assert vec::len(&out)==5 && vec::get(&out,1)==u8(50);
         return i64(vec::get(&data,1));
     }";
     let mut output = Vec::new();
     vm.run_with_args(
         &mut &source[..],
         &mut output,
-        &[b"/bin/cat", b"/bin/cat\0/dev/null/not-a-directory"],
+        &[
+            b"/bin/cat",
+            b"/bin/cat\0/dev/null/not-a-directory",
+            file.as_os_str().as_encoded_bytes(),
+        ],
     )
     .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
     assert_eq!(output, b"255\n");

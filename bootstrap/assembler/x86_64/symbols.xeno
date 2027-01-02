@@ -1,0 +1,102 @@
+// A symbol occupies its source span, value and visibility.
+fn ra_find(s: &Vec<i64>, symbols: &Vec<i64>, word: ra_word) -> i64 {
+    let mut i = 0;
+    while i < vec::len(symbols) {
+        let name = ra_word { start: vec::get(symbols, i), end: vec::get(symbols, i + 1) };
+        if ra_same(s, name, word) { return i; }
+        i = i + 4;
+    }
+    return -1;
+}
+
+// A local label (0), an exported label (1), or an absolute constant (2).
+fn ra_symbol(s: &Vec<i64>, symbols: &mut Vec<i64>, word: ra_word, value: i64, kind: i64, pos: i64) {
+    let b = ra_byte(s, word.start);
+    ra_check(ra_letter(b) || kind != 1 && b == 46 && word.end > word.start + 1, pos, "invalid symbol");
+    ra_check(!ra_register_name(s, word), pos, "register used as symbol");
+    if kind == 1 {
+        let mut p = word.start;
+        while p < word.end {
+            ra_check(vec::get(s, p) != 46, pos, "invalid exported name");
+            p = p + 1;
+        }
+    }
+    let at = ra_find(s, symbols, word);
+    if at >= 0 {
+        let old = vec::get(symbols, at + 3);
+        ra_check(kind != 2 && old != 2, pos, "duplicate constant");
+        if kind == 1 {
+            ra_check(old == 0, pos, "duplicate global");
+            vec::set(symbols, at + 3, 1);
+        } else {
+            ra_check(vec::get(symbols, at + 2) < 0, pos, "duplicate label");
+            vec::set(symbols, at + 2, value);
+        }
+        return;
+    }
+    vec::push(symbols, word.start);
+    vec::push(symbols, word.end);
+    vec::push(symbols, value);
+    vec::push(symbols, kind);
+    return;
+}
+
+fn ra_constant(s: &Vec<i64>, symbols: &Vec<i64>, token: ra_word, pos: i64) -> i64 {
+    if ra_digit(ra_byte(s, token.start)) { return ra_number(s, token, pos); }
+    let at = ra_find(s, symbols, token);
+    ra_check(at >= 0 && vec::get(symbols, at + 3) == 2, pos, "expected existing constant");
+    return vec::get(symbols, at + 2);
+}
+
+fn ra_before(s: &Vec<i64>, symbols: &Vec<i64>, a: i64, b: i64) -> bool {
+    let x = vec::get(symbols, a + 2);
+    let y = vec::get(symbols, b + 2);
+    if x != y { return x < y; }
+    let mut i = vec::get(symbols, a);
+    let mut j = vec::get(symbols, b);
+    while i < vec::get(symbols, a + 1) && j < vec::get(symbols, b + 1) {
+        if vec::get(s, i) != vec::get(s, j) { return vec::get(s, i) < vec::get(s, j); }
+        i = i + 1;
+        j = j + 1;
+    }
+    return i == vec::get(symbols, a + 1);
+}
+
+// Sort public labels by address, then name. The output table contains the
+// text offset followed by a length and unescaped bytes for each identifier.
+fn ra_exports(s: &Vec<i64>, origins: &Vec<i64>, symbols: &Vec<i64>, size: i64, out: &mut Vec<i64>) {
+    let mut order = vec::new();
+    let mut i = 0;
+    while i < vec::len(symbols) {
+        let p = vec::get(symbols, i);
+        if vec::get(symbols, i + 3) == 1 {
+            ra_check(vec::get(symbols, i + 2) >= 0, vec::get(origins, p), "undefined global");
+            if vec::get(s, p) != 95 {
+                ra_check(vec::get(symbols, i + 2) < size, vec::get(origins, p), "entry outside .text");
+                let mut k = vec::len(&order);
+                vec::push(&mut order, i);
+                while k > 0 && ra_before(s, symbols, i, vec::get(&order, k - 1)) {
+                    let previous = vec::get(&order, k - 1);
+                    vec::set(&mut order, k, previous);
+                    k = k - 1;
+                }
+                vec::set(&mut order, k, i);
+            }
+        }
+        i = i + 4;
+    }
+    i = 0;
+    while i < vec::len(&order) {
+        let item = vec::get(&order, i);
+        let mut p = vec::get(symbols, item);
+        let end = vec::get(symbols, item + 1);
+        vec::push(out, vec::get(symbols, item + 2));
+        vec::push(out, end - p);
+        while p < end {
+            vec::push(out, vec::get(s, p));
+            p = p + 1;
+        }
+        i = i + 1;
+    }
+    return;
+}

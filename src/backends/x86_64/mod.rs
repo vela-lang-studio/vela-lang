@@ -704,8 +704,9 @@ impl<'a> Emitter<'a> {
                     self.source_position(pos);
                 }
                 self.runtime(match op {
-                    HostOp::ProcessRun { quiet: false } => rt::PROCESS_RUN,
-                    HostOp::ProcessRun { quiet: true } => rt::PROCESS_RUN_QUIET,
+                    HostOp::ProcessRun(ProcessMode::Path) => rt::PROCESS_RUN,
+                    HostOp::ProcessRun(ProcessMode::Quiet) => rt::PROCESS_RUN_QUIET,
+                    HostOp::ProcessRun(ProcessMode::Image) => rt::PROCESS_RUN_IMAGE,
                     HostOp::ArgCount => rt::ARG_COUNT,
                     HostOp::Arg => rt::ARG,
                     HostOp::File(op) => match op {

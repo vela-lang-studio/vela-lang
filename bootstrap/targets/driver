@@ -11,6 +11,7 @@ project/edit.xeno
 host/files.xeno
 host/dirs.xeno
 host/publish.xeno
+assembler/x86_64/sources
 pack/sources
 cli/sources
 cli/native.xeno

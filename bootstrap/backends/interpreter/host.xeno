@@ -54,15 +54,17 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         vm_from_bytes(heap, arg, &data, pos);
         return 1;
     }
-    let path = vm_to_bytes(heap, arg, pos);
-    if kind == 23 || kind == 24 {
+    if kind >= 23 && kind <= 25 {
+        let source = vm_to_bytes(heap, arg, pos);
         let input = vm_to_bytes(heap, second, pos);
         let mut status = 0;
-        if kind == 23 { status = process::run(&path, &input, &mut data); }
-        else { status = process::run_quiet(&path, &input, &mut data); }
+        if kind == 23 { status = process::run(&source, &input, &mut data); }
+        if kind == 24 { status = process::run_quiet(&source, &input, &mut data); }
+        if kind == 25 { status = process::run_image(&source, &input, &mut data); }
         if status >= 0 { vm_from_bytes(heap, third, &data, pos); }
         return status;
     }
+    let path = vm_to_bytes(heap, arg, pos);
     if kind == 22 {
         let expected = vm_to_bytes(heap, second, pos);
         let replacement = vm_to_bytes(heap, third, pos);
