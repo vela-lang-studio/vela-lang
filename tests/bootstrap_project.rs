@@ -314,3 +314,37 @@ fn pinned_vendor_contents_are_checked_before_any_bundle_bytes_are_emitted() {
         }
     }
 }
+
+fn offline() -> (Vec<u8>, Vec<u8>) {
+    let root = std::path::Path::new("examples/offline");
+    let mut input = file_sequence(
+        root,
+        &[
+            "Vela.lock",
+            "Vela.toml",
+            "src/main.vela",
+            "scale/Vela.toml",
+            "scale/src/lib.vela",
+            "vendor/units/1.2.0/Vela.toml",
+            "vendor/units/1.2.0/src/lib.vela",
+        ],
+    );
+    let units = fs::read_to_string(root.join("vendor/units/1.2.0/src/lib.vela")).unwrap();
+    let manifest = fs::read(root.join("vendor/units/1.2.0/Vela.toml")).unwrap();
+    checksum(&mut input, &manifest, units.as_bytes());
+    let scale = fs::read_to_string(root.join("scale/src/lib.vela")).unwrap();
+    let answer = fs::read_to_string(root.join("src/main.vela")).unwrap();
+    let expected = format!(
+        "#!vela-project-v1\n3\nunits {} 0\n{units}\nscale {} 1 0\n{scale}\nanswer {} 2 1 0\n{answer}\n",
+        units.len(),
+        scale.len(),
+        answer.len()
+    );
+    (input, expected.into_bytes())
+}
+
+#[test]
+fn offline_example_satisfies_all_incoming_requirements_in_seed_order() {
+    let (input, expected) = offline();
+    assert_eq!(bundle(&input).unwrap(), expected);
+}
