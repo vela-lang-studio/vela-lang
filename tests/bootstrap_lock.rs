@@ -21,7 +21,7 @@ fn project_list(path: &Vec<i64>) -> Vec<i64> {
 #[test]
 fn tree_lists_only_direct_dependencies_in_the_seed_order() {
     let (input, _) = fixture::offline();
-    let graph = fixture::run(&resolver("project_tree"), &input).unwrap();
+    let graph = run_app("project_tree", input).unwrap();
     assert_eq!(
         graph,
         b"units 1.2.0\nscale 1.0.0 -> units\nanswer 0.1.0 -> scale, units\n"
@@ -34,7 +34,7 @@ fn creating_a_lock_for_a_single_application_matches_the_seed_byte_for_byte() {
     let root = tmp.path();
     project::init(root, "answer").unwrap();
     let input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
-    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    let lock = run_app("project_lock", input).unwrap();
     assert!(!root.join("Xeno.lock").exists());
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
@@ -60,7 +60,7 @@ fn a_shared_path_library_is_locked_once_before_both_requesters() {
             "../units/src/lib.xeno",
         ],
     );
-    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    let lock = run_app("project_lock", input).unwrap();
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
 }
@@ -89,7 +89,7 @@ fn offline_lock(versions: &[u8]) -> Vec<u8> {
 #[test]
 fn offline_lock_is_recreated_from_the_original_sources_and_local_vendor_directory() {
     let input = offline_lock(b"1.2.0\0");
-    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    let lock = run_app("project_lock", input).unwrap();
     assert_eq!(lock, fs::read("examples/offline/Xeno.lock").unwrap());
 }
 
@@ -100,7 +100,7 @@ fn vendor_choice_uses_semantic_order_and_ignores_unrelated_directory_entries() {
         b"1.3.0-rc.1\x002.0.0\x001.2.0\x001.1.20\x00",
         b".git\x001.2.0\x001.02.0\x001.2.0.0\x0018446744073709551616.0.0\x00\xff\x00",
     ] {
-        let lock = fixture::run(&resolver("project_lock"), &offline_lock(entries)).unwrap();
+        let lock = run_app("project_lock", offline_lock(entries)).unwrap();
         assert_eq!(lock, fs::read("examples/offline/Xeno.lock").unwrap());
     }
 }
@@ -161,7 +161,41 @@ fn vendor_build_metadata_breaks_precedence_ties_in_the_same_order_as_the_seed() 
     let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
     fixture::read(&mut input, "./vendor/units", &listing);
     vendor(&mut input, root, "units", "1.2.0+099");
-    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    let lock = run_app("project_lock", input).unwrap();
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
+}
+
+fn run_app(entry: &str, input: Vec<u8>) -> Result<Vec<u8>, String> {
+    fixture::run(&resolver(entry), &with_sources(input, b"main.xeno\0"))
+}
+
+fn with_sources(mut input: Vec<u8>, sources: &[u8]) -> Vec<u8> {
+    let root_len = usize::from(u16::from_le_bytes([input[0], input[1]]));
+    let rest = input.split_off(2 + root_len);
+    fixture::read(&mut input, "./src", sources);
+    input.extend(rest);
+    input
+}
+
+#[test]
+fn a_library_root_uses_its_library_source_and_a_dual_root_prefers_main() {
+    for dual in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        project::init_library(root, "units").unwrap();
+        let (names, source) = if dual {
+            fs::write(root.join("src/main.xeno"), "fn main() { return; }").unwrap();
+            (b"lib.xeno\0main.xeno\0".as_slice(), "src/main.xeno")
+        } else {
+            (b"lib.xeno\0".as_slice(), "src/lib.xeno")
+        };
+        let input = fixture::file_sequence(root, &["Xeno.toml", source]);
+        let lock = fixture::run(&resolver("project_lock"), &with_sources(input, names)).unwrap();
+        project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+        assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
+        let input = fixture::file_sequence(root, &["Xeno.lock", "Xeno.toml", source]);
+        let tree = fixture::run(&resolver("project_tree"), &with_sources(input, names)).unwrap();
+        assert_eq!(tree, b"units 0.1.0\n");
+    }
 }

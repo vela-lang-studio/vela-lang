@@ -84,13 +84,18 @@ fn pkg_utf8(bytes: &Vec<i64>) -> bool {
     return remaining == 0;
 }
 
-fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
+fn pkg_join(dir: &Vec<i64>, name: str) -> Vec<i64> {
     let mut path = vec::new();
     pkg_append(&mut path, dir, pkg_all(dir));
     if vec::len(dir) == 0 || vec::get(dir, vec::len(dir) - 1) != 47 {
         vec::push(&mut path, 47);
     }
     pkg_text(&mut path, name);
+    return path;
+}
+
+fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
+    let path = pkg_join(dir, name);
     let data = project_read(&path);
     if vec::len(&data) == 1 && pkg_byte(&data, 0) == -1 {
         pkg_fail_at("cannot read ", &path, pkg_all(&path));
@@ -940,7 +945,7 @@ fn pkg_tree(lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>) -> Vec<i64> {
     return out;
 }
 
-fn pkg_load(root: &Vec<i64>, tree: bool) -> Vec<i64> {
+fn pkg_load(root: &Vec<i64>, root_entry: str, tree: bool) -> Vec<i64> {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let lock = pkg_file(root, "Xeno.lock");
     let mut nodes = vec::new();
@@ -959,7 +964,7 @@ fn pkg_load(root: &Vec<i64>, tree: bool) -> Vec<i64> {
         let dir = pkg_dir(root, &lock, node.origin);
         let manifest = pkg_file(&dir, "Xeno.toml");
         let mut entry = "src/lib.xeno";
-        if i == count - 1 { entry = "src/main.xeno"; }
+        if i == count - 1 { entry = root_entry; }
         let source = pkg_file(&dir, entry);
         if pkg_vendor(&lock, node.origin) {
             let actual = project_checksum(&manifest, &source);
@@ -990,5 +995,5 @@ fn pkg_load(root: &Vec<i64>, tree: bool) -> Vec<i64> {
 }
 
 fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
-    return pkg_load(root, false);
+    return pkg_load(root, "src/main.xeno", false);
 }

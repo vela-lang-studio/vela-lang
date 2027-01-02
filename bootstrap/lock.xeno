@@ -1,5 +1,43 @@
+fn lock_listing(dir: &Vec<i64>) -> Vec<i64> {
+    let entries = project_list(dir);
+    if vec::len(&entries) == 1 && pkg_byte(&entries, 0) == -1 {
+        pkg_fail_at("cannot list ", dir, pkg_all(dir));
+    }
+    return entries;
+}
+
+fn lock_next(entries: &Vec<i64>, start: i64) -> pkg_span {
+    let mut i = start;
+    while i < vec::len(entries) && vec::get(entries, i) != 0 {
+        let b = vec::get(entries, i);
+        pkg_check(b > 0 && b <= 255 && b != 47, "invalid directory listing");
+        i = i + 1;
+    }
+    pkg_check(i > start && i < vec::len(entries), "invalid directory listing");
+    return pkg_span { start: start, end: i };
+}
+
+// An unreadable application must never silently fall back to the library.
+fn lock_entry(root: &Vec<i64>) -> str {
+    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
+    let dir = pkg_join(root, "src");
+    let entries = lock_listing(&dir);
+    let mut app = false;
+    let mut lib = false;
+    let mut i = 0;
+    while i < vec::len(&entries) {
+        let entry = lock_next(&entries, i);
+        if pkg_is(&entries, entry, "main.xeno") { app = true; }
+        if pkg_is(&entries, entry, "lib.xeno") { lib = true; }
+        i = entry.end + 1;
+    }
+    if app { return "src/main.xeno"; }
+    pkg_check(lib, "expected src/main.xeno or src/lib.xeno");
+    return "src/lib.xeno";
+}
+
 fn project_tree(root: &Vec<i64>) -> Vec<i64> {
-    return pkg_load(root, true);
+    return pkg_load(root, lock_entry(root), true);
 }
 
 // Keep the spans needed for traversal, releasing each file after its first read.
@@ -34,11 +72,10 @@ fn lock_order(manifest: &Vec<i64>, requests: &Vec<i64>) -> Vec<i64> {
     return order;
 }
 
-fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>) -> pkg_node {
+fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, entry: str,
+    data: &mut Vec<i64>, requests: &mut Vec<i64>) -> pkg_node {
     let dir = pkg_dir(root, origin, pkg_all(origin));
     let manifest = pkg_file(&dir, "Xeno.toml");
-    let mut entry = "src/lib.xeno";
-    if pkg_is(origin, pkg_all(origin), ".") { entry = "src/main.xeno"; }
     let source = pkg_file(&dir, entry);
     let mut raw = vec::new();
     let identity = pkg_parse_manifest(&manifest, &mut raw);
@@ -124,16 +161,13 @@ fn lock_choose(versions: &Vec<i64>, data: &Vec<i64>, request: pkg_request) -> pk
     let mut best = pkg_span { start: 0, end: 0 };
     let mut i = 0;
     while i < vec::len(versions) {
-        let start = i;
-        while i < vec::len(versions) && vec::get(versions, i) != 0 { i = i + 1; }
-        pkg_check(i > start && i < vec::len(versions), "invalid vendor directory listing");
-        let entry = pkg_span { start: start, end: i };
+        let entry = lock_next(versions, i);
         let candidate = pkg_try_version(versions, entry, false);
         if candidate.parts != 0 && pkg_matches(data, request.req, versions, candidate)
             && lock_newer(versions, candidate, best) {
             best = entry;
         }
-        i = i + 1;
+        i = entry.end + 1;
     }
     if best.start == best.end { pkg_fail_at("no compatible vendor version for ", data, request.name); }
     return best;
@@ -152,10 +186,7 @@ fn lock_target(root: &Vec<i64>, data: &Vec<i64>, parent: pkg_span,
     pkg_text(&mut origin, "vendor:");
     pkg_append(&mut origin, data, request.name);
     let dir = pkg_dir(root, &origin, pkg_all(&origin));
-    let versions = project_list(&dir);
-    if vec::len(&versions) == 1 && pkg_byte(&versions, 0) == -1 {
-        pkg_fail_at("cannot list ", &dir, pkg_all(&dir));
-    }
+    let versions = lock_listing(&dir);
     let selected = lock_choose(&versions, data, request);
     vec::push(&mut origin, 47);
     pkg_append(&mut origin, &versions, selected);
@@ -163,13 +194,13 @@ fn lock_target(root: &Vec<i64>, data: &Vec<i64>, parent: pkg_span,
 }
 
 fn project_lock(root: &Vec<i64>) -> Vec<i64> {
-    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
+    let entry = lock_entry(root);
     let mut data = vec::new();
     let mut nodes = vec::new();
     let mut requests = vec::new();
     let mut origin = vec::new();
     pkg_text(&mut origin, ".");
-    let app = lock_open(root, &origin, &mut data, &mut requests);
+    let app = lock_open(root, &origin, entry, &mut data, &mut requests);
     pkg_store_node(&mut nodes, app);
 
     // Each frame holds a package number and its next sorted request.
@@ -199,7 +230,7 @@ fn project_lock(root: &Vec<i64>) -> Vec<i64> {
                 pkg_check(vec::get(&finished, old) == 1, "dependency cycle");
                 pkg_check(pkg_same(&data, child.origin, &target, pkg_all(&target)), "conflicting package sources");
             } else {
-                child = lock_open(root, &target, &mut data, &mut requests);
+                child = lock_open(root, &target, "src/lib.xeno", &mut data, &mut requests);
                 pkg_check(pkg_same(&data, request.name, &data, child.name), "dependency package name mismatch");
                 vec::push(&mut stack, pkg_count(&nodes));
                 vec::push(&mut stack, child.edges.start);
