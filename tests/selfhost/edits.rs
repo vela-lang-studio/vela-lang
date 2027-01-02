@@ -426,3 +426,62 @@ fn invalid_edits_and_failed_lock_publication_leave_the_manifest_unchanged() {
     success(run(&root, &driver, &["add", "units@^1.0"]));
     assert_eq!(tracked(&root), initial);
 }
+
+#[path = "edits/recovery.rs"]
+mod recovery;
+
+#[test]
+fn a_path_without_a_requirement_accepts_prereleases_but_a_wildcard_does_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = compile_driver(temp.path());
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    let root = temp.path().join("app");
+    xeno::project::init(&root, "app").unwrap();
+    xeno::project::init_library(&root.join("dep"), "dep").unwrap();
+    let path = root.join("dep/Xeno.toml");
+    let dep = fs::read_to_string(&path)
+        .unwrap()
+        .replace("0.1.0", "1.2.3-rc.2+local");
+    fs::write(&path, &dep).unwrap();
+    success(run(&root, seed, &["lock", "--offline"]));
+    let empty = tracked(&root);
+    for tool in [seed, &driver] {
+        for (requirement, allowed) in [
+            (None, true),
+            (Some("*"), false),
+            (Some("1.2"), false),
+            (Some(">=1.2.2-rc.1"), false),
+            (Some(">=1.2.3-rc.1, <1.2.3"), true),
+            (Some(">=1.2.3-rc.10"), false),
+            (Some("=1.2.3-rc.2+other"), true),
+            (Some("1.2.3-rc.02"), false),
+        ] {
+            fs::write(root.join("Xeno.toml"), &empty[0]).unwrap();
+            let mut add = vec!["add", "dep", "--path", "dep", "--offline"];
+            if let Some(req) = requirement {
+                add.extend(["--version", req]);
+            }
+            let result = run(&root, tool, &add);
+            if allowed {
+                success(result);
+                for reader in [seed, &driver] {
+                    success(run(&root, reader, &["check", "--locked", "--offline"]));
+                }
+                success(run(&root, tool, &["remove", "dep", "--offline"]));
+                assert_eq!(tracked(&root)[1], empty[1]);
+            } else {
+                assert_eq!(result.status.code(), Some(1), "{add:?} {result:?}");
+                let diagnostic =
+                    String::from_utf8([result.stdout, result.stderr].concat()).unwrap();
+                let reason = if tool == driver || requirement == Some("1.2.3-rc.02") {
+                    "version"
+                } else {
+                    "requires dep"
+                };
+                assert!(diagnostic.contains(reason), "{add:?} {diagnostic}");
+                assert_eq!(tracked(&root), empty);
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), dep);
+        }
+    }
+}

@@ -119,7 +119,7 @@ fn lock_package(original: &Vec<i64>, source: &Vec<i64>, origin: &Vec<i64>,
     if pkg_vendor(data, path) {
         let digest = project_checksum(original, source);
         sum = lock_copy(data, &digest, pkg_all(&digest));
-        pkg_pin(data, path, name, version, sum);
+        pkg_pin(data, path, name, version, sum, false);
     }
     let start = pkg_requests(requests);
     let order = lock_order(&manifest, &raw);
