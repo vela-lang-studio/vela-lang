@@ -45,3 +45,32 @@ fn prove_if(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: ProofFu
     vec::set(state, 0, continuation);
     return;
 }
+
+// A short-circuited operand can contain writes. Save the skipped path
+// and its incoming bindings until execution of the right operand rejoins.
+fn enter_short(smt: &mut Vec<i64>, state: &mut Vec<i64>, skipped: &mut Vec<i64>, guard: i64) {
+    let path_id = vec::get(state, 0);
+    let skip = negate(smt, guard);
+    vec::push(skipped, binary(smt, 2, "and", path_id, skip));
+    let mut i = 2;
+    while i < vec::len(state) {
+        vec::push(skipped, vec::get(state, i));
+        i = i + 1;
+    }
+    vec::push(skipped, guard);
+    vec::set(state, 0, binary(smt, 2, "and", path_id, guard));
+    return;
+}
+
+fn leave_short(smt: &mut Vec<i64>, state: &mut Vec<i64>, skipped: &mut Vec<i64>) {
+    let guard = vec::pop(skipped);
+    let mut i = vec::len(state);
+    while i > 2 {
+        i = i - 1;
+        let id = merge_value(smt, guard, vec::get(state, i), vec::pop(skipped));
+        vec::set(state, i, id);
+    }
+    let path_id = vec::get(state, 0);
+    vec::set(state, 0, binary(smt, 2, "or", vec::pop(skipped), path_id));
+    return;
+}

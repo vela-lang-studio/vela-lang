@@ -29,9 +29,15 @@ if ! "$verifier" "$@" --check "$work/answers" < "$work/source" > "$work/result";
     cat "$work/result"
     exit 1
 fi
+IFS= read -r logic < "$work/query"
+case "$logic" in
+    '(set-logic QF_BV)') kind=scalar ;;
+    '(set-logic QF_AUFBV)') kind=sequence ;;
+    *) echo "unexpected SMT logic" >&2; exit 1 ;;
+esac
 suffix=
 if [ "$#" -eq 1 ]; then suffix=' (total correctness)'; fi
-if ! printf 'checked %s scalar obligations%s\n' "$count" "$suffix" | cmp -s - "$work/result"; then
+if ! printf 'checked %s %s obligations%s\n' "$count" "$kind" "$suffix" | cmp -s - "$work/result"; then
     echo "unexpected SMT verification summary" >&2
     exit 1
 fi
