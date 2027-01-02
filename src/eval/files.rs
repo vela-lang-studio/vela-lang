@@ -69,3 +69,17 @@ pub fn create(path: &[i64], bytes: &[i64], executable: bool) -> Option<()> {
     file.sync_all().ok()?;
     linkat(&file, c"", &dir, name, AtFlags::EMPTY_PATH).ok()
 }
+
+pub fn list(path: &[i64]) -> Option<Vec<i64>> {
+    let dir = open(&path_bytes(path)?, OFlags::DIRECTORY)?;
+    let entries = rustix::fs::Dir::new(dir).ok()?;
+    let mut data = Vec::new();
+    for entry in entries {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        if name != c"." && name != c".." {
+            data.extend(name.to_bytes_with_nul().iter().copied().map(i64::from));
+        }
+    }
+    Some(data)
+}

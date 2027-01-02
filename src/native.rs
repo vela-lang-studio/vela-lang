@@ -416,6 +416,10 @@ impl Emitter<'_> {
                 *self.files = true;
                 "xeno_rt_fs_create"
             }
+            Builtin::Host(HostOp::ListDir) => {
+                *self.files = true;
+                "xeno_rt_fs_list"
+            }
             Builtin::Host(HostOp::ReadFile) => {
                 *self.files = true;
                 "xeno_rt_fs_read"

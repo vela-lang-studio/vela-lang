@@ -585,6 +585,7 @@ pub enum HostOp {
     ArgCount,
     Arg,
     ReadFile,
+    ListDir,
     CreateFile,
 }
 

@@ -298,3 +298,60 @@ fn creating_outputs_publishes_new_files_and_never_replaces_an_existing_name() {
         assert_eq!(fs::read(root.join("keep")).unwrap(), b"keep");
     }
 }
+
+#[test]
+fn directory_entries_are_raw_zero_terminated_names_across_multiple_reads() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("items");
+    fs::create_dir(&dir).unwrap();
+    let mut names = vec![
+        b"\xff\n".to_vec(),
+        b".hidden".to_vec(),
+        "中文".as_bytes().to_vec(),
+    ];
+    for i in 0..550 {
+        names.push(format!("file {i:04}").into_bytes());
+    }
+    for name in &names {
+        fs::write(dir.join(std::ffi::OsStr::from_bytes(name)), b"").unwrap();
+    }
+    fs::create_dir(dir.join("sub")).unwrap();
+    names.push(b"sub".to_vec());
+    symlink("missing", dir.join("link")).unwrap();
+    names.push(b"link".to_vec());
+    symlink("items", d.path().join("jump")).unwrap();
+    names.sort_unstable();
+    let source = "fn main() {
+        let path=env::arg(0);
+        let bad=env::arg(1);
+        let empty=env::arg(2);
+        let file=env::arg(3);
+        let mut data=vec::new(u8);
+        assert fs::list(&path,&mut data);
+        let count=vec::len(&data);
+        assert count>4096;
+        assert !fs::list(&bad,&mut data);
+        assert !fs::list(&file,&mut data);
+        assert vec::len(&data)==count;
+        let mut i=0;
+        while i<count {io::write(i64(vec::get(&data,i))); i=i+1;}
+        assert fs::list(&empty,&mut data);
+        assert vec::len(&data)==0;
+        return;
+    }";
+    for r in run(
+        d.path(),
+        source,
+        &["items", "jump", "items/sub", "items/.hidden"],
+    ) {
+        assert!(r.status.success(), "{r:?}");
+        assert_eq!(r.stdout.last(), Some(&0));
+        let mut found = r.stdout[..r.stdout.len() - 1]
+            .split(|b| *b == 0)
+            .map(|name| name.to_vec())
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        assert_eq!(found, names);
+    }
+}

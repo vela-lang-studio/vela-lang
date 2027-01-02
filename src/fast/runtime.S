@@ -377,6 +377,14 @@ failure slice_bounds, "slice out of bounds"
 # rdi = path slot, rsi = output slot, rcx = source position.
 .global fs_read
 fs_read:
+    xor edx, edx
+    jmp .Lread_open
+.global fs_list
+fs_list:
+    mov edx, 0x10000        # O_DIRECTORY
+.Lread_open:
+    push rbx
+    mov ebx, edx
     push r13
     push r14
     push r15
@@ -389,12 +397,14 @@ fs_read:
     test rax, rax
     jz .Lbad_read_path
     mov rdi, rsp
-    xor esi, esi
+    mov esi, ebx
     call .Lopen
     add rsp, 4096
     test rax, rax
     js .Lread_failed
     mov r13, rax
+    test ebx, ebx
+    jnz .Lread_grow
     sub rsp, 144            # x86-64 struct stat
     mov rdi, r13
     mov rsi, rsp
@@ -420,6 +430,8 @@ fs_read:
     jz .Lread_grow
     lea rsi, [rsi + rax + 16]
     mov rdi, r13
+    test ebx, ebx
+    jnz .Lread_names
     xor eax, eax            # read
     syscall
     cmp rax, -4
@@ -430,6 +442,54 @@ fs_read:
     mov rsi, [rsp]
     add [rsi], rax
     jmp .Lread_more
+# Compact Linux dirent64 records into the same buffer. Each name retains
+# its NUL terminator, so raw filenames can never overlap the next entry.
+.Lread_names:
+    cmp rdx, 512
+    jb .Lread_grow
+    mov eax, 217            # getdents64
+    syscall
+    cmp rax, -4
+    je .Lread_more
+    test rax, rax
+    js .Lread_abort
+    jz .Lread_done
+    mov rdi, rsi
+    lea rdx, [rsi + rax]
+.Lnext_name:
+    lea r8, [rsi + 24]
+    cmp r8, rdx
+    ja .Lread_abort
+    movzx ecx, word ptr [rsi + 16]
+    cmp ecx, 24
+    jb .Lread_abort
+    lea r8, [rsi + rcx]
+    cmp r8, rdx
+    ja .Lread_abort
+    add rsi, 19
+    cmp word ptr [rsi], 0x002e
+    je .Lskip_name
+    cmp word ptr [rsi], 0x2e2e
+    jne .Lcopy_name
+    cmp byte ptr [rsi + 2], 0
+    je .Lskip_name
+.Lcopy_name:
+    cmp rsi, r8
+    jae .Lread_abort
+    lodsb
+    stosb
+    test al, al
+    jnz .Lcopy_name
+.Lskip_name:
+    mov rsi, r8
+    cmp rsi, rdx
+    jb .Lnext_name
+    mov rax, [rsp]
+    sub rdi, rax
+    sub rdi, 16
+    mov [rax], rdi
+    jmp .Lread_more
+
 .Lread_done:
     mov rdi, r13
     mov eax, 3
@@ -459,6 +519,7 @@ fs_read:
     pop r15
     pop r14
     pop r13
+    pop rbx
     ret
 
 # Create a new regular file. Keep the inode anonymous until the write and fsync

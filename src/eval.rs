@@ -317,11 +317,16 @@ impl Frame<'_, '_, '_> {
                 #[cfg(not(target_os = "linux"))]
                 return Err(Diagnostic::new(pos, "file operations require Linux"));
             }
-            Builtin::Host(HostOp::ReadFile) => {
+            Builtin::Host(HostOp::ReadFile | HostOp::ListDir) => {
                 #[cfg(target_os = "linux")]
                 {
                     let path = args[0].elements();
-                    let Some(data) = files::read(&path) else {
+                    let read = if builtin == Builtin::Host(HostOp::ListDir) {
+                        files::list
+                    } else {
+                        files::read
+                    };
+                    let Some(data) = read(&path) else {
                         return Ok(Value::Number(0));
                     };
                     *args[1].vector().borrow_mut() = data;

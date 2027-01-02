@@ -112,6 +112,7 @@ xeno_rt_vector(uint64_t, _u64)
 #undef xeno_rt_vector
 
 #ifdef xeno_rt_files
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/openat2.h>
@@ -174,6 +175,32 @@ static inline _Bool xeno_rt_fs_create(const xeno_rt_vec *path, const xeno_rt_vec
     }
     close(dir);
     return ok;
+}
+
+static inline _Bool xeno_rt_fs_list(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+    char name[4096];
+    if (!xeno_rt_path(path, name)) return 0;
+    int fd = xeno_rt_open(name, O_DIRECTORY);
+    if (fd < 0) return 0;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return 0; }
+    xeno_rt_vec v = {0};
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(dir);
+        if (!e) break;
+        const unsigned char *p = (const unsigned char *)e->d_name;
+        if (p[0] == '.' && (!p[1] || (p[1] == '.' && !p[2]))) continue;
+        do { xeno_rt_vec_push_u8(&v, *p, pos); } while (*p++);
+    }
+    int error = errno;
+    if (closedir(dir) != 0 || error) {
+        xeno_rt_drop(&v);
+        return 0;
+    }
+    xeno_rt_drop(out);
+    *out = v;
+    return 1;
 }
 
 static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {

@@ -90,3 +90,31 @@ fn a_bootstrapped_writer_can_publish_a_file_once() {
         assert_eq!(std::fs::read(file).unwrap(), [42]);
     }
 }
+
+#[test]
+fn bootstrapped_directory_readers_emit_the_filename_and_terminator() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let dir = session.work.path().join("vendor");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("1.2.0")).unwrap();
+        session.compile_program(
+            "fn main()->i64 {
+            let name=env::arg(0);
+            let mut data=vec::new(u8);
+            assert fs::list(&name,&mut data);
+            assert vec::len(&data)==6;
+            assert vec::get(&data,5)==u8(0);
+            assert vec::get(&data,0)==u8(49);
+            return 42;
+        }",
+        );
+        let output = Command::new(session.work.path().join("program"))
+            .env("PATH", "/nonexistent")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"42\n");
+    }
+}

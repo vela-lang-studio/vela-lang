@@ -708,6 +708,7 @@ impl<'a> Emitter<'a> {
                     HostOp::ArgCount => rt::ARG_COUNT,
                     HostOp::Arg => rt::ARG,
                     HostOp::ReadFile => rt::FS_READ,
+                    HostOp::ListDir => rt::FS_LIST,
                     HostOp::CreateFile => rt::FS_CREATE,
                 });
             }
