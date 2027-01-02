@@ -1,5 +1,5 @@
-fn link_retained_sections(header: &mut Vec<u8>, text: link_span, bss: link_span,
-                          symbols: link_span, strings: link_span) -> Vec<u8> {
+fn link_retained_sections(out: &mut Vec<u8>, text: link_span, bss: link_span,
+                          symbols: link_span, strings: link_span) {
     let mut names = vec::new(u8);
     vec::push(&mut names, u8(0));
     let mut sections = vec::new(u8);
@@ -10,7 +10,8 @@ fn link_retained_sections(header: &mut Vec<u8>, text: link_span, bss: link_span,
     if bss.start != bss.end {
         link_shdr(&mut sections, &mut names, ".bss", 8, 3, bss, 0, 0, 8, 0);
     }
-    return link_section_tail(header, strings.end, sections, names);
+    link_section_tail(out, strings.end, &mut sections, &mut names);
+    return;
 }
 
 // Emit only resolved globals, after all file-backed load segments.
@@ -34,8 +35,7 @@ fn link_retain(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, text: link
     let symbols = link_span { start: first, end: vec::len(out) };
     link_copy(out, &names, link_span { start: 0, end: vec::len(&names) });
     let strings = link_span { start: symbols.end, end: vec::len(out) };
-    let tail = link_retained_sections(out, text, bss, symbols, strings);
-    link_copy(out, &tail, link_span { start: 0, end: vec::len(&tail) });
+    link_retained_sections(out, text, bss, symbols, strings);
     return;
 }
 
@@ -61,13 +61,13 @@ fn link_check_retained(image: &Vec<u8>, elf: link_elf) {
                elf.symbols.start == first && elf.strings.start == elf.symbols.end, message);
     let text = link_span { start: entry, end: size };
     let bss = link_span { start: base, end: base + memory };
-    let mut header = vec::new(u8);
-    link_fill(&mut header, entry);
-    link_static_headers(&mut header, text, bss);
-    let tail = link_retained_sections(&mut header, text, bss, elf.symbols, elf.strings);
+    let mut expected = vec::new(u8);
+    link_fill(&mut expected, entry);
+    link_static_headers(&mut expected, text, bss);
+    link_retained_sections(&mut expected, text, bss, elf.symbols, elf.strings);
     let prefix = link_span { start: 0, end: entry };
-    link_check(link_same_bytes(image, prefix, &header, prefix) &&
+    link_check(link_same_bytes(image, prefix, &expected, prefix) &&
                link_same_bytes(image, link_span { start: elf.strings.end, end: vec::len(image) },
-                               &tail, link_span { start: 0, end: vec::len(&tail) }), message);
+                               &expected, link_span { start: entry, end: vec::len(&expected) }), message);
     return;
 }

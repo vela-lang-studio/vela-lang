@@ -40,23 +40,26 @@ fn link_sections(out: &mut Vec<u8>, tables: link_dynamic_tables) {
         link_shdr(&mut sections, &mut names, ".bss", 8, 3, tables.bss, 0, 0, 8, 0);
     }
     let offset = vec::len(out);
-    let tail = link_section_tail(out, offset, sections, names);
-    link_copy(out, &tail, link_span { start: 0, end: vec::len(&tail) });
+    link_section_tail(out, offset, &mut sections, &mut names);
     return;
 }
 
-fn link_section_tail(header: &mut Vec<u8>, offset: i64, table: Vec<u8>, strings_table: Vec<u8>) -> Vec<u8> {
-    let mut names = strings_table;
-    let mut sections = table;
-    let strings = vec::len(&sections);
-    link_shdr(&mut sections, &mut names, ".shstrtab", 3, 0, link_span { start: offset, end: offset }, 0, 0, 1, 0);
-    link_set(&mut sections, strings + 32, vec::len(&names), 8);
-    let start = link_align(offset + vec::len(&names), 8);
-    link_fill(&mut names, start - offset);
-    link_copy(&mut names, &sections, link_span { start: 0, end: vec::len(&sections) });
-    link_set(header, 40, start, 8);
-    link_set(header, 58, 64, 2);
-    link_set(header, 60, vec::len(&sections) / 64, 2);
-    link_set(header, 62, strings / 64, 2);
-    return names;
+// A verifier can reconstruct just the header and tail. The file offset
+// is independent of the amount of input held in the output buffer.
+fn link_section_tail(out: &mut Vec<u8>, offset: i64, sections: &mut Vec<u8>, names: &mut Vec<u8>) {
+    let index = vec::len(sections);
+    link_shdr(sections, names, ".shstrtab", 3, 0, link_span { start: offset, end: offset }, 0, 0, 1, 0);
+    let name_size = vec::len(names);
+    let section_size = vec::len(sections);
+    link_set(sections, index + 32, name_size, 8);
+    let start = link_align(offset + name_size, 8);
+    let table = vec::len(out) + (start - offset);
+    link_copy(out, names, link_span { start: 0, end: name_size });
+    link_fill(out, table);
+    link_copy(out, sections, link_span { start: 0, end: section_size });
+    link_set(out, 40, start, 8);
+    link_set(out, 58, 64, 2);
+    link_set(out, 60, section_size / 64, 2);
+    link_set(out, 62, index / 64, 2);
+    return;
 }
