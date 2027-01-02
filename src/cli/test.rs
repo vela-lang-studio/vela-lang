@@ -71,6 +71,7 @@ impl Options {
                         &program,
                         self.engine == Engine::Jit,
                         &mut io::empty(),
+                        &[],
                         |e| failure(&test, e),
                     )?;
                 }

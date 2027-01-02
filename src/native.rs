@@ -149,6 +149,7 @@ impl Program {
             ));
         }
         let mut out = String::new();
+        let mut files = false;
         if target == NativeTarget::Freestanding {
             if let Some(import) = self.first_c_import() {
                 return Err(Diagnostic::new(
@@ -181,6 +182,7 @@ impl Program {
                 function,
                 target,
                 out: &mut out,
+                files: &mut files,
                 next: 0,
                 depth: 1,
             };
@@ -189,13 +191,16 @@ impl Program {
         }
         if executable {
             let id = self.entry()?;
-            out.push_str("\nint main(void) {\n");
+            out.push_str("\nint main(int argc, char **argv) {\n    xeno_rt_args(argc, argv);\n");
             if self.functions[id].ret == Ty::I64 {
                 writeln!(out, "    xeno_rt_print_i64(xeno_rt_f{id}(), 1, 0);").unwrap();
             } else {
                 writeln!(out, "    xeno_rt_f{id}();").unwrap();
             }
             out.push_str("    if (fflush(stdout) == EOF) xeno_rt_fail(0, \"output error\");\n    return 0;\n}\n");
+        }
+        if files {
+            out.insert_str(0, "#define xeno_rt_files 1\n");
         }
         Ok(out)
     }
@@ -206,6 +211,7 @@ struct Emitter<'a> {
     function: &'a Function,
     target: NativeTarget,
     out: &'a mut String,
+    files: &'a mut bool,
     next: usize,
     depth: usize,
 }
@@ -418,6 +424,26 @@ impl Emitter<'_> {
             Builtin::VecPush => "xeno_rt_vec_push",
             Builtin::TextLen => return Ok(format!("({}).len", values[0])),
             Builtin::TextByte => "xeno_rt_text_byte",
+            Builtin::Host(_) if self.target != NativeTarget::Executable => {
+                return Err(Diagnostic::new(
+                    expr.pos,
+                    "host operations require an executable",
+                ));
+            }
+            Builtin::Host(HostOp::CreateFile) => {
+                *self.files = true;
+                "xeno_rt_fs_create"
+            }
+            Builtin::Host(HostOp::ListDir) => {
+                *self.files = true;
+                "xeno_rt_fs_list"
+            }
+            Builtin::Host(HostOp::ReadFile) => {
+                *self.files = true;
+                "xeno_rt_fs_read"
+            }
+            Builtin::Host(HostOp::ArgCount) => "xeno_rt_arg_count",
+            Builtin::Host(HostOp::Arg) => "xeno_rt_arg",
             Builtin::Read => "xeno_rt_read",
             Builtin::Write => "xeno_rt_write",
             Builtin::Print | Builtin::Println => {
@@ -430,8 +456,10 @@ impl Emitter<'_> {
             }
         };
         values.push(expr.pos.to_string());
-        if let Some(arg) = args.first()
-            && arg.ty.is_vector_borrow()
+        if matches!(
+            op,
+            Builtin::VecGet | Builtin::VecSet | Builtin::VecPop | Builtin::VecPush
+        ) && let Some(arg) = args.first()
             && arg.ty.sequence_element() != Ty::I64
         {
             let item = arg.ty.sequence_element();

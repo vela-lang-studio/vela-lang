@@ -1,4 +1,6 @@
 use super::{Diagnostic, Program, ir::*};
+#[cfg(target_os = "linux")]
+mod files;
 use std::io::{Read, Write};
 use std::{
     cell::{Ref, RefCell},
@@ -61,6 +63,16 @@ impl Value {
 
 impl Program {
     pub fn run(&self, input: &mut dyn Read, output: &mut dyn Write) -> Result<(), Diagnostic> {
+        self.run_with_args(input, output, &[])
+    }
+
+    /// Program arguments are raw byte strings, excluding the executable name.
+    pub fn run_with_args(
+        &self,
+        input: &mut dyn Read,
+        output: &mut dyn Write,
+        args: &[&[u8]],
+    ) -> Result<(), Diagnostic> {
         if let Some(import) = self.first_c_import() {
             return Err(Diagnostic::new(
                 import.pos,
@@ -68,7 +80,16 @@ impl Program {
             ));
         }
         let id = self.entry()?;
-        let result = self.call(id, Vec::new(), 0, &mut Io { input, output })?;
+        let result = self.call(
+            id,
+            Vec::new(),
+            0,
+            &mut Io {
+                input,
+                output,
+                args,
+            },
+        )?;
         if self.functions[id].ret == Ty::I64 {
             writeln!(output, "{}", result.number())
                 .map_err(|err| Diagnostic::new(self.functions[id].pos, err.to_string()))?;
@@ -108,6 +129,7 @@ impl Program {
 }
 
 struct Io<'a> {
+    args: &'a [&'a [u8]],
     input: &'a mut dyn Read,
     output: &'a mut dyn Write,
 }
@@ -282,6 +304,48 @@ impl Frame<'_, '_, '_> {
     ) -> Result<Value, Diagnostic> {
         let io_error = |e: std::io::Error| Diagnostic::new(pos, e.to_string());
         match builtin {
+            Builtin::Host(HostOp::CreateFile) => {
+                #[cfg(target_os = "linux")]
+                {
+                    let ok = files::create(
+                        &args[0].elements(),
+                        &args[1].elements(),
+                        args[2].number() != 0,
+                    );
+                    return Ok(Value::Number(i64::from(ok.is_some())));
+                }
+                #[cfg(not(target_os = "linux"))]
+                return Err(Diagnostic::new(pos, "file operations require Linux"));
+            }
+            Builtin::Host(HostOp::ReadFile | HostOp::ListDir) => {
+                #[cfg(target_os = "linux")]
+                {
+                    let path = args[0].elements();
+                    let read = if builtin == Builtin::Host(HostOp::ListDir) {
+                        files::list
+                    } else {
+                        files::read
+                    };
+                    let Some(data) = read(&path) else {
+                        return Ok(Value::Number(0));
+                    };
+                    *args[1].vector().borrow_mut() = data;
+                    return Ok(Value::Number(1));
+                }
+                #[cfg(not(target_os = "linux"))]
+                return Err(Diagnostic::new(pos, "file operations require Linux"));
+            }
+            Builtin::Host(HostOp::ArgCount) => return Ok(Value::Number(self.io.args.len() as i64)),
+            Builtin::Host(HostOp::Arg) => {
+                let index = args[0].number();
+                let data = self
+                    .io
+                    .args
+                    .get(index as usize)
+                    .ok_or_else(|| Diagnostic::new(pos, "argument index out of bounds"))?;
+                let bytes = data.iter().copied().map(i64::from).collect();
+                return Ok(Value::Vector(Rc::new(RefCell::new(bytes))));
+            }
             Builtin::VecNew => return Ok(Value::Vector(Rc::default())),
             Builtin::VecLen => {
                 let vec = &args[0];

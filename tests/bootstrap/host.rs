@@ -1,0 +1,120 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use super::{Format, Session};
+use std::process::Command;
+
+#[test]
+fn both_compilers_forward_owned_arguments_and_reject_wrong_indexes() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        session.compile_program(
+            "fn main()->i64 {
+            assert env::count()==3;
+            let empty=env::arg(0);
+            assert vec::len(&empty)==0;
+            let mut data=env::arg(1);
+            assert vec::len(&data)==8192;
+            assert vec::get(&data,8191)==u8(80);
+            vec::push(&mut data,u8(42));
+            io::write(65);
+            let word=env::arg(2);
+            assert vec::len(&word)==3;
+            return i64(vec::pop(&mut data));
+        }",
+        );
+        let output = Command::new(session.work.path().join("program"))
+            .env("PATH", "/nonexistent")
+            .args(["", &"P".repeat(8192), "文"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"A42\n");
+        session.trap(
+            "fn main(){let a=env::arg(-1);return;}",
+            "argument index out of bounds",
+        );
+        session.reject_at_seed_offset("fn main(){let a=env::arg(true);return;}", "expected i64");
+    }
+}
+
+#[test]
+fn a_bootstrapped_program_can_read_a_binary_file_without_a_host_command() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let file = session.work.path().join("source data");
+        std::fs::write(&file, [0, 255, 42]).unwrap();
+        session.compile_program(
+            "fn main()->i64 {
+            let mut data=vec::new(u8);
+            let name=env::arg(0);
+            assert fs::read(&name,&mut data);
+            assert vec::len(&data)==3;
+            assert vec::get(&data,0)==u8(0);
+            assert vec::get(&data,1)==u8(255);
+            let empty=vec::new(u8);
+            assert !fs::read(&empty,&mut data);
+            return i64(vec::pop(&mut data));
+        }",
+        );
+        let output = Command::new(session.work.path().join("program"))
+            .env("PATH", "/nonexistent")
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"42\n");
+    }
+}
+
+#[test]
+fn a_bootstrapped_writer_can_publish_a_file_once() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let file = session.work.path().join("new file");
+        session.compile_program(
+            "fn main()->i64 {
+            let mut data=vec::new(u8);
+            vec::push(&mut data,u8(42));
+            let name=env::arg(0);
+            assert fs::create(&name,&data,false);
+            assert !fs::create(&name,&name,true);
+            return 42;
+        }",
+        );
+        let output = Command::new(session.work.path().join("program"))
+            .env("PATH", "/nonexistent")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"42\n");
+        assert_eq!(std::fs::read(file).unwrap(), [42]);
+    }
+}
+
+#[test]
+fn bootstrapped_directory_readers_emit_the_filename_and_terminator() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let dir = session.work.path().join("vendor");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("1.2.0")).unwrap();
+        session.compile_program(
+            "fn main()->i64 {
+            let name=env::arg(0);
+            let mut data=vec::new(u8);
+            assert fs::list(&name,&mut data);
+            assert vec::len(&data)==6;
+            assert vec::get(&data,5)==u8(0);
+            assert vec::get(&data,0)==u8(49);
+            return 42;
+        }",
+        );
+        let output = Command::new(session.work.path().join("program"))
+            .env("PATH", "/nonexistent")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"42\n");
+    }
+}

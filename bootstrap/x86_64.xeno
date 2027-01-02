@@ -97,7 +97,7 @@ fn trap(out: &mut Vec<i64>, op: i64, pos: i64, offset: i64) {
 }
 
 fn stream(out: &mut Vec<i64>, offset: i64, pos: i64) {
-    machine(out, "41bc"); // mov r12d, pos
+    machine(out, "41ba"); // mov r10d, pos
     dword(out, pos);
     runtime_branch(out, 0xe8, offset);
     return;
@@ -135,6 +135,7 @@ fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     set_dword(out, h + 124, 6);
     set_dword(out, h + 168, 16);
 
+    machine(out, "4989e4"); // mov r12, rsp
     reference(out, 0xe8, 3 + entry);
     if vec::get(functions, entry + 1) == 14 {
         print_number(out, true, vec::get(functions, entry));
@@ -848,6 +849,22 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if vec::len(args) >= 2 { vec::push(out, 0x5e); }
         vec::push(out, 0x5f); // pop rdi
         vector_access(out, s, member, element_type(type_of(vec::get(args, 0))), name);
+        return;
+    }
+    if matches(s, name, "env") || matches(s, name, "fs") {
+        if matches(s, member, "count") {
+            runtime_branch(out, 0xe8, rt_arg_count());
+            return;
+        }
+        if vec::len(args) == 3 { vec::push(out, 0x5a); }
+        if vec::len(args) >= 2 { vec::push(out, 0x5e); }
+        machine(out, "5fb9"); // pop rdi / mov ecx, pos
+        dword(out, name);
+        let mut target = rt_arg();
+        if matches(s, member, "read") { target = rt_fs_read(); }
+        if matches(s, member, "list") { target = rt_fs_list(); }
+        if matches(s, member, "create") { target = rt_fs_create(); }
+        runtime_branch(out, 0xe8, target);
         return;
     }
     if matches(s, member, "read") {

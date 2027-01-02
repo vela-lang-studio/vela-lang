@@ -1,3 +1,6 @@
+#if defined(xeno_rt_files) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
 #include <stdint.h>
 #include <stddef.h>
 
@@ -107,6 +110,146 @@ xeno_rt_vector(int32_t, _i32)
 xeno_rt_vector(uint32_t, _u32)
 xeno_rt_vector(uint64_t, _u64)
 #undef xeno_rt_vector
+
+#ifdef xeno_rt_files
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/openat2.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static inline _Bool xeno_rt_path(const xeno_rt_vec *path, char name[4096]) {
+    if (!path->len || path->len >= 4096) return 0;
+    const unsigned char *bytes = path->data;
+    for (size_t i = 0; i < path->len; ++i) {
+        if (!bytes[i]) return 0;
+        ((unsigned char *)name)[i] = bytes[i];
+    }
+    name[path->len] = 0;
+    return 1;
+}
+
+static inline int xeno_rt_open(const char *path, int flags) {
+    struct open_how how = {
+        .flags = (unsigned)(flags | O_NOCTTY | O_NONBLOCK | O_CLOEXEC),
+        .resolve = RESOLVE_NO_SYMLINKS
+    };
+    return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof how);
+}
+
+static inline _Bool xeno_rt_fs_create(const xeno_rt_vec *path, const xeno_rt_vec *data,
+                                           _Bool executable, size_t pos) {
+    (void)pos;
+    char name[4096];
+    if (!xeno_rt_path(path, name)) return 0;
+    size_t leaf = path->len;
+    while (leaf && name[leaf-1] != '/') --leaf;
+    if (leaf == path->len) return 0;
+    const char *parent = ".";
+    if (leaf) {
+        name[leaf-1] = 0;
+        parent = leaf == 1 ? "/" : name;
+    }
+    int dir = xeno_rt_open(parent, O_DIRECTORY);
+    if (dir < 0) return 0;
+    struct open_how how = {
+        .flags = O_TMPFILE | O_WRONLY | O_CLOEXEC,
+        .mode = executable ? 0700 : 0600,
+        .resolve = RESOLVE_NO_SYMLINKS
+    };
+    int fd = (int)syscall(SYS_openat2, dir, ".", &how, sizeof how);
+    _Bool ok = 0;
+    if (fd >= 0) {
+        size_t at = 0;
+        while (at < data->len) {
+            ssize_t n = write(fd, (const unsigned char *)data->data + at, data->len - at);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            at += (size_t)n;
+        }
+        if (at == data->len && fsync(fd) == 0)
+            ok = linkat(fd, "", dir, name + leaf, AT_EMPTY_PATH) == 0;
+        close(fd);
+    }
+    close(dir);
+    return ok;
+}
+
+static inline _Bool xeno_rt_fs_list(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+    char name[4096];
+    if (!xeno_rt_path(path, name)) return 0;
+    int fd = xeno_rt_open(name, O_DIRECTORY);
+    if (fd < 0) return 0;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return 0; }
+    xeno_rt_vec v = {0};
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(dir);
+        if (!e) break;
+        const unsigned char *p = (const unsigned char *)e->d_name;
+        if (p[0] == '.' && (!p[1] || (p[1] == '.' && !p[2]))) continue;
+        do { xeno_rt_vec_push_u8(&v, *p, pos); } while (*p++);
+    }
+    int error = errno;
+    if (closedir(dir) != 0 || error) {
+        xeno_rt_drop(&v);
+        return 0;
+    }
+    xeno_rt_drop(out);
+    *out = v;
+    return 1;
+}
+
+static inline _Bool xeno_rt_fs_read(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
+    char name[4096];
+    if (!xeno_rt_path(path, name)) return 0;
+    int fd = xeno_rt_open(name, O_RDONLY);
+    if (fd < 0) return 0;
+    struct stat st;
+    xeno_rt_vec v = {0};
+    _Bool ok = 0;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        for (;;) {
+            if (v.len == v.cap) xeno_rt_vec_grow(&v, 1, pos);
+            ssize_t n = read(fd, (unsigned char *)v.data + v.len, v.cap - v.len);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { ok = n == 0; break; }
+            v.len += (size_t)n;
+        }
+    }
+    if (close(fd) != 0 || !ok) {
+        xeno_rt_drop(&v);
+        return 0;
+    }
+    xeno_rt_drop(out);
+    *out = v;
+    return 1;
+}
+#endif
+
+static int xeno_rt_argc;
+static char **xeno_rt_argv;
+
+static inline void xeno_rt_args(int argc, char **argv) {
+    xeno_rt_argc = argc > 0 ? argc - 1 : 0;
+    xeno_rt_argv = argv;
+}
+
+static inline int64_t xeno_rt_arg_count(size_t offset) {
+    (void)offset;
+    return xeno_rt_argc;
+}
+
+static inline xeno_rt_vec xeno_rt_arg(int64_t i, size_t offset) {
+    if (i < 0 || i >= xeno_rt_argc) xeno_rt_fail(offset, "argument index out of bounds");
+    xeno_rt_vec result = {0};
+    const unsigned char *p = (const unsigned char *)xeno_rt_argv[i+1];
+    while (*p) xeno_rt_vec_push_u8(&result, *p++, offset);
+    return result;
+}
 #endif
 
 static inline int64_t xeno_rt_signed_shl(int64_t value, uint64_t count, unsigned width) {

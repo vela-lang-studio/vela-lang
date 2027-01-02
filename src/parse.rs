@@ -92,7 +92,7 @@ fn check_arity(
 }
 
 pub(super) fn builtin_module(name: &str) -> bool {
-    matches!(name, "io" | "vec" | "text" | "std") || crate::stdlib::reserved(name)
+    matches!(name, "env" | "fs" | "io" | "vec" | "text" | "std") || crate::stdlib::reserved(name)
 }
 
 #[derive(Clone, Copy)]

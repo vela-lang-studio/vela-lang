@@ -276,15 +276,34 @@ fn next_record(types: &Vec<i64>, ty: i64) -> i64 {
     return first_field(types, ty) + 4 * vec::get(types, ty + 5);
 }
 
-fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
-    // Embedded functions cannot use record types from the application.
-    if name >= vec::get(types, 1) { return 0; }
+// Package starts are strictly increasing, even for empty source files.
+// Standard library text follows all user files and cannot see their records.
+fn source_module(types: &Vec<i64>, pos: i64) -> i64 {
+    if pos >= vec::get(types, 1) { return -1; }
+    let mut high = vec::get(types, 3);
+    if high == 0 { return 0; }
+    let mut low = 0;
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        let module = vec::get(types, 16 + mid);
+        if pos < vec::get(types, module) { high = mid; } else { low = mid; }
+    }
+    return vec::get(types, 16 + low);
+}
+
+fn find_record(s: &Vec<i64>, types: &Vec<i64>, module: i64, name: i64) -> i64 {
+    if module < 0 { return 0; }
     let mut ty = vec::get(types, 2);
     while ty < vec::get(types, 0) {
-        if same_name(s, vec::get(types, ty + 4), name) { return ty; }
+        let decl = vec::get(types, ty + 4);
+        if same_name(s, decl, name) && source_module(types, decl) == module { return ty; }
         ty = next_record(types, ty);
     }
     return 0;
+}
+
+fn record_type(s: &Vec<i64>, types: &Vec<i64>, name: i64) -> i64 {
+    return find_record(s, types, source_module(types, name), name);
 }
 
 // A struct tag indexes the table. Arrays encode their extent and integer
@@ -454,6 +473,25 @@ fn vector_item(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     return item;
 }
 
+fn imported_record(s: &Vec<i64>, types: &Vec<i64>, name: i64, member: i64) -> i64 {
+    let owner = source_module(types, name);
+    check(owner >= 0, name, "not a direct dependency");
+    let module = imported_module(s, types, owner, name);
+    check(module > 0, name, "not a direct dependency");
+    let ty = find_record(s, types, module, member);
+    if ty == 0 || vec::get(types, ty + 3) == 0 {
+        error_prefix(name);
+        if ty == 0 { io::print("unknown "); }
+        io::print("struct '");
+        write_name(s, name);
+        io::print("::");
+        write_name(s, member);
+        if ty == 0 { io::println("'"); } else { io::println("' is private"); }
+        assert false;
+    }
+    return ty;
+}
+
 fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if eat(s, state, "[") {
         let element = integer_type(s, cursor(state));
@@ -489,15 +527,22 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
         }
         return ty;
     }
-    if eat(s, state, "str") {
-        return 3;
+    let pos = cursor(state);
+    let integer = integer_type(s, pos);
+    if integer != 0 {
+        step(s, state);
+        return integer;
     }
-    if eat(s, state, "bool") {
-        return 2;
+    if letter(byte(s, pos)) && matches(s, skip(s, end(s, pos)), "::") {
+        let name = ident(s, state);
+        expect(s, state, "::");
+        let member = ident(s, state);
+        return imported_record(s, types, name, member);
     }
-    let mut ty = integer_type(s, cursor(state));
-    if ty == 0 { ty = record_type(s, types, cursor(state)); }
-    check(ty != 0, cursor(state), "expected type");
+    if eat(s, state, "str") { return 3; }
+    if eat(s, state, "bool") { return 2; }
+    let ty = record_type(s, types, pos);
+    check(ty != 0, pos, "expected type");
     step(s, state);
     return ty;
 }
@@ -572,6 +617,17 @@ fn accepts(actual: i64, wanted: i64) -> bool {
         wanted == vector_type(element_type(actual), 1);
 }
 
+fn write_record_name(s: &Vec<i64>, types: &Vec<i64>, ty: i64, caller: i64) {
+    let name = vec::get(types, ty + 4);
+    let owner = source_module(types, name);
+    if owner > 0 && owner != caller {
+        write_name(types, owner + 2);
+        io::print("::");
+    }
+    write_name(s, name);
+    return;
+}
+
 fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
     if accepts(actual, wanted) { return; }
     if is_indexed(actual) || is_indexed(wanted) || is_vector(actual) || is_vector(wanted) {
@@ -580,9 +636,10 @@ fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i
     if is_record(actual) && is_record(wanted) {
         error_prefix(pos);
         io::print("expected ");
-        write_name(s, vec::get(types, wanted + 4));
+        let caller = source_module(types, pos);
+        write_record_name(s, types, wanted, caller);
         io::print(", found ");
-        write_name(s, vec::get(types, actual + 4));
+        write_record_name(s, types, actual, caller);
         io::println("");
         assert false;
     }
@@ -854,7 +911,7 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
     while byte(s, cursor(&state)) >= 0 {
         let public = eat(s, &mut state, "pub");
         if eat(s, &mut state, "struct") {
-            check(module == 0, cursor(&state), "unexpected standard library struct");
+            check(!standard_module(module), cursor(&state), "unexpected standard library struct");
             record(s, types, &mut state, public);
         } else {
             expect(s, &mut state, "fn");
@@ -1026,10 +1083,11 @@ fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
     while package < count {
         let module = vec::get(types, 16 + package);
         let start = vec::get(types, module);
-        let before = vec::len(&functions);
-        declarations(s, types, &mut functions, start, module);
-        check(vec::len(&functions) > before || module == application(types), start, "expected a function");
-        references(&s, 0, skip(&s, start), vec::len(&s), &mut needed);
+        // A library may consist entirely of record declarations.
+        let token = skip(s, start);
+        check(byte(s, token) >= 0 || module == application(types), start, "expected a function");
+        declarations(s, types, &mut functions, token, module);
+        references(&s, 0, token, vec::len(&s), &mut needed);
         package = package + 1;
     }
     let mut base = vec::len(s) + 1;
@@ -1117,6 +1175,33 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         if n == 3 { require_kind(type_of(vec::get(args, 1)), 14, second_pos); }
         require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
         return 0;
+    }
+    if matches(s, name, "fs") {
+        let create = matches(s, member, "create");
+        check(create || matches(s, member, "read") || matches(s, member, "list"), name, "unknown builtin");
+        check(create && n == 3 || !create && n == 2, name, "invalid arguments");
+        let path = type_of(vec::get(args, 0));
+        let data = type_of(vec::get(args, 1));
+        let bytes = vector_type(9, 1);
+        if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
+        if create {
+            if !accepts(data, bytes) { require_kind(data, bytes, second_pos); }
+            require_kind(type_of(vec::get(args, 2)), 2, last_pos);
+        } else {
+            require_kind(data, vector_type(9, 2), second_pos);
+        }
+        return 2;
+    }
+    if matches(s, name, "env") {
+        if matches(s, member, "count") {
+            check(n == 0, name, "invalid arguments");
+            return 14;
+        }
+        if matches(s, member, "arg") {
+            check(n == 1, name, "invalid arguments");
+            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
+            return vector_type(9, 0);
+        }
     }
     if matches(s, name, "io") {
         if matches(s, member, "read") {
@@ -1913,6 +1998,10 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     if ty != 0 { return evaluated(construct(out, s, functions, state, name, ty)); }
     if eat(s, state, "::") {
         let member = ident(s, state);
+        if matches(s, cursor(state), "{") {
+            let imported = imported_record(s, functions, name, member);
+            return evaluated(construct(out, s, functions, state, name, imported));
+        }
         expect(s, state, "(");
         return evaluated(call(out, s, functions, state, name, member));
     }
@@ -2053,7 +2142,14 @@ fn loop_test(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let token = cursor(state);
         check(byte(s, token) >= 0, token, "expected {");
         step(s, state);
-        if !field && constructor_type(s, functions, state, token) != 0 { skip_braces(s, state); }
+        if matches(s, token, "::") {
+            // A qualified constructor is unambiguous, even when its member
+            // has the same spelling as a local. Resolve it in the full parse.
+            let member = ident(s, state);
+            if matches(s, cursor(state), "{") { skip_braces(s, state); }
+        } else {
+            if !field && constructor_type(s, functions, state, token) != 0 { skip_braces(s, state); }
+        }
         field = matches(s, token, ".");
     }
     let stop = cursor(state);
@@ -2529,6 +2625,8 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
     } else {
         if matches(s, name, "vec") { io::print("vec_"); }
         if matches(s, name, "text") { io::print("text_"); }
+        if matches(s, name, "fs") { io::print("fs_"); }
+        if matches(s, name, "env") && matches(s, member, "count") { io::print("arg_"); }
         // Only builtin names checked by the front end reach this branch.
         write_name(s, member);
         if matches(s, name, "vec") {
@@ -3125,6 +3223,7 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 }
 
 fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    io::println("#ifdef __linux__\n#define xeno_rt_files 1\n#endif");
     io::println("#include \"runtime.h\"");
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
@@ -3147,7 +3246,7 @@ fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
 }
 
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    io::print("int main(void){");
+    io::print("int main(int argc,char **argv){xeno_rt_args(argc,argv);");
     if vec::get(functions, entry + 1) == 14 {
         io::print("xeno_rt_print_i64(");
         function_name(functions, entry);

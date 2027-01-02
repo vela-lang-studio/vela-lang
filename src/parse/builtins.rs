@@ -7,6 +7,7 @@ pub(super) fn call(
     pos: usize,
     args: Vec<Expr>,
 ) -> Result<Expr, Diagnostic> {
+    use crate::ir::HostOp;
     use Builtin::*;
     use Ty::*;
     // Invalid receivers still get the ordinary arity or expected-vector diagnostic.
@@ -20,6 +21,14 @@ pub(super) fn call(
         item,
         exclusive: true,
     });
+    let bytes = VectorRef(Borrow {
+        item: Integer::U8,
+        exclusive: false,
+    });
+    let buffer = VectorRef(Borrow {
+        item: Integer::U8,
+        exclusive: true,
+    });
     let printable = if receiver == Some(Str) { Str } else { Ty::I64 };
     let (op, params, ty): (Builtin, &[Ty], Ty) = match (module, name) {
         ("vec", "len") => (VecLen, &[read], Ty::I64),
@@ -31,6 +40,11 @@ pub(super) fn call(
         ("io", "println") => (Println, &[printable], Unit),
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
+        ("fs", "create") => (Host(HostOp::CreateFile), &[bytes, bytes, Bool], Bool),
+        ("fs", "list") => (Host(HostOp::ListDir), &[bytes, buffer], Bool),
+        ("fs", "read") => (Host(HostOp::ReadFile), &[bytes, buffer], Bool),
+        ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
+        ("env", "arg") => (Host(HostOp::Arg), &[Ty::I64], Vector(Integer::U8)),
         ("io", "read") => (Read, &[], Ty::I64),
         ("io", "write") => (Write, &[Ty::I64], Unit),
         _ => {
