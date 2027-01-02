@@ -276,22 +276,7 @@ theorem storesCorrect (l : Locals) (writes : Stores) (s : CPU) (tail : List Word
                               stack := l.cells y ++ tail}
         exact ihnext joined y rfl rfl
 
-def release (n : Nat) : List Inst := List.replicate n .popRight
-
-theorem releaseCorrect (s : CPU) (cells tail : List Word)
-    (ready : s.skip = 0) (stack : s.stack = cells ++ tail) :
-    ∃ tmp, run (release cells.length) s = .ok {s with r11 := tmp, stack := tail} := by
-  induction cells generalizing s with
-  | nil =>
-    simp only [List.nil_append] at stack
-    exact ⟨s.r11, by rw [← stack]; rfl⟩
-  | cons v rest ih =>
-    let t := {s with r11 := v, stack := rest ++ tail}
-    obtain ⟨tmp, done⟩ := ih t ready rfl
-    refine ⟨tmp, ?_⟩
-    simp only [release, List.length_cons, List.replicate_succ, run, step, ready,
-      if_true, perform, stack, List.cons_append]
-    simpa only [t, ready, release] using done
+export Stack (release releaseCorrect releaseBytes)
 
 def initNodes : Locals → Nat
   | .first _ e => e.nodes
@@ -332,13 +317,6 @@ theorem storeBytes (l : Locals) (writes : Stores) :
   | choose c yes no next ihy ihn iht =>
     have test := spanExpression c l.slots
     simp only [stores, storeBound, spanAppend, spanBranch]
-    omega
-
-theorem releaseBytes (n : Nat) : span (release n) = 2 * n := by
-  induction n with
-  | zero => rfl
-  | succ n ih =>
-    simp only [release, List.replicate_succ, span, Inst.width] at ih ⊢
     omega
 
 end Locals

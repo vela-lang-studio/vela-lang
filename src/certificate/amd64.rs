@@ -11,10 +11,14 @@ pub(super) fn encode(f: &Function, call: Option<Call<'_>>) -> Result<Vec<u8>, Di
     };
     emitter.predicates(&f.requires)?;
     let target = if let Some(call) = call {
+        emitter.prefix(call.prefix)?;
         let resume = emitter.call(call.args)?;
         if let Some((slot, rest)) = call.binding {
             emitter.bytes.extend([0x49, 0x89, 0xc2]); // mov r10, rax
             emitter.bind(slot, rest, false)?;
+        }
+        for _ in emitter.stack.drain(..) {
+            emitter.bytes.extend([0x41, 0x5b]); // pop r11 (local or padding)
         }
         Some((call.helper, resume))
     } else {
@@ -69,9 +73,32 @@ impl Emitter {
         Ok(())
     }
 
-    fn bind(&mut self, id: usize, rest: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
+    fn push(&mut self, slot: Option<usize>) {
         self.bytes.push(0x50);
-        self.stack.push(Some(id));
+        self.stack.push(slot);
+    }
+
+    fn prefix(&mut self, stmts: &[Stmt]) -> Result<(), Diagnostic> {
+        let locals = stmts.iter().filter(|s| matches!(s, Stmt::Let(..))).count();
+        if locals % 2 == 1 {
+            self.push(None); // pad below the locals to preserve call alignment
+        }
+        for stmt in stmts {
+            match stmt {
+                Stmt::Let(id, value) => {
+                    self.expr(value)?;
+                    self.push(Some(*id));
+                }
+                Stmt::Assign(id, value) => self.assign(*id, value)?,
+                Stmt::Assert(test) => self.predicates(std::slice::from_ref(test))?,
+                _ => return Err(Diagnostic::tool("unsupported certified call prefix")),
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(&mut self, id: usize, rest: &[Stmt], tagged: bool) -> Result<(), Diagnostic> {
+        self.push(Some(id));
         self.block(rest, tagged)?;
         self.stack.pop();
         if tagged {
@@ -197,21 +224,23 @@ impl Emitter {
 
     fn call(&mut self, args: &[Expr]) -> Result<usize, Diagnostic> {
         // One alignment word and all six incoming registers survive the call.
-        self.bytes.push(0x50);
+        let depth = self.stack.len();
+        self.push(None);
         for reg in ARGUMENTS {
             self.load_argument(reg);
-            self.bytes.push(0x50);
+            self.push(None);
         }
         // Finish every expression before overwriting any argument register.
         for arg in args {
             self.expr(arg)?;
-            self.bytes.push(0x50);
+            self.push(None);
         }
         self.pop_arguments(args.len());
         self.bytes.extend([0xe8, 0, 0, 0, 0]);
         let resume = self.bytes.len();
         self.pop_arguments(ARGUMENTS.len());
         self.bytes.extend([0x41, 0x5b]); // pop r11 (discard alignment word)
+        self.stack.truncate(depth);
         Ok(resume)
     }
 
@@ -284,8 +313,7 @@ impl Emitter {
     }
 
     fn binary(&mut self, op: Op, b: &Expr) -> Result<(), Diagnostic> {
-        self.bytes.push(0x50);
-        self.stack.push(None);
+        self.push(None);
         self.expr(b)?;
         self.stack.pop();
         self.bytes.extend([0x49, 0x89, 0xc3, 0x58]); // mov r11, rax; pop rax
