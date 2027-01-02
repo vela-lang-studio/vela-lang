@@ -1,4 +1,5 @@
 use super::{input::Input, output, value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
@@ -66,7 +67,8 @@ impl Evidence {
         let matched = if let Some(path) = &self.linked {
             let image = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let len = xeno::check_linked_function(&bytes, &image).map_err(|e| input.render(e))?;
-            format!("\nmatched {len} linked function bytes")
+            let digest = Sha256::digest(&image);
+            format!("\nmatched {len} linked function bytes\nlinked image sha256 {digest:x}")
         } else {
             String::new()
         };

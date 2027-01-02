@@ -2,6 +2,7 @@
 """Replay the certificate and compare the object with the linked C executable."""
 
 import ast
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,7 @@ def certify(xeno, examples, tmp, name):
 
 
 def verify_linked(compiler, examples, tmp, cases, exe, index):
+    digest = f"linked image sha256 {hashlib.sha256(exe.read_bytes()).hexdigest()}"
     for name, (obj, text) in cases.items():
         witness = tmp / f"Linked{index}_{name}.lean"
         result = subprocess.run(
@@ -62,7 +64,7 @@ def verify_linked(compiler, examples, tmp, cases, exe, index):
             text=True, capture_output=True
         )
         report = f"matched {len(text)} linked function bytes"
-        if result.returncode or report not in result.stdout.splitlines():
+        if result.returncode or not {report, digest}.issubset(result.stdout.splitlines()):
             raise SystemExit(f"expected {report!r} for {name}: {result}")
         if witness.read_bytes() != (tmp / f"{name}.lean").read_bytes():
             raise SystemExit(f"{name}: linked witness differs from the original proof")
@@ -81,7 +83,7 @@ def verify_linked(compiler, examples, tmp, cases, exe, index):
         text=True, capture_output=True
     )
     if (result.returncode <= 0 or "function bytes differ" not in result.stdout + result.stderr
-            or bad.exists() or "matched " in result.stdout):
+            or bad.exists() or "matched " in result.stdout or "linked image sha256 " in result.stdout):
         raise SystemExit(f"expected a rejected image without a witness: {result}")
     size = sum(len(text) for _, text in cases.values())
     print(f"{compiler}: {len(cases)} linked functions, {size} bytes, altered image rejected")
