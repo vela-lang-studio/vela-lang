@@ -5,6 +5,78 @@ mod direct_elf;
 use direct_elf::compare;
 
 #[test]
+fn a_low_word_mask_needs_only_one_instruction_and_evaluates_the_input_once() {
+    let size = |suffix: &str| {
+        compare(
+            &format!("fn main()->i64 {{let a=io::read(){suffix};return a+io::read();}}"),
+            &[255, 5],
+        )
+    };
+    let base = size("");
+    for (mask, cost) in [(255, 3), (65535, 3), (4294967295u64, 2), (4294967280, 5)] {
+        assert!(size(&format!(" & {mask}")) <= base + cost, "{mask}");
+        compare(
+            &format!("fn main()->i64{{return io::read() & {mask};}}"),
+            &[],
+        );
+    }
+    for mask in ["-1", "4294967296", "9223372036854775807"] {
+        compare(
+            &format!("fn main()->i64{{return io::read() & {mask};}}"),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_masked_value_already_in_range_needs_no_narrowing_trap() {
+    for (ty, mask) in [
+        ("u8", 255),
+        ("i8", 127),
+        ("u16", 65535),
+        ("u32", 4294967295u64),
+    ] {
+        let size = |term: &str| {
+            compare(
+                &format!(
+                    "fn main()->i64 {{
+                    let mut i=0; let mut total=0;
+                    while i<3 {{
+                        let b=io::read() & {mask};
+                        total=total+{term};
+                        i=i+1;
+                    }}
+                    return total;
+                }}"
+                ),
+                &[255, 1],
+            )
+        };
+        assert_eq!(size(&format!("i64({ty}(b))")), size("b"), "{ty}");
+    }
+}
+
+#[test]
+fn masking_preserves_inner_traps_and_does_not_protect_an_unrelated_value() {
+    for body in [
+        "return i64(u8((9223372036854775807+io::read()) & 255));",
+        "return i64(u8(255 & (9223372036854775807+io::read())));",
+        "return i64(u8(io::read() & -1));",
+        "return i64(i8(io::read() & 255));",
+        "return i64(u8(511 & (io::read()+256)));",
+        "let mut a=io::read() & 255; a=256; return i64(u8(a));",
+        "let mut a=io::read() & 255; let mut i=0;
+         while i<2 {io::println(i64(u8(a))); while a<256 {a=257;} i=i+1;} return 0;",
+        "let a=io::read() & 255; return i64(u8(a+1));",
+        "let x=io::read(); if x<0 {let y=x & 255;io::println(y);} return i64(u64(x));",
+    ] {
+        for input in [&[][..], &[255]] {
+            compare(&format!("fn main()->i64{{{body}}}"), input);
+        }
+    }
+}
+
+#[test]
 fn strict_loop_bounds_keep_unit_steps_compact_but_do_not_cover_later_writes() {
     let bytes = |step: &str| {
         compare(

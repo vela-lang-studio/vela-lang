@@ -490,6 +490,9 @@ impl<'a> Emitter<'a> {
             Kind::Builtin(builtin, args) => self.builtin(*builtin, args, expr.pos)?,
             Kind::Cast(inner) => {
                 self.expr(inner)?;
+                if self.ranges.fits(inner, expr.ty) {
+                    return Ok(());
+                }
                 if expr.ty.needs_sign_check(inner.ty) {
                     self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
                     self.trap(0x88, expr.pos, rt::OVERFLOW); // js
@@ -519,6 +522,21 @@ impl<'a> Emitter<'a> {
                 {
                     self.expr(left)?;
                     self.positive_divisor(*op, d);
+                } else if *op == Op::BitAnd
+                    && left.ty == Ty::I64
+                    && let Kind::Int(value) = right.kind
+                    && let Ok(mask) = u32::try_from(value)
+                {
+                    self.expr(left)?;
+                    match mask {
+                        0xff => self.extend(Ty::U8),
+                        0xffff => self.extend(Ty::U16),
+                        u32::MAX => self.extend(Ty::U32),
+                        _ => {
+                            self.bytes.push(0x25); // and eax, imm32
+                            self.bytes.extend(mask.to_le_bytes());
+                        }
+                    }
                 } else if let Kind::Int(value) = right.kind
                     && let Ok(n) = i32::try_from(value)
                     && (matches!(op, Op::Add | Op::Sub) || (*op == Op::Mul && left.ty.signed()))
