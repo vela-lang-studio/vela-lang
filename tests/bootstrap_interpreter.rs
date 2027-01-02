@@ -610,6 +610,26 @@ fn nested_and_recursive_calls_keep_their_arguments_and_return_to_the_right_expre
 }
 
 #[test]
+fn inline_arguments_text_and_array_items_resume_at_the_next_instruction() {
+    let vm = interpreter();
+    same(
+        &vm,
+        r#"fn pick(a:i64,b:i64,c:i64)->i64 requires a==1; ensures result==42; {return a+b+c;}
+        fn main(){
+            let v=[1,2,39];
+            let a=[7;3];
+            if text::byte("123456789",8)==57 && a[2]==7 {
+                let val=pick(v[0],v[1],v[2]);
+                assert val==42;
+                io::write(val);
+            } else {assert false;}
+            io::write(65);
+            return;
+        }"#,
+    );
+}
+
+#[test]
 fn loops_reenter_the_condition_and_preserve_only_live_bindings() {
     let vm = interpreter();
     same(
