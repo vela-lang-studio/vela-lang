@@ -13,7 +13,7 @@ def request (n : Word) : Inputs := fun r => match r with
   | .rsi => n
   | _ => 0
 
-theorem cannotIgnoreGrant : ¬Calls.Meets subject (some ⟨2, .ret (.arg .rdi)⟩) := by
+theorem cannotIgnoreGrant : ¬Calls.Meets subject (some ⟨2, .ret (.arg .rdi), none⟩) := by
   intro cert
   obtain ⟨vs, ev, _, compose⟩ := ((cert.2.2 (request 2) 0).2 rfl).2
   have same : [2, 3] = vs := Option.some.inj ev
@@ -25,7 +25,7 @@ theorem cannotIgnoreGrant : ¬Calls.Meets subject (some ⟨2, .ret (.arg .rdi)�
   exact Bool.false_ne_true (Option.some.inj (bad.symm.trans post))
 
 theorem cannotTrapAfterGrant : ¬Calls.Meets subject
-    (some ⟨2, .ret (.bin (.div .quot) (.arg .rdi) (.var 2))⟩) := by
+    (some ⟨2, .ret (.bin (.div .quot) (.arg .rdi) (.var 2)), none⟩) := by
   intro cert
   obtain ⟨vs, ev, _, compose⟩ := ((cert.2.2 (request 0) 0).2 rfl).2
   have same : [0, 3] = vs := Option.some.inj ev

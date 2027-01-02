@@ -1,38 +1,12 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
-use std::{fs, process::Command};
-use vela::{certify, check_certificate};
+mod certificate_support;
 
-#[path = "support/axioms.rs"]
-mod axioms;
+use certificate_support::{replay, run_c};
+use vela::{certify, check_certificate};
 
 const SOURCE: &str = include_str!("../proof/examples/framed_size.vela");
 const PROOF: &str = include_str!("../proof/examples/framed_size.lean");
-
-fn run_c(object: &[u8], caller: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("entry.o"), object).unwrap();
-    fs::write(dir.path().join("caller.c"), caller).unwrap();
-    let output = Command::new("cc")
-        .current_dir(dir.path())
-        .args(["-std=c11", "-O2", "caller.c", "entry.o", "-o", "run"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let status = Command::new(dir.path().join("run")).status().unwrap();
-    assert!(status.success(), "{status}");
-}
-
-fn replay(lean: &str, checks: &str, names: &[&str]) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("Checks.lean"), format!("{lean}\n{checks}")).unwrap();
-    let replay = Command::new("lean")
-        .current_dir(dir.path())
-        .args(["-DwarningAsError=true", "Checks.lean"])
-        .output()
-        .unwrap();
-    axioms::check(replay, names);
-}
 
 #[test]
 fn a_checked_prefix_passes_its_updated_local_and_retains_it_across_the_call() {
@@ -201,7 +175,8 @@ fn unsupported_prefix_statements_and_additional_calls_fail_in_both_modes() {
             "while false { y = x; }",
             "unsupported certified call prefix",
         ),
-        ("let narrow = u8(5);", "unsupported certified call prefix"),
+        ("let bytes = [u8(5)];", "unsupported certified call prefix"),
+        ("let mixed = u8(5) + i8(1);", "expected u8, found i8"),
         ("y = echo(x);", "unsupported certified expression"),
         ("assert echo(x) == x;", "unsupported certified expression"),
         ("let other = echo(y);", "unsupported certified expression"),

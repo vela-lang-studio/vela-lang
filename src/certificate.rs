@@ -40,10 +40,10 @@ impl Call<'_> {
                 .prefix
                 .iter()
                 .map(|stmt| match stmt {
-                    Stmt::Let(id, value) if supports_scalar(f, value.ty) => {
+                    Stmt::Let(id, value) if supports_scalar(value.ty) => {
                         Ok(format!(".bind {id} ({})", reflect(value, f)?))
                     }
-                    Stmt::Assign(id, value) if *id >= f.params && supports_scalar(f, value.ty) => {
+                    Stmt::Assign(id, value) if *id >= f.params && supports_scalar(value.ty) => {
                         Ok(format!(".write {id} ({})", reflect(value, f)?))
                     }
                     Stmt::Assert(test) => Ok(format!(".check ({})", reflect(test, f)?)),
@@ -66,7 +66,15 @@ impl Call<'_> {
             return Ok((String::new(), "", "translation"));
         };
         let suffix = if let Some((slot, rest)) = self.binding {
-            format!("some ⟨{slot}, {}⟩", reflect_block(rest, remaining, f)?)
+            let width = if narrow(self.helper.ret) {
+                format!("some .{}", self.helper.ret.name())
+            } else {
+                "none".into()
+            };
+            format!(
+                "some ⟨{slot}, {}, {width}⟩",
+                reflect_block(rest, remaining, f)?
+            )
         } else {
             "none".into()
         };
@@ -98,12 +106,6 @@ fn build(
     });
     let (term, scope, extra, call) = if let Some((id, h)) = helper {
         check_signature(h)?;
-        if !supports_word(function, h.ret) {
-            return Err(Diagnostic::new(
-                function.pos,
-                "unsupported certified unsigned call",
-            ));
-        }
         let at = body
             .iter()
             .position(|stmt| match stmt {
@@ -219,21 +221,16 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
     })
 }
 
-// Keep the signed-only profile unless the signature explicitly uses u64.
-fn uses_unsigned(f: &Function) -> bool {
-    f.ret == Ty::U64 || f.locals[..f.params].iter().any(|p| p.ty == Ty::U64)
+fn narrow(ty: Ty) -> bool {
+    ty.is_integer() && ty.bits() < 64
 }
 
-fn supports_word(f: &Function, ty: Ty) -> bool {
-    ty == Ty::I64 || (ty == Ty::U64 && uses_unsigned(f))
-}
-
-fn supports_scalar(f: &Function, ty: Ty) -> bool {
-    ty == Ty::Bool || supports_word(f, ty)
+fn supports_scalar(ty: Ty) -> bool {
+    ty == Ty::Bool || ty.is_integer()
 }
 
 fn check_signature(function: &Function) -> Result<(), Diagnostic> {
-    if !matches!(function.ret, Ty::I64 | Ty::U64) || function.params > 6 {
+    if !function.ret.is_integer() || function.params > 6 {
         return Err(Diagnostic::new(
             function.pos,
             "unsupported certified function",
@@ -247,15 +244,11 @@ fn check_signature(function: &Function) -> Result<(), Diagnostic> {
     }
     if function.locals[..function.params]
         .iter()
-        .any(|p| !supports_word(function, p.ty))
+        .any(|p| !p.ty.is_integer())
     {
         return Err(Diagnostic::new(
             function.pos,
-            if uses_unsigned(function) {
-                "certified parameters must be i64 or u64"
-            } else {
-                "certified parameters must be i64"
-            },
+            "certified parameters must be integers",
         ));
     }
     if let Some(value) = function.captures.first() {
@@ -291,14 +284,10 @@ fn reflect_loop(body: &[Stmt], f: &Function, pos: usize) -> Result<String, Diagn
         let Stmt::Let(id, value) = declaration else {
             return Err(placement());
         };
-        if !supports_word(f, value.ty) {
+        if !value.ty.is_integer() {
             return Err(Diagnostic::new(
                 value.pos,
-                if uses_unsigned(f) {
-                    "certified loop locals must be i64 or u64"
-                } else {
-                    "certified loop locals must be i64"
-                },
+                "certified loop locals must be integers",
             ));
         }
         let init = reflect(value, f)?;
@@ -344,7 +333,7 @@ fn reflect_updates(
     let mut term = String::new();
     for stmt in body {
         match stmt {
-            Stmt::Assign(id, value) if *id >= f.params && supports_word(f, value.ty) => {
+            Stmt::Assign(id, value) if *id >= f.params && value.ty.is_integer() => {
                 term.push_str(&format!(".write {id} ({}) (", reflect(value, f)?));
             }
             Stmt::If(test, yes, no) => {
@@ -419,8 +408,46 @@ fn reflect_list(list: &[Expr], f: &Function) -> Result<String, Diagnostic> {
         .join(", "))
 }
 
+fn format_type(ty: Ty) -> String {
+    if narrow(ty) {
+        format!("(.narrow .{})", ty.name())
+    } else {
+        format!(".{}", ty.name())
+    }
+}
+
+fn low_bits(ty: Ty, value: String) -> String {
+    if narrow(ty) {
+        format!(".unary (.low .{}) ({value})", ty.name())
+    } else {
+        value
+    }
+}
+
+fn cast(source: Ty, target: Ty, value: String) -> String {
+    format!(
+        ".unary (.cast {} {}) ({value})",
+        format_type(source),
+        format_type(target)
+    )
+}
+
+fn arithmetic(ty: Ty, op: &str, left: &str, right: &str) -> String {
+    let (name, carrier) = if ty.signed() {
+        ("arith", Ty::I64)
+    } else {
+        ("unsigned", Ty::U64)
+    };
+    let value = format!(".bin (.{name} .{op}) ({left}) ({right})");
+    if narrow(ty) {
+        cast(carrier, ty, value)
+    } else {
+        value
+    }
+}
+
 fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
-    if !supports_scalar(f, expr.ty) {
+    if !supports_scalar(expr.ty) {
         return Err(Diagnostic::new(
             expr.pos,
             "unsupported certified expression",
@@ -428,21 +455,16 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
     }
     match &expr.kind {
         Kind::Local(id) if *id >= f.params => Ok(format!(".var {id}")),
-        Kind::Local(id) => Ok(format!(
-            ".arg .{}",
-            ["rdi", "rsi", "rdx", "rcx", "r8", "r9"][*id]
+        Kind::Local(id) => Ok(low_bits(
+            expr.ty,
+            format!(".arg .{}", ["rdi", "rsi", "rdx", "rcx", "r8", "r9"][*id]),
         )),
-        Kind::Result => Ok(".result".into()),
-        Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
-        Kind::Int(n) if expr.ty == Ty::U64 => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
+        Kind::Result => Ok(low_bits(expr.ty, ".result".into())),
+        Kind::Int(n) if expr.ty.signed() => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Int(n) if expr.ty.is_integer() => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
-        Kind::Neg(v) => {
-            let arithmetic = if v.ty == Ty::U64 { "unsigned" } else { "arith" };
-            Ok(format!(
-                ".bin (.{arithmetic} .sub) (.lit 0) ({})",
-                reflect(v, f)?
-            ))
-        }
+        Kind::Cast(v) => Ok(cast(v.ty, expr.ty, reflect(v, f)?)),
+        Kind::Neg(v) => Ok(arithmetic(v.ty, "sub", ".lit 0", &reflect(v, f)?)),
         Kind::Not(v) => Ok(format!(".bin (.cmp .eq) (.lit 0) ({})", reflect(v, f)?)),
         Kind::Binary(Op::And, a, b) => Ok(format!(
             ".choose ({}) ({}) (.lit 0)",
@@ -458,38 +480,53 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
             let left = reflect(a, f)?;
             let right = reflect(b, f)?;
             let name = match op {
+                Op::Add => return Ok(arithmetic(a.ty, "add", &left, &right)),
+                Op::Sub => return Ok(arithmetic(a.ty, "sub", &left, &right)),
+                Op::Mul => return Ok(arithmetic(a.ty, "mul", &left, &right)),
                 Op::BitAnd => "logic .band",
                 Op::BitOr => "logic .bor",
                 Op::BitXor => "logic .bxor",
                 Op::Eq => "cmp .eq",
                 Op::Ne => "cmp .ne",
-                Op::Shl => "shift .left",
-                Op::Add if a.ty == Ty::U64 => "unsigned .add",
-                Op::Sub if a.ty == Ty::U64 => "unsigned .sub",
-                Op::Mul if a.ty == Ty::U64 => "unsigned .mul",
-                Op::Div if a.ty == Ty::U64 => "udiv .quot",
-                Op::Rem if a.ty == Ty::U64 => "udiv .rem",
-                Op::Shr if a.ty == Ty::U64 => "shift .logical",
-                Op::Lt if a.ty == Ty::U64 => "ucmp .lt",
-                Op::Le if a.ty == Ty::U64 => "ucmp .le",
-                Op::Gt if a.ty == Ty::U64 => "ucmp .gt",
-                Op::Ge if a.ty == Ty::U64 => "ucmp .ge",
-                _ if a.ty == Ty::U64 => {
-                    return Err(Diagnostic::new(
-                        expr.pos,
-                        "unsupported certified unsigned operation",
-                    ));
-                }
-                Op::Add => "arith .add",
-                Op::Sub => "arith .sub",
-                Op::Mul => "arith .mul",
-                Op::Div => "div .quot",
-                Op::Rem => "div .rem",
-                Op::Shr => "shift .right",
+                Op::Lt if !a.ty.signed() => "ucmp .lt",
+                Op::Le if !a.ty.signed() => "ucmp .le",
+                Op::Gt if !a.ty.signed() => "ucmp .gt",
+                Op::Ge if !a.ty.signed() => "ucmp .ge",
                 Op::Lt => "cmp .lt",
                 Op::Le => "cmp .le",
                 Op::Gt => "cmp .gt",
                 Op::Ge => "cmp .ge",
+                Op::Shl | Op::Shr if narrow(a.ty) => {
+                    let shift = match op {
+                        Op::Shl => "left",
+                        _ if a.ty.signed() => "right",
+                        _ => "logical",
+                    };
+                    return Ok(low_bits(
+                        a.ty,
+                        format!(
+                            ".bin (.shift .{shift} (some .{})) ({left}) ({right})",
+                            a.ty.name()
+                        ),
+                    ));
+                }
+                Op::Shl => "shift .left",
+                Op::Shr if !a.ty.signed() => "shift .logical",
+                Op::Div if !a.ty.signed() => "udiv .quot",
+                Op::Rem if !a.ty.signed() => "udiv .rem",
+                Op::Div if narrow(a.ty) => {
+                    return Ok(cast(
+                        Ty::I64,
+                        a.ty,
+                        format!(".bin (.div .quot) ({left}) ({right})"),
+                    ));
+                }
+                Op::Rem if narrow(a.ty) => {
+                    return Ok(format!(".bin (.nrem .{}) ({left}) ({right})", a.ty.name()));
+                }
+                Op::Div => "div .quot",
+                Op::Rem => "div .rem",
+                Op::Shr => "shift .right",
                 _ => return Err(Diagnostic::new(expr.pos, "unsupported certified operation")),
             };
             Ok(format!(".bin (.{name}) ({left}) ({right})"))

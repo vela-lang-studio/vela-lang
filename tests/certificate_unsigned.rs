@@ -1,23 +1,9 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
-use std::{fs, process::Command};
-use vela::certify;
+mod certificate_support;
 
-fn run_c(object: &[u8], source: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("entry.o"), object).unwrap();
-    fs::write(dir.path().join("caller.c"), source).unwrap();
-    let output = Command::new("cc")
-        .current_dir(dir.path())
-        .args([
-            "-std=c11", "-O2", "-Wall", "-Werror", "caller.c", "entry.o", "-o", "run",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let status = Command::new(dir.path().join("run")).status().unwrap();
-    assert!(status.success(), "{status}");
-}
+use certificate_support::{replay, run_c};
+use vela::certify;
 
 #[test]
 fn full_width_unsigned_literals_and_logic_keep_the_high_bit_across_c() {
@@ -48,22 +34,22 @@ fn full_width_unsigned_literals_and_logic_keep_the_high_bit_across_c() {
 }
 
 #[test]
-fn both_modes_reject_narrow_signatures_and_unmodeled_conversions() {
+fn both_modes_reject_aggregate_signatures_and_unmodeled_values_in_dead_branches() {
     for (source, reason) in [
         (
-            r#"pub extern "C" fn f(x:u32)->u64 {return u64(0);}"#,
+            r#"pub struct Tag { x:u8 } pub extern "C" fn f(x:Tag)->u64 {return u64(0);}"#,
             "certified parameters must be",
         ),
         (
-            r#"pub extern "C" fn f(x:u64)->u32 {return u32(1);}"#,
+            r#"pub struct Tag { x:u8 } pub extern "C" fn f(x:u8)->Tag {return Tag { x:x };}"#,
             "unsupported certified function",
         ),
         (
-            r#"pub extern "C" fn f(x:u64)->u64 {return u64(i64(x));}"#,
+            r#"pub struct Tag { x:u8 } pub extern "C" fn f(x:u8)->i64 {if false && Tag {x:x}.x < u8(2) {return 1;} return 0;}"#,
             "unsupported certified expression",
         ),
         (
-            r#"pub extern "C" fn f(x:u64)->u64 {if false && u8(1) < u8(2) {return u64(0);} return x;}"#,
+            r#"pub extern "C" fn f(x:u64)->u64 {if false && [u8(1),u8(2)][0] < u8(2) {return u64(0);} return x;}"#,
             "unsupported certified expression",
         ),
     ] {
@@ -72,6 +58,24 @@ fn both_modes_reject_narrow_signatures_and_unmodeled_conversions() {
             assert!(error.message.contains(reason), "{error:?}");
         }
     }
+}
+
+#[test]
+fn a_nested_conversion_checks_the_inner_range_even_if_the_outer_type_matches() {
+    let source = r#"pub extern "C" fn f(x:u64)->u64 {return u64(i64(x));}"#;
+    let error = certify(source, None).unwrap_err();
+    assert_eq!(error.offset, source.find("i64(x)"));
+    assert!(
+        error
+            .message
+            .contains("integer overflow obligation counterexample"),
+        "{error:?}"
+    );
+    let error = certify(source, Some("by decide")).unwrap_err();
+    assert!(
+        error.message.contains("Lean certificate rejected"),
+        "{error:?}"
+    );
 }
 
 const CAP: &str = include_str!("../proof/examples/cap_size.vela");
@@ -95,21 +99,7 @@ fn unsigned_comparisons_order_both_halves_of_the_word_as_c_does() {
     );
 }
 
-#[path = "support/axioms.rs"]
-mod axioms;
-
 const PROOF: &str = include_str!("../proof/examples/cap_size.lean");
-
-fn replay(lean: &str, checks: &str, names: &[&str]) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("Checks.lean"), format!("{lean}\n{checks}")).unwrap();
-    let checked = Command::new("lean")
-        .current_dir(dir.path())
-        .args(["-DwarningAsError=true", "Checks.lean"])
-        .output()
-        .unwrap();
-    axioms::check(checked, names);
-}
 
 #[test]
 fn hand_proof_covers_all_unsigned_values_and_rejects_signed_substitutions() {

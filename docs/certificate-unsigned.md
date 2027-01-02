@@ -193,10 +193,10 @@ grep -E '^(window |cap |trap |.*exited)' "$out/probe.log"
 
 ## 适用范围与可信基
 
-- Linux AMD64 System V 的 `pub extern "C" fn` 导出入口可以有零至六个 `i64` 或 `u64` 形参，返回这两类之一。对应的 C 类型见[定宽整数](integers.md)。形参或返回值含 `u64` 的函数允许使用无符号值。纯 `i64` 签名保留原准入范围，连不可达分支里的 `u64` 字面量也会拒绝。调用方与辅助函数分别检查。
-- 普通分支和[调用前缀](certificate-prefix.md)可读写布尔和整数局部变量。支持一次[同文件辅助调用](certificate-calls.md)，可在[调用返回后继续计算](certificate-resume.md)。另一种形态是带不变式的单个顶层循环。循环局部可以混合两类整数，`decreases` 度量仍须为 `i64`。[公开测试](../tests/certificate_unsigned.rs)用有符号计数器控制无符号右移，核对[循环计数](certificate-steps.md)四项定理的公理清单并实际调用 128 次。自动模式的终止证明依赖 Z3。
-- 更窄整数、布尔跨 ABI、一般类型转换、堆和聚合值、外部导入、递归、循环与调用混用、函数级 `decreases`、`old` 和 `modifies` 都不在范围内。`u64(0xff)` 是已定型字面量，`u64(i64(x))` 中的一般类型转换会被拒绝。手证无法绕过反射阶段的限制。
-- 此次架构复核将标量类型准入集中在 `supports_word` 和 `supports_scalar`，保留独立机器码生成和 Lean 解码。`Bin.flags` 统一建模加减与比较产生的标志，源级无符号运算在自然数上单独定义。旧的有符号操作、调用和循环采用原有定理接口。
+- Linux AMD64 System V 的 `pub extern "C" fn` 入口与本地辅助函数各自接收零至六个整数，返回一个整数。参数、结果、局部和契约都可使用[八种定宽整数](integers.md)。函数签名不限制内部整数类型。操作数须按语言规则匹配，跨类型计算要做[显式受检转换](certificate-widths.md)。即使两个签名产生相同的指令，源码变化仍会使旧对象失效。
+- 普通分支和[调用前缀](certificate-prefix.md)可读写布尔和整数局部变量。支持一次[同文件辅助调用](certificate-calls.md)，可在[调用返回后继续计算](certificate-resume.md)。另一种形态是带不变式的单个顶层循环。循环局部可以混合不同宽度和符号的整数，`decreases` 度量仍须为 `i64`。[公开测试](../tests/certificate_unsigned.rs)用有符号计数器控制无符号右移，核对[循环计数](certificate-steps.md)四项定理的公理清单并实际调用 128 次。自动模式的终止证明依赖 Z3。
+- `u64(0xff)` 是完整的无符号字面量。若 `x` 是 `u64`，`u64(i64(x))` 在 `x ≥ 2⁶³` 时由内层转换触发溢出，外层类型相同也不能免去这条证明义务。布尔跨 ABI、堆和聚合值、外部导入、递归、循环与调用混用、函数级 `decreases`、`old` 和 `modifies` 仍然拒绝。
+- `check_signature` 检查整数参数与结果，`supports_scalar` 接受整数或布尔表达式。机器码生成和 Lean 解码分别实现。`Bin.flags` 统一建模加减与比较产生的标志，源级无符号运算在自然数上定义。两份 `u64` 示例的指令保持不变。
 - 沿用[机器码证书的可信基](certificates.md)。信任前端、类型和反射、ELF 构造与提取、Lean 工具链、机器模型与真实指令的对应。两份 `object_correct` 实测依赖 `propext`、`Classical.choice` 和 `Quot.sound`，七份反证只依赖 `propext`。假设调用方遵守 ABI，有有效返回地址、足够栈空间和稳定的代码。链接器、装载器、硬件与 C 调用方均未得到形式化证明。模型观察陷阱，不承诺具体操作系统信号。
 
 ## 相同指令下的不同签名

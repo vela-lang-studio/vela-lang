@@ -1,4 +1,4 @@
-use super::Call;
+use super::{Call, narrow};
 use crate::{Diagnostic, ir::*};
 
 const ARGUMENTS: [u8; 6] = [7, 6, 2, 1, 8, 9];
@@ -15,6 +15,7 @@ pub(super) fn encode(f: &Function, call: Option<Call<'_>>) -> Result<Vec<u8>, Di
         let resume = emitter.call(call.args)?;
         if let Some((slot, rest)) = call.binding {
             emitter.bytes.extend([0x49, 0x89, 0xc2]); // mov r10, rax
+            emitter.extend(call.helper.ret);
             emitter.bind(slot, rest, false)?;
         }
         for _ in emitter.stack.drain(..) {
@@ -251,10 +252,20 @@ impl Emitter {
                 self.bytes.extend([0x48, 0x8b, 0x84, 0x24]); // mov rax,[rsp+disp32]
                 self.bytes.extend(offset);
             }
-            Kind::Local(id) => self.load_argument(ARGUMENTS[*id]),
-            Kind::Result => self.bytes.extend([0x4c, 0x89, 0xd0]),
-            Kind::Int(n) if matches!(expr.ty, Ty::I64 | Ty::U64) => self.immediate(*n),
+            Kind::Local(id) => {
+                self.load_argument(ARGUMENTS[*id]);
+                self.extend(expr.ty);
+            }
+            Kind::Result => {
+                self.bytes.extend([0x4c, 0x89, 0xd0]);
+                self.extend(expr.ty);
+            }
+            Kind::Int(n) if expr.ty.is_integer() => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),
+            Kind::Cast(v) => {
+                self.expr(v)?;
+                self.cast(v.ty, expr.ty);
+            }
             Kind::Neg(v) | Kind::Not(v) => {
                 self.immediate(0);
                 self.binary(if v.ty == Ty::Bool { Op::Eq } else { Op::Sub }, v.ty, v)?;
@@ -307,6 +318,33 @@ impl Emitter {
         patch(&mut self.bytes, second)
     }
 
+    fn extend(&mut self, ty: Ty) {
+        match ty {
+            Ty::I8 => self.bytes.extend([0x48, 0x0f, 0xbe, 0xc0]), // movsx rax,al
+            Ty::I16 => self.bytes.extend([0x48, 0x0f, 0xbf, 0xc0]), // movsx rax,ax
+            Ty::I32 => self.bytes.extend([0x48, 0x63, 0xc0]),      // movsxd rax,eax
+            Ty::U32 => self.bytes.extend([0x89, 0xc0]),            // mov eax,eax
+            Ty::U8 => self.bytes.extend([0x0f, 0xb6, 0xc0]),       // movzx eax,al
+            Ty::U16 => self.bytes.extend([0x0f, 0xb7, 0xc0]),      // movzx eax,ax
+            _ => {}
+        }
+    }
+
+    fn cast(&mut self, source: Ty, target: Ty) {
+        if source.signed() != target.signed() {
+            self.bytes.extend([0x48, 0x85, 0xc0, 0x79, 2, 0x0f, 0x0b]); // test rax,rax; jns +2; ud2
+        }
+        self.check_width(target);
+    }
+
+    fn check_width(&mut self, target: Ty) {
+        if narrow(target) {
+            self.bytes.extend([0x49, 0x89, 0xc3]); // mov r11,rax
+            self.extend(target);
+            self.bytes.extend([0x4c, 0x39, 0xd8, 0x74, 2, 0x0f, 0x0b]); // cmp rax,r11; je +2; ud2
+        }
+    }
+
     fn immediate(&mut self, n: i64) {
         self.bytes.extend([0x48, 0xb8]);
         self.bytes.extend(n.to_le_bytes());
@@ -322,10 +360,10 @@ impl Emitter {
                 let cmov = match op {
                     Op::Eq => 0x44,
                     Op::Ne => 0x45,
-                    Op::Lt if lhs == Ty::U64 => 0x42,
-                    Op::Ge if lhs == Ty::U64 => 0x43,
-                    Op::Le if lhs == Ty::U64 => 0x46,
-                    Op::Gt if lhs == Ty::U64 => 0x47,
+                    Op::Lt if !lhs.signed() => 0x42,
+                    Op::Ge if !lhs.signed() => 0x43,
+                    Op::Le if !lhs.signed() => 0x46,
+                    Op::Gt if !lhs.signed() => 0x47,
                     Op::Lt => 0x4c,
                     Op::Ge => 0x4d,
                     Op::Le => 0x4e,
@@ -340,27 +378,35 @@ impl Emitter {
             }
             Op::Div | Op::Rem => {
                 self.bytes.push(0x52); // push rdx
-                if lhs == Ty::U64 {
+                if !lhs.signed() {
                     self.bytes.extend([0x31, 0xd2, 0x49, 0xf7, 0xf3]); // xor edx,edx; div r11
                 } else {
                     self.bytes.extend([0x48, 0x99, 0x49, 0xf7, 0xfb]); // cqo; idiv r11
                 }
-                if op == Op::Rem {
+                if op == Op::Rem && narrow(lhs) && lhs.signed() {
+                    // MIN % -1 traps on the quotient even though the remainder is zero.
+                    self.check_width(lhs);
+                    self.bytes.extend([0x48, 0x92]); // xchg rax,rdx
+                } else if op == Op::Rem {
                     self.bytes.extend([0x48, 0x89, 0xd0]); // mov rax, rdx
                 }
                 self.bytes.push(0x5a);
+                if op == Op::Div && lhs.signed() {
+                    self.check_width(lhs);
+                }
                 return Ok(());
             }
             Op::Shl | Op::Shr => {
                 self.bytes
-                    .extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
+                    .extend([0x49, 0x83, 0xfb, lhs.bits() as u8, 0x72, 2, 0x0f, 0x0b]); // cmp r11,width; jb +2; ud2
                 self.bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
                 let opcode = match (op, lhs) {
                     (Op::Shl, _) => 0xe0,
-                    (_, Ty::U64) => 0xe8, // shr rax, cl
-                    _ => 0xf8,            // sar rax, cl
+                    (_, ty) if !ty.signed() => 0xe8, // shr rax, cl
+                    _ => 0xf8,                       // sar rax, cl
                 };
                 self.bytes.extend([0x48, 0xd3, opcode, 0x59]);
+                self.extend(lhs);
                 return Ok(());
             }
             Op::BitAnd | Op::BitOr | Op::BitXor => {
@@ -374,14 +420,15 @@ impl Emitter {
             }
             Op::Add => self.bytes.extend([0x4c, 0x01, 0xd8]),
             Op::Sub => self.bytes.extend([0x4c, 0x29, 0xd8]),
-            Op::Mul if lhs == Ty::U64 => {
+            Op::Mul if !lhs.signed() => {
                 self.bytes.extend([0x52, 0x49, 0xf7, 0xe3, 0x5a]); // push rdx; mul r11; pop rdx
             }
             Op::Mul => self.bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
             _ => return Err(Diagnostic::new(b.pos, "unsupported certified operation")),
         }
-        let skip_trap = if lhs == Ty::U64 { 0x73 } else { 0x71 }; // jae or jno
+        let skip_trap = if lhs.signed() { 0x71 } else { 0x73 }; // jno or jae
         self.bytes.extend([skip_trap, 2, 0x0f, 0x0b]);
+        self.check_width(lhs);
         Ok(())
     }
 }
