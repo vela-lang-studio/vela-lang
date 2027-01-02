@@ -11,13 +11,7 @@ fn link_names() -> Vec<i64> {
 }
 
 fn link_equal(data: &Vec<u8>, a: link_span, b: link_span) -> bool {
-    if a.end - a.start != b.end - b.start { return false; }
-    let mut i = 0;
-    while i < a.end - a.start {
-        if vec::get(data, a.start + i) != vec::get(data, b.start + i) { return false; }
-        i = i + 1;
-    }
-    return true;
+    return link_same_bytes(data, a, data, b);
 }
 
 fn link_bucket(data: &Vec<u8>, name: link_span) -> i64 {

@@ -1,0 +1,70 @@
+// Only explicit inputs can satisfy imports. Names in DT_NEEDED must
+// match the deployed files. This layer never opens a path on its own.
+fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, providers: &mut Vec<i64>) {
+    link_library_name(data, file.name);
+    let elf = link_read_elf(data, file.data, 3, 11);
+    link_check(elf.symbols.end > elf.symbols.start, "missing ELF dynamic symbol table");
+    let mut saw_table = false;
+    let mut p = elf.sections.start;
+    while p < elf.sections.end {
+        if link_read(data, p + 4, 4) == 6 {
+            let dynamic = link_contents(data, file.data, p);
+            link_check(!saw_table && (dynamic.end - dynamic.start) % 16 == 0 &&
+                       link_read(data, p + 56, 8) == 16, "invalid ELF dynamic table");
+            let mut t = dynamic.start;
+            while t < dynamic.end && link_read(data, t, 8) != 0 {
+                if link_read(data, t, 8) == 14 {
+                    let soname = link_string(data, elf.strings, link_read(data, t + 8, 8));
+                    link_check(link_equal(data, file.name, soname), "shared library name differs from SONAME");
+                }
+                t = t + 16;
+            }
+            link_check(t < dynamic.end, "unterminated ELF dynamic table");
+            saw_table = true;
+        }
+        p = p + 64;
+    }
+    link_check(saw_table, "missing ELF dynamic table");
+    let mut i = elf.symbols.start;
+    while i < elf.symbols.end {
+        let kind = link_byte(data, i + 4) & 15;
+        let binding = link_byte(data, i + 4) >> 4;
+        let visibility = link_byte(data, i + 5) & 3;
+        if kind == 2 && (binding == 1 || binding == 2) && (visibility == 0 || visibility == 3) &&
+           link_read(data, i + 6, 2) != 0 {
+            let name = link_string(data, elf.strings, link_read(data, i, 4));
+            link_unique(providers, data, name, "duplicate shared library symbol");
+        }
+        i = i + 24;
+    }
+    i = 0;
+    while i < vec::len(libraries) {
+        let prior = link_span { start: vec::get(libraries, i + 1), end: vec::get(libraries, i + 2) };
+        link_check(!link_equal(data, prior, file.name), "duplicate shared library name");
+        i = i + 3;
+    }
+    vec::push(libraries, file.path.start);
+    vec::push(libraries, file.name.start);
+    vec::push(libraries, file.name.end);
+    return;
+}
+
+// Bit 16 marks a dynamic import. Internal calls target its private jump
+// stub. The dynamic symbol itself remains undefined for the loader.
+fn link_imports(out: &mut Vec<u8>, data: &Vec<u8>, globals: &mut Vec<i64>, providers: &Vec<i64>) {
+    let mut i = link_first_name();
+    while i < vec::len(globals) {
+        if vec::get(globals, i + 3) == 0 {
+            let name = link_span { start: vec::get(globals, i + 1), end: vec::get(globals, i + 2) };
+            if link_find(providers, data, name) == 0 { link_reject_name(data, name, "undefined symbol"); }
+            let kind = vec::get(globals, i + 5) & 15;
+            link_check(kind == 0 || kind == 2, "unsupported dynamic symbol type");
+            let stub = vec::len(out);
+            link_import_stub(out);
+            vec::set(globals, i + 3, stub);
+            vec::set(globals, i + 5, 0x10012);
+        }
+        i = i + 6;
+    }
+    return;
+}

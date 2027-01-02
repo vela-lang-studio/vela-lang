@@ -7,8 +7,10 @@ elf64/reader.xeno
 elf64/program.xeno
 elf64/layout.xeno
 elf64/relocations.xeno
+elf64/dependencies.xeno
 elf64/dynamic.xeno
 elf64/sections.xeno
 linux_x86_64/entry.xeno
+linux_x86_64/loader.xeno
 linux_x86_64/relocations.xeno
 image.xeno

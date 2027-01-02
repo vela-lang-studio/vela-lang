@@ -4,6 +4,8 @@ fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
     vec::push(&mut placements, 0);
     let mut globals = link_names();
     let mut units = vec::new();
+    let mut providers = link_names();
+    let mut libraries = vec::new();
     link_fill(&mut out, 512);
     let entry = vec::len(&out);
     let mut site = 0;
@@ -12,21 +14,31 @@ fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
     let mut at = 0;
     while at < vec::len(inputs) {
         let file = link_input(inputs, at);
-        link_unit(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals);
+        if link_is_library(inputs, file.name) {
+            link_dependency(inputs, file, &mut libraries, &mut providers);
+        } else {
+            link_check(link_suffix(inputs, file.name, ".o"), "expected an object or shared library");
+            link_unit(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals);
+        }
         at = file.data.end;
     }
     let target = link_main(inputs, &globals);
     if shared {
         link_check(target == 0, "a shared library cannot contain main");
-        let tables = link_tables(&mut out, inputs, &globals, output, vec::get(&placements, 0));
+    } else {
+        link_check(target > 0, "missing main");
+        link_bind_entry(&mut out, site, target);
+    }
+    link_imports(&mut out, inputs, &mut globals, &providers);
+    if shared || vec::len(&libraries) != 0 {
+        let tables = link_tables(&mut out, inputs, &globals, &libraries, output, vec::get(&placements, 0), shared);
         link_relocate(&mut out, inputs, &units, &placements, &globals, tables.bss.start);
-        link_shared_segments(&mut out, tables);
+        let mut initial = 0;
+        if !shared { initial = entry; }
+        link_dynamic_segments(&mut out, tables, initial);
         link_sections(&mut out, tables);
         return out;
     }
-    link_check(target > 0, "missing main");
-    link_bind_entry(&mut out, site, target);
-
     let size = vec::len(&out);
     let bss = link_align(size, 4096);
     let memory = vec::get(&placements, 0);
