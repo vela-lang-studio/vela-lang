@@ -1,0 +1,35 @@
+// A direct rel32 call can be either side of its destination.
+fn main() {
+    let mut caller = vec::new(u8);
+    link_fill(&mut caller, 60);
+    link_set(&mut caller, 12, 0xe8, 1);
+    link_set(&mut caller, 13, 13, 4);
+    link_set(&mut caller, 44, 0xe8, 1);
+    link_set(&mut caller, 45, -19, 4);
+    // Literal E8 bytes are not call sites.
+    link_set(&mut caller, 21, 0xe8, 1);
+    link_set(&mut caller, 22, 4, 4);
+    let mut image = vec::new(u8);
+    link_fill(&mut image, 18);
+    link_copy(&mut image, &caller, link_span { start: 0, end: 60 });
+    let mut calls = vec::new();
+    vec::push(&mut calls, 12);
+    vec::push(&mut calls, 30);
+    vec::push(&mut calls, 44);
+    vec::push(&mut calls, 30);
+    let input = link_span { start: 0, end: 60 };
+    let output = link_span { start: 18, end: 78 };
+    let empty = link_elf { image: input, sections: input, symbol_table: 0, symbols: input, strings: input };
+    let code = link_call_text { source: empty, linked: empty, section: 1, input: input, output: output };
+    let mode = io::read();
+    if mode == 1 { link_set(&mut image, 18 + 45, -20, 4); }
+    if mode == 2 { link_set(&mut caller, 13, 14, 4); }
+    if mode == 3 { vec::set(&mut calls, 2, 12); }
+    if mode == 4 { link_set(&mut image, 18 + 12, 0xe9, 1); }
+    if mode == 5 { vec::set(&mut calls, 3, 31); }
+    if mode == 6 { link_set(&mut caller, 11, 1, 1); }
+    if mode == 7 { link_set(&mut image, 18 + 17, 1, 1); }
+    assert link_incoming(&caller, &image, code, &calls, 30, 2) == 44;
+    assert link_call_shape(&caller, &image, code, 12, "00", "00") == 11;
+    return;
+}

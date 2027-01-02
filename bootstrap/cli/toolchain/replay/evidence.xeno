@@ -44,7 +44,8 @@ fn driver_replay_core() {
     let region = pkg_file(&dir, "linker/region.xeno");
     let address = pkg_file(&dir, "linker/elf64/address.xeno");
     let loan = pkg_file(&dir, "frontend/loan.xeno");
-    let caller = replay_caller(&root, &region, &address, &loan);
+    let mut calls = vec::new();
+    let caller = replay_caller(&root, &region, &address, &loan, &mut calls);
     let one = replay_export(&region);
     let two = replay_export(&address);
     let three = replay_export(&loan);
@@ -64,6 +65,10 @@ fn driver_replay_core() {
     let region_size = link_check_function(&ranges, &image);
     let address_size = link_check_function(&offsets, &image);
     let loan_size = link_check_function(&policy, &image);
+    let code = link_replay_text(&caller, &image);
+    link_check_calls(&caller, &image, code, &calls, "link_region_end", 3, 1, 0);
+    link_check_calls(&caller, &image, code, &calls, "link_address", 2, 2, 0);
+    link_check_calls(&caller, &image, code, &calls, "loan_action", 3, 1, 6);
     let region_spec = replay_check(&one, &ranges, "LinkRegion.lean", "LinkRegionSpec.lean",
         "Xeno.regionResult", "", false, lean);
     let address_spec = replay_check(&two, &offsets, "LinkAddress.lean", "LinkAddressSpec.lean",

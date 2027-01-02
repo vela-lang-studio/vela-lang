@@ -204,3 +204,38 @@ fn a_retained_address_call_cannot_disappear_behind_a_valid_function_proof() {
     );
     assert!(!dir.join("broken/xeno").exists());
 }
+
+#[test]
+fn the_linker_checks_signed_displacements_and_ignores_literal_call_bytes_independently() {
+    let mut source = String::new();
+    for file in include_str!("../../../bootstrap/linker/sources").lines() {
+        source.push_str(&fs::read_to_string(format!("bootstrap/linker/{file}")).unwrap());
+        source.push('\n');
+    }
+    source.push_str(include_str!("call_sites.xeno"));
+    let program =
+        xeno::compile(&source).unwrap_or_else(|e| panic!("{}", e.render("calls", &source)));
+    let mut output = Vec::new();
+    program.run(&mut &[0][..], &mut output).unwrap();
+    assert!(output.is_empty());
+    for (mode, message) in [
+        (1, "unexpected internal call target"),
+        (2, "unexpected internal call target"),
+        (3, "unexpected internal call target"),
+        (4, "expected a direct call"),
+        (5, "unexpected certified call count"),
+        (6, "unexpected replay argument forwarding"),
+        (7, "unexpected replay argument forwarding"),
+    ] {
+        output.clear();
+        assert!(
+            program.run(&mut &[mode][..], &mut output).is_err(),
+            "{mode}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output),
+            format!("#error link {message}\n"),
+            "{mode}"
+        );
+    }
+}
