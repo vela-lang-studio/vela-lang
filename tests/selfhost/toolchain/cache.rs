@@ -289,3 +289,100 @@ fn private_cache_directories_must_be_separate_from_all_packages() {
     }
     built(build(dir, &tool, &cache, &[]), true);
 }
+
+#[test]
+fn compiler_identity_uses_the_entire_running_image_and_the_locked_project_root() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    let cache = dir.join("store");
+    built(build(dir, &tool, &cache, &[]), false);
+    let other = dir.join("copy");
+    fs::copy(&tool, &other).unwrap();
+    built(build(dir, &other, &cache, &[]), true);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&other)
+        .unwrap()
+        .write_all(b"new compiler")
+        .unwrap();
+    built(build(dir, &other, &cache, &[]), false);
+    built(build(dir, &other, &cache, &[]), true);
+    let moved = dir.join("elsewhere");
+    fs::create_dir(&moved).unwrap();
+    fs::rename(&project, moved.join("demo")).unwrap();
+    built(build(&moved, &tool, &cache, &[]), false);
+    built(build(&moved, &tool, &cache, &[]), true);
+    fs::rename(moved.join("demo"), &project).unwrap();
+    built(build(dir, &tool, &cache, &[]), true);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 3);
+}
+
+#[test]
+fn a_matching_cache_record_must_be_private_and_have_exactly_one_name() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    copy_project(Path::new("examples/offline"), &dir.join("demo"));
+    let cache = dir.join("store");
+    built(build(dir, &tool, &cache, &[]), false);
+    let slot = one_record(&cache);
+    let original = fs::read(&slot).unwrap();
+    let alias = dir.join("alias");
+    fs::hard_link(&slot, &alias).unwrap();
+    built(build(dir, &tool, &cache, &[]), false);
+    fs::remove_file(&slot).unwrap();
+    symlink(&alias, &slot).unwrap();
+    built(build(dir, &tool, &cache, &[]), false);
+    assert!(slot.is_symlink());
+    fs::rename(&alias, &slot).unwrap();
+    fs::set_permissions(&slot, fs::Permissions::from_mode(0o620)).unwrap();
+    built(build(dir, &tool, &cache, &[]), false);
+    assert_eq!(
+        fs::metadata(&slot).unwrap().permissions().mode() & 0o777,
+        0o620
+    );
+    fs::set_permissions(&slot, fs::Permissions::from_mode(0o600)).unwrap();
+    built(build(dir, &tool, &cache, &[]), true);
+    assert!(fs::read(&slot).unwrap() == original);
+    assert_eq!(one_record(&cache), slot);
+}
+
+#[test]
+fn simultaneous_builders_can_publish_the_same_snapshot_to_independent_outputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    let cache = dir.join("store");
+    let mut cold = 0;
+    std::thread::scope(|scope| {
+        let workers = (0..8)
+            .map(|i| {
+                let tool = &tool;
+                let cache = &cache;
+                scope.spawn(move || build(dir, tool, cache, &["-o", &format!("app-{i}")]))
+            })
+            .collect::<Vec<_>>();
+        for worker in workers {
+            let result = worker.join().unwrap();
+            if !String::from_utf8_lossy(&result.stderr).contains("cached ") {
+                cold += 1;
+            }
+            success(result);
+        }
+    });
+    assert!(cold >= 1);
+    built(build(dir, &tool, &cache, &[]), true);
+    let image = project.join(".xeno/answer");
+    assert_eq!(success(run(dir, &image, &[])), b"42\n");
+    let expected = fs::read(image).unwrap();
+    for i in 0..8 {
+        assert!(fs::read(dir.join(format!("app-{i}"))).unwrap() == expected);
+    }
+}
