@@ -1,24 +1,29 @@
-fn driver_artifact(input: Vec<i64>, options: driver_options) -> Vec<u8> {
-    if options.emit == 2 {
+fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>) -> Vec<u8> {
+    if options.emit == emit_header() {
         let header = compile_header(input);
         return host_bytes(&header, 0);
     }
-    let image = compile_artifact(input, options.emit == 1, options.ffi != 0);
-    return host_bytes(&image, image_start(&image));
+    let object = native_object(input, options.emit == emit_exe(), options.emit == emit_archive()
+        || options.emit == emit_shared(), options.ffi != 0);
+    if options.emit == emit_object() { return object; }
+    let mut inputs = vec::new(u8);
+    let mut name = vec::new(u8);
+    link_text(&mut name, "program.o");
+    link_add(&mut inputs, &name, &object);
+    return driver_link_bytes(inputs, links, options.output, options.emit, true);
 }
 
-fn driver_compile(input: Vec<i64>, options: driver_options) {
+fn driver_compile(input: Vec<i64>, options: driver_options, links: &Vec<i64>) {
     if options.output < 0 {
         check_source(input);
         return;
     }
-    let data = driver_artifact(input, options);
-    let path = env::arg(options.output);
-    pkg_check(fs::create(&path, &data, options.emit == 0), "cannot create output");
+    let data = driver_artifact(input, options, links);
+    driver_publish(options.output, &data, options.emit);
     return;
 }
 
-fn driver_project(root: &Vec<i64>, options: driver_options, tree: bool, lock: bool) {
+fn driver_project(root: &Vec<i64>, options: driver_options, links: &Vec<i64>, tree: bool, lock: bool) {
     host_lock(root, options.locked != 0);
     driver_ensure_lock(root, options.locked != 0);
     if tree || lock {
@@ -34,7 +39,7 @@ fn driver_project(root: &Vec<i64>, options: driver_options, tree: bool, lock: bo
     } else {
         let input = project_bundle_for(root, options.library != 0);
         host_unlock();
-        driver_compile(input, options);
+        driver_compile(input, options, links);
     }
     return;
 }
@@ -46,7 +51,8 @@ fn main() {
     }
     let command = driver_arg(0);
     if driver_is(&command, "--help") || driver_is(&command, "-h") {
-        io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header] [--allow-ffi] -o FILE");
+        io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header|static|shared] [--allow-ffi] [--link FILE] -o FILE");
+        io::println("xeno link --emit exe|shared|static -o FILE [--] INPUTS...");
         io::println("xeno check [file.xeno | project] [--lib] [--locked] [--offline]");
         io::println("xeno init [directory] [--name NAME] [--lib]");
         io::println("xeno add NAME[@REQ] [--path DIR] [--version REQ] [--project PATH] [--offline]");
@@ -54,6 +60,10 @@ fn main() {
         io::println("xeno update [project] [--offline]");
         io::println("xeno pack [--TARGET] -o FILE.xeno");
         io::println("xeno lock|tree [project] [--locked] [--offline]");
+        return;
+    }
+    if driver_is(&command, "link") {
+        driver_link();
         return;
     }
     if driver_is(&command, "init") {
@@ -76,7 +86,8 @@ fn main() {
     let tree = driver_is(&command, "tree");
     let lock = driver_is(&command, "lock");
     pkg_check(build || driver_is(&command, "check") || tree || lock, "unknown command");
-    let options = driver_options_for(build, !tree && !lock);
+    let mut links = vec::new();
+    let options = driver_options_for(build, !tree && !lock, &mut links);
     let path = driver_arg(options.input);
     let source = project_read(&path);
     let file = !host_missing(&source);
@@ -84,14 +95,14 @@ fn main() {
     if file && !manifest {
         pkg_check(!tree && !lock && options.locked == 0 && options.library == 0, "expected a project directory or Xeno.toml");
         pkg_check(!pkg_prefix(&source, 0, "#!"), "expected a source file");
-        driver_compile(source, options);
+        driver_compile(source, options, &links);
     } else {
         if !manifest {
             let listing = project_list(&path);
             if host_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
         }
         let root = driver_root(&path, manifest);
-        driver_project(&root, options, tree, lock);
+        driver_project(&root, options, &links, tree, lock);
     }
     return;
 }
