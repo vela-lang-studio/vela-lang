@@ -2,6 +2,8 @@
 
 [自举前端的调用借用](../bootstrap/frontend/borrows.xeno)需要读取活跃槽，再决定冲突、登记还是保持现状。复验构建把六份前端的这一操作转发给相同的 [`loan_action`](../bootstrap/frontend/loan.xeno)。本专题对应 V02、V09、V10、V13 和 V15，把[机器码证书](certificates.md)的结论从三个寄存器扩大到六处实际调用片段，覆盖参数准备、两层转发、受证判定、返回和结果入栈。普通构建和 C 导入限制保持原样。
 
+统一工具的 [`bootstrap --replay-core`](bootstrap-replay-core.md) 已直接从映像提取 `LoanImage.lean` 并在交付前重放 `LoanAdapterSpec.lean`。两者可用下列独立流程产生的 `Image.lean` 和 `Linked.lean` 逐字节对照。
+
 ## 独立复现
 
 在 Linux x86-64 的仓库根目录，令 `X` 指向已有的[自举驱动](bootstrap-driver.md)或统一工具。使用私有临时目录、Lean 4.19.0、Python 3 和 GNU objdump。如已保存 `xeno.o`、`xeno`、`loan.o` 和原始 `LoanSpec.lean`，可让 `d` 指向该目录，跳过重建。只有一代时也跳过 `rebuilt` 的提取和比较。原始证明只包含 `Xeno.object_correct`、`Xeno.loanResult`、`Borrow.loanDecision` 三份公理报告。
