@@ -8,8 +8,15 @@ mod records;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTarget {
     Executable,
+    Shared,
     Object,
     Freestanding,
+}
+
+impl NativeTarget {
+    pub fn links(self) -> bool {
+        matches!(self, Self::Executable | Self::Shared)
+    }
 }
 
 fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {

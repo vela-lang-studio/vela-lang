@@ -1,7 +1,14 @@
-use super::{Diagnostic, NativeTarget, Program};
+use super::{Abi, Diagnostic, NativeTarget, Program};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};
+
+fn library_name(path: &Path) -> io::Result<&str> {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .filter(|name| !name.contains([':', '$']) && !name.chars().any(char::is_control))
+        .ok_or_else(|| io::Error::other(format!("invalid shared library name: {}", path.display())))
+}
 
 fn cc() -> Command {
     Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()))
@@ -33,6 +40,9 @@ fn compile(
 ) -> io::Result<()> {
     let mut command = cc();
     command.args(["-std=c11", "-O3", "-c"]);
+    if matches!(target, NativeTarget::Object | NativeTarget::Shared) {
+        command.arg("-fPIC");
+    }
     if target == NativeTarget::Freestanding {
         command.args([
             "-ffreestanding",
@@ -75,7 +85,7 @@ impl Program {
         output: &Path,
         link: &[PathBuf],
     ) -> Result<(), Diagnostic> {
-        if target == NativeTarget::Executable
+        if target.links()
             && link.is_empty()
             && let Some(import) = self.first_c_import()
         {
@@ -96,8 +106,10 @@ impl Program {
         output: &Path,
         link: &[PathBuf],
     ) -> io::Result<()> {
-        if target != NativeTarget::Executable && !link.is_empty() {
-            return Err(io::Error::other("only executables accept link inputs"));
+        if !target.links() && !link.is_empty() {
+            return Err(io::Error::other(
+                "only executables or shared libraries accept link inputs",
+            ));
         }
         let output = std::path::absolute(output)?;
         if output.symlink_metadata().is_ok_and(|m| !m.is_file()) {
@@ -113,13 +125,35 @@ impl Program {
         let object = dir.path().join("program.o");
         fs::write(&unit, source)?;
         compile(&unit, &object, target, None)?;
-        if target != NativeTarget::Executable {
+        if !target.links() {
             if target == NativeTarget::Freestanding {
                 check_freestanding(&object)?;
             }
             return fs::rename(object, output);
         }
         let mut command = cc();
+        if target == NativeTarget::Shared {
+            let name = library_name(&output)?;
+            command
+                .args([
+                    "-shared",
+                    "-Wl,-z,defs,-z,text,-Bsymbolic-functions",
+                    "-Xlinker",
+                ])
+                .arg(format!("--soname={name}"));
+            let mut exports = String::from("{ global: ");
+            for f in &self.functions {
+                if f.abi == Abi::ExportC {
+                    exports.push_str(&format!("\"{}\"; ", f.name));
+                }
+            }
+            exports.push_str("local: *; };\n");
+            let script = dir.path().join("exports.map");
+            fs::write(&script, exports)?;
+            command
+                .args(["-Xlinker", "--version-script", "-Xlinker"])
+                .arg(script);
+        }
         command.arg(object);
         let header = dir.path().join("api.h");
         for (i, path) in link.iter().enumerate() {

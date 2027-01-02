@@ -71,3 +71,186 @@ exec cc "$@"
         "{steps}"
     );
 }
+
+fn cc(dir: &Path) -> Command {
+    let mut cmd = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    cmd.current_dir(dir);
+    cmd
+}
+
+const ADD: &str = r#"
+    fn sum(x:i64,y:i64)->i64 { return x + y; }
+    pub extern "C" fn plus(x:i64,y:i64)->i64 { return sum(x,y); }
+"#;
+
+fn run_client(dir: &Path, library: &str) {
+    fs::write(
+        dir.join("client.c"),
+        "#include \"calc.h\"\nint main(void) { return plus(20,22) != 42; }",
+    )
+    .unwrap();
+    ok(cc(dir).args(["client.c", library, "-Wl,-rpath,$ORIGIN", "-o", "client"]));
+    ok(Command::new(dir.join("client")).env_remove("LD_LIBRARY_PATH"));
+}
+
+#[test]
+fn position_independent_objects_link_into_a_shared_library_for_a_real_c_client() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("calc.xeno"), ADD).unwrap();
+    ok(xeno(dir).args(["build", "calc.xeno", "--emit", "obj", "-o", "calc.o"]));
+    ok(xeno(dir).args(["build", "calc.xeno", "--emit", "header", "-o", "calc.h"]));
+    ok(cc(dir).args([
+        "-shared",
+        "-Wl,-z,defs,-z,text,-soname,libcalc.so",
+        "calc.o",
+        "-o",
+        "libcalc.so",
+    ]));
+    run_client(dir, "libcalc.so");
+}
+
+fn text(dir: &Path, tool: &str, args: &[&str]) -> String {
+    String::from_utf8(ok(Command::new(tool).current_dir(dir).args(args)).stdout).unwrap()
+}
+
+fn dynamic(dir: &Path, file: &str) -> String {
+    text(dir, "readelf", &["-dW", file])
+}
+
+fn exports(dir: &Path, file: &str) -> String {
+    text(
+        dir,
+        "nm",
+        &["-D", "--defined-only", "--format=just-symbols", file],
+    )
+}
+
+#[test]
+fn shared_build_exports_only_the_library_api_with_a_reusable_soname() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(xeno(dir).args(["init", "calc"]));
+    fs::write(dir.join("calc/src/lib.xeno"), ADD).unwrap();
+    ok(xeno(dir).args(["build", "calc", "--lib", "--emit", "shared"]));
+    let lib = "calc/.xeno/libcalc.so";
+    let info = dynamic(dir, lib);
+    assert!(
+        info.contains("(SONAME)") && info.contains("[libcalc.so]"),
+        "{info}"
+    );
+    assert!(
+        !info.contains("TEXTREL") && !info.contains("RUNPATH"),
+        "{info}"
+    );
+    assert_eq!(exports(dir, lib), "plus\n");
+    fs::rename(dir.join(lib), dir.join("libcalc.so")).unwrap();
+    ok(xeno(dir).args(["build", "calc", "--lib", "--emit", "header", "-o", "calc.h"]));
+    run_client(dir, "libcalc.so");
+}
+
+#[test]
+fn external_implementation_symbols_stay_private_and_cannot_be_preempted() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("api.xeno"),
+        r#"
+        extern "C" fn adjust(v:i64)->i64;
+        pub extern "C" fn base(v:i64)->i64 { return adjust(v); }
+        pub extern "C" fn answer()->i64 { return base(41); }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("helper.c"),
+        "
+        int helper(void) { return 1; }
+        int64_t adjust(int64_t x) { return x + helper(); }
+    ",
+    )
+    .unwrap();
+    ok(xeno(dir).args([
+        "build",
+        "api.xeno",
+        "--emit",
+        "shared",
+        "--allow-ffi",
+        "--link",
+        "helper.c",
+    ]));
+    let library = ".xeno/libapi.so";
+    assert_eq!(exports(dir, library), "answer\nbase\n");
+    fs::write(
+        dir.join("main.c"),
+        "
+        #include <stdint.h>
+        int64_t answer(void);
+        int64_t base(int64_t x) { return 0; }
+        int helper(void) { return 2; }
+        int main(void) { return answer() != 42; }
+    ",
+    )
+    .unwrap();
+    ok(cc(dir).args([
+        "-rdynamic",
+        "main.c",
+        library,
+        "-Wl,-rpath,$ORIGIN/.xeno",
+        "-o",
+        "client",
+    ]));
+    ok(&mut Command::new(dir.join("client")));
+}
+
+fn fails(cmd: &mut Command, message: &str) {
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{cmd:?}: {stderr}");
+    assert!(stderr.contains(message), "{cmd:?}: {stderr}");
+}
+
+#[test]
+fn bad_library_names_and_missing_symbols_never_replace_an_existing_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("calc.xeno"), ADD).unwrap();
+    for path in ["lib$ORIGIN.so", "lib:foo.so", "lib\nx.so"] {
+        fs::write(dir.join(path), b"old").unwrap();
+        fails(
+            xeno(dir).args(["build", "calc.xeno", "--emit", "shared", "-o", path]),
+            "shared library name",
+        );
+        assert_eq!(fs::read(dir.join(path)).unwrap(), b"old");
+    }
+    let output = dir.join("libcalc.so");
+    fs::write(&output, b"old").unwrap();
+    fs::write(
+        dir.join("calc.xeno"),
+        r#"
+        extern "C" fn missing_impl()->i64;
+        pub extern "C" fn call()->i64 { return missing_impl(); }
+    "#,
+    )
+    .unwrap();
+    fs::write(dir.join("helper.c"), "void unrelated(void) { }").unwrap();
+    let build = || {
+        let mut cmd = xeno(dir);
+        cmd.args(["build", "calc.xeno", "--emit", "shared", "-o", "libcalc.so"]);
+        cmd
+    };
+    fails(&mut build(), "--allow-ffi");
+    fails(build().arg("--allow-ffi"), "link input");
+    fails(build().args(["--link", "helper.c"]), "--allow-ffi");
+    for mode in ["--total", "--verified"] {
+        fails(
+            build().args([mode, "--allow-ffi", "--link", "helper.c"]),
+            "cannot link external",
+        );
+    }
+    fails(
+        build().args(["--allow-ffi", "--link", "helper.c"]),
+        "missing_impl",
+    );
+    assert_eq!(fs::read(output).unwrap(), b"old");
+}
