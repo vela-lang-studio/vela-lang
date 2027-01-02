@@ -9,40 +9,62 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
     return;
 }
 
-// Reject cycles before publishing any SMT. The explicit DFS stack holds
-// function IDs and the next step to visit, even for long forward-call chains.
-fn visit_function(out: &Vec<i64>, marks: &mut Vec<u8>, stack: &mut Vec<i64>, f: i64) {
-    let mark = vec::get(marks, f);
-    if mark == u8(2) { return; }
-    let body = proof_function(out, vec::get(out, f));
-    check(mark == u8(0), body.pos, "unsupported recursion in verification");
-    vec::set(marks, f, u8(1));
+// Tarjan's algorithm with an explicit traversal stack. The spare slots in
+// the function index carry discovery number, low link and completed component.
+fn enter_call(out: &mut Vec<i64>, stack: &mut Vec<i64>, pending: &mut Vec<i64>, f: i64, order: i64) {
+    let at = vec::get(out, f);
+    let current = proof_function(out, at);
+    vec::set(out, f + 1, order);
+    vec::set(out, f + 2, order);
+    vec::push(pending, f);
     vec::push(stack, f);
-    vec::push(stack, body.body);
+    vec::push(stack, current.body);
     return;
 }
 
-fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+fn lower_link(out: &mut Vec<i64>, f: i64, number: i64) {
+    if number < vec::get(out, f + 2) { vec::set(out, f + 2, number); }
+    return;
+}
+
+fn call_components(out: &mut Vec<i64>, functions: &Vec<i64>) {
     let mut stack = vec::new();
-    let mut marks = vec::new(u8);
-    while vec::len(&marks) < vec::len(functions) { vec::push(&mut marks, u8(0)); }
+    let mut pending = vec::new();
+    let mut order = 0;
     let mut root = vec::get(functions, 0);
     while root < vec::len(functions) {
-        visit_function(out, &mut marks, &mut stack, root);
+        if vec::get(out, root + 1) == 0 {
+            order = order + 1;
+            enter_call(out, &mut stack, &mut pending, root, order);
+        }
         while vec::len(&stack) != 0 {
             let i = vec::pop(&mut stack);
             let f = vec::get(&stack, vec::len(&stack) - 1);
             let current = proof_function(&out, vec::get(&out, f));
             if i == current.post {
                 let done = vec::pop(&mut stack);
-                vec::set(&mut marks, done, u8(2));
+                let low = vec::get(out, f + 2);
+                if vec::len(&stack) != 0 {
+                    lower_link(out, vec::get(&stack, vec::len(&stack) - 2), low);
+                }
+                if low == vec::get(out, f + 1) {
+                    let mut member = 0;
+                    while member != f {
+                        member = vec::pop(&mut pending);
+                        vec::set(out, member + 3, f);
+                    }
+                }
             } else {
                 let op = proof_step(out, i);
-                if op.kind == 12 {
-                    vec::push(&mut stack, i + 5 + op.b);
-                    visit_function(out, &mut marks, &mut stack, op.a);
-                } else {
-                    vec::push(&mut stack, i + 5);
+                vec::push(&mut stack, after_step(i, op));
+                if op.kind == 12 && vec::get(out, op.a + 3) == 0 {
+                    let seen = vec::get(out, op.a + 1);
+                    if seen == 0 {
+                        order = order + 1;
+                        enter_call(out, &mut stack, &mut pending, op.a, order);
+                    } else {
+                        lower_link(out, f, seen);
+                    }
                 }
             }
         }
@@ -51,8 +73,29 @@ fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     return;
 }
 
+// Mark every edge inside a component, not just DFS back edges.
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    call_components(out, functions);
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        let current = proof_function(&out, vec::get(&out, f));
+        let mut i = current.body;
+        while i < current.post {
+            let op = proof_step(out, i);
+            if op.kind == 12 && vec::get(out, op.a + 3) == vec::get(out, f + 3) {
+                check(total_proof(), current.pos, "unsupported recursion in verification");
+                check(current.measure != current.body, current.pos, "missing decreases clause on recursive function");
+                vec::set(out, i, 16);
+            }
+            i = after_step(i, op);
+        }
+        f = next_function(functions, f);
+    }
+    return;
+}
+
 fn prove_call(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
-    temps: &mut Vec<i64>, args: i64, op: ProofStep) {
+    temps: &mut Vec<i64>, args: i64, op: ProofStep, caller_rank: i64) {
     let target = proof_function(out, vec::get(out, op.a));
     assert op.b == target.params;
     let mut called = vec::new();
@@ -64,7 +107,14 @@ fn prove_call(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
         i = i + 1;
     }
     prove_steps(out, smt, &mut called, target, target.start, target.captures, -1 - op.pos);
-    prove_steps(out, smt, &mut called, target, target.captures, target.body, 0);
+    prove_steps(out, smt, &mut called, target, target.captures, target.measure, 0);
+    if op.kind == 16 {
+        assert caller_rank != 0 && target.measure < target.body;
+        prove_steps(out, smt, &mut called, target, target.measure, target.body, 0);
+        let decrease = binary(smt, 2, "bvslt", vec::get(&called, 1), caller_rank);
+        query(smt, vec::get(&called, 0), decrease, op.pos, "recursive call decrease", false);
+        vec::set(&mut called, 1, 0);
+    }
     if target.ret != 0 {
         let id = arbitrary(smt, target.ret);
         remember(temps, op.id, id);
