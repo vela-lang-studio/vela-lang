@@ -52,6 +52,41 @@ fn the_same_validated_project_can_recover_an_application_after_the_output_is_rem
     assert_eq!(success(run(dir, &image, &[])), b"17\n");
 }
 
+#[test]
+fn equivalent_format_tokens_have_distinct_validated_cache_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    let cache = dir.join("cache");
+    let lock = project.join("Xeno.lock");
+    let text = fs::read_to_string(&lock).unwrap();
+    let image = project.join(".xeno/answer");
+    built(build(dir, &tool, &cache, &[]), false);
+    let expected = fs::read(&image).unwrap();
+    for (token, hit) in [
+        ("0b0_1", false),
+        ("0b0_1", true),
+        ("+1", false),
+        ("1", true),
+    ] {
+        let changed = text.replacen("format = 1", &format!("format = {token}"), 1);
+        fs::write(&lock, &changed).unwrap();
+        built(build(dir, &tool, &cache, &[]), hit);
+        assert!(fs::read(&image).unwrap() == expected);
+        assert_eq!(fs::read_to_string(&lock).unwrap(), changed);
+    }
+    let invalid = text.replacen("format = 1", "format = 0b0__1", 1);
+    fs::write(&lock, &invalid).unwrap();
+    let refusal = build(dir, &tool, &cache, &[]);
+    assert_eq!(refusal.status.code(), Some(1), "{refusal:?}");
+    assert_eq!(refusal.stdout, b"#error project unsupported lock format\n");
+    assert!(fs::read(&image).unwrap() == expected);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), invalid);
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 3);
+}
+
 fn one_record(dir: &Path) -> std::path::PathBuf {
     let records = fs::read_dir(dir)
         .unwrap()

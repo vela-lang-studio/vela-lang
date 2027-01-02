@@ -427,6 +427,8 @@ fn invalid_edits_and_failed_lock_publication_leave_the_manifest_unchanged() {
     assert_eq!(tracked(&root), initial);
 }
 
+#[path = "edits/format.rs"]
+mod format;
 #[path = "edits/recovery.rs"]
 mod recovery;
 

@@ -75,11 +75,17 @@ fn a_session_reads_each_locked_snapshot_and_publishes_before_replying() {
     assert_eq!(success(run(dir, &app, &[])), b"17\n");
     let lock = project.join("Xeno.lock");
     let text = fs::read_to_string(&lock).unwrap();
-    fs::write(&lock, format!("{text}\n")).unwrap();
-    assert_eq!(build(b"build\n"), 0);
-    assert_eq!(build(b"build\n"), 3);
-    assert_eq!(success(run(dir, &app, &[])), b"17\n");
-    assert_eq!(fs::read_to_string(&lock).unwrap(), format!("{text}\n"));
+    for edited in [
+        format!("{text}\n"),
+        text.replacen("format = 1", "format = 0o00_1", 1),
+        text.replacen("format = 1", "format = +1", 1),
+    ] {
+        fs::write(&lock, &edited).unwrap();
+        assert_eq!(build(b"build\n"), 0);
+        assert_eq!(build(b"build\n"), 3);
+        assert_eq!(success(run(dir, &app, &[])), b"17\n");
+        assert_eq!(fs::read_to_string(&lock).unwrap(), edited);
+    }
     child.stdin.take();
     assert!(success(child.wait_with_output().unwrap()).is_empty());
     assert!(responses.next().is_none());

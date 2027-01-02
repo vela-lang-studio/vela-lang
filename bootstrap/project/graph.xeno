@@ -144,6 +144,23 @@ fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span,
     return;
 }
 
+// Format 1 needs no integer accumulator. Only base-prefixed TOML
+// integers may pad the final one with zeroes, optionally separated by '_'.
+fn pkg_lock_format(s: &Vec<i64>, at: i64) -> i64 {
+    let mut p = at;
+    if pkg_prefix(s, p, "0b") || pkg_prefix(s, p, "0o") || pkg_prefix(s, p, "0x") {
+        p = p + 2;
+        while pkg_byte(s, p) == 48 {
+            p = p + 1;
+            if pkg_byte(s, p) == 95 { p = p + 1; }
+        }
+    } else {
+        if pkg_byte(s, p) == 43 { p = p + 1; }
+    }
+    pkg_check(pkg_byte(s, p) == 49, "unsupported lock format");
+    return pkg_line(s, p + 1);
+}
+
 fn pkg_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) -> Vec<i64> {
     return pkg_read_lock(s, nodes, edges, false);
 }
@@ -153,9 +170,7 @@ fn pkg_read_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>, updat
     let mut lock = pkg_values();
     let format = pkg_key(s, pkg_start(s), &mut lock);
     pkg_check(pkg_is(&lock, format.span, "format"), "unsupported lock format");
-    let mut p = pkg_expect(s, pkg_space(s, format.after), "=");
-    pkg_check(pkg_byte(s, p) == 49, "unsupported lock format");
-    p = pkg_line(s, p + 1);
+    let mut p = pkg_lock_format(s, pkg_expect(s, pkg_space(s, format.after), "="));
     // The required fields alone occupy more than 32 bytes per package.
     let mut names = vec::new();
     while vec::len(&names) <= vec::len(s) / 32 { vec::push(&mut names, -1); }
