@@ -315,28 +315,6 @@ fn text_and_io_keep_the_last_argument_in_the_accumulator() {
 }
 
 #[test]
-fn signed_byte_immediates_stop_at_127_for_word_operations() {
-    let session = Session::bootstrap();
-    let source = r#"
-        pub extern "C" fn combine(a:i64)->i64 {
-            if a==127 {return (a+127)*127;}
-            if a==128 {return (a+128)*128;}
-            return (a&127)^(a&128);
-        }
-    "#;
-    let object = run(
-        &session,
-        source,
-        "int main(void) {return combine(127)!=32258 || combine(128)!=32768 || combine(-1)!=255;}",
-    );
-    let bytes = success(Command::new("objdump").arg("-dw").arg(object));
-    let text = String::from_utf8(bytes).unwrap();
-    for encoding in ["48 83 f8 7f", "48 83 c0 7f", "48 6b c0 7f", "48 83 e0 7f"] {
-        assert!(text.contains(encoding), "{encoding}");
-    }
-}
-
-#[test]
 fn frame_offsets_on_both_sides_of_the_signed_byte_limit_stay_distinct() {
     let session = Session::bootstrap();
     let parameters = (0..15).map(|i| format!("p{i}:i64,")).collect::<String>();

@@ -129,21 +129,9 @@ fn binary_word(out: &mut Vec<i64>, right: i64, op: i64) {
         return;
     }
     if n >= 0 && n <= 0x7fff_ffff && start == end - 5 {
-        // Both forms sign-extend their immediate to a word.
+        // Replace adjacent push rax / mov eax, imm32 with op rax, imm32.
+        // The accumulator form sign-extends the same four immediate bytes.
         vec::set(out, end - 6, 0x48);
-        if n <= 127 {
-            let high = vec::pop(out);
-            let next = vec::pop(out);
-            if op == 0xaf {
-                vec::set(out, end - 5, 0x6b); // imul rax, rax, imm8
-                vec::set(out, end - 4, 0xc0);
-            } else {
-                vec::set(out, end - 5, 0x83);
-                vec::set(out, end - 4, 0xc0 + op - 1); // ALU group in bits 3..5
-            }
-            vec::set(out, end - 3, n);
-            return;
-        }
         if op == 0xaf {
             vec::set(out, end - 5, 0x69);
             vec::set(out, end - 4, 0xc0); // imul rax, rax, imm32
