@@ -36,7 +36,7 @@ fn write_arguments(args: &Vec<i64>) {
 }
 
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
-    if matches(s, name, "env") || matches(s, name, "fs") || matches(s, name, "process") {
+    if host_module(s, name) {
         check(vec::get(out, 0) >= 0, name, "host operations require an executable");
     }
     declare(id);

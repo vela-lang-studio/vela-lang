@@ -81,7 +81,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         vector_access(out, s, member, element_type(type_of(vec::get(args, 0))), name);
         return;
     }
-    if matches(s, name, "env") || matches(s, name, "fs") || matches(s, name, "process") {
+    if host_module(s, name) {
         check(vec::get(out, 4) != 1, name, "host operations require an executable");
         let state = matches(s, name, "env") || matches(s, name, "process") ||
             matches(s, member, "lock") || matches(s, member, "unlock");
