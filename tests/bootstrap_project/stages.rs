@@ -1,3 +1,5 @@
+#[path = "../support/child.rs"]
+mod child;
 use std::fs;
 
 pub fn generations(loader: &str, cases: &[(&[u8], i32, &[u8])]) {
@@ -8,11 +10,11 @@ pub fn generations(loader: &str, cases: &[(&[u8], i32, &[u8])]) {
     let run = |name: &str, bytes: &[u8]| {
         let input = dir.join("stdin");
         fs::write(&input, bytes).unwrap();
-        Command::new(dir.join(name))
-            .env("PATH", "/nonexistent")
-            .stdin(Stdio::from(fs::File::open(input).unwrap()))
-            .output()
-            .unwrap()
+        child::output(
+            Command::new(dir.join(name))
+                .env("PATH", "/nonexistent")
+                .stdin(Stdio::from(fs::File::open(input).unwrap())),
+        )
     };
     for c in [false, true] {
         let mut pack = Command::new("scripts/bootstrap-native-source.py");
