@@ -45,13 +45,28 @@ fn binding_slot(state: &Vec<i64>, binding: i64) -> i64 {
 }
 
 fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, index: i64, id: i64) {
-    if vec::len(fields) != 0 { unsupported(out); }
-    record_step(out, 28, 0, id, -binding_slot(state, binding), index);
+    let slot = binding_slot(state, binding);
+    if vec::len(fields) != 0 {
+        record_step(out, 0x10004, vec::get(state, binding), id, slot, index);
+        vec::push(out, array_region(fields));
+    } else {
+        record_step(out, 28, 0, id, -slot, index);
+    }
     return;
 }
 
 fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) {
-    if vec::len(fields) != 0 || index == 0 { unsupported(out); }
+    if vec::len(fields) != 0 {
+        if index != 0 {
+            record_step(out, 0x10005, vec::get(state, i), id, binding_slot(state, i), index);
+            vec::push(out, array_region(fields));
+            return;
+        }
+        let part = field_region(types, vec::get(fields, 0), type_of(id));
+        record_step(out, 0x10003, vec::get(state, i), id, binding_slot(state, i), part);
+        return;
+    }
+    assert index != 0;
     record_step(out, 29, vec::get(state, i), id, binding_slot(state, i), index);
     return;
 }

@@ -3,7 +3,3 @@ fn unsupported(out: &Vec<i64>) {
     error(vec::get(out, vec::get(out, 0)), "unsupported operation in verification", "");
     return;
 }
-
-fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) { unsupported(out); return; }
-fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) { unsupported(out); return; }
-fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) { unsupported(out); return; }
