@@ -86,6 +86,98 @@ fn pkg_is(s: &Vec<i64>, span: pkg_span, word: str) -> bool {
     return span.end - span.start == text::len(word) && pkg_prefix(s, span.start, word);
 }
 
+fn pkg_digit(b: i64) -> bool {
+    return b >= 48 && b <= 57;
+}
+
+fn pkg_letter(b: i64) -> bool {
+    return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122;
+}
+
+fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
+    if name.start == name.end || !pkg_letter(vec::get(s, name.start)) { return false; }
+    let mut i = name.start + 1;
+    while i < name.end {
+        let c = vec::get(s, i);
+        if !pkg_letter(c) && !pkg_digit(c) { return false; }
+        i = i + 1;
+    }
+    let reserved = "fn struct return if else true false let mut while bool str Vec pub extern requires ensures result invariant decreases assert i8 i16 i32 i64 u8 u16 u32 u64 io vec text std math mem bytes fs env";
+    i = 0;
+    while i < text::len(reserved) {
+        let mut j = name.start;
+        while i < text::len(reserved) && text::byte(reserved, i) != 32 {
+            if j < name.end && text::byte(reserved, i) == vec::get(s, j) {
+                j = j + 1;
+            } else {
+                j = name.end + 1;
+            }
+            i = i + 1;
+        }
+        if j == name.end { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+struct pkg_component { value: u64, end: i64 }
+struct pkg_version { major: u64, minor: u64, patch: u64, pre: pkg_span }
+
+fn pkg_digits(s: &Vec<i64>, at: i64, limit: i64) -> pkg_component {
+    let mut i = at;
+    let mut n = u64(0);
+    while i < limit && pkg_digit(vec::get(s, i)) {
+        let d = u64(vec::get(s, i) - 48);
+        pkg_check(n < u64(1844674407370955161) || n == u64(1844674407370955161) && d <= u64(5),
+            "version component exceeds u64");
+        n = n * u64(10) + d;
+        i = i + 1;
+    }
+    pkg_check(i > at && (i == at + 1 || vec::get(s, at) != 48), "invalid version component");
+    return pkg_component { value: n, end: i };
+}
+
+fn pkg_identifiers(s: &Vec<i64>, at: i64, limit: i64, pre: bool) -> i64 {
+    let mut i = at;
+    while i <= limit {
+        let start = i;
+        let mut numeric = true;
+        while i < limit && vec::get(s, i) != 46 && vec::get(s, i) != 43 {
+            let c = vec::get(s, i);
+            if !pkg_digit(c) {
+                pkg_check(c == 45 || pkg_letter(c) && c != 95, "invalid version identifier");
+                numeric = false;
+            }
+            i = i + 1;
+        }
+        pkg_check(i > start && (!pre || !numeric || i == start + 1 || vec::get(s, start) != 48),
+            "invalid version identifier");
+        if i == limit || vec::get(s, i) != 46 { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn pkg_parse_version(s: &Vec<i64>, value: pkg_span) -> pkg_version {
+    let major = pkg_digits(s, value.start, value.end);
+    pkg_check(major.end < value.end && vec::get(s, major.end) == 46, "incomplete version");
+    let minor = pkg_digits(s, major.end + 1, value.end);
+    pkg_check(minor.end < value.end && vec::get(s, minor.end) == 46, "incomplete version");
+    let patch = pkg_digits(s, minor.end + 1, value.end);
+    let mut i = patch.end;
+    let mut pre = pkg_span { start: i, end: i };
+    if i < value.end && vec::get(s, i) == 45 {
+        pre.start = i + 1;
+        i = pkg_identifiers(s, pre.start, value.end, true);
+        pre.end = i;
+    }
+    if i < value.end && vec::get(s, i) == 43 {
+        i = pkg_identifiers(s, i + 1, value.end, false);
+    }
+    pkg_check(i == value.end, "invalid version");
+    return pkg_version { major: major.value, minor: minor.value, patch: patch.value, pre: pre };
+}
+
 fn pkg_space(s: &Vec<i64>, at: i64) -> i64 {
     let mut i = at;
     while pkg_byte(s, i) == 32 || pkg_byte(s, i) == 9 { i = i + 1; }
@@ -130,7 +222,9 @@ fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
     p = pkg_line(&lock, p + 1);
     p = pkg_line(&lock, pkg_expect(&lock, p, "[[package]]"));
     let name = pkg_value(&lock, p, "name");
+    pkg_check(pkg_name(&lock, name), "invalid package name");
     let version = pkg_value(&lock, pkg_line(&lock, name.end + 1), "version");
+    let locked = pkg_parse_version(&lock, version);
     let origin = pkg_value(&lock, pkg_line(&lock, version.end + 1), "source");
     pkg_check(pkg_is(&lock, origin, "."), "expected application root");
     p = pkg_field(&lock, pkg_line(&lock, origin.end + 1), "dependencies");

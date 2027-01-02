@@ -99,3 +99,56 @@ fn a_seed_locked_application_preserves_exact_source_bytes() {
         format!("#!vela-project-v1\n1\nanswer {} 0\n{main}\n", main.len()).as_bytes()
     );
 }
+
+fn single(name: &str, version: &str) -> Vec<u8> {
+    let identity = format!("name = \"{name}\"\nversion = \"{version}\"\n");
+    let lock = format!("format = 1\n[[package]]\n{identity}source = \".\"\ndependencies = []\n");
+    let manifest = format!("[package]\n{identity}");
+    let mut input = Vec::new();
+    send(&mut input, b".");
+    read(&mut input, "./Vela.lock", lock.as_bytes());
+    read(&mut input, "./Vela.toml", manifest.as_bytes());
+    read(&mut input, "./src/main.vela", b"fn main() { return; }");
+    input
+}
+
+#[test]
+fn lock_names_cannot_change_frames_or_shadow_builtins() {
+    for name in [
+        "x 0 1", "", "a/b", "0abc", "λ", "foo-bar", "fn", "u32", "bytes", "fs", "env",
+    ] {
+        assert!(
+            bundle(&single(name, "0.1.0"))
+                .unwrap_err()
+                .contains("package name"),
+            "{name:?}"
+        );
+    }
+    assert!(bundle(&single("_app42", "0.1.0")).is_ok());
+}
+
+#[test]
+fn a_matching_but_invalid_locked_version_is_rejected() {
+    for version in [
+        "1.0",
+        "01.2.3",
+        "1.0.0/x",
+        "1.0.0-",
+        "1.0.0-rc.00",
+        "1.0.0+ab.",
+        "1.0.0+",
+        "18446744073709551616.0.0",
+        "1.2.3-0.abc+012",
+        "18446744073709551615.0.0",
+    ] {
+        let actual = bundle(&single("demo", version));
+        assert_eq!(
+            actual.is_ok(),
+            semver::Version::parse(version).is_ok(),
+            "{version}: {actual:?}"
+        );
+        if let Err(reason) = actual {
+            assert!(reason.contains("version"), "{reason}");
+        }
+    }
+}
