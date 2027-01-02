@@ -1,9 +1,9 @@
 use super::{Abi, Diagnostic, NativeTarget, Program};
-
-mod dynamic;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};
+
+mod dynamic;
 
 fn library_name(path: &Path) -> io::Result<&str> {
     path.file_name()
@@ -147,6 +147,29 @@ fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
+fn inputs(output: &Path, paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    let exists = output.try_exists()?;
+    paths
+        .iter()
+        .map(|path| {
+            // Absolute paths cannot become compiler options or response files.
+            let input = path
+                .canonicalize()
+                .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
+            if exists && same_file(output, &input)? {
+                return Err(io::Error::other("cannot overwrite a link input"));
+            }
+            if !input.is_file() {
+                return Err(io::Error::other(format!(
+                    "expected a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(input)
+        })
+        .collect()
+}
+
 fn produce(
     target: NativeTarget,
     output: &Path,
@@ -162,15 +185,13 @@ fn produce(
     if output.symlink_metadata().is_ok_and(|m| !m.is_file()) {
         return Err(io::Error::other("output must be a regular file"));
     }
-    let existing_output = output.try_exists()?;
+    let mut units = inputs(&output, link)?;
     let parent = output
         .parent()
         .ok_or_else(|| io::Error::other("invalid output path"))?
         .canonicalize()?;
-    let dir = tempfile::tempdir_in(&parent)?;
-    let mut command = cc();
-    command.env_remove("LD_RUN_PATH");
-    if let Some((program, source)) = source {
+    let dir = tempfile::tempdir_in(parent)?;
+    if let Some((_, source)) = source {
         let unit = dir.path().join("program.c");
         let object = dir.path().join("program.o");
         fs::write(&unit, source)?;
@@ -181,13 +202,55 @@ fn produce(
             }
             return fs::rename(object, output);
         }
-        if target == NativeTarget::Shared {
-            restrict_exports(&mut command, program, dir.path())?;
-        }
-        command.arg(object);
+        units.insert(0, object);
     }
-    if target == NativeTarget::Shared {
-        let name = library_name(&output)?;
+    let program = source.map(|(program, _)| program);
+    compile_hosts(target, dir.path(), program, &mut units)?;
+    let binary = link_units(target, dir.path(), program, &units, &output)?;
+    fs::rename(binary, output)
+}
+
+fn compile_hosts(
+    target: NativeTarget,
+    dir: &Path,
+    program: Option<&Program>,
+    units: &mut [PathBuf],
+) -> io::Result<()> {
+    let mut header = None;
+    for (i, input) in units.iter_mut().enumerate() {
+        if !input.extension().is_some_and(|ext| ext == "c") {
+            continue;
+        }
+        if header.is_none()
+            && let Some(program) = program
+        {
+            let path = dir.join("api.h");
+            fs::write(&path, program.c_header())?;
+            header = Some(path);
+        }
+        let object = dir.join(format!("host-{i}.o"));
+        compile(input, &object, target, header.as_deref())?;
+        *input = object;
+    }
+    Ok(())
+}
+
+fn link_units(
+    target: NativeTarget,
+    dir: &Path,
+    program: Option<&Program>,
+    units: &[PathBuf],
+    output: &Path,
+) -> io::Result<PathBuf> {
+    let mut command = cc();
+    command.env_remove("LD_RUN_PATH");
+    let soname = (target == NativeTarget::Shared)
+        .then(|| library_name(output))
+        .transpose()?;
+    if let Some(name) = soname {
+        if let Some(program) = program {
+            restrict_exports(&mut command, program, dir)?;
+        }
         command
             .args([
                 "-shared",
@@ -196,48 +259,25 @@ fn produce(
             ])
             .arg(format!("--soname={name}"));
     }
-    let mut dependencies = dynamic::Dependencies::new(&parent, &output, dir.path());
-    let header = dir.path().join("api.h");
-    for (i, path) in link.iter().enumerate() {
-        // Absolute paths cannot become compiler options or response files.
-        let input = path.canonicalize()?;
-        if existing_output && same_file(&output, &input)? {
-            return Err(io::Error::other("cannot overwrite a link input"));
-        }
-        if !input.is_file() {
-            return Err(io::Error::other(format!(
-                "expected a regular file: {}",
-                path.display()
-            )));
-        }
+    let mut dependencies = dynamic::Dependencies::new(dir.parent().unwrap(), output, dir);
+    for input in units {
         match input.extension().and_then(|s| s.to_str()) {
-            Some("c") => {
-                let header = if let Some((program, _)) = source {
-                    fs::write(&header, program.c_header())?;
-                    Some(header.as_path())
-                } else {
-                    None
-                };
-                let host = dir.path().join(format!("host-{i}.o"));
-                compile(&input, &host, target, header)?;
-                command.arg(host);
-            }
             Some("o" | "a") => {
                 command.arg(input);
             }
-            _ if dynamic::is_library(&input) => {
-                dependencies.add(&mut command, &input)?;
+            _ if dynamic::is_library(input) => {
+                dependencies.add(&mut command, input)?;
             }
             _ => {
                 return Err(io::Error::other(format!(
                     "expected a regular .c, .o, .a or .so file: {}",
-                    path.display()
+                    input.display()
                 )));
             }
         }
     }
-    let binary = dir.path().join("artifact");
+    let binary = dir.join("artifact");
     run(&mut command, "linker", &binary)?;
-    dependencies.validate(&binary)?;
-    fs::rename(binary, output)
+    dependencies.validate(&binary, soname)?;
+    Ok(binary)
 }

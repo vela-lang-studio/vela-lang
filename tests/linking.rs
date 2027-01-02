@@ -681,3 +681,119 @@ fn ambient_paths_cannot_silently_become_loader_search_directories() {
         assert!(!info.contains("/rejected"), "{info}");
     }
 }
+
+fn symbol_bytes(dir: &Path, binary: &str, symbol: &str) -> Vec<u8> {
+    let dump = text(
+        dir,
+        "objdump",
+        &[
+            "-d",
+            "--insn-width=16",
+            &format!("--disassemble={symbol}"),
+            binary,
+        ],
+    );
+    dump.lines()
+        .filter_map(|line| line.split('\t').nth(1))
+        .flat_map(str::split_whitespace)
+        .map(|hex| u8::from_str_radix(hex, 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn certified_objects_link_unchanged_in_this_example_but_the_final_library_is_not_certified() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("inc.xeno"),
+        include_str!("../proof/examples/successor.xeno"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("inc.lean"),
+        include_str!("../proof/examples/successor.lean"),
+    )
+    .unwrap();
+    ok(xeno(dir).args([
+        "build",
+        "inc.xeno",
+        "--emit",
+        "certified-obj",
+        "--proof",
+        "inc.lean",
+        "-o",
+        "inc.o",
+    ]));
+    let certified = fs::read(dir.join("inc.o")).unwrap();
+    ok(xeno(dir).args(["link", "--emit", "shared", "inc.o", "-o", "libinc.so"]));
+    let code = symbol_bytes(dir, "inc.o", "successor");
+    assert!(code.len() > 20);
+    assert_eq!(symbol_bytes(dir, "libinc.so", "successor"), code);
+    assert_eq!(fs::read(dir.join("inc.o")).unwrap(), certified);
+    fails(
+        xeno(dir).args([
+            "verify",
+            "inc.xeno",
+            "--object",
+            "libinc.so",
+            "--proof",
+            "inc.lean",
+        ]),
+        "certified object mismatch",
+    );
+    fs::write(
+        dir.join("probe.c"),
+        "
+        #include <stdint.h>
+        int64_t successor(int64_t);
+        int main(void) {
+            return successor(INT64_MIN) != INT64_MIN + 1 ||
+                   successor(41) != 42 || successor(INT64_MAX - 1) != INT64_MAX;
+        }
+    ",
+    )
+    .unwrap();
+    ok(xeno(dir).args([
+        "link",
+        "--emit",
+        "exe",
+        "probe.c",
+        "libinc.so",
+        "-o",
+        "probe",
+    ]));
+    run_isolated(&dir.join("probe"));
+}
+
+#[test]
+fn validate_elf_metadata_before_publishing_even_if_the_linker_exits_successfully() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("calc.xeno"), ADD).unwrap();
+    fs::write(dir.join("libcalc.so"), b"old").unwrap();
+    let driver = dir.join("cc-wrapper");
+    fs::write(
+        &driver,
+        r#"#!/bin/sh
+case " $* " in
+    *" -c "*) exec cc "$@" ;;
+    *) exec cc "$@" "$OVERRIDE" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+    for (override_flag, expected) in [
+        ("-Wl,-soname,wrong.so", "SONAME"),
+        ("-Wl,-rpath,/rejected", "RUNPATH"),
+    ] {
+        fails(
+            xeno(dir)
+                .env("CC", &driver)
+                .env("OVERRIDE", override_flag)
+                .args(["build", "calc.xeno", "--emit", "shared", "-o", "libcalc.so"]),
+            expected,
+        );
+        assert_eq!(fs::read(dir.join("libcalc.so")).unwrap(), b"old");
+    }
+}

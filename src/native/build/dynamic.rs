@@ -61,23 +61,23 @@ fn metadata(input: &Path) -> io::Result<String> {
     Ok(table)
 }
 
-fn soname(table: &str) -> io::Result<Option<String>> {
+fn tags<'a>(table: &'a str, key: &str) -> io::Result<Vec<&'a str>> {
     table
         .lines()
-        .find(|line| line.split_whitespace().nth(1) == Some("(SONAME)"))
+        .filter(|line| line.split_whitespace().nth(1) == Some(key))
         .map(|line| {
             line.split_once('[')
-                .and_then(|(_, name)| name.strip_suffix(']'))
-                .map(str::to_owned)
-                .ok_or_else(|| io::Error::other("invalid shared library SONAME"))
+                .and_then(|(_, value)| value.strip_suffix(']'))
+                .ok_or_else(|| io::Error::other(format!("invalid ELF {key}")))
         })
-        .transpose()
+        .collect()
 }
 
 pub(super) struct Dependencies<'a> {
     origin: &'a Path,
     stage: &'a Path,
     names: BTreeSet<String>,
+    needed: BTreeSet<String>,
     directories: Vec<PathBuf>,
     symbols: BTreeMap<String, PathBuf>,
 }
@@ -94,6 +94,7 @@ impl<'a> Dependencies<'a> {
             origin,
             stage,
             names,
+            needed: BTreeSet::new(),
             directories: Vec::new(),
             symbols: BTreeMap::new(),
         }
@@ -102,8 +103,12 @@ impl<'a> Dependencies<'a> {
     pub(super) fn add(&mut self, command: &mut Command, input: &Path) -> io::Result<()> {
         let file = super::library_name(input)?;
         let table = metadata(input)?;
-        let id = soname(&table)?;
-        let name = id.as_deref().unwrap_or(file);
+        let names = tags(&table, "(SONAME)")?;
+        let name = match names.as_slice() {
+            [] => file,
+            [name] => name,
+            _ => return Err(io::Error::other("multiple SONAME tags")),
+        };
         if super::library_name(Path::new(name)).ok() != Some(name)
             || !super::same_file(input, &input.with_file_name(name)).unwrap_or(false)
         {
@@ -117,6 +122,7 @@ impl<'a> Dependencies<'a> {
                 "conflicting shared library {file:?} with SONAME {name:?}"
             )));
         }
+        self.needed.insert(name.to_owned());
         self.names.insert(name.to_owned());
         self.names.insert(file.to_owned());
         let directory = input.parent().unwrap();
@@ -143,7 +149,7 @@ impl<'a> Dependencies<'a> {
         }
         self.check_symbols(&table, input)?;
         command.arg("-Wl,--push-state,--no-as-needed");
-        if id.is_some() {
+        if !names.is_empty() {
             command.arg(input);
         } else {
             // An explicit path without a SONAME would otherwise become a non-relocatable DT_NEEDED.
@@ -190,10 +196,39 @@ impl<'a> Dependencies<'a> {
         Ok(())
     }
 
-    pub(super) fn validate(&mut self, artifact: &Path) -> io::Result<()> {
-        if !self.directories.is_empty() {
-            self.check_symbols(&metadata(artifact)?, artifact)?;
+    pub(super) fn validate(
+        &mut self,
+        artifact: &Path,
+        expected_soname: Option<&str>,
+    ) -> io::Result<()> {
+        if expected_soname.is_none() && self.directories.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let table = metadata(artifact)?;
+        if !tags(&table, "(SONAME)")?.into_iter().eq(expected_soname) {
+            return Err(io::Error::other("unexpected shared library SONAME"));
+        }
+        let paths = self
+            .directories
+            .iter()
+            .map(|path| runpath(self.origin, path))
+            .collect::<io::Result<Vec<_>>>()?;
+        let expected = (!paths.is_empty()).then(|| paths.join(":"));
+        if !tags(&table, "(RPATH)")?.is_empty()
+            || !tags(&table, "(RUNPATH)")?
+                .into_iter()
+                .eq(expected.as_deref())
+        {
+            return Err(io::Error::other("unexpected shared library RUNPATH"));
+        }
+        let needed = tags(&table, "(NEEDED)")?;
+        for name in &self.needed {
+            if !needed.contains(&name.as_str()) {
+                return Err(io::Error::other(format!(
+                    "missing shared library dependency {name:?}"
+                )));
+            }
+        }
+        self.check_symbols(&table, artifact)
     }
 }
