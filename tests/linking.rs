@@ -380,3 +380,176 @@ fn standalone_protects_sources_manifests_proofs_and_link_inputs_including_aliase
     );
     assert!(!dir.join("app").exists());
 }
+
+fn run_isolated(path: &Path) -> Vec<u8> {
+    ok(Command::new(path)
+        .current_dir("/")
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD"))
+    .stdout
+}
+
+#[test]
+fn shared_inputs_are_bound_by_soname_with_a_relocatable_runpath() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir_all(dir.join("bundle/bin")).unwrap();
+    fs::create_dir_all(dir.join("bundle/libs, x")).unwrap();
+    fs::write(dir.join("calc.xeno"), ADD).unwrap();
+    fs::write(
+        dir.join("app.xeno"),
+        r#"
+        extern "C" fn plus(x:i64,y:i64)->i64;
+        fn main()->i64 { return plus(13,29); }
+    "#,
+    )
+    .unwrap();
+    let library = "bundle/libs, x/libca, lc.so.3";
+    ok(xeno(dir).args(["build", "calc.xeno", "--emit", "shared", "-o", library]));
+    ok(xeno(dir).args([
+        "build",
+        "app.xeno",
+        "--release",
+        "--allow-ffi",
+        "--link",
+        library,
+        "-o",
+        "bundle/bin/app",
+    ]));
+    let info = dynamic(dir, "bundle/bin/app");
+    assert!(
+        info.contains("(NEEDED)") && info.contains("[libca, lc.so.3]"),
+        "{info}"
+    );
+    assert!(
+        info.contains("(RUNPATH)") && info.contains("[$ORIGIN/../libs, x]"),
+        "{info}"
+    );
+    assert!(!info.contains(dir.to_str().unwrap()), "{info}");
+    fs::rename(dir.join("bundle"), dir.join("moved")).unwrap();
+    assert_eq!(run_isolated(&dir.join("moved/bin/app")), b"42\n");
+}
+
+fn c_library(dir: &Path, file: &str, source: &str, soname: Option<&str>) {
+    fs::write(dir.join("host.c"), source).unwrap();
+    let mut compiler = cc(dir);
+    if let Some(name) = soname {
+        compiler.arg("-Xlinker").arg(format!("--soname={name}"));
+    }
+    ok(compiler.args(["-shared", "-fPIC", "host.c", "-o", file]));
+}
+
+#[test]
+fn an_anonymous_c_dependency_is_relocatable_through_an_intermediate_xeno_library() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir_all(dir.join("bundle/plugin")).unwrap();
+    fs::create_dir_all(dir.join("bundle/c lib")).unwrap();
+    let helper = "bundle/c lib/-inc, c.so";
+    c_library(
+        dir,
+        helper,
+        "#include <stdint.h>\nint64_t bump(int64_t n) { return n+1; }",
+        None,
+    );
+    assert!(!dynamic(dir, helper).contains("(SONAME)"));
+    fs::write(
+        dir.join("api.xeno"),
+        r#"
+        extern "C" fn bump(n:i64)->i64;
+        pub extern "C" fn answer()->i64 { return bump(41); }
+    "#,
+    )
+    .unwrap();
+    let lib = "bundle/plugin/libapi.so";
+    ok(xeno(dir)
+        .args([
+            "build",
+            "api.xeno",
+            "--emit",
+            "shared",
+            "--allow-ffi",
+            "--link",
+        ])
+        .arg(dir.join(helper))
+        .args(["-o", lib]));
+    let info = dynamic(dir, lib);
+    assert!(
+        info.contains("[-inc, c.so]") && info.contains("[$ORIGIN/../c lib]"),
+        "{info}"
+    );
+    assert!(!info.contains(dir.to_str().unwrap()), "{info}");
+    fs::write(
+        dir.join("app.xeno"),
+        r#"
+        extern "C" fn answer()->i64;
+        fn main()->i64 { return answer(); }
+    "#,
+    )
+    .unwrap();
+    ok(xeno(dir).args([
+        "build",
+        "app.xeno",
+        "--emit",
+        "obj",
+        "--allow-ffi",
+        "-o",
+        "app.o",
+    ]));
+    ok(xeno(dir).args(["link", "--emit", "exe", "app.o", lib, "-o", "bundle/app"]));
+    let info = dynamic(dir, "bundle/app");
+    assert!(
+        info.contains("[libapi.so]") && info.contains("[$ORIGIN/plugin]"),
+        "{info}"
+    );
+    assert!(
+        !info.contains("c lib") && !info.contains("inc, c.so"),
+        "{info}"
+    );
+    fs::rename(dir.join("bundle"), dir.join("moved")).unwrap();
+    assert_eq!(run_isolated(&dir.join("moved/app")), b"42\n");
+}
+
+#[test]
+fn declared_soname_must_resolve_to_the_selected_library_in_its_own_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("client.c"),
+        "int answer(void); int main(void) { return answer() != 42; }",
+    )
+    .unwrap();
+    let args = [
+        "link",
+        "--emit",
+        "exe",
+        "client.c",
+        "liba.so.3.4",
+        "-o",
+        "app",
+    ];
+    let file = "liba.so.3.4";
+    let source = "int answer(void) { return 42; }";
+    for bad in [
+        "$ORIGIN/liba.so",
+        "../liba.so",
+        "/tmp/liba.so",
+        "liba:foo.so",
+        "liba.so.3",
+    ] {
+        c_library(dir, file, source, Some(bad));
+        fails(xeno(dir).args(args), "SONAME");
+        assert!(!dir.join("app").exists());
+    }
+    c_library(dir, "liba.so.3", "int answer(void) { return 0; }", None);
+    fails(xeno(dir).args(args), "SONAME");
+    fs::remove_file(dir.join("liba.so.3")).unwrap();
+    std::os::unix::fs::symlink(file, dir.join("liba.so.3")).unwrap();
+    ok(xeno(dir).args(args));
+    let info = dynamic(dir, "app");
+    assert!(
+        info.contains("[liba.so.3]") && info.contains("[$ORIGIN]"),
+        "{info}"
+    );
+    run_isolated(&dir.join("app"));
+}

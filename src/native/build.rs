@@ -1,4 +1,6 @@
 use super::{Abi, Diagnostic, NativeTarget, Program};
+
+mod dynamic;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};
@@ -221,9 +223,12 @@ fn produce(
             Some("o" | "a") => {
                 command.arg(input);
             }
+            _ if dynamic::is_library(&input) => {
+                dynamic::dependency(&mut command, &output, &input, dir.path())?;
+            }
             _ => {
                 return Err(io::Error::other(format!(
-                    "expected a regular .c, .o or .a file: {}",
+                    "expected a regular .c, .o, .a or .so file: {}",
                     path.display()
                 )));
             }
