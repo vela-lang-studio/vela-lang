@@ -1,0 +1,125 @@
+fn pkg_test_order(entries: &Vec<i64>) -> Vec<i64> {
+    let mut names = vec::new();
+    let mut i = 0;
+    while i < vec::len(entries) {
+        let name = lock_next(entries, i);
+        let suffix = name.end - text::len(".xeno");
+        if suffix > i && pkg_prefix(entries, suffix, ".xeno") {
+            let mut j = vec::len(&names);
+            pkg_save_span(&mut names, name);
+            while j > 0 && pkg_lex(entries, pkg_load_span(&names, j - 2), entries, name) > 0 {
+                let previous = pkg_load_span(&names, j - 2);
+                vec::set(&mut names, j, previous.start);
+                vec::set(&mut names, j + 1, previous.end);
+                j = j - 2;
+            }
+            vec::set(&mut names, j, name.start);
+            vec::set(&mut names, j + 1, name.end);
+        }
+        i = name.end + 1;
+    }
+    return names;
+}
+
+fn project_test_count(plan: &Vec<i64>) -> i64 {
+    return vec::get(plan, 0);
+}
+
+fn project_test_library(plan: &Vec<i64>) -> bool {
+    return vec::get(plan, 1) != 0;
+}
+
+fn project_test_base(plan: &Vec<i64>) -> i64 {
+    return vec::get(plan, 2);
+}
+
+fn pkg_test_record(plan: &Vec<i64>, index: i64) -> i64 {
+    assert index >= 0 && index < project_test_count(plan);
+    return vec::get(plan, 4) + index * 3;
+}
+
+fn project_test_path(plan: &Vec<i64>, index: i64) -> pkg_span {
+    return pkg_load_span(plan, pkg_test_record(plan, index));
+}
+
+fn project_test_bundle(plan: &Vec<i64>, index: i64) -> Vec<i64> {
+    let body = pkg_load_span(plan, pkg_test_record(plan, index) + 1);
+    let mut out = vec::new();
+    let stop = vec::get(plan, 3);
+    pkg_append(&mut out, plan, pkg_span { start: 5, end: stop });
+    pkg_number(&mut out, body.end - body.start);
+    pkg_append(&mut out, plan, pkg_span { start: stop, end: vec::get(plan, 4) });
+    pkg_append(&mut out, plan, body);
+    vec::push(&mut out, 10);
+    return out;
+}
+
+// Store each library once. Every test gets the same two frame fragments,
+// split where the source length varies. The five header words are the test
+// count, library flag, source base and ends of the two fragments.
+fn pkg_test_prefix(root: &Vec<i64>) -> Vec<i64> {
+    let library = lock_select_library(root, false, true);
+    let lock = pkg_file(root, "Xeno.lock");
+    let mut nodes = vec::new();
+    let mut edges = vec::new();
+    pkg_lock(&lock, &mut nodes, &mut edges);
+    let mut offsets = vec::new();
+    let sources = pkg_sources(root, library, false, &lock, &nodes, &edges, &mut offsets);
+    let mut plan = vec::new();
+    while vec::len(&plan) < 5 { vec::push(&mut plan, 0); }
+    let last = pkg_count(&nodes) - 1;
+    let mut selected = last;
+    let mut direct = pkg_at(&nodes, last).edges;
+    if library {
+        selected = selected + 1;
+        vec::set(&mut plan, 1, 1);
+        vec::push(&mut edges, last);
+        direct.end = direct.end + 1;
+    }
+    pkg_header(&mut plan, false, selected + 1);
+    let base = pkg_emit_modules(&mut plan, &lock, &nodes, &edges, &sources, &offsets, selected);
+    let mut name = vec::new();
+    pkg_text(&mut name, "xeno_test");
+    let mut i = 0;
+    while i < selected {
+        if pkg_same(&lock, pkg_at(&nodes, i).name, &name, pkg_all(&name)) {
+            vec::push(&mut name, 95);
+            i = 0;
+        } else { i = i + 1; }
+    }
+    pkg_append(&mut plan, &name, pkg_all(&name));
+    vec::push(&mut plan, 32);
+    let stop = vec::len(&plan);
+    pkg_emit_edges(&mut plan, &edges, direct);
+    let end = vec::len(&plan);
+    vec::set(&mut plan, 2, base);
+    vec::set(&mut plan, 3, stop);
+    vec::set(&mut plan, 4, end);
+    return plan;
+}
+
+fn project_tests(root: &Vec<i64>) -> Vec<i64> {
+    let mut plan = pkg_test_prefix(root);
+    let dir = pkg_join(root, "tests");
+    let entries = lock_optional_listing(root, &dir);
+    let names = pkg_test_order(&entries);
+    let count = vec::len(&names) / 2;
+    pkg_check(count > 0, "no tests found, expected tests/*.xeno");
+    vec::set(&mut plan, 0, count);
+    let table = vec::len(&plan);
+    while vec::len(&plan) < table + 3 * count { vec::push(&mut plan, 0); }
+    let mut i = 0;
+    while i < count {
+        let mut path = pkg_join(&dir, "");
+        pkg_append(&mut path, &entries, pkg_load_span(&names, i * 2));
+        let source = pkg_read_file(&path);
+        let name = lock_copy(&mut plan, &path, pkg_all(&path));
+        let body = lock_copy(&mut plan, &source, pkg_all(&source));
+        let record = pkg_test_record(&plan, i);
+        vec::set(&mut plan, record, name.start);
+        vec::set(&mut plan, record + 1, body.start);
+        vec::set(&mut plan, record + 2, body.end);
+        i = i + 1;
+    }
+    return plan;
+}

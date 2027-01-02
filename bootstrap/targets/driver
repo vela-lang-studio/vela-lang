@@ -6,6 +6,7 @@ linker/sources
 project/sources
 project/checksum.xeno
 project/lock.xeno
+project/tests.xeno
 project/edit.xeno
 host/files.xeno
 host/dirs.xeno
