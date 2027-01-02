@@ -560,3 +560,9 @@ C 导出仍有 Xeno 函数体。测试把根库或依赖中的定义当作内部
 [项目加载器](../bootstrap/project/loader.xeno)记录实际打开的路径和各文件字节数，和已读内容一起交给[文件入口](../bootstrap/cli/diagnostics.xeno)。按依赖顺序定位失败位置，只扫描当前文件的前缀。文件表存于 EOF 后，不属于源码、缓存输入、机器码基线或求解输入。[流式入口](../bootstrap/frontend/stream.xeno)仍然不依赖宿主诊断。
 
 定位只补充标准错误。无效编码保留文件内字节位置，其他前端错误在可定位时报告行列。内嵌标准库与其他编译包的适用范围见[源码定位](bootstrap-diagnostics.md)。
+
+## 验证失败的字段与元素
+
+[结构体项](../bootstrap/verification/records.xeno)与[反例展开](../bootstrap/verification/witness.xeno)使用相同的字段偏移和元素布局。生成复询和读回模型共用一次遍历的定义，将字段路径与已核对的类型分开。达到限制后只停止进一步展示字段，后续标量仍可报告。表达式、数值、回复尾部与原查询前缀都必须匹配。
+
+[反例诊断](bootstrap-counterexamples.md)只在验证失败时报告候选值。原始义务、响应验收与超时控制不依赖所展示的字段数。

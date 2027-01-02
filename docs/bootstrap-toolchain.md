@@ -86,7 +86,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 - `run` 默认使用受资源预算限制的[解释器](bootstrap-interpreter.md)。`--` 后的参数按原始字节传递。`--jit` 不接受程序参数，输入按批次收集。模块没有导入读取操作时，驱动不会等待标准输入结束。引擎不可用、启动异常、协议损坏或程序陷阱都以失败结束。
 - [`test`](bootstrap-project-tests.md) 收集并预检项目的所有测试，支持 `--native` 或 `--jit`、`--verified` 或 `--total`。按文件名顺序运行，进度和证明摘要写入标准错误。
 - `verify` 对整个输入生成查询。`--total` 额外检查终止性。`build --verified` 在编译同一份快照前进行部分正确性检查，`build --total` 要求总正确性。仅在工具退出码为零、标准错误为空且[响应重放](../bootstrap/verification/replay.xeno)通过后发布结果。`--emit-smt` 只保存成功核验的查询，不能将回放文件替换为任意用户输入。
-- 项目验证摘要会带上快照选取的 `src/main.xeno` 或 `src/lib.xeno` 路径，包括自动选择的库。反例诊断可以复询第一条失败义务的前缀，恢复标量实参，未知结果则询问原因。复询不能将失败更改为成功，不额外发布结果。
+- 项目验证摘要会带上快照选取的 `src/main.xeno` 或 `src/lib.xeno` 路径，包括自动选择的库。反例诊断可以复询第一条失败义务的前缀，恢复标量、[结构体字段和定长数组](bootstrap-counterexamples.md)的候选值，未知结果则询问原因。复询不能将失败更改为成功，不额外发布结果。
 - Z3 单次查询 5 秒，进程使用 Z3 的 30 秒预算。外部工具的具体实现和宿主环境仍受信任。未知、超时、不支持的模型、外部调用和额外响应都不能产生验证成功的结果。源程序证明和[受证机器码](bootstrap-certificates.md)的范围分别说明。
 - [独立链接](bootstrap-linker.md)、[依赖编辑](bootstrap-edits.md)、`check`、`pack` 继续由同一份原生驱动实现。显式设置 `XENO_CACHE_DIR` 可启用[完整应用缓存](bootstrap-cache.md)。连续编辑项目时可用 [`build --session`](bootstrap-session.md) 在内存中按包复用函数。部分种子选项仍待迁入。执行和产物目标的选择分开，未增加跨平台原生编译选项。
 
