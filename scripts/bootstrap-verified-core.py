@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild Xeno with certified linker functions and replay their linked instructions."""
+"""Rebuild Xeno with certified compiler functions and replay their linked instructions."""
 
 import argparse
 import hashlib
@@ -91,19 +91,23 @@ def check_call(caller, image, name="link_region_end", count=1):
     return size, "\n".join(calls)
 
 
-def prepare(work, title, module, signature, sites):
-    original = (ROOT / "bootstrap/linker" / module).read_bytes()
+def prepare(work, title, module, signature, sites, model):
+    original = (ROOT / "bootstrap" / module).read_bytes()
     require(original.splitlines()[0] == signature, f"unexpected signature in {module}")
     name = signature.split(b"(")[0].split()[1].decode()
     source = work / f"{title.lower()}.xeno"
     source.write_bytes(b'pub extern "C" ' + original)
-    proof = work / f"Link{title}.lean"
+    proof = work / f"{model}.lean"
     proof.write_bytes((ROOT / "proof" / proof.name).read_bytes())
-    spec = (ROOT / "proof" / f"Link{title}Spec.lean").read_bytes()
+    spec = (ROOT / "proof" / f"{model}Spec.lean").read_bytes()
+    if model == "LoanAction":
+        borrow = (ROOT / "proof/Borrow.lean").read_bytes()
+        require(borrow.startswith(b"import Std\n"), "unexpected borrow model imports")
+        spec = borrow.removeprefix(b"import Std\n") + spec
     return Function(title, name, original, signature, sites, source, proof, spec)
 
 
-def rebuild(driver, seed, work, address=False):
+def rebuild(driver, seed, work, address=False, loan=False):
     lean = shutil.which("lean")
     require(lean, "missing Lean")
     lean = Path(lean).absolute()
@@ -116,11 +120,15 @@ def rebuild(driver, seed, work, address=False):
         require(result.returncode == 0, f"{tool} {args[0]} failed\n{result.stdout}")
         return result.stdout
 
-    functions = [prepare(work, "Region", "region.xeno",
-                         b"fn link_region_end(limit: i64, offset: i64, size: i64) -> i64", 1)]
+    functions = [prepare(work, "Region", "linker/region.xeno",
+                         b"fn link_region_end(limit: i64, offset: i64, size: i64) -> i64", 1, "LinkRegion")]
     if address:
-        functions.append(prepare(work, "Address", "elf64/address.xeno",
-                                 b"fn link_address(address: i64, bss: i64) -> i64", 2))
+        functions.append(prepare(work, "Address", "linker/elf64/address.xeno",
+                                 b"fn link_address(address: i64, bss: i64) -> i64", 2, "LinkAddress"))
+    if loan:
+        functions.append(prepare(work, "Loan", "frontend/loan.xeno",
+                                 b"fn loan_action(active: i64, exclusive: i64, hold: i64) -> i64",
+                                 1, "LoanAction"))
     project = work / "default"
     plain = work / "plain"
     run(driver, "bootstrap", "-o", project)
@@ -191,6 +199,8 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=Path, help="independent Rust seed for a second replay")
     parser.add_argument("--address", action="store_true",
                         help="also certify BSS address resolution and check both calls")
+    parser.add_argument("--loan", action="store_true",
+                        help="also certify the loan decision in the native front end")
     parser.add_argument("-o", type=Path, required=True, help="new directory for retained evidence")
     args = parser.parse_args()
-    rebuild(args.driver.absolute(), args.seed and args.seed.absolute(), args.o.absolute(), args.address)
+    rebuild(args.driver.absolute(), args.seed and args.seed.absolute(), args.o.absolute(), args.address, args.loan)

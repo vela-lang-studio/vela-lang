@@ -14,6 +14,7 @@ mod axioms;
 mod child;
 
 const ADDRESS: &str = include_str!("../bootstrap/linker/elf64/address.xeno");
+const LOAN: &str = include_str!("../bootstrap/frontend/loan.xeno");
 const REGION: &str = include_str!("../bootstrap/linker/region.xeno");
 
 fn address_cases() -> String {
@@ -231,7 +232,9 @@ fn exercise_linked_checker(dir: &Path) {
         plain(dir, &["build", &file, "--emit", "obj", "-o", &obj]);
         plain(
             dir,
-            &["link", "--emit", "exe", "xeno.o", &obj, other, "-o", tool],
+            &[
+                "link", "--emit", "exe", "xeno.o", &obj, other, "loan.o", "-o", tool,
+            ],
         );
     }
     let rejected = run(
@@ -251,6 +254,54 @@ fn exercise_linked_checker(dir: &Path) {
     assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
     assert_eq!(rejected.stdout, b"#error link invalid link input range\n");
     assert!(!dir.join("bad").exists());
+}
+
+fn exercise_borrow_check(dir: &Path) {
+    let signature = LOAN.lines().next().unwrap();
+    for (name, decision) in [("ignore", 0), ("deny", -1)] {
+        let source = format!("pub extern \"C\" {signature} {{ return {decision}; }}");
+        fs::write(dir.join("policy.xeno"), source).unwrap();
+        let obj = format!("{name}.o");
+        plain(dir, &["build", "policy.xeno", "--emit", "obj", "-o", &obj]);
+        plain(
+            dir,
+            &[
+                "link",
+                "--emit",
+                "exe",
+                "xeno.o",
+                "region.o",
+                "address.o",
+                &obj,
+                "-o",
+                name,
+            ],
+        );
+    }
+    for (test, access) in [("valid.xeno", "b[0]"), ("conflict.xeno", "a[0]")] {
+        let source = format!(
+            "fn pick(s:&mut [i64], n:i64)->i64 {{ return n; }}
+             fn main()->i64 {{ let mut a=[1]; let b=[2]; return pick(&mut a,{access}); }}"
+        );
+        fs::write(dir.join(test), source).unwrap();
+        for (tool, rejected) in [
+            ("xeno", test == "conflict.xeno"),
+            ("ignore", false),
+            ("deny", true),
+        ] {
+            let result = run(dir, tool, &["check", test]);
+            assert_eq!(
+                result.status.code(),
+                Some(i32::from(rejected)),
+                "{tool} {test} {result:?}"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).contains("conflicting borrow"),
+                rejected,
+                "{tool} {test} {result:?}"
+            );
+        }
+    }
 }
 
 fn exercise_bss_symbols(dir: &Path) {
@@ -325,7 +376,7 @@ fn exercise_bss_symbols(dir: &Path) {
 }
 
 #[test]
-fn the_rebuilt_tool_calls_both_certified_linker_functions() {
+fn the_rebuilt_tool_calls_the_certified_linker_and_borrow_checks() {
     let dir = tempfile::tempdir().unwrap();
     let driver = dir.path().join("driver");
     let tool = dir.path().join("rebuild");
@@ -344,7 +395,7 @@ fn the_rebuilt_tool_calls_both_certified_linker_functions() {
         Command::new("python3")
             .arg("scripts/bootstrap-verified-core.py")
             .arg(driver)
-            .args(["--address", "--seed", seed, "-o"])
+            .args(["--address", "--loan", "--seed", seed, "-o"])
             .arg(&tool),
     );
     assert!(replay.status.success(), "{replay:?}");
@@ -353,11 +404,15 @@ fn the_rebuilt_tool_calls_both_certified_linker_functions() {
     assert_eq!(calls.matches("link_address call ").count(), 1);
     assert_eq!(calls.matches("link_region_end caller ").count(), 1);
     assert_eq!(calls.matches("link_address caller ").count(), 2);
+    assert_eq!(calls.matches("loan_action call ").count(), 1);
+    assert_eq!(calls.matches("loan_action caller ").count(), 1);
     for name in [
         "region.o",
         "Region.lean",
         "address.o",
         "Address.lean",
+        "loan.o",
+        "Loan.lean",
         "xeno.o",
         "xeno",
     ] {
@@ -370,6 +425,22 @@ fn the_rebuilt_tool_calls_both_certified_linker_functions() {
         replay.extend(fs::read(format!("proof/Link{title}Spec.lean")).unwrap());
         assert!(fs::read(tool.join(format!("{title}Spec.lean"))).unwrap() == replay);
     }
+    let mut scope = fs::read(tool.join("Loan.lean")).unwrap();
+    let model = include_bytes!("../proof/Borrow.lean");
+    scope.extend(model.strip_prefix(b"import Std\n").unwrap());
+    scope.extend(include_bytes!("../proof/LoanActionSpec.lean"));
+    let file = tool.join("LoanSpec.lean");
+    assert!(fs::read(&file).unwrap() == scope);
+    let checked = child::output(Command::new("lean").arg("-DwarningAsError=true").arg(file));
+    axioms::check(
+        checked,
+        &[
+            "Xeno.object_correct",
+            "Xeno.loanResult",
+            "Borrow.loanDecision",
+        ],
+    );
+    exercise_borrow_check(&tool);
     exercise_linked_checker(&tool);
     exercise_bss_symbols(&tool);
     let application = child::output(
