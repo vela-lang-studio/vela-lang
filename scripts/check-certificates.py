@@ -2,6 +2,7 @@
 """Replay the certificate and compare the object with the linked C executable."""
 
 import ast
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,42 @@ def certify(xeno, examples, tmp, name):
     return obj, text
 
 
-def main(xeno, tmp):
+def verify_linked(compiler, examples, tmp, cases, exe, index):
+    digest = f"linked image sha256 {hashlib.sha256(exe.read_bytes()).hexdigest()}"
+    for name, (obj, text) in cases.items():
+        witness = tmp / f"Linked{index}_{name}.lean"
+        result = subprocess.run(
+            [compiler, "verify", examples / f"{name}.xeno", "--object", obj,
+             "--linked", exe, "--proof", examples / f"{name}.lean", "--emit-lean", witness],
+            text=True, capture_output=True
+        )
+        report = f"matched {len(text)} linked function bytes"
+        if result.returncode or not {report, digest}.issubset(result.stdout.splitlines()):
+            raise SystemExit(f"expected {report!r} for {name}: {result}")
+        if witness.read_bytes() != (tmp / f"{name}.lean").read_bytes():
+            raise SystemExit(f"{name}: linked witness differs from the original proof")
+
+    obj, text = cases["successor"]
+    broken = tmp / "changed-image"
+    altered = bytearray(exe.read_bytes())
+    if altered.count(text) != 1:
+        raise SystemExit("expected one copy of the successor instructions")
+    altered[altered.index(text) + len(text) // 2] ^= 1
+    broken.write_bytes(altered)
+    bad = tmp / "Rejected.lean"
+    result = subprocess.run(
+        [compiler, "verify", examples / "successor.xeno", "--object", obj,
+         "--linked", broken, "--proof", examples / "successor.lean", "--emit-lean", bad],
+        text=True, capture_output=True
+    )
+    if (result.returncode <= 0 or "function bytes differ" not in result.stdout + result.stderr
+            or bad.exists() or "matched " in result.stdout or "linked image sha256 " in result.stdout):
+        raise SystemExit(f"expected a rejected image without a witness: {result}")
+    size = sum(len(text) for _, text in cases.values())
+    print(f"{compiler}: {len(cases)} linked functions, {size} bytes, altered image rejected")
+
+
+def main(xeno, tmp, other_compilers):
     examples = Path(__file__).resolve().parents[1] / "proof/examples"
     cases = {
         name: certify(xeno, examples, tmp, name)
@@ -72,6 +108,8 @@ def main(xeno, tmp):
             raise SystemExit(f"Lean, ELF object and linked {name} bytes disagree")
         print(f"{name}: all {len(text)} bytes match in Lean, object and executable")
     subprocess.run([exe], check=True)
+    for index, compiler in enumerate([xeno, *other_compilers]):
+        verify_linked(compiler, examples, tmp, cases, exe, index)
 
     source, proof = examples / "successor.xeno", examples / "successor.lean"
     obj, text = cases["successor"]
@@ -161,4 +199,4 @@ def main(xeno, tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        main(sys.argv[1] if len(sys.argv) > 1 else "xeno", Path(directory))
+        main(sys.argv[1] if len(sys.argv) > 1 else "xeno", Path(directory), sys.argv[2:])

@@ -1,10 +1,15 @@
 fn evidence_arg(arg: &Vec<i64>) -> bool {
-    return driver_is(arg, "--object") || driver_is(arg, "--proof")
+    return driver_is(arg, "--object") || driver_is(arg, "--linked") || driver_is(arg, "--proof")
         || driver_is(arg, "--emit-lean") || driver_is(arg, "--lean");
 }
 
 fn evidence_option(arg: &Vec<i64>, index: i64, options: evidence_options, verify: bool) -> evidence_options {
     let mut next = options;
+    if driver_is(arg, "--linked") {
+        pkg_check(verify && next.linked < 0, "unexpected --linked option");
+        next.linked = index;
+        return next;
+    }
     if driver_is(arg, "--object") {
         pkg_check(verify && next.object < 0, "unexpected --object option");
         next.object = index;
@@ -32,6 +37,7 @@ fn driver_certified(options: driver_options) -> bool {
 
 fn evidence_validate(options: driver_options) {
     let evidence = options.evidence;
+    pkg_check(evidence.linked < 0 || evidence.object >= 0, "--linked requires verify --object");
     if !driver_certified(options) {
         pkg_check(evidence.proof < 0 && evidence.theorem < 0 && evidence.lean < 0,
             "proof options require --emit certified-obj or verify --object");

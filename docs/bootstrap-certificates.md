@@ -2,7 +2,7 @@
 
 对应 [V09b、V09c、V09d、V10、V13、V15、V16、V17、V18](requirements.md)。独立的 `--certificate` 目标接受单文件源码、Linux AMD64 System V 的 ELF64 可重定位文件和手写 Lean 证明。它用 Xeno 生成候选对象，也能复核给定对象的布局与指令，生成可独立审阅的 Lean 文件。外部 Lean 4.19.0 按[同一套机器模型](certificates.md)复核，证明目标包含对象中的指令字节。手写证明路径不使用 Z3。自动路径额外执行一次源级 SMT 总正确性验证。
 
-已有[统一工具链](bootstrap-toolchain.md#从源码到可复验的机器码)时，可直接运行 `build --emit certified-obj` 与 `verify --object`。以下保留独立流式程序的复验方法，便于比较两条调用路径。
+已有[统一工具链](bootstrap-toolchain.md#从源码到可复验的机器码)时，可直接运行 `build --emit certified-obj` 与 `verify --object`。给 `verify --object` 增加 [`--linked IMAGE`](bootstrap-linked-function.md) 可在同一次复验中检查最终程序或共享库并报告文件摘要。以下保留独立流式程序的复验方法，便于比较两条调用路径。
 
 ## 从仓库根目录复验手写证明
 
