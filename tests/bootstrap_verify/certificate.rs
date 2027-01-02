@@ -1,6 +1,8 @@
 use super::{run, verifier};
 use std::{fs, path::Path, process::Command};
 
+#[path = "certificate_api.rs"]
+mod api;
 #[path = "artifacts.rs"]
 mod artifacts;
 

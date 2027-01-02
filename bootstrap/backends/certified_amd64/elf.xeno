@@ -16,7 +16,7 @@ fn elf_section(data: &mut Vec<u8>, base: i64, name: i64, kind: i64, flags: i64,
     return;
 }
 
-fn certificate_object(out: &Vec<i64>, code: &Vec<u8>) -> Vec<u8> {
+fn amd64_elf(out: &Vec<i64>, code: &Vec<u8>) -> Vec<u8> {
     let mut data = vec::new(u8);
     elf_zeros(&mut data, 64);
     set_little(&mut data, 0, 7, 0x010102464c457f);
@@ -71,8 +71,8 @@ fn certificate_object(out: &Vec<i64>, code: &Vec<u8>) -> Vec<u8> {
     return data;
 }
 
-fn certified_text(out: &Vec<i64>, data: Vec<u8>) -> Vec<u8> {
-    let n = vec::len(&data);
+fn certified_text(out: &Vec<i64>, data: &Vec<u8>) -> Vec<u8> {
+    let n = vec::len(data);
     let message = "certified object mismatch";
     check(n >= 64 + 384, 0, message);
     // Only use the proposed size to make a bounded copy. Offsets, sizes,
@@ -80,21 +80,21 @@ fn certified_text(out: &Vec<i64>, data: Vec<u8>) -> Vec<u8> {
     let mut size = 0;
     let mut i = 0;
     while i < 8 {
-        size = size | (i64(vec::get(&data, n - 384 + 96 + i)) << (8 * i));
+        size = size | (i64(vec::get(data, n - 384 + 96 + i)) << (8 * i));
         i = i + 1;
     }
     check(size > 0 && size <= n - 384 - 64, 0, message);
     let mut code = vec::new(u8);
     i = 0;
     while i < size {
-        vec::push(&mut code, vec::get(&data, 64 + i));
+        vec::push(&mut code, vec::get(data, 64 + i));
         i = i + 1;
     }
-    let expected = certificate_object(out, &code);
+    let expected = amd64_elf(out, &code);
     check(vec::len(&expected) == n, 0, message);
     i = 0;
     while i < n {
-        check(vec::get(&expected, i) == vec::get(&data, i), 0, message);
+        check(vec::get(&expected, i) == vec::get(data, i), 0, message);
         i = i + 1;
     }
     return code;

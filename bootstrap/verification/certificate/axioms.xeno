@@ -37,7 +37,7 @@ fn theorem_name(index: i64) -> str {
     return "Xeno.Loop.countStable";
 }
 
-fn check_axioms(counted: bool, data: &Vec<i64>) {
+fn check_axioms(counted: bool, data: &Vec<i64>) -> Vec<i64> {
     let mut i = 0;
     let mut index = 0;
     while index < theorem_count(counted) {
@@ -45,8 +45,11 @@ fn check_axioms(counted: bool, data: &Vec<i64>) {
         index = index + 1;
     }
     check(i == vec::len(data), 0, "extra Lean output");
-    io::print("checked Lean axiom reports for ");
-    io::print(index);
-    if index == 1 { io::println(" theorem"); } else { io::println(" theorems"); }
-    return;
+    let mut summary = vec::new();
+    lean_add(&mut summary, "checked Lean axiom reports for ");
+    lean_integer(&mut summary, index);
+    lean_add(&mut summary, " theorem");
+    if index != 1 { lean_add(&mut summary, "s"); }
+    vec::push(&mut summary, 10);
+    return summary;
 }
