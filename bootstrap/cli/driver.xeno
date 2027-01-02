@@ -1,7 +1,4 @@
-fn driver_native(source: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>,
-                 files: &Vec<i64>) -> Vec<u8> {
-    let mut input = source;
-    attach_files(&mut input, files);
+fn driver_native(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>) -> Vec<u8> {
     if options.emit == emit_header() {
         let header = compile_header(input);
         return host_bytes(&header, 0);

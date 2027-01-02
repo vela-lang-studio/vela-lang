@@ -285,6 +285,13 @@ fn a_late_type_error_reports_the_position_without_publishing_partial_c() {
         output.stdout,
         b"\n#error byte 50 return type mismatch (expected i64, found bool)\n"
     );
+    compiler(dir, "c");
+    let stream = emit(dir, &mut Command::new(dir.join("c")), input);
+    assert_eq!(stream.status.code(), Some(1));
+    assert!(stream.stdout.ends_with(&output.stdout));
+    for result in [output, stream] {
+        assert!(result.stderr.starts_with(b"error at byte "), "{result:?}");
+    }
 }
 
 #[test]

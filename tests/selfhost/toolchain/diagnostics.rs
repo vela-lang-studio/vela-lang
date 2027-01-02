@@ -15,6 +15,8 @@ fn tools_report_the_checked_file_without_changing_the_byte_diagnostic() {
         &["build", name, "--verified", "-o", "native"],
         &["run", name, "--jit"],
         &["build", name, "--emit", "wasm", "-o", "program.wasm"],
+        &["build", name, "--emit", "c", "-o", "program.c"],
+        &["build", name, "--release", "-o", "release"],
     ] {
         let out = run(root, &tool, args);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
@@ -27,8 +29,50 @@ fn tools_report_the_checked_file_without_changing_the_byte_diagnostic() {
                 .starts_with("路径\\x5c\\x09 test.xeno:2:24\n".as_bytes()),
             "{args:?} {out:?}"
         );
-        for file in ["query.smt2", "native", "program.wasm"] {
+        for file in [
+            "query.smt2",
+            "native",
+            "program.wasm",
+            "program.c",
+            "release",
+        ] {
             assert!(!root.join(file).exists());
+        }
+    }
+}
+
+#[test]
+fn c_outputs_locate_the_export_and_invalid_encoding_before_running_cc() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let name = "demo.xeno";
+    fs::write(root.join("client.c"), "").unwrap();
+    for (source, location) in [
+        (
+            &b"pub extern \"C\" fn demo()->i64{\r\n  return absent;\r\n}"[..],
+            "demo.xeno:2:10\n",
+        ),
+        (b"//\r\n//\xe6\x96", "demo.xeno:byte 8\n"),
+    ] {
+        fs::write(root.join(name), source).unwrap();
+        let expected = run(root, &tool, &["check", name]);
+        assert_eq!(expected.status.code(), Some(1), "{expected:?}");
+        for tail in [
+            &["--emit", "c"][..],
+            &["--emit", "freestanding"],
+            &["--release", "--allow-ffi", "--link", "client.c"],
+        ] {
+            let mut args = vec!["build", name, "-o", "out"];
+            args.extend_from_slice(tail);
+            let out = run(root, &tool, &args);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(out.stdout, expected.stdout, "{args:?} {out:?}");
+            assert!(
+                out.stderr.starts_with(location.as_bytes()),
+                "{args:?} {out:?}"
+            );
+            assert!(!root.join("out").exists());
         }
     }
 }
@@ -41,6 +85,11 @@ fn the_locked_dependency_is_named_before_proving_emitting_or_executing() {
     let app = root.join("app");
     copy_project(Path::new("examples/offline"), &app);
     let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    fs::write(
+        app.join("src/lib.xeno"),
+        "pub extern \"C\" fn demo()->i64{return 1;}",
+    )
+    .unwrap();
     let dependency = "pub fn twice()->i64 {\r\n  return absent;\r\n}";
     fs::write(app.join("scale/src/lib.xeno"), dependency).unwrap();
     let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
@@ -48,6 +97,9 @@ fn the_locked_dependency_is_named_before_proving_emitting_or_executing() {
     for (verb, tail) in [
         ("run", &[][..]),
         ("build", &["--emit", "wasm", "-o", "app.wasm"]),
+        ("build", &["--emit", "c", "-o", "app.c"]),
+        ("build", &["--release", "-o", "release"]),
+        ("build", &["--lib", "--emit", "freestanding", "-o", "app.o"]),
         ("run", &["--jit"]),
         ("verify", &["--total"]),
         ("build", &["--total", "-o", "native"]),
@@ -65,8 +117,9 @@ fn the_locked_dependency_is_named_before_proving_emitting_or_executing() {
             "{args:?} {out:?}"
         );
         assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
-        assert!(!root.join("app.wasm").exists());
-        assert!(!root.join("native").exists());
+        for file in ["app.wasm", "app.c", "release", "app.o", "native"] {
+            assert!(!root.join(file).exists());
+        }
     }
 }
 
