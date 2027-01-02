@@ -1,0 +1,71 @@
+// Only these three four-byte fields depend on the current program layout.
+// Local control flow and inline literal addresses move with their function.
+fn resolve_fragment(out: &mut Vec<i64>, site: i64, marker: i64, shift: i64, targets: &Vec<i64>) {
+    let kind = marker & 3;
+    let arg = (marker - 256) >> 2;
+    if kind == 1 {
+        let mut f = arg;
+        if vec::len(targets) > 0 { f = vec::get(targets, arg); }
+        assert f > 0;
+        bind_reference(out, site, 3 + f);
+    } else {
+        if kind == 2 {
+            let runtime = vec::get(out, 3);
+            patch(out, site, runtime + arg);
+        } else {
+            assert kind == 3;
+            set_dword(out, site, arg + shift);
+        }
+    }
+    return;
+}
+
+// The body cursor is no longer needed in the saved signatures. It points
+// to the fragment end, host-state flag and instructions. A marker occupies
+// one slot and expands to a full displacement or immediate at replay.
+fn save_fragment(out: &mut Vec<i64>, f: i64, session: &mut Vec<i64>, host: i64) {
+    let at = vec::len(session);
+    vec::set(session, f + 2, at);
+    vec::push(session, 0);
+    vec::push(session, vec::get(out, 5));
+    let flags = host | vec::get(out, 5);
+    vec::set(out, 5, flags);
+    vec::set(out, 9, 0);
+    let identity = vec::new();
+    let mut i = vec::get(out, 3 + f);
+    while i < vec::len(out) {
+        let value = vec::get(out, i);
+        vec::push(session, value);
+        if value > 255 {
+            assert i + 4 <= vec::len(out);
+            resolve_fragment(out, i, value, 0, &identity);
+            i = i + 3;
+        }
+        i = i + 1;
+    }
+    let stop = vec::len(session);
+    vec::set(session, at, stop);
+    return;
+}
+
+fn replay_fragment(out: &mut Vec<i64>, f: i64, session: &Vec<i64>, prior: i64,
+                   shift: i64, targets: &Vec<i64>) {
+    define(out, 3 + f);
+    let at = vec::get(session, prior + 2);
+    let stop = vec::get(session, at);
+    let flags = vec::get(out, 5) | vec::get(session, at + 1);
+    vec::set(out, 5, flags);
+    let mut i = at + 2;
+    while i < stop {
+        let value = vec::get(session, i);
+        if value > 255 {
+            let site = vec::len(out);
+            dword(out, 0);
+            resolve_fragment(out, site, value, shift, targets);
+        } else {
+            vec::push(out, value);
+        }
+        i = i + 1;
+    }
+    return;
+}

@@ -48,6 +48,43 @@ fn creating_a_lock_for_a_single_application_matches_the_seed_byte_for_byte() {
 }
 
 #[test]
+fn dotted_dependencies_and_inline_requirements_lock_like_the_seed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    package(root, "local", "scale", "1.0.0", "");
+    package(root, "vendor/units/1.2.0", "units", "1.2.0", "");
+    let path = root.join("Xeno.toml");
+    for text in [
+        "package.version='0.1.0'\ndependencies.units = '^1.0'\npackage.name='app'\n\
+         'dependencies' . \"scale\" = { path = 'local', version = '^1' }",
+        "dependencies = { 'units' = {version='^1.0'}, scale = { path='local', version='^1' } }\n\
+         package = { name = 'app', version = '0.1.0' }",
+        "dependencies.scale.version='1'\npackage.name='app'\ndependencies.units.version='1'\n\
+         dependencies.'scale'.path='local'\npackage.version='0.1.0'",
+        "package = {name='app', version='0.1.0'}\n[dependencies]\n\
+         scale.path='local'\nunits='1'\nscale.version='1'",
+        "package = {name='app', version='0.1.0'}\n\
+         dependencies = { scale.path='local', units='1', scale . version='1' }",
+    ] {
+        fs::write(&path, text).unwrap();
+        project::resolve(&path, LockMode::Default).unwrap();
+        let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
+        fixture::read(&mut input, "./vendor/units", b"1.2.0\0");
+        vendor(&mut input, root, "units", "1.2.0");
+        for file in ["local/Xeno.toml", "local/src/lib.xeno"] {
+            fixture::read(
+                &mut input,
+                &format!("./{file}"),
+                &fs::read(root.join(file)).unwrap(),
+            );
+        }
+        let locked = run_app("project_lock", input).unwrap();
+        assert_eq!(locked, fs::read(root.join("Xeno.lock")).unwrap(), "{text}");
+    }
+}
+
+#[test]
 fn a_shared_path_library_is_locked_once_before_both_requesters() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
@@ -73,8 +110,19 @@ fn a_shared_path_library_is_locked_once_before_both_requesters() {
 }
 
 fn offline_lock(versions: &[u8]) -> Vec<u8> {
+    offline_lock_for(include_bytes!("../examples/offline/Xeno.toml"), versions)
+}
+
+fn offline_lock_for(manifest: &[u8], versions: &[u8]) -> Vec<u8> {
     let root = std::path::Path::new("examples/offline");
-    let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
+    let mut input = Vec::new();
+    fixture::send(&mut input, b".");
+    fixture::read(&mut input, "./Xeno.toml", manifest);
+    fixture::read(
+        &mut input,
+        "./src/main.xeno",
+        include_bytes!("../examples/offline/src/main.xeno"),
+    );
     fixture::read(&mut input, "./vendor/units", versions);
     vendor(&mut input, root, "units", "1.2.0");
     for path in ["scale/Xeno.toml", "scale/src/lib.xeno"] {
@@ -331,12 +379,16 @@ fn multiple_valid_solutions_keep_the_same_choice_priority_as_the_seed() {
 #[test]
 fn both_second_generations_create_seed_locks_and_reject_malformed_listings() {
     let input = with_sources(offline_lock(b"1.2.0\x002.1.0\x001.1.1\x00"), b"main.xeno\0");
+    let manifest = b"package.name='answer'\npackage.version='0.1.0'\n\
+                     dependencies={scale.path='scale',\nunits='1', scale.version='1',}";
+    let mixed = with_sources(offline_lock_for(manifest, b"1.2.0\0"), b"main.xeno\0");
     let invalid = with_sources(offline_lock(b"1.2.0"), b"main.xeno\0");
     let expected = fs::read("examples/offline/Xeno.lock").unwrap();
     stages::generations(
         &resolver("project_lock"),
         &[
             (&input, 0, &expected),
+            (&mixed, 0, &expected),
             (&invalid, 1, b"#error project invalid directory listing\n"),
         ],
     );

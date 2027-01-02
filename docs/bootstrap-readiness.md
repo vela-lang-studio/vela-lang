@@ -76,7 +76,7 @@ P="$d/project"
 ## 兼容性与下一步
 
 - `--help` 都可用。无参数时种子显示帮助，自举保留标准输入编译协议，空输入报错，输入 `fn main()->i64{return 42;}` 输出 ELF。基点三工具均不识别 `-V` 和 `--version`，后续 `4176110` 已加入支持。
-- 常规 `[package]` 表通过。顶层点键 `package.name`、`package.version` 或顶层内联 `package = { … }` 可由种子读取，自举按[支持的 TOML 子集](bootstrap-project.md)拒绝。种子也不接受本次自举 `test --jit --node` 和 `verify --solver` 的路径参数。
+- 常规 `[package]` 表通过。顶层点键 `package.name`、`package.version` 或顶层内联 `package = { … }` 可由种子读取，早期自举工具拒绝。`6ac0eb1` 加入了[点键和内联表](bootstrap-project.md#点键和内联表)支持。仍拒绝转义与多行字符串。种子也不接受本次自举 `test --jit --node` 和 `verify --solver` 的路径参数。
 - 两边都拒绝省略 `return`、省略分号、向量移动后复用、常量零取余与越界窄化。自举输出 `#error byte` 并在标准错误报告断言，种子报告文件、行列和上下文。应在命令行补源位置映射并保留流式协议。
 - 基点四包项目增加 C 导出后，只有解释器能运行库测试。`694300b` 起，[三种测试引擎](bootstrap-project-tests.md#测试库里的-c-导出)都能直接调用库中的 Xeno 定义。日用脚本在升级后新增 `bill::invoice()` 测试，直接自举、GCC 和 Clang 优化的工具各自通过 `--total` 并输出 45，原有九份产物的摘要在三套工具间逐项一致。测试仍拒绝任何 C 导入。
 
@@ -85,7 +85,7 @@ P="$d/project"
 | [核心诉求](requirements.md) | 本次证据范围 |
 | --- | --- |
 | V01、V02、V08、V14 | 语法、安全负例、少量标准库和 Linux 系统程序。未证明 Rust 等级安全或完整系统能力 |
-| V03、V04 | 未重新计时，参考[自举性能](selfhost-performance.md)。锁定缓存命中不代表改动后可细粒度增量 |
+| V03、V04 | 未重新计时，参考[自举性能](selfhost-performance.md)。该基点只测锁定缓存。后续[构建会话](bootstrap-session.md)在七包连续五次构建时节省 29.9% 至 39.2% 的总时间，仍需衡量首次构建和内存成本 |
 | V05、V10、V16、V17、V18 | 七包重建、后端能力和架构边界。只测本机，不实现交叉编译 |
 | V06、V07、V09 | 小项目多执行路径、契约与单对象证明。全工具仍有上述缺口 |
 | V11、V12、V13、V15 | 多包锁定、升级、负例、重链和双向标量 C ABI。未覆盖所有项目和 ABI 组合 |

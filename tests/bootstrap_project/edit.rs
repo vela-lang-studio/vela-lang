@@ -81,6 +81,57 @@ fn adding_a_vendor_requirement_matches_the_seed_and_keeps_manifest_comments() {
 }
 
 #[test]
+fn a_dotted_dependency_addition_stays_before_the_first_table_header() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    package(root, "vendor/units/1.2.0", "units", "1.2.0", "");
+    package(root, "scale", "scale", "1.0.0", "");
+    let path = root.join("Xeno.toml");
+    let text = "dependencies.units = '1' # pin\r\n[package]\r\nname='app'\r\nversion='0.1.0'";
+    fs::write(&path, text).unwrap();
+    project::edit_dependency(
+        &path,
+        "scale",
+        project::DependencyEdit::Path {
+            dir: Path::new("scale"),
+            version: Some("^1.0"),
+        },
+    )
+    .unwrap();
+    let actual = add(text.as_bytes(), b"scale", b"scale", b"^1.0").unwrap();
+    assert_eq!(
+        String::from_utf8(actual).unwrap(),
+        fs::read_to_string(path).unwrap()
+    );
+}
+
+#[test]
+fn an_inline_addition_keeps_dependencies_in_the_original_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    package(root, "vendor/units/1.2.0", "units", "1.2.0", "");
+    package(root, "scale", "scale", "1.0.0", "");
+    let path = root.join("Xeno.toml");
+    for deps in [
+        "{}",
+        "{scale={path='scale'}}",
+        "{\r\n scale.path='scale', # path\r\n}",
+    ] {
+        let text =
+            format!("\u{feff}package={{name='app',version='0.1.0'}}\r\ndependencies={deps} # keep");
+        fs::write(&path, &text).unwrap();
+        project::edit_dependency(&path, "units", project::DependencyEdit::Vendor("^1")).unwrap();
+        let actual = add(text.as_bytes(), b"units", b"", b"^1").unwrap();
+        assert_eq!(
+            String::from_utf8(actual).unwrap(),
+            fs::read_to_string(&path).unwrap()
+        );
+    }
+}
+
+#[test]
 fn a_path_addition_normalizes_relative_paths_and_respects_bom_crlf_and_no_final_lf() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
@@ -148,6 +199,68 @@ fn remove(manifest: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
         "let name=fixture_bytes(); let bytes=project_remove(&root, &name);",
         &[manifest, name],
     )
+}
+
+#[test]
+fn removing_interleaved_dotted_fields_keeps_other_packages_and_notes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    package(root, "vendor/units/1.2.0", "units", "1.2.0", "");
+    let path = root.join("Xeno.toml");
+    let text = "\u{feff}dependencies.old.path='lost#path' # first\r\n\
+                package.name='app'\r\ndependencies.units='1' # still here\r\n\
+                dependencies.'old'.version='0.1' # last\r\npackage.version='0.1.0'";
+    fs::write(&path, text).unwrap();
+    project::edit_dependency(&path, "old", project::DependencyEdit::Remove).unwrap();
+    let actual = String::from_utf8(remove(text.as_bytes(), b"old").unwrap()).unwrap();
+    assert_eq!(
+        actual,
+        "\u{feff}package.name='app'\r\ndependencies.units='1' # still here\r\n\
+         package.version='0.1.0'\r\n# first\r\n# last"
+    );
+    let expected = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        actual.parse::<toml::Table>().unwrap(),
+        expected.parse::<toml::Table>().unwrap()
+    );
+}
+
+#[test]
+fn removing_an_inline_entry_keeps_its_siblings_and_all_comments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    package(root, "vendor/units/1.2.0", "units", "1.2.0", "");
+    package(root, "scale", "scale", "1.0.0", "");
+    let path = root.join("Xeno.toml");
+    for deps in [
+        "{old='1'}",
+        "{old='1',units='1'}",
+        "{units='1',old='1'}",
+        "{units='1',old={path='lost#dir'},scale.path='scale'}",
+        "{old.path='lost#dir',units='1','old'.version='1',}",
+        "{units='1', old={ # within\n path='lost#dir',\n } # after\n,scale.path='scale'}",
+    ] {
+        let text = format!("package={{name='app',version='0.1.0'}}\ndependencies={deps} # keep\n");
+        fs::write(&path, &text).unwrap();
+        project::edit_dependency(&path, "old", project::DependencyEdit::Remove).unwrap();
+        let expected = fs::read_to_string(&path).unwrap();
+        let actual = String::from_utf8(remove(text.as_bytes(), b"old").unwrap()).unwrap();
+        assert_eq!(
+            actual.parse::<toml::Table>().unwrap(),
+            expected.parse::<toml::Table>().unwrap(),
+            "{text} -> {actual}"
+        );
+        assert!(!actual.contains("#dir"), "{actual}");
+        for note in ["# within", "# after", "# keep"] {
+            assert_eq!(
+                actual.matches(note).count(),
+                text.matches(note).count(),
+                "{actual}"
+            );
+        }
+    }
 }
 
 #[test]

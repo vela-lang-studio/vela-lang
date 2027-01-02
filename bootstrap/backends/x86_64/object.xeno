@@ -219,10 +219,14 @@ fn native_object_with_exports(input: Vec<i64>, application: bool, library: bool,
     check(exported < 0, exported, "native tests do not support C ABI exports in test files, use the interpreter");
     check(!application || vec::get(&image, 4) == 2, 0, "an executable requires main");
     check(!library || vec::get(&image, 4) == 1, 0, "a library cannot define main");
+    return native_object_bytes(&image);
+}
+
+fn native_object_bytes(image: &Vec<i64>) -> Vec<u8> {
     let mut bytes = vec::new(u8);
-    let mut i = image_start(&image);
-    while i < vec::len(&image) {
-        vec::push(&mut bytes, u8(vec::get(&image, i)));
+    let mut i = image_start(image);
+    while i < vec::len(image) {
+        vec::push(&mut bytes, u8(vec::get(image, i)));
         i = i + 1;
     }
     return bytes;

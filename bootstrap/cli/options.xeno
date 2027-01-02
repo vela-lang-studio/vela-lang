@@ -5,7 +5,7 @@ struct evidence_options { object: i64, linked: i64, proof: i64, theorem: i64, le
 struct driver_options {
     input: i64, output: i64, locked: i64, library: i64, emit: i64, ffi: i64,
     verified: i64, total: i64, solver: i64, smt: i64, engine: i64, node: i64, cc: i64,
-    evidence: evidence_options
+    evidence: evidence_options, session: i64
 }
 
 fn engine_jit() -> i64 { return 1; }
@@ -38,6 +38,11 @@ fn driver_output(path: &Vec<i64>) {
 
 fn driver_option(arg: &Vec<i64>, options: driver_options, compiler: bool) -> driver_options {
     let mut next = options;
+    if driver_is(arg, "--session") {
+        pkg_check(next.session == 0, "duplicate --session option");
+        next.session = 1;
+        return next;
+    }
     if driver_is(arg, "--release") {
         pkg_check(next.emit < 0, "expected one build format");
         next.emit = emit_release();
@@ -133,7 +138,8 @@ fn driver_options_for(links: &mut Vec<i64>, stop: i64) -> driver_options {
     let mut options = driver_options {
         input: -1, output: -1, locked: 0, library: 0, emit: -1, ffi: 0,
         verified: 0, total: 0, solver: -1, smt: -1, engine: 0, node: -1, cc: -1,
-        evidence: evidence_options { object: -1, linked: -1, proof: -1, theorem: -1, lean: -1 }
+        evidence: evidence_options { object: -1, linked: -1, proof: -1, theorem: -1, lean: -1 },
+        session: 0
     };
     let mut i = 1;
     while i < stop {
@@ -164,6 +170,11 @@ fn driver_options_for(links: &mut Vec<i64>, stop: i64) -> driver_options {
     pkg_check(options.solver < 0 || verify || options.verified != 0 || driver_certified(options), "--solver requires verification");
     pkg_check(options.verified == 0 || options.ffi == 0, "cannot verify foreign code");
     if options.emit < 0 { options.emit = emit_exe(); }
+    if options.session != 0 {
+        pkg_check(build && options.output < 0 && options.emit == emit_exe() && options.library == 0 &&
+            options.ffi == 0 && options.verified == 0, "--session requires a default application build");
+        options.locked = 1;
+    }
     pkg_check(build || options.emit != emit_release(), "--release requires build");
     pkg_check(options.cc < 0 || options.emit == emit_bare() || options.emit == emit_release(),
         "--cc requires --release or freestanding object output");

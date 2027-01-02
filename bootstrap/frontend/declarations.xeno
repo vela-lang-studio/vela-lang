@@ -31,9 +31,13 @@ fn add_function_name(s: &Vec<i64>, names: &mut Vec<i64>, module: i64, name: i64,
 }
 
 fn lookup(s: &Vec<i64>, names: &Vec<i64>, module: i64, name: i64) -> i64 {
-    let mut link = vec::get(names, function_bucket(s, names, module, name));
+    return lookup_spelling(s, names, module, s, name);
+}
+
+fn lookup_spelling(s: &Vec<i64>, names: &Vec<i64>, module: i64, source: &Vec<i64>, name: i64) -> i64 {
+    let mut link = vec::get(names, function_bucket(source, names, module, name));
     while link >= 0 {
-        if vec::get(names, link) == module && same_name(s, vec::get(names, link + 1), name) {
+        if vec::get(names, link) == module && same_spelling(s, vec::get(names, link + 1), source, name) {
             return vec::get(names, link + 2);
         }
         link = vec::get(names, link + 3);
