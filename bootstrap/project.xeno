@@ -677,7 +677,7 @@ fn pkg_emit(out: &mut Vec<i64>, lock: &Vec<i64>, node: pkg_node, edges: &Vec<i64
 }
 
 fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
-    let lock = pkg_file(root, "Vela.lock");
+    let lock = pkg_file(root, "Xeno.lock");
     let mut nodes = vec::new();
     let mut edges = vec::new();
     pkg_lock(&lock, &mut nodes, &mut edges);
@@ -692,9 +692,9 @@ fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
         i = i - 1;
         let node = pkg_at(&nodes, i);
         let dir = pkg_dir(root, &lock, node.origin);
-        let manifest = pkg_file(&dir, "Vela.toml");
-        let mut entry = "src/lib.vela";
-        if i == count - 1 { entry = "src/main.vela"; }
+        let manifest = pkg_file(&dir, "Xeno.toml");
+        let mut entry = "src/lib.xeno";
+        if i == count - 1 { entry = "src/main.xeno"; }
         let source = pkg_file(&dir, entry);
         if pkg_vendor(&lock, node.origin) {
             let actual = project_checksum(&manifest, &source);
@@ -705,7 +705,7 @@ fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
         vec::push(&mut offsets, vec::len(&sources));
     }
     let mut out = vec::new();
-    pkg_text(&mut out, "#!vela-project-v1\n");
+    pkg_text(&mut out, "#!xeno-project-v1\n");
     pkg_number(&mut out, count);
     vec::push(&mut out, 10);
     let mut limit = vec::pop(&mut offsets);

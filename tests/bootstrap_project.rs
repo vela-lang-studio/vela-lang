@@ -1,7 +1,7 @@
 use std::fs;
-use vela::project::{self, LockMode};
+use xeno::project::{self, LockMode};
 
-// Supply file reads to an ordinary Vela program and check the requested paths.
+// Supply file reads to an ordinary Xeno program and check the requested paths.
 const HOST: &str = r#"
 fn fixture_bytes() -> Vec<i64> {
     let mut data = vec::new();
@@ -52,7 +52,7 @@ fn main() {
 "#;
 
 fn loader_source() -> String {
-    let project = fs::read_to_string("bootstrap/project.vela").unwrap();
+    let project = fs::read_to_string("bootstrap/project.xeno").unwrap();
     format!("{project}\n{HOST}")
 }
 
@@ -80,7 +80,7 @@ fn checksum(input: &mut Vec<u8>, manifest: &[u8], source: &[u8]) {
 fn bundle(input: &[u8]) -> Result<Vec<u8>, String> {
     let source = loader_source();
     let loader =
-        vela::compile(&source).unwrap_or_else(|d| panic!("{}", d.render("loader", &source)));
+        xeno::compile(&source).unwrap_or_else(|d| panic!("{}", d.render("loader", &source)));
     let mut output = Vec::new();
     if let Err(error) = loader.run(&mut &input[..], &mut output) {
         let message = String::from_utf8(output).unwrap();
@@ -99,10 +99,10 @@ fn a_seed_locked_application_preserves_exact_source_bytes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     project::init(root, "answer").unwrap();
-    project::resolve(&root.join("Vela.toml"), LockMode::Default).unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     let mut input = Vec::new();
     send(&mut input, b".");
-    for file in ["Vela.lock", "Vela.toml", "src/main.vela"] {
+    for file in ["Xeno.lock", "Xeno.toml", "src/main.xeno"] {
         read(
             &mut input,
             &format!("./{file}"),
@@ -110,10 +110,10 @@ fn a_seed_locked_application_preserves_exact_source_bytes() {
         );
     }
     let output = bundle(&input).unwrap();
-    let main = fs::read_to_string(root.join("src/main.vela")).unwrap();
+    let main = fs::read_to_string(root.join("src/main.xeno")).unwrap();
     assert_eq!(
         output,
-        format!("#!vela-project-v1\n1\nanswer {} 0\n{main}\n", main.len()).as_bytes()
+        format!("#!xeno-project-v1\n1\nanswer {} 0\n{main}\n", main.len()).as_bytes()
     );
 }
 
@@ -123,9 +123,9 @@ fn single(name: &str, version: &str) -> Vec<u8> {
     let manifest = format!("[package]\n{identity}");
     let mut input = Vec::new();
     send(&mut input, b".");
-    read(&mut input, "./Vela.lock", lock.as_bytes());
-    read(&mut input, "./Vela.toml", manifest.as_bytes());
-    read(&mut input, "./src/main.vela", b"fn main() { return; }");
+    read(&mut input, "./Xeno.lock", lock.as_bytes());
+    read(&mut input, "./Xeno.toml", manifest.as_bytes());
+    read(&mut input, "./src/main.xeno", b"fn main() { return; }");
     input
 }
 
@@ -191,10 +191,10 @@ fn a_path_library_precedes_its_consumer_and_preserves_non_ascii_source_without_a
     project::init_library(&root.join("units"), "units").unwrap();
     let lib = "// 数值\r\npub fn value() -> i64 { return 42; }";
     let main = "fn main() -> i64 { return units::value(); }\n";
-    fs::write(root.join("units/src/lib.vela"), lib).unwrap();
-    fs::write(root.join("src/main.vela"), main).unwrap();
+    fs::write(root.join("units/src/lib.xeno"), lib).unwrap();
+    fs::write(root.join("src/main.xeno"), main).unwrap();
     project::edit_dependency(
-        &root.join("Vela.toml"),
+        &root.join("Xeno.toml"),
         "units",
         project::DependencyEdit::Path {
             dir: std::path::Path::new("units"),
@@ -205,18 +205,18 @@ fn a_path_library_precedes_its_consumer_and_preserves_non_ascii_source_without_a
     let input = file_sequence(
         root,
         &[
-            "Vela.lock",
-            "Vela.toml",
-            "src/main.vela",
-            "units/Vela.toml",
-            "units/src/lib.vela",
+            "Xeno.lock",
+            "Xeno.toml",
+            "src/main.xeno",
+            "units/Xeno.toml",
+            "units/src/lib.xeno",
         ],
     );
     let output = bundle(&input).unwrap();
     assert_eq!(
         output,
         format!(
-            "#!vela-project-v1\n2\nunits {} 0\n{lib}\nanswer {} 1 0\n{main}\n",
+            "#!xeno-project-v1\n2\nunits {} 0\n{lib}\nanswer {} 1 0\n{main}\n",
             lib.len(),
             main.len()
         )
@@ -234,7 +234,7 @@ fn shared_sibling_library_paths_resolve_from_the_declaring_package() {
     }
     for (dir, child) in [("maths", "units"), ("app", "units"), ("app", "maths")] {
         project::edit_dependency(
-            &tmp.path().join(dir).join("Vela.toml"),
+            &tmp.path().join(dir).join("Xeno.toml"),
             child,
             project::DependencyEdit::Path {
                 dir: std::path::Path::new(&format!("../{child}")),
@@ -246,19 +246,19 @@ fn shared_sibling_library_paths_resolve_from_the_declaring_package() {
     let input = file_sequence(
         &root,
         &[
-            "Vela.lock",
-            "Vela.toml",
-            "src/main.vela",
-            "../maths/Vela.toml",
-            "../maths/src/lib.vela",
-            "../units/Vela.toml",
-            "../units/src/lib.vela",
+            "Xeno.lock",
+            "Xeno.toml",
+            "src/main.xeno",
+            "../maths/Xeno.toml",
+            "../maths/src/lib.xeno",
+            "../units/Xeno.toml",
+            "../units/src/lib.xeno",
         ],
     );
     let output = bundle(&input).unwrap();
-    let lib = fs::read_to_string(tmp.path().join("units/src/lib.vela")).unwrap();
-    let main = fs::read_to_string(root.join("src/main.vela")).unwrap();
-    assert_eq!(output, format!("#!vela-project-v1\n3\nunits {} 0\n{lib}\nmaths {} 1 0\n{lib}\nanswer {} 2 1 0\n{main}\n",lib.len(),lib.len(),main.len()).as_bytes());
+    let lib = fs::read_to_string(tmp.path().join("units/src/lib.xeno")).unwrap();
+    let main = fs::read_to_string(root.join("src/main.xeno")).unwrap();
+    assert_eq!(output, format!("#!xeno-project-v1\n3\nunits {} 0\n{lib}\nmaths {} 1 0\n{lib}\nanswer {} 2 1 0\n{main}\n",lib.len(),lib.len(),main.len()).as_bytes());
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn pinned_vendor_contents_are_checked_before_any_bundle_bytes_are_emitted() {
     let vendor = "vendor/units/1.2.0";
     let units = root.join(vendor);
     fs::create_dir_all(units.join("src")).unwrap();
-    for file in ["Vela.toml", "src/lib.vela"] {
+    for file in ["Xeno.toml", "src/lib.xeno"] {
         fs::copy(
             std::path::Path::new("examples/offline")
                 .join(vendor)
@@ -279,7 +279,7 @@ fn pinned_vendor_contents_are_checked_before_any_bundle_bytes_are_emitted() {
         .unwrap();
     }
     project::edit_dependency(
-        &root.join("Vela.toml"),
+        &root.join("Xeno.toml"),
         "units",
         project::DependencyEdit::Vendor("=1.2.0"),
     )
@@ -287,7 +287,7 @@ fn pinned_vendor_contents_are_checked_before_any_bundle_bytes_are_emitted() {
     for changed in [false, true] {
         if changed {
             fs::write(
-                units.join("src/lib.vela"),
+                units.join("src/lib.xeno"),
                 "pub fn base() -> i64 { return 15; }",
             )
             .unwrap();
@@ -295,21 +295,21 @@ fn pinned_vendor_contents_are_checked_before_any_bundle_bytes_are_emitted() {
         let mut input = file_sequence(
             root,
             &[
-                "Vela.lock",
-                "Vela.toml",
-                "src/main.vela",
-                "vendor/units/1.2.0/Vela.toml",
-                "vendor/units/1.2.0/src/lib.vela",
+                "Xeno.lock",
+                "Xeno.toml",
+                "src/main.xeno",
+                "vendor/units/1.2.0/Xeno.toml",
+                "vendor/units/1.2.0/src/lib.xeno",
             ],
         );
-        let manifest = fs::read(units.join("Vela.toml")).unwrap();
-        let source = fs::read(units.join("src/lib.vela")).unwrap();
+        let manifest = fs::read(units.join("Xeno.toml")).unwrap();
+        let source = fs::read(units.join("src/lib.xeno")).unwrap();
         checksum(&mut input, &manifest, &source);
         if changed {
             assert!(bundle(&input).unwrap_err().contains("checksum mismatch"));
         } else {
             let output = String::from_utf8(bundle(&input).unwrap()).unwrap();
-            assert!(output.starts_with("#!vela-project-v1\n2\nunits "));
+            assert!(output.starts_with("#!xeno-project-v1\n2\nunits "));
             assert!(output.contains(" 1 0\nfn main()"));
         }
     }
@@ -320,22 +320,22 @@ fn offline() -> (Vec<u8>, Vec<u8>) {
     let mut input = file_sequence(
         root,
         &[
-            "Vela.lock",
-            "Vela.toml",
-            "src/main.vela",
-            "scale/Vela.toml",
-            "scale/src/lib.vela",
-            "vendor/units/1.2.0/Vela.toml",
-            "vendor/units/1.2.0/src/lib.vela",
+            "Xeno.lock",
+            "Xeno.toml",
+            "src/main.xeno",
+            "scale/Xeno.toml",
+            "scale/src/lib.xeno",
+            "vendor/units/1.2.0/Xeno.toml",
+            "vendor/units/1.2.0/src/lib.xeno",
         ],
     );
-    let units = fs::read_to_string(root.join("vendor/units/1.2.0/src/lib.vela")).unwrap();
-    let manifest = fs::read(root.join("vendor/units/1.2.0/Vela.toml")).unwrap();
+    let units = fs::read_to_string(root.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
+    let manifest = fs::read(root.join("vendor/units/1.2.0/Xeno.toml")).unwrap();
     checksum(&mut input, &manifest, units.as_bytes());
-    let scale = fs::read_to_string(root.join("scale/src/lib.vela")).unwrap();
-    let answer = fs::read_to_string(root.join("src/main.vela")).unwrap();
+    let scale = fs::read_to_string(root.join("scale/src/lib.xeno")).unwrap();
+    let answer = fs::read_to_string(root.join("src/main.xeno")).unwrap();
     let expected = format!(
-        "#!vela-project-v1\n3\nunits {} 0\n{units}\nscale {} 1 0\n{scale}\nanswer {} 2 1 0\n{answer}\n",
+        "#!xeno-project-v1\n3\nunits {} 0\n{units}\nscale {} 1 0\n{scale}\nanswer {} 2 1 0\n{answer}\n",
         units.len(),
         scale.len(),
         answer.len()
@@ -360,17 +360,17 @@ fn constrained(version: &str, requirement: &str) -> Vec<u8> {
     );
     let mut input = Vec::new();
     send(&mut input, b".");
-    read(&mut input, "./Vela.lock", lock.as_bytes());
-    read(&mut input, "./Vela.toml", manifest.as_bytes());
-    read(&mut input, "./src/main.vela", b"fn main() { return; }");
+    read(&mut input, "./Xeno.lock", lock.as_bytes());
+    read(&mut input, "./Xeno.toml", manifest.as_bytes());
+    read(&mut input, "./src/main.xeno", b"fn main() { return; }");
     read(
         &mut input,
-        "./units/Vela.toml",
+        "./units/Xeno.toml",
         format!("[package]\n{lib}").as_bytes(),
     );
     read(
         &mut input,
-        "./units/src/lib.vela",
+        "./units/src/lib.xeno",
         b"pub fn nop() { return; }",
     );
     input
