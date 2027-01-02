@@ -148,6 +148,25 @@ def runOps (pad : Word) : List Op → State → Option State
   | [], s => some s
   | op :: rest, s => (change pad s op).bind (runOps pad rest)
 
+-- A common origin leaves only fixed byte offsets to check at each stack operation.
+theorem pushAt (n sp : Nat) (bp v : Word) (cpu : CPU) (room : 8 ≤ sp) :
+    push ⟨n + sp, bp, cpu⟩ v =
+      some ⟨n + (sp - 8), bp, {cpu with stack := v :: cpu.stack}⟩ := by
+  simp only [push, if_neg (show ¬n + sp < 8 by omega), Nat.add_sub_assoc room]
+
+theorem fixedSlot (n bound : Nat) (fits : n + bound < 2^64)
+    (sp bp : Nat) (delta : Int) (op : Nat → Xeno.Inst) (cpu : CPU)
+    (room : bp ≤ bound ∧ sp ≤ (bp : Int) + delta ∧ (bp : Int) + delta ≤ bound) :
+    atBase ⟨n + sp, word (n + bp), cpu⟩ delta op =
+      match perform cpu (op (((bp : Int) + delta).toNat - sp)) with
+      | .ok next => some ⟨n + sp, word (n + bp), next⟩
+      | .error _ => none := by
+  have p := address (n + bp) (by omega)
+  simp only [atBase, p]
+  rw [if_neg (by omega)]
+  rw [show (((n + bp : Nat) : Int) + delta).toNat - (n + sp) =
+    ((bp : Int) + delta).toNat - sp by omega]
+
 -- Private argument order is hold, request, active from low addresses up.
 theorem forwardArguments (n : Nat) (fits : n + 64 < 2^64)
     (pad bp ra active request hold : Word) (cpu : CPU) (tail : List Word) :
@@ -155,9 +174,8 @@ theorem forwardArguments (n : Nat) (fits : n + 64 < 2^64)
       some ⟨n, word (n + 32), {cpu with
         rax := hold
         stack := hold :: request :: active :: 0 :: bp :: ra :: hold :: request :: active :: tail}⟩ := by
-  have bpOk := address (n + 32) (by omega)
-  simp (disch := omega) [forward, runOps, change, push, atBase, bpOk, perform, if_neg,
-    Int.toNat_add, Nat.add_assoc, Nat.add_sub_add_left, Nat.add_sub_cancel_left, List.getElem?_cons_zero]
+  simp (disch := decide) [forward, runOps, change, pushAt n, fixedSlot n _ fits, perform,
+    List.getElem?_cons_zero]
 
 def sysv (active request hold : Word) : Inputs
   | .rdi => active
@@ -183,7 +201,7 @@ private theorem sequence (pad : Word) (a b : List Op) (s : State) :
 private theorem reserveSlots (n : Nat) (pad bp : Word) (cpu : CPU) :
     runOps pad reserve ⟨n + 48, bp, cpu⟩ =
       some ⟨n, bp, {cpu with rax := 0, stack := 0 :: 0 :: 0 :: 0 :: 0 :: 0 :: cpu.stack}⟩ := by
-  simp (disch := omega) [reserve, runOps, change, push, if_neg]
+  rfl
 
 private theorem restoreSlots (n : Nat) (pad bp active request hold : Word) (cpu : CPU) :
     runOps pad restore ⟨n, bp, {cpu with stack := active :: request :: hold :: 0 :: 0 :: 0 :: cpu.stack}⟩ =
@@ -200,12 +218,11 @@ private theorem transferSlots (n : Nat) (fits : n + 88 < 2^64) (extra : Bool)
       some ⟨n, base, {cpu with
         rax := hold
         stack := active :: request :: hold :: 0 :: 0 :: 0 :: stack}⟩ := by
-  have p := address (n + 48) (by omega)
-  have q := address (n + 56) (by omega)
+  have slot := fixedSlot n _ fits 0
+  simp only [Nat.add_zero, Nat.sub_zero] at slot
   cases extra <;>
-    simp (disch := omega) [transfer, gap, padStack, runOps, change, atBase, p, q, perform, if_neg,
-      if_pos, Int.toNat_add, Nat.add_assoc, Nat.add_sub_add_left, Nat.add_sub_cancel_left, List.getElem?_cons_zero,
-      List.set_cons_zero, List.set_cons_succ]
+    simp (disch := decide) [transfer, gap, padStack, runOps, change, slot, perform,
+      Nat.add_assoc, List.getElem?_cons_zero, List.set_cons_zero, List.set_cons_succ]
 
 private theorem alignment (n : Nat) (aligned : n % 16 = 0)
     (extra : Bool) (pad bp : Word) (cpu : CPU) :
@@ -215,7 +232,7 @@ private theorem alignment (n : Nat) (aligned : n % 16 = 0)
   have noPad : (n + 48) % 16 = 0 := by omega
   have padOne : (n + 56) % 16 = 8 := by omega
   cases extra <;>
-    simp (disch := omega) [gap, padStack, runOps, change, push, if_neg, noPad, padOne, Nat.add_assoc]
+    simp (disch := decide) [gap, padStack, runOps, change, pushAt n, noPad, padOne, Nat.add_assoc]
 
 -- The align-down instruction can expose a word whose contents are
 -- unrelated to all arguments or registers.
@@ -278,10 +295,8 @@ theorem returns (n : Nat) (fits : n + 32 < 2^64)
       stack := hold :: request :: active :: 0 :: bp :: ra :: args}⟩ =
       some ⟨cpu.rax, ra, n + 48, bp, args⟩ := by
   have p := address (n + 32) fits
-  have saved : ((n : Int) + 32 + -8).toNat = n + 24 := by omega
-  simp (disch := omega) [complete, forward, runOps, change, atBase, p, saved, if_neg, if_pos,
-    Nat.add_assoc, Nat.add_sub_add_left, Nat.add_sub_cancel_left, Int.toNat_add,
-    List.getElem?_cons_zero, List.set_cons_zero, finish, perform, observe]
+  simp (disch := decide) [complete, forward, runOps, change, fixedSlot n _ fits, p, if_neg,
+    Nat.add_assoc, Nat.add_sub_add_left, perform, List.getElem?_cons_zero, List.set_cons_zero, finish, observe]
   all_goals omega
 
 -- Every call pushes its actual continuation. A missing return, a wrong
