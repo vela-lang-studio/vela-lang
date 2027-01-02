@@ -112,10 +112,11 @@ fn pkg_load(root: &Vec<i64>, library: bool, tree: bool, name: &mut Vec<i64>) -> 
     let mut offsets = vec::new();
     let sources = pkg_sources(root, library, tree, &lock, &nodes, &edges, &mut offsets);
     if tree { return pkg_tree(&lock, &nodes, &edges); }
+    let count = pkg_count(&nodes);
     pkg_append(name, &lock, pkg_at(&nodes, count - 1).name);
     let mut out = vec::new();
-    pkg_header(&mut out, library, pkg_count(&nodes));
-    let base = pkg_emit_modules(&mut out, &lock, &nodes, &edges, &sources, &offsets, pkg_count(&nodes));
+    pkg_header(&mut out, library, count);
+    let base = pkg_emit_modules(&mut out, &lock, &nodes, &edges, &sources, &offsets, count);
     return out;
 }
 

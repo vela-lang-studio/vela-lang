@@ -40,7 +40,8 @@ fn driver_verify() {
     let input = driver_source(options, false, &mut entry);
     if driver_certified(options) {
         let object = driver_evidence_file(options.evidence.object);
-        driver_certify(&input, &object, options);
+        let theorem = driver_certify(&input, &object, options);
+        driver_publish_theorem(&theorem, options);
     } else {
         driver_verify_source(&input, options, &entry);
     }

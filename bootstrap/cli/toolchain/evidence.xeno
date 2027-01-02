@@ -7,7 +7,7 @@ fn driver_evidence_file(index: i64) -> Vec<u8> {
 
 // The object passed to reflection is also the object released by build.
 // No pathname is looked up again between checking and publication.
-fn driver_certify(input: &Vec<i64>, object: &Vec<u8>, options: driver_options) {
+fn driver_certify(input: &Vec<i64>, object: &Vec<u8>, options: driver_options) -> Vec<u8> {
     let evidence = options.evidence;
     let mut proof = vec::new(u8);
     if evidence.proof >= 0 {
@@ -22,31 +22,48 @@ fn driver_certify(input: &Vec<i64>, object: &Vec<u8>, options: driver_options) {
     let theorem = host_bytes(&term, 0);
     let report = driver_lean(evidence.lean, &theorem);
     let summary = certificate::audit(input, &report);
-    if evidence.theorem >= 0 {
-        driver_publish(evidence.theorem, &theorem, emit_certified());
-    }
     driver_print(&summary);
+    return theorem;
+}
+
+fn driver_publish_theorem(theorem: &Vec<u8>, options: driver_options) {
+    if options.evidence.theorem >= 0 {
+        driver_publish(options.evidence.theorem, theorem, emit_certified());
+    }
     return;
 }
 
-fn driver_certified_object(input: &Vec<i64>, options: driver_options) -> Vec<u8> {
-    // Avoid leaving an orphan witness for a known publication conflict.
-    // The exclusive create still decides the result in a race.
+// Each exclusive create must still handle races after this preflight.
+fn driver_check_new(path: &Vec<i64>) {
+    let name = host_filename(path);
+    let parent = host_parent(path);
+    let entries = lock_listing(&parent);
+    let message = "expected a fresh proof or object output";
+    pkg_check(name.start < name.end && !pkg_is(path, name, ".") && !pkg_is(path, name, ".."), message);
+    let mut i = 0;
+    while i < vec::len(&entries) {
+        let entry = lock_next(&entries, i);
+        pkg_check(!pkg_same(path, name, &entries, entry), message);
+        i = entry.end + 1;
+    }
+    return;
+}
+
+fn driver_build_certified(input: &Vec<i64>, options: driver_options, path: &Vec<u8>) {
     if options.evidence.theorem >= 0 {
-        let path = driver_arg(options.output);
-        let name = host_filename(&path);
-        let parent = host_parent(&path);
-        let entries = lock_listing(&parent);
-        let message = "expected a fresh object output";
-        pkg_check(name.start < name.end && !pkg_is(&path, name, ".") && !pkg_is(&path, name, ".."), message);
-        let mut i = 0;
-        while i < vec::len(&entries) {
-            let entry = lock_next(&entries, i);
-            pkg_check(!pkg_same(&path, name, &entries, entry), message);
-            i = entry.end + 1;
+        let proof_path = driver_arg(options.evidence.theorem);
+        driver_check_new(&proof_path);
+        if options.output >= 0 {
+            let destination = host_values(path);
+            driver_check_new(&destination);
         }
     }
     let object = certificate::candidate(input);
-    driver_certify(input, &object, options);
-    return object;
+    let theorem = driver_certify(input, &object, options);
+    // On a default rebuild, never leave a witness for an object that the host
+    // refused to replace. Explicit paths retain exclusive, proof-first output.
+    if options.output >= 0 { driver_publish_theorem(&theorem, options); }
+    driver_publish_build(path, &object, options);
+    if options.output < 0 { driver_publish_theorem(&theorem, options); }
+    return;
 }

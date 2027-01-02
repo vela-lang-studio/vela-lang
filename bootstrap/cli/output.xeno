@@ -58,6 +58,7 @@ fn driver_build_path(name: &Vec<i64>, options: driver_options, entry: &Vec<i64>,
     driver_preserve_input(&cwd, &absolute, options.evidence.proof);
     driver_preserve_input(&cwd, &absolute, options.evidence.lean);
     driver_preserve_input(&cwd, &absolute, options.solver);
+    driver_preserve_input(&cwd, &absolute, options.cc);
     let mut i = 0;
     while i < vec::len(links) {
         driver_preserve_input(&cwd, &absolute, vec::get(links, i));
@@ -84,5 +85,11 @@ fn driver_publish_build(path: &Vec<u8>, data: &Vec<u8>, options: driver_options)
     let published = fs::publish(path, data, executable);
     host_unlock();
     if !published { pkg_fail_at("cannot publish output ", &text, pkg_all(&text)); }
+    let mut report = vec::new();
+    pkg_text(&mut report, "built ");
+    pkg_append(&mut report, &text, pkg_all(&text));
+    vec::push(&mut report, 10);
+    let bytes = host_bytes(&report, 0);
+    pkg_check(process::write_stderr(&bytes), "cannot report build output");
     return;
 }

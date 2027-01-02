@@ -11,9 +11,18 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
     return driver_format(name, false);
 }
 
-fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>) -> Vec<u8> {
-    if driver_certified(options) { return driver_certified_object(&input, options); }
+fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>, path: &Vec<u8>) {
+    if driver_certified(options) {
+        driver_build_certified(&input, options, path);
+        return;
+    }
     if options.verified != 0 { driver_verify_source(&input, options, entry); }
+    let data = driver_artifact(input, options, links, path);
+    driver_publish_build(path, &data, options);
+    return;
+}
+
+fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>) -> Vec<u8> {
     if options.emit == emit_bare() {
         let cc = driver_compiler_path(options);
         let source = c::freestanding(input);
@@ -27,7 +36,7 @@ fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, e
         let bytes = wasm::build(input);
         return host_bytes(&bytes, 0);
     }
-    return driver_native(input, options, links);
+    return driver_native(input, options, links, path);
 }
 
 fn driver_run() {
@@ -74,11 +83,11 @@ fn main() {
             return;
         }
         if driver_is(&command, "--help") || driver_is(&command, "-h") {
-            io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm|c -o FILE");
-            io::println("xeno build [input] [--lib] --emit freestanding [--cc PATH] -o FILE");
+            io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm|c [-o FILE]");
+            io::println("xeno build [input] [--lib] --emit freestanding [--cc PATH] [-o FILE]");
             io::println("xeno verify [file.xeno | project] [--lib] [--locked] [--total] [--solver PATH] [--emit-smt FILE]");
-            io::println("xeno build [input] [--verified | --total] [--solver PATH] -o FILE");
-            io::println("xeno build FILE --emit certified-obj [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean] -o NEW.o");
+            io::println("xeno build [input] [--verified | --total] [--solver PATH] [-o FILE]");
+            io::println("xeno build FILE --emit certified-obj [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean] [-o NEW.o]");
             io::println("xeno verify FILE --object FILE.o [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean]");
             io::println("xeno test [project] [--locked] [--offline] [--jit [--node PATH] | --native] [--verified | --total] [--solver PATH]");
             io::println("xeno run [file.xeno | project] [--locked] [--offline] [--jit [--node PATH] | -- ARGS...]");
