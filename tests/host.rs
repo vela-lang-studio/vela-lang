@@ -217,6 +217,104 @@ fn reads_require_distinct_bytes_and_are_not_proof_observations() {
 }
 
 #[test]
+fn publication_has_the_same_type_and_host_boundary_as_creation() {
+    let source = "fn save(path:&Vec<u8>,data:&Vec<u8>)->bool {return fs::publish(path,data,true);}";
+    let program = compile(source).unwrap();
+    assert!(
+        program
+            .verify_total()
+            .unwrap_err()
+            .message
+            .contains("unsupported")
+    );
+    assert!(program.emit_wasm().unwrap_err().message.contains("host"));
+    for bad in [
+        source.replace("true", "1"),
+        source.replace(",true", ""),
+        source.replace("path:&Vec<u8>", "path:&Vec<u32>"),
+        source.replace("data:&Vec<u8>", "data:&Vec<i8>"),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn publishing_rebuilds_single_link_outputs_with_the_requested_mode() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir(root.join("store")).unwrap();
+    let product = root.join("store/product");
+    fs::write(&product, "old").unwrap();
+    fs::set_permissions(&product, fs::Permissions::from_mode(0o644)).unwrap();
+    let before = fs::File::open(&product).unwrap();
+    for file in ["sensitive", "readonly", "special"] {
+        fs::write(root.join(file), b"unchanged").unwrap();
+    }
+    fs::hard_link(root.join("sensitive"), root.join("hard")).unwrap();
+    symlink("sensitive", root.join("alias")).unwrap();
+    symlink("store", root.join("indirect")).unwrap();
+    fs::set_permissions(root.join("readonly"), fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(root.join("special"), fs::Permissions::from_mode(0o4700)).unwrap();
+    let src = r#"fn main() {
+        let exe=env::arg(0);
+        let obj=env::arg(1);
+        let mut raw=vec::new(u8);
+        assert fs::publish(&obj,&raw,true);
+        vec::push(&mut raw,u8(0));
+        vec::push(&mut raw,u8(255));
+        assert fs::publish(&obj,&raw,false);
+        assert fs::publish(&exe,&raw,true);
+        let mut copy=vec::new(u8);
+        assert fs::read(&exe,&mut copy);
+        assert vec::len(&copy)==2 && vec::get(&copy,1)==u8(255);
+        assert !fs::create(&obj,&copy,false);
+        let mut i=2;
+        while i<env::count() {
+            let bad=env::arg(i);
+            assert !fs::publish(&bad,&raw,true);
+            i=i+1;
+        }
+        let mut invalid=env::arg(0);
+        vec::push(&mut invalid,u8(0));
+        assert !fs::publish(&invalid,&raw,true);
+        return;
+    }"#;
+    for result in run(
+        root,
+        src,
+        &[
+            "store/product",
+            "store/obj",
+            "hard",
+            "alias",
+            "indirect/missing",
+            "readonly",
+            "special",
+            "store",
+            "store/",
+            "store/.",
+            "store/..",
+        ],
+    ) {
+        assert!(result.status.success(), "{result:?}");
+    }
+    assert_ne!(
+        before.metadata().unwrap().ino(),
+        fs::metadata(&product).unwrap().ino()
+    );
+    for (file, mode) in [("store/product", 0o700), ("store/obj", 0o600)] {
+        assert_eq!(fs::read(root.join(file)).unwrap(), [0, 255]);
+        assert_eq!(fs::metadata(root.join(file)).unwrap().mode() & 0o777, mode);
+    }
+    for file in ["sensitive", "readonly", "special"] {
+        assert_eq!(fs::read(root.join(file)).unwrap(), b"unchanged");
+    }
+    assert!(root.join("alias").is_symlink());
+    assert_eq!(fs::read_dir(root.join("store")).unwrap().count(), 2);
+}
+
+#[test]
 fn creating_outputs_publishes_new_files_and_never_replaces_an_existing_name() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let d = tempfile::tempdir().unwrap();
@@ -690,5 +788,44 @@ fn concurrent_replacements_have_one_winner_across_the_three_native_paths() {
             assert_eq!(fs::read_to_string(root.join("data")).unwrap(), winners[0]);
         });
         assert_eq!(fs::read_dir(root).unwrap().count(), 5);
+    }
+}
+
+#[test]
+fn identity_queries_can_follow_a_tool_alias_without_enabling_file_reads_through_links() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir(dir.join("tools")).unwrap();
+    fs::write(dir.join("tools/program"), "tool").unwrap();
+    fs::write(dir.join("other"), "tool").unwrap();
+    fs::hard_link(dir.join("tools/program"), dir.join("hard")).unwrap();
+    symlink("tools", dir.join("alias")).unwrap();
+    symlink("alias/program", dir.join("cc")).unwrap();
+    let source = r#"fn main()->i64 {
+        let file = env::arg(0);
+        let alias = env::arg(1);
+        let hard = env::arg(2);
+        let other = env::arg(3);
+        let absent = env::arg(4);
+        let mut empty=vec::new(u8);
+        assert fs::same_file(&file,&file);
+        assert fs::same_file(&alias,&file);
+        assert fs::same_file(&hard,&alias);
+        assert !fs::same_file(&file,&other);
+        assert !fs::same_file(&absent,&absent);
+        assert !fs::same_file(&empty,&alias);
+        vec::push(&mut empty,u8(0));
+        assert !fs::same_file(&file,&empty);
+        assert !fs::read(&alias,&mut empty);
+        return 42;
+    }"#;
+    for out in run(
+        dir,
+        source,
+        &["tools/program", "cc", "hard", "other", "missing"],
+    ) {
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
     }
 }

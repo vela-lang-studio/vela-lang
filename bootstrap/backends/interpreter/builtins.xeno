@@ -28,6 +28,7 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
     if matches(s, name, "env") {
         if matches(s, member, "count") { return 13; }
         if matches(s, member, "arg") { return 14; }
+        if matches(s, member, "var") { return 28; }
     }
     if matches(s, name, "fs") {
         if matches(s, member, "cwd") { return 15; }
@@ -35,6 +36,8 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "read") { return 17; }
         if matches(s, member, "list") { return 18; }
         if matches(s, member, "create") { return 19; }
+        if matches(s, member, "publish") { return 27; }
+        if matches(s, member, "same_file") { return 32; }
         if matches(s, member, "lock") { return 20; }
         if matches(s, member, "unlock") { return 21; }
         if matches(s, member, "replace") { return 22; }

@@ -1,0 +1,31 @@
+// Product identities are shared by the command parser, name selection and
+// publication. The language target supplies native file conventions.
+fn emit_exe() -> i64 { return 0; }
+fn emit_object() -> i64 { return 1; }
+fn emit_header() -> i64 { return 2; }
+fn emit_archive() -> i64 { return 3; }
+fn emit_shared() -> i64 { return 4; }
+fn emit_wasm() -> i64 { return 5; }
+fn emit_certified() -> i64 { return 6; }
+fn emit_c() -> i64 { return 7; }
+fn emit_bare() -> i64 { return 8; }
+fn emit_release() -> i64 { return 9; }
+
+fn artifact_executable(format: i64) -> bool {
+    return format == emit_exe() || format == emit_release();
+}
+
+fn artifact_prefix(format: i64) -> str {
+    if format == emit_wasm() || format == emit_c() || format == emit_header() { return ""; }
+    return native_prefix(format);
+}
+
+fn artifact_suffix(format: i64, library: bool) -> str {
+    if format == emit_wasm() { return ".wasm"; }
+    if format == emit_c() { return ".c"; }
+    if format == emit_header() {
+        if library { return ".xeno.h"; }
+        return ".h";
+    }
+    return native_suffix(format);
+}

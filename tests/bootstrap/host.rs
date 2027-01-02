@@ -108,6 +108,11 @@ fn a_bootstrapped_writer_can_publish_a_file_once() {
             assert !fs::replace(&name,&empty,&empty);
             assert fs::replace(&name,&data,&empty);
             assert fs::replace(&name,&empty,&data);
+            assert fs::publish(&name,&empty,false);
+            assert !fs::replace(&name,&data,&empty);
+            assert fs::publish(&name,&data,true);
+            assert fs::same_file(&name,&name);
+            assert !fs::same_file(&empty,&name);
             return 42;
         }",
         );
@@ -118,7 +123,12 @@ fn a_bootstrapped_writer_can_publish_a_file_once() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, b"42\n");
-        assert_eq!(std::fs::read(file).unwrap(), [42]);
+        assert_eq!(std::fs::read(&file).unwrap(), [42]);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }
 
@@ -165,6 +175,8 @@ fn a_c_library_cannot_depend_on_the_process_entry_point() {
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::read(&p,&mut d);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::list(&p,&mut d);return 1;",
         "let p=vec::new(u8); assert fs::create(&p,&p,false);return 1;",
+        "let p=vec::new(u8); assert fs::publish(&p,&p,false);return 1;",
+        "let p=vec::new(u8); assert fs::same_file(&p,&p);return 1;",
     ] {
         let source = format!("pub extern \"C\" fn probe()->i64 {{{body}}}");
         let error = xeno::compile(&source)
@@ -222,6 +234,7 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             cmd.current_dir(dir);
             vec![cmd]
         };
+        process::check_variable(compile);
         process::check_stderr(compile);
         process::check_image(compile);
         process::check_status(compile);
@@ -248,10 +261,17 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             ("process::run_image(&x,&a,&mut b)", "expected &Vec<u8>"),
             ("process::write_stderr()", "invalid arguments"),
             ("process::write_stderr(&x)", "expected &Vec<u8>"),
+            ("env::var(&x,&mut b)", "expected &Vec<u8>"),
+            ("env::var(&a,&b)", "expected &mut Vec<u8>"),
+            ("env::var(&a)", "invalid arguments"),
         ] {
             session.reject_at_seed_offset(&format!(
                 "fn main()->i64{{let mut a=vec::new(u8);let mut b=vec::new(u8);let mut x=vec::new();return {call};}}"
             ), reason);
         }
+        session.reject_at_seed_offset(
+            "fn main(){let mut a=vec::new(u8);let bad=env::var(&a,&mut a);return;}",
+            "conflicting borrow",
+        );
     }
 }

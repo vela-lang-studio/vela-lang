@@ -1,0 +1,12 @@
+fn native_prefix(format: i64) -> str {
+    if format == emit_archive() || format == emit_shared() { return "lib"; }
+    return "";
+}
+
+fn native_suffix(format: i64) -> str {
+    if format == emit_object() || format == emit_certified() { return ".o"; }
+    if format == emit_bare() { return ".bare.o"; }
+    if format == emit_archive() { return ".a"; }
+    if format == emit_shared() { return ".so"; }
+    return "";
+}

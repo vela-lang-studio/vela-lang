@@ -264,6 +264,10 @@ fn host_paths_and_binary_data_obey_the_same_create_and_read_contract() {
         assert fs::replace(&file,&output,&next);
         assert !fs::replace(&file,&data,&next);
         assert fs::replace(&file,&next,&data);
+        assert !fs::publish(&dir,&data,true);
+        assert fs::publish(&file,&next,false);
+        assert fs::publish(&file,&data,true);
+        assert fs::same_file(&file,&file) && !fs::same_file(&dir,&file);
         return 42;
     }";
     let data = b"\0\xffX";
@@ -279,7 +283,12 @@ fn host_paths_and_binary_data_obey_the_same_create_and_read_contract() {
     )
     .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
     assert_eq!(output, b"\xff42\n");
-    assert_eq!(std::fs::read(file).unwrap(), data);
+    assert_eq!(std::fs::read(&file).unwrap(), data);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]

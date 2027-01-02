@@ -2,6 +2,7 @@ files.xeno
 options.xeno
 evidence_options.xeno
 link.xeno
+output.xeno
 pack.xeno
 init.xeno
 edit.xeno

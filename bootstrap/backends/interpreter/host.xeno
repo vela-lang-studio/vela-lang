@@ -69,6 +69,15 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         return status;
     }
     let path = vm_to_bytes(heap, arg, pos);
+    if kind == 32 {
+        let other = vm_to_bytes(heap, second, pos);
+        return vm_flag(fs::same_file(&path, &other));
+    }
+    if kind == 28 {
+        if !env::var(&path, &mut data) { return 0; }
+        vm_from_bytes(heap, second, &data, pos);
+        return 1;
+    }
     if kind == 22 {
         let expected = vm_to_bytes(heap, second, pos);
         let replacement = vm_to_bytes(heap, third, pos);
@@ -83,10 +92,10 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         if fs::mkdir(&path) { return 1; }
         return 0;
     }
-    if kind == 19 {
+    if kind == 19 || kind == 27 {
         let input = vm_to_bytes(heap, second, pos);
-        if fs::create(&path, &input, third != 0) { return 1; }
-        return 0;
+        if kind == 27 { return vm_flag(fs::publish(&path, &input, third != 0)); }
+        return vm_flag(fs::create(&path, &input, third != 0));
     }
     if kind == 17 {
         if !fs::read(&path, &mut data) { return 0; }

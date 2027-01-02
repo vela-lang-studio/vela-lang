@@ -1,0 +1,100 @@
+fn driver_file_stem(path: &Vec<i64>) -> pkg_span {
+    let name = host_filename(path);
+    let mut i = name.end;
+    while i > name.start + 1 {
+        i = i - 1;
+        if vec::get(path, i) == 46 { return pkg_span { start: name.start, end: i }; }
+    }
+    return name;
+}
+
+fn driver_artifact_path(path: &Vec<i64>) -> Vec<u8> {
+    driver_output(path);
+    let base = host_output_name(path);
+    return host_bytes(path, 0);
+}
+
+// Resolve only for comparison. File operations keep the original spelling
+// so no rejected component can disappear before the host checks it.
+fn driver_preserve_input(cwd: &Vec<u8>, output: &Vec<u8>, index: i64) {
+    if index < 0 { return; }
+    let path = env::arg(index);
+    let input = link_absolute(cwd, &path);
+    pkg_check(!link_same_bytes(output, link_span { start: 0, end: vec::len(output) },
+        &input, link_span { start: 0, end: vec::len(&input) }) && !fs::same_file(output, &path),
+        "output would replace an input");
+    return;
+}
+
+fn driver_build_path(name: &Vec<i64>, options: driver_options, entry: &Vec<i64>, links: &Vec<i64>) -> Vec<u8> {
+    let mut out = vec::new();
+    let project = vec::len(entry) != 0;
+    let library = project && host_suffix(entry, pkg_entry_source(true));
+    let suffix = artifact_suffix(options.emit, library);
+    pkg_check(text::len(suffix) > 0 || artifact_executable(options.emit), "unknown output format");
+    if options.output >= 0 {
+        let path = driver_arg(options.output);
+        return driver_artifact_path(&path);
+    }
+    if project {
+        let end = vec::len(entry) - text::len(pkg_entry_source(library));
+        pkg_append(&mut out, entry, pkg_span { start: 0, end: end });
+    } else { pkg_text(&mut out, "./"); }
+    pkg_text(&mut out, ".xeno/");
+    pkg_text(&mut out, artifact_prefix(options.emit));
+    if project {
+        pkg_append(&mut out, name, pkg_all(name));
+    } else {
+        let path = driver_arg(options.input);
+        pkg_append(&mut out, &path, driver_file_stem(&path));
+    }
+    pkg_text(&mut out, suffix);
+    let path = driver_artifact_path(&out);
+    let mut cwd = vec::new(u8);
+    pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
+    let absolute = link_absolute(&cwd, &path);
+    if !project { driver_preserve_input(&cwd, &absolute, options.input); }
+    driver_preserve_input(&cwd, &absolute, options.evidence.proof);
+    driver_preserve_input(&cwd, &absolute, options.evidence.lean);
+    driver_preserve_input(&cwd, &absolute, options.solver);
+    driver_preserve_input(&cwd, &absolute, options.cc);
+    let mut i = 0;
+    while i < vec::len(links) {
+        driver_preserve_input(&cwd, &absolute, vec::get(links, i));
+        i = i + 1;
+    }
+    return path;
+}
+
+// The caller has already selected this path for linking. Create the
+// directory only after a complete artifact exists, and serialize rebuilds.
+fn driver_publish_build(path: &Vec<u8>, data: &Vec<u8>, options: driver_options) {
+    let executable = artifact_executable(options.emit);
+    let text = host_values(path);
+    if options.output >= 0 {
+        if !fs::create(path, data, executable) { pkg_fail_at("cannot create output ", &text, pkg_all(&text)); }
+        return;
+    }
+    let mut dir = host_parent(&text);
+    let slash = vec::pop(&mut dir);
+    pkg_check(slash == 47 && pkg_is(&dir, host_filename(&dir), ".xeno"), "expected build directory");
+    let root = host_bytes(&dir, 0);
+    let created = fs::mkdir(&root);
+    host_lock(&dir, false);
+    let published = fs::publish(path, data, executable);
+    host_unlock();
+    if !published { pkg_fail_at("cannot publish output ", &text, pkg_all(&text)); }
+    return;
+}
+
+// This advisory runs after all requested files have been published.
+fn driver_report_build(path: &Vec<u8>) {
+    let text = host_values(path);
+    let mut report = vec::new();
+    pkg_text(&mut report, "built ");
+    pkg_append(&mut report, &text, pkg_all(&text));
+    vec::push(&mut report, 10);
+    let bytes = host_bytes(&report, 0);
+    let reported = process::write_stderr(&bytes);
+    return;
+}

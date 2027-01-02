@@ -133,6 +133,16 @@ static inline _Bool xeno_rt_path(const xeno_rt_vec *path, char name[4096]) {
     return 1;
 }
 
+static inline _Bool xeno_rt_fs_same_file(const xeno_rt_vec *left, const xeno_rt_vec *right,
+                                         size_t pos) {
+    (void)pos;
+    char name[4096];
+    struct stat a, b;
+    return xeno_rt_path(left, name) && stat(name, &a) == 0 &&
+           xeno_rt_path(right, name) && stat(name, &b) == 0 &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
 static inline int xeno_rt_open(const char *path, int flags) {
     struct open_how how = {
         .flags = (unsigned)(flags | O_NOCTTY | O_NONBLOCK | O_CLOEXEC),
@@ -226,6 +236,14 @@ static inline _Bool xeno_rt_publish(int dir, const char *entry, int fd) {
     return fsync(fd) == 0 && linkat(fd, "", dir, entry, AT_EMPTY_PATH) == 0;
 }
 
+static inline _Bool xeno_rt_create_file(int dir, const char *entry, const xeno_rt_vec *data,
+                                        unsigned mode) {
+    int fd = xeno_rt_stage(dir, data, mode);
+    _Bool ok = fd >= 0 && xeno_rt_publish(dir, entry, fd);
+    if (fd >= 0) close(fd);
+    return ok;
+}
+
 static inline _Bool xeno_rt_fs_create(const xeno_rt_vec *path, const xeno_rt_vec *data,
                                       _Bool executable, size_t pos) {
     (void)pos;
@@ -233,9 +251,7 @@ static inline _Bool xeno_rt_fs_create(const xeno_rt_vec *path, const xeno_rt_vec
     const char *entry;
     int dir = xeno_rt_parent(path, name, &entry);
     if (dir < 0) return 0;
-    int fd = xeno_rt_stage(dir, data, executable ? 0700 : 0600);
-    _Bool ok = fd >= 0 && xeno_rt_publish(dir, entry, fd);
-    if (fd >= 0) close(fd);
+    _Bool ok = xeno_rt_create_file(dir, entry, data, executable ? 0700 : 0600);
     close(dir);
     return ok;
 }
@@ -254,18 +270,18 @@ static inline _Bool xeno_rt_contents(int old, const xeno_rt_vec *expected) {
 }
 
 static inline _Bool xeno_rt_replace(int dir, const char *entry, int old,
-                                    const xeno_rt_vec *expected, const xeno_rt_vec *data) {
+                                    const xeno_rt_vec *expected, const xeno_rt_vec *data, unsigned mode) {
     struct stat before, current;
     while (flock(old, LOCK_EX) != 0) if (errno != EINTR) return 0;
     if (fstat(old, &before) != 0 || !S_ISREG(before.st_mode) || before.st_nlink != 1 ||
         !(before.st_mode & 0222) || (before.st_mode & 07000) ||
-        (uint64_t)before.st_size != expected->len) return 0;
-    int fd = xeno_rt_stage(dir, data, 0600);
+        (expected && (uint64_t)before.st_size != expected->len)) return 0;
+    int fd = xeno_rt_stage(dir, data, mode);
     if (fd < 0) return 0;
     _Bool ok = 0;
     uint64_t seed = 0;
     char temporary[23];
-    if (fchmod(fd, before.st_mode & 0777) == 0 && xeno_rt_contents(old, expected) &&
+    if ((!expected || (fchmod(fd, before.st_mode & 0777) == 0 && xeno_rt_contents(old, expected))) &&
         getrandom(&seed, sizeof seed, 0) == sizeof seed &&
         snprintf(temporary, sizeof temporary, ".xeno-%016llx", (unsigned long long)seed) == 22 &&
         xeno_rt_publish(dir, temporary, fd)) {
@@ -279,9 +295,9 @@ static inline _Bool xeno_rt_replace(int dir, const char *entry, int old,
     return ok;
 }
 
-static inline _Bool xeno_rt_fs_replace(const xeno_rt_vec *path, const xeno_rt_vec *expected,
-                                       const xeno_rt_vec *data, size_t pos) {
-    (void)pos;
+// A non-null expected vector requests a conditional edit, including when empty.
+static inline _Bool xeno_rt_update_file(const xeno_rt_vec *path, const xeno_rt_vec *expected,
+                                        const xeno_rt_vec *data, unsigned mode) {
     char name[4096];
     const char *entry;
     int dir = xeno_rt_parent(path, name, &entry);
@@ -291,10 +307,23 @@ static inline _Bool xeno_rt_fs_replace(const xeno_rt_vec *path, const xeno_rt_ve
         .resolve = RESOLVE_NO_SYMLINKS
     };
     int old = (int)syscall(SYS_openat2, dir, entry, &how, sizeof how);
-    _Bool ok = old >= 0 && xeno_rt_replace(dir, entry, old, expected, data);
+    _Bool ok = old >= 0 ? xeno_rt_replace(dir, entry, old, expected, data, mode)
+                        : !expected && errno == ENOENT && xeno_rt_create_file(dir, entry, data, mode);
     if (old >= 0) close(old);
     close(dir);
     return ok;
+}
+
+static inline _Bool xeno_rt_fs_replace(const xeno_rt_vec *path, const xeno_rt_vec *expected,
+                                       const xeno_rt_vec *data, size_t pos) {
+    (void)pos;
+    return xeno_rt_update_file(path, expected, data, 0600);
+}
+
+static inline _Bool xeno_rt_fs_publish(const xeno_rt_vec *path, const xeno_rt_vec *data,
+                                       _Bool executable, size_t pos) {
+    (void)pos;
+    return xeno_rt_update_file(path, NULL, data, executable ? 0700 : 0600);
 }
 
 static inline _Bool xeno_rt_fs_list(const xeno_rt_vec *path, xeno_rt_vec *out, size_t pos) {
@@ -369,6 +398,26 @@ static inline xeno_rt_vec xeno_rt_arg(int64_t i, size_t offset) {
     const unsigned char *p = (const unsigned char *)xeno_rt_argv[i+1];
     while (*p) xeno_rt_vec_push_u8(&result, *p++, offset);
     return result;
+}
+
+static inline _Bool xeno_rt_env_var(const xeno_rt_vec *name, xeno_rt_vec *out, size_t pos) {
+    if (name->len == 0) return 0;
+    const unsigned char *bytes = name->data;
+    for (size_t i = 0; i < name->len; ++i) {
+        if (!bytes[i] || bytes[i] == '=') return 0;
+    }
+    char *key = malloc(name->len + 1);
+    if (!key) return 0;
+    for (size_t i = 0; i < name->len; ++i) key[i] = (char)bytes[i];
+    key[name->len] = 0;
+    const unsigned char *value = (const unsigned char *)getenv(key);
+    free(key);
+    if (!value) return 0;
+    xeno_rt_vec result = {0};
+    while (*value) xeno_rt_vec_push_u8(&result, *value++, pos);
+    xeno_rt_drop(out);
+    *out = result;
+    return 1;
 }
 #endif
 

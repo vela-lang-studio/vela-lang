@@ -33,6 +33,14 @@ fn hosted(dir: &Path, source: &str) -> Vec<Command> {
 }
 
 #[test]
+fn environment_values_are_owned_bytes_and_failed_lookups_preserve_the_output() {
+    process::check_variable(hosted);
+    check_host_only(
+        "let a=vec::new(u8);let mut b=vec::new(u8);if env::var(&a,&mut b){return 1;}return 0;",
+    );
+}
+
+#[test]
 fn standard_error_is_an_independent_binary_stream() {
     process::check_stderr(hosted);
 }
@@ -145,7 +153,10 @@ fn check_host_only(body: &str) {
     for target in [Shared, Static, Object] {
         let err = lib.emit_c(target).unwrap_err();
         assert_eq!(err.message, "host operations require an executable");
-        assert_eq!(err.offset, library.find("process::"));
+        let call = ["process::", "env::", "fs::"]
+            .iter()
+            .find_map(|module| library.find(module));
+        assert_eq!(err.offset, call);
     }
     assert!(lib.emit_c(Freestanding).is_err());
 }

@@ -37,6 +37,17 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     lock.push_str("assert fs::lock(&path,true);assert !fs::lock(&path,false);assert fs::unlock();assert !fs::unlock();assert fs::lock(&path,false);return 42;}");
     let mut cases: Vec<(&[u8], i32, &[u8])> = vec![
         (lock.as_bytes(), 0, b"42\n"),
+        (br#"fn main()->i64 {
+            let mut key=vec::new(u8);
+            let mut i=0;
+            while i<4 {vec::push(&mut key,u8(text::byte("PATH",i)));i=i+1;}
+            let mut value=vec::new(u8);
+            assert env::var(&key,&mut value);
+            vec::push(&mut key,u8(0));
+            assert !env::var(&key,&mut value);
+            assert vec::len(&value)==12;
+            return i64(vec::get(&value,0));
+        }"#,0,b"47\n"),
         (include_bytes!("../examples/integers.xeno"),0,b"42\n"),
         (&bundle,0,b"42\n"),
         (b"fn main()->i64 {let mut path=vec::new(u8);assert fs::cwd(&mut path);assert vec::len(&path)>0;return env::count();}",0,b"0\n"),
@@ -52,7 +63,9 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     replace.push_str(
         "let mut old=vec::new(u8);vec::push(&mut old,u8(255));let next=vec::new(u8);
         assert !fs::replace(&path,&next,&next);assert fs::replace(&path,&old,&next);
-        assert !fs::replace(&path,&old,&next);assert fs::replace(&path,&next,&old);return 42;}",
+        assert !fs::replace(&path,&old,&next);assert fs::replace(&path,&next,&old);
+        assert fs::publish(&path,&next,true);assert fs::publish(&path,&old,false);
+        assert fs::same_file(&path,&path);return 42;}",
     );
     cases.push((replace.as_bytes(), 0, b"42\n"));
     let mut examples: Vec<_> = std::fs::read_dir("examples/verified")
