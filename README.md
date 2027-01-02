@@ -35,11 +35,11 @@ fn main() -> i64 {
 
 **近期进展与下一步**
 
-- [x] [借用槽的登记与释放](docs/bootstrap-loan-chain.md)已接到判定证明。两次实跑记录的 117 项与 94 项观察值均与 Lean 模型一致。
 - [x] [解释器运行时错误](docs/bootstrap-diagnostics.md#解释器运行时错误的复查)可定位到源码行列，涵盖算术、下标、切片、参数和指令上限。
 - [x] [`io::write_err`](docs/error-stream.md) 已在两套编译器的解释、JIT、直接原生、优化原生和 Wasm 路径核对成功与失败。
+- [x] [验证与 Wasm 前端](docs/bootstrap-diagnostics.md#验证与-wasm-前端)能定位源码行列，含锁定依赖和独立库入口。
 - [ ] 证明借用调用中三参数转发与适配器的传参、返回和栈恢复。
-- [ ] 补齐验证和 Wasm 前端的源文件位置，保留原有字节诊断。
+- [ ] 通过显式离线更新恢复历史包名和锁中大小写混用的十六进制摘要。
 - [ ] 缩短优化构建时间，同时核对峰值内存和生成代码的运行速度。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
