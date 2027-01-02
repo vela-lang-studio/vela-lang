@@ -1,19 +1,48 @@
+// ET_DYN also covers PIE applications. Check the loadable program
+// headers before trusting section metadata about a dependency.
+fn link_dynamic_segment(data: &Vec<u8>, image: link_span) -> link_span {
+    let h = image.start;
+    let count = link_read(data, h + 56, 2);
+    link_check(count > 0 && link_read(data, h + 54, 2) == 56, "invalid ELF program headers");
+    let table = link_region(image, link_read(data, h + 32, 8), count * 56);
+    let mut segment = link_span { start: 0, end: 0 };
+    let mut p = table.start;
+    while p < table.end {
+        let kind = link_read(data, p, 4);
+        link_check(kind != 3, "expected a shared library without an interpreter");
+        if kind == 2 {
+            let n = link_read(data, p + 32, 8);
+            link_check(segment.end == 0 && n > 0, "invalid ELF dynamic segment");
+            segment = link_region(image, link_read(data, p + 8, 8), n);
+        }
+        p = p + 56;
+    }
+    link_check(segment.end != 0, "missing ELF dynamic segment");
+    return segment;
+}
+
 // Only explicit inputs can satisfy imports. Names in DT_NEEDED must
 // match the deployed files. This layer never opens a path on its own.
 fn link_dependency(data: &Vec<u8>, file: link_file, libraries: &mut Vec<i64>, providers: &mut Vec<i64>) {
     link_library_name(data, file.name);
     let elf = link_read_elf(data, file.data, 3, 11);
     link_check(elf.symbols.end > elf.symbols.start, "missing ELF dynamic symbol table");
+    let segment = link_dynamic_segment(data, file.data);
     let mut saw_table = false;
     let mut p = elf.sections.start;
     while p < elf.sections.end {
         if link_read(data, p + 4, 4) == 6 {
             let dynamic = link_contents(data, file.data, p);
+            link_check(dynamic.start == segment.start && dynamic.end == segment.end, "invalid ELF dynamic segment");
             link_check(!saw_table && (dynamic.end - dynamic.start) % 16 == 0 &&
                        link_read(data, p + 56, 8) == 16, "invalid ELF dynamic table");
             let mut t = dynamic.start;
             while t < dynamic.end && link_read(data, t, 8) != 0 {
-                if link_read(data, t, 8) == 14 {
+                let tag = link_read(data, t, 8);
+                if tag == 0x6fff_fffb {
+                    link_check((link_read(data, t + 8, 8) & 0x0800_0000) == 0, "expected a shared library, found PIE");
+                }
+                if tag == 14 {
                     let soname = link_string(data, elf.strings, link_read(data, t + 8, 8));
                     link_check(link_equal(data, file.name, soname), "shared library name differs from SONAME");
                 }

@@ -289,3 +289,17 @@ fn shadow_candidates_use_the_first_occurrence_of_each_library_directory() {
     assert!(run(&["libA.so", "./libB.so.1", "../other/obj.o"]).is_empty());
     assert_eq!(run(&["/x.so", "/lib/y.so"]), b"/y.so\0");
 }
+
+#[test]
+fn position_independent_applications_are_not_shared_libraries() {
+    let s = Session::bootstrap();
+    s.c_object("main.o", "int main(void){return 0;}");
+    ok(cc()
+        .current_dir(s.0.path())
+        .args(["-pie", "main.o", "-o", "program.so"]));
+    s.reject_image(
+        "exe",
+        &["main.o", "program.so"],
+        "expected a shared library",
+    );
+}

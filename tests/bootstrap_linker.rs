@@ -162,6 +162,17 @@ impl Session {
             .unwrap()
     }
 
+    fn reject_image(&self, kind: &str, inputs: &[&str], reason: &str) {
+        let failed = self.link_image(kind, "rejected", inputs);
+        assert_eq!(failed.status.code(), Some(1), "{inputs:?} {failed:?}");
+        let message = String::from_utf8_lossy(&failed.stdout);
+        assert!(
+            message.starts_with("#error link ") && message.contains(reason),
+            "{inputs:?} {message}"
+        );
+        assert!(!self.path("rejected").exists());
+    }
+
     fn c_object(&self, file: &str, source: &str) {
         fs::write(self.path("unit.c"), source).unwrap();
         ok(cc()
