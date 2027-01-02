@@ -12,7 +12,7 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
 }
 
 fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>,
-                path: &Vec<u8>, lock: &Vec<i64>) -> bool {
+                path: &Vec<u8>, lock: &Vec<i64>, files: &Vec<i64>) -> bool {
     driver_preserve_tools(path, options);
     if driver_certified(options) {
         driver_build_certified(&input, options, path);
@@ -27,13 +27,14 @@ fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entr
         driver_publish_build(path, &cached, options);
         return true;
     }
-    let data = driver_artifact(input, options, links, path);
+    let data = driver_artifact(input, options, links, path, files);
     driver_publish_build(path, &data, options);
     cache_store(&slot, &data);
     return false;
 }
 
-fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>) -> Vec<u8> {
+fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>,
+                   files: &Vec<i64>) -> Vec<u8> {
     if options.emit == emit_release() {
         let cc = driver_compiler_path(options);
         return driver_release(input, &cc, options.ffi != 0, links, path);
@@ -51,7 +52,7 @@ fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, p
         let bytes = wasm::build(input);
         return host_bytes(&bytes, 0);
     }
-    return driver_native(input, options, links, path);
+    return driver_native(input, options, links, path, files);
 }
 
 fn driver_run() {

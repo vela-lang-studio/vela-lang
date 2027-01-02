@@ -21,9 +21,16 @@ fn driver_package(dir: &Vec<i64>, manifest: &Vec<i64>, sources: &Vec<i64>, span:
 // Resolve all the inputs before publishing a fresh project. The root
 // manifest is written only after the library sources are complete.
 fn driver_bootstrap() {
-    pkg_check(env::count() == 3, "bootstrap requires -o NEW_DIRECTORY");
-    let option = driver_arg(1);
-    let mut root = driver_arg(2);
+    let rebuild = env::count() == 4;
+    pkg_check(env::count() == 3 || rebuild, "bootstrap requires -o NEW_DIRECTORY");
+    let mut start = 1;
+    if rebuild {
+        let flag = driver_arg(1);
+        pkg_check(driver_is(&flag, "--rebuild"), "expected bootstrap --rebuild -o NEW_DIRECTORY");
+        start = 2;
+    }
+    let option = driver_arg(start);
+    let mut root = driver_arg(start + 1);
     while vec::len(&root) > 1 && vec::get(&root, vec::len(&root) - 1) == 47 {
         let ignored = vec::pop(&mut root);
     }
@@ -32,6 +39,10 @@ fn driver_bootstrap() {
     pkg_text(&mut path, "bootstrap/toolchain");
     let rows = pack_read(&path);
     pkg_check(vec::len(&rows) > 0, "empty compiler package list");
+    if rebuild {
+        driver_rebuild(&root, &rows);
+        return;
+    }
     let mut project = vec::new();
     pkg_text(&mut project, "xeno");
     let mut manifest = project_manifest(&project, driver_version());
