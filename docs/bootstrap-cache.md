@@ -1,6 +1,6 @@
 # 自举工具链的完整应用缓存
 
-[统一工具链](bootstrap-toolchain.md)只在显式设置 `XENO_CACHE_DIR` 时缓存项目应用。适合重复构建较大的程序。小项目通常直接构建更快。默认不启用，不查询用户主目录。最小的 `--driver` 启动工具不复用缓存。Rust 种子的[路径查找](packages.md#构建和缓存)和[按包复用](incremental.md)单独实现。
+[统一工具链](bootstrap-toolchain.md)只在显式设置 `XENO_CACHE_DIR` 时缓存项目应用。适合重复构建较大的程序。小项目通常直接构建更快。默认不启用，不查询用户主目录。最小的 `--driver` 启动工具不复用磁盘缓存。[连续构建会话](bootstrap-session.md)只保留进程内的函数片段。Rust 种子的[路径查找](packages.md#构建和缓存)和[按包复用](incremental.md)单独实现。
 
 ## 同一快照的复用
 

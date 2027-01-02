@@ -2,6 +2,8 @@
 
 七包自举项目连续构建五次，包含首次完整构建与四次单包编辑。改 C 后端包时，进程内复用使本机的总耗时中位数降低 32.9%，改根包时降低 26.7%。单次冷建多用 6.6%。这组数据来自 `0e79347` 的独立批量入口，只测开发后端及构建步骤。常规单次构建没有保留片段的成本。另见[先行实验与负面对照](https://github.com/vela-lang-studio/vela-lang/blob/9d2e8aeb67a95857d074736c27ae231277c4694e/docs/bootstrap-incremental-study.md)、[原型复现脚本](https://github.com/vela-lang-studio/vela-lang/blob/9d2e8aeb67a95857d074736c27ae231277c4694e/benchmarks/bootstrap_parts_study.py)和[种子编译器的按包构建](incremental.md)。
 
+日常使用、协议和包含进程启动与产物发布的测量见[构建会话](bootstrap-session.md)。
+
 ## 可复用的范围
 
 [进程内会话](../bootstrap/backends/x86_64/session/object.xeno)只生成 Linux x86-64 普通应用的 ET_REL 目标文件。驱动控制会话的生存期，项目根目录或锁变化时应新建会话。驱动仍须从当前锁定图读取完整项目快照。首次成功构建留下完整源码、签名、类型布局与用户函数机器码。下一次构建与该基线逐包比较，先后修改多个包时会重新检查所有仍有差异的包。进程结束后片段消失。
