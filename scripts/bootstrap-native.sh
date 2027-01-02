@@ -91,6 +91,12 @@ for compiler in stage2 stage3; do
     test "$status" -eq 1
     test ! -s actual
     grep -q '^error at byte [0-9][0-9]*: assertion failed$' trap.err
+    for example in alignment packed_frame; do
+        PATH=/nonexistent "./$compiler" < "$root/examples/verified/$example.vela" > library
+        chmod +x library
+        PATH=/nonexistent ./library > actual
+        cmp expected actual
+    done
     reject "$compiler" 'fn main(){return}' 'expected ;'
     reject "$compiler" 'fn main()->i64{42;}' 'expected explicit return'
     reject "$compiler" 'fn main()->i64{return false;}' 'return type mismatch'

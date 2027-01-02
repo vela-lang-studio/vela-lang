@@ -57,8 +57,14 @@ fn recompile_library(session: &Session) {
     modified.push_str(
         r#"
 // stdlib fixture with UTF-8, quotes and escapes
-pub fn answer()->i64 { return helper(); }
-fn helper()->i64 { io::print("行\"\\\n"); return 42; }
+pub fn answer()->i64 { return helper(old(3)); }
+fn helper(n:i64)->i64 {
+    if n>0 {return helper(n-1);}
+    io::print("行\"\\\n");
+    return 42;
+}
+fn old(x:i64)->i64 { return x; }
+pub fn alias()->i64 { return User{n:42}.n; }
 "#,
     );
     fs::write(work.join("std/bytes.vela"), modified).unwrap();
@@ -101,7 +107,7 @@ fn helper()->i64 { io::print("行\"\\\n"); return 42; }
                 .contains(&format!("#error byte {} expected fn", user.len() + offset))
         );
     }
-    let invalid = "fn main()->i64{return bytes::helper();}";
+    let invalid = "fn main()->i64{return bytes::helper(1);}";
     let denied = session.run("variant", invalid.as_bytes());
     assert_eq!(denied.status.code(), Some(1));
     let pos = invalid.find("bytes").unwrap();
@@ -110,13 +116,23 @@ fn helper()->i64 { io::print("行\"\\\n"); return 42; }
             .contains(&format!("#error byte {pos} private function"))
     );
 
+    // A library cannot implicitly use declarations from its caller.
+    let user = b"struct User{n:i64} fn main()->i64{return bytes::alias();}";
+    let denied = session.run("variant", user);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("unknown local"));
+
     // Adding unrelated functions to an imported module must not change the output.
-    let src = include_bytes!("../../examples/verified/packed_frame.vela");
-    let before = session.run("stage2", src);
-    let after = session.run("variant", src);
-    assert!(before.status.success() && after.status.success());
-    assert_eq!(before.stdout.len(), after.stdout.len());
-    assert!(before.stdout == after.stdout);
+    for src in [
+        include_str!("../../examples/verified/packed_frame.vela"),
+        include_str!("../../examples/verified/byte_order.vela"),
+    ] {
+        let before = session.run("stage2", src.as_bytes());
+        let after = session.run("variant", src.as_bytes());
+        assert!(before.status.success() && after.status.success());
+        assert_eq!(before.stdout.len(), after.stdout.len());
+        assert!(before.stdout == after.stdout);
+    }
 }
 
 fn diagnostics(session: &Session) {
