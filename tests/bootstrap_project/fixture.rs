@@ -135,3 +135,11 @@ pub fn generations(loader: &str, cases: &[(&[u8], i32, &[u8])]) {
         }
     }
 }
+
+pub fn project_source() -> String {
+    include_str!("../../bootstrap/project/sources")
+        .lines()
+        .map(|file| fs::read_to_string(format!("bootstrap/project/{file}")).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}

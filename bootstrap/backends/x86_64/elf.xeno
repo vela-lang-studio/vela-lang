@@ -1,0 +1,59 @@
+fn c_linkage() -> bool {
+    return false;
+}
+
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = 3 + vec::len(functions);
+    while vec::len(out) < h + 176 { vec::push(out, 0); }
+    vec::set(out, 0, h);
+    machine(out, runtime_image());
+    let start = vec::len(out) - h;
+
+    // ELF64, little-endian, ET_DYN, EM_X86_64. No interpreter or section table.
+    set_dword(out, h, 0x464c457f);
+    set_dword(out, h + 4, 0x010102);
+    set_dword(out, h + 16, 0x003e0003);
+    set_dword(out, h + 20, 1);
+    set_dword(out, h + 24, start);
+    set_dword(out, h + 32, 64);
+    set_dword(out, h + 52, 0x00380040);
+    set_dword(out, h + 56, 2);
+    // PT_LOAD (RX) and PT_GNU_STACK (RW).
+    set_dword(out, h + 64, 1);
+    set_dword(out, h + 68, 5);
+    set_dword(out, h + 112, 4096);
+    set_dword(out, h + 120, 0x6474e551);
+    set_dword(out, h + 124, 6);
+    set_dword(out, h + 168, 16);
+
+    machine(out, "4989e4"); // mov r12, rsp
+    reference(out, 0xe8, 3 + entry);
+    if vec::get(functions, entry + 1) == 14 {
+        print_number(out, true, vec::get(functions, entry));
+    }
+    machine(out, "31ffb83c0000000f05"); // exit(0)
+    return;
+}
+
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = vec::get(out, 0);
+    let size = vec::len(out) - h;
+    // This also bounds all relative displacements, including calls and literals.
+    check(size <= 0x7fffffff, 0, "program exceeds the 2 GiB relative-address range");
+    set_dword(out, h + 96, size);
+    set_dword(out, h + 104, size);
+    return;
+}
+
+fn image_start(out: &Vec<i64>) -> i64 {
+    return vec::get(out, 0);
+}
+
+fn publish_image(out: &Vec<i64>) {
+    let mut i = image_start(out);
+    while i < vec::len(out) {
+        io::write(vec::get(out, i));
+        i = i + 1;
+    }
+    return;
+}

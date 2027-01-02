@@ -1,0 +1,219 @@
+fn unescape(ch: i64, pos: i64) -> i64 {
+    if ch == 34 || ch == 92 {
+        return ch;
+    }
+    if ch == 110 {
+        return 10;
+    }
+    if ch == 114 {
+        return 13;
+    }
+    if ch == 116 {
+        return 9;
+    }
+    check(ch == 48, pos, "unknown string escape");
+    return 0;
+}
+
+fn literal(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let mut i = cursor(state) + 1;
+    let stop = end(s, cursor(state)) - 1;
+    let id = fresh(state, 3);
+    let mut bytes = vec::new();
+    while i < stop {
+        let mut ch = byte(s, i);
+        if ch == 92 {
+            i = i + 1;
+            ch = unescape(byte(s, i), i - 1);
+        }
+        vec::push(&mut bytes, ch);
+        i = i + 1;
+    }
+    if emitting(vec::get(state, 3)) { emit_literal(out, id, &bytes); }
+    step(s, state);
+    return id;
+}
+
+fn constructor_type(s: &Vec<i64>, functions: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
+    if matches(s, cursor(state), "{") && letter(byte(s, name)) && local(s, state, name) < 0 {
+        return record_type(s, functions, name);
+    }
+    return 0;
+}
+
+fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64) -> i64 {
+    expect(s, state, "{");
+    let id = fresh(state, ty);
+    let emit = emitting(vec::get(state, 3));
+    if emit { begin_record(out, functions, id); }
+    let mut seen = vec::new();
+    let count = vec::get(functions, ty + 5);
+    let first = first_field(functions, ty);
+    while vec::len(&seen) < count { vec::push(&mut seen, 0); }
+    let mut more = true;
+    let mut initialized = 0;
+    while more && !matches(s, cursor(state), "}") {
+        let label = ident(s, state);
+        let field = member(s, functions, ty, label);
+        let index = (field - first) / 4;
+        check(vec::get(&seen, index) == 0, label, "duplicate field initializer");
+        vec::set(&mut seen, index, 1);
+        initialized = initialized + 1;
+        expect(s, state, ":");
+        let item = expression(out, s, functions, state, 1);
+        require_type(s, functions, type_of(item), vec::get(functions, field + 1), vec::get(state, 4), "field type mismatch");
+        if emit { init_field(out, functions, id, field, item); }
+        more = eat(s, state, ",");
+    }
+    expect(s, state, "}");
+    if initialized != count {
+        let mut i = 0;
+        while vec::get(&seen, i) != 0 { i = i + 1; }
+        error_prefix(name);
+        io::print("missing field '");
+        write_name(s, vec::get(functions, first + i * 4));
+        io::println("'");
+        assert false;
+    }
+    return id;
+}
+
+fn array_literal(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let emit = emitting(vec::get(state, 3));
+    let first = expression(out, s, functions, state, 1);
+    let element = type_of(first);
+    check(is_integer(element), vec::get(state, 4), "expected an integer array element");
+    if eat(s, state, ";") {
+        let ty = array_type(s, state, element);
+        expect(s, state, "]");
+        let id = fresh(state, ty);
+        if emit { emit_repeat(out, functions, id, first); }
+        return id;
+    }
+    // Each list element consumes expression budget, so all fit in 65536 bytes.
+    let mut items = vec::new();
+    if emit { append_item(out, &mut items, first, 0); }
+    let mut n = 1;
+    while eat(s, state, ",") && !matches(s, cursor(state), "]") {
+        let item = expression(out, s, functions, state, 1);
+        require_kind(type_of(item), element, vec::get(state, 4));
+        if emit { append_item(out, &mut items, item, n); }
+        n = n + 1;
+    }
+    expect(s, state, "]");
+    let id = fresh(state, array_tag(element, n));
+    if emit { emit_list(out, functions, id, &items); }
+    return id;
+}
+
+fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>) -> Operand {
+    let pos = cursor(state);
+    let mode = vec::get(state, 3);
+    let emit = emitting(mode);
+    if at_entry(mode) {
+        let borrowed = matches(s, pos, "&") && matches(s, skip(s, end(s, pos)), "result");
+        check(!borrowed && !matches(s, pos, "result"), pos, "result is unavailable at entry");
+    }
+    if eat(s, state, "[") { return evaluated(array_literal(out, s, functions, state)); }
+    if mode > 1 && eat(s, state, "result") {
+        let ret = (mode - 2) / 2;
+        check(ret != 0, pos, "unit function has no result");
+        let id = fresh(state, ret);
+        if emit && !is_owner(ret) { emit_result(out, functions, id); }
+        return evaluated(id);
+    }
+    if eat(s, state, "&") {
+        if mode > 1 && eat(s, state, "result") {
+            let ret = (mode - 2) / 2;
+            check(is_owner(ret), pos, "expected a returned vector to borrow");
+            let id = fresh(state, vector_type(element_type(ret), 1));
+            if emit { emit_result(out, functions, id); }
+            return evaluated(id);
+        }
+        let mut borrow = 1;
+        if eat(s, state, "mut") { borrow = 2; }
+        let name = ident(s, state);
+        return read_local(out, s, functions, state, name, pos, borrow);
+    }
+    if byte(s, pos) == 34 {
+        return evaluated(literal(out, s, state));
+    }
+    if eat(s, state, "true") || eat(s, state, "false") {
+        let id = fresh(state, 2);
+        if !emit { return evaluated(id); }
+        if matches(s, pos, "true") {
+            emit_constant(out, id, 1);
+        } else {
+            emit_constant(out, id, 0);
+        }
+        return evaluated(id);
+    }
+    if eat(s, state, "~") {
+        let operand = expression(out, s, functions, state, 11);
+        check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer");
+        let id = fresh(state, type_of(operand));
+        if emit { emit_not(out, id, operand); }
+        return evaluated(id);
+    }
+    if eat(s, state, "!") {
+        let operand = expression(out, s, functions, state, 11);
+        check(type_of(operand) == 2, vec::get(state, 4), "expected boolean");
+        let id = fresh(state, 2);
+        if emit { emit_not(out, id, operand); }
+        return evaluated(id);
+    }
+    if eat(s, state, "(") {
+        let inner = parse_operand(out, s, functions, state, 1);
+        expect(s, state, ")");
+        return inner;
+    }
+    let negative = eat(s, state, "-");
+    if negative && !digit(byte(s, cursor(state))) {
+        let operand = expression(out, s, functions, state, 11);
+        check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer operands");
+        let id = fresh(state, type_of(operand));
+        if emit { emit_operator(out, s, pos, -1, operand, id); }
+        return evaluated(id);
+    }
+    if digit(byte(s, cursor(state))) {
+        let n = number(s, state, negative, false);
+        let id = fresh(state, 14);
+        if emit { emit_constant(out, id, n); }
+        return evaluated(id);
+    }
+    let target = integer_type(s, pos);
+    if target != 0 {
+        step(s, state);
+        expect(s, state, "(");
+        let start = cursor(state);
+        if target == 15 && digit(byte(s, start)) && matches(s, skip(s, end(s, start)), ")") {
+            let bits = number(s, state, false, true);
+            expect(s, state, ")");
+            let id = fresh(state, target);
+            if emit { emit_constant(out, id, bits); }
+            return evaluated(id);
+        }
+        let inner = expression(out, s, functions, state, 1);
+        check(is_integer(type_of(inner)), vec::get(state, 4), "expected integer");
+        expect(s, state, ")");
+        let id = fresh(state, target);
+        if emit { emit_cast(out, inner, id, pos); }
+        return evaluated(id);
+    }
+    let name = ident(s, state);
+    let ty = constructor_type(s, functions, state, name);
+    if ty != 0 { return evaluated(construct(out, s, functions, state, name, ty)); }
+    if eat(s, state, "::") {
+        let member = ident(s, state);
+        if matches(s, cursor(state), "{") {
+            let imported = imported_record(s, functions, name, member);
+            return evaluated(construct(out, s, functions, state, name, imported));
+        }
+        expect(s, state, "(");
+        return evaluated(call(out, s, functions, state, name, member));
+    }
+    if eat(s, state, "(") {
+        return evaluated(call(out, s, functions, state, name, -1));
+    }
+    return read_local(out, s, functions, state, name, name, 0);
+}

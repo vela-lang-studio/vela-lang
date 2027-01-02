@@ -1,0 +1,211 @@
+// Each node refers to strings in the lock and a range in the edge list.
+// Store fixed-width records so a direct dependency is just its package number.
+struct pkg_node {
+    name: pkg_span, version: pkg_span, origin: pkg_span, checksum: pkg_span, edges: pkg_span
+}
+
+fn pkg_save_span(data: &mut Vec<i64>, span: pkg_span) {
+    vec::push(data, span.start);
+    vec::push(data, span.end);
+    return;
+}
+
+fn pkg_load_span(data: &Vec<i64>, i: i64) -> pkg_span {
+    return pkg_span { start: vec::get(data, i), end: vec::get(data, i + 1) };
+}
+
+fn pkg_count(nodes: &Vec<i64>) -> i64 {
+    return vec::len(nodes) / 10;
+}
+
+fn pkg_at(nodes: &Vec<i64>, id: i64) -> pkg_node {
+    let i = id * 10;
+    return pkg_node {
+        name: pkg_load_span(nodes, i),
+        version: pkg_load_span(nodes, i + 2),
+        origin: pkg_load_span(nodes, i + 4),
+        checksum: pkg_load_span(nodes, i + 6),
+        edges: pkg_load_span(nodes, i + 8)
+    };
+}
+
+fn pkg_store_node(nodes: &mut Vec<i64>, node: pkg_node) {
+    pkg_save_span(nodes, node.name);
+    pkg_save_span(nodes, node.version);
+    pkg_save_span(nodes, node.origin);
+    pkg_save_span(nodes, node.checksum);
+    pkg_save_span(nodes, node.edges);
+    return;
+}
+
+// Locate the exact name or its first vacant slot. Hashes never decide identity.
+fn pkg_slot(lock: &Vec<i64>, nodes: &Vec<i64>, names: &Vec<i64>, name: pkg_span) -> i64 {
+    let mut slot = 0;
+    let mut i = name.start;
+    while i < name.end {
+        slot = (slot * 31 + vec::get(lock, i)) % vec::len(names);
+        i = i + 1;
+    }
+    while vec::get(names, slot) >= 0 {
+        let id = vec::get(names, slot);
+        if pkg_same(lock, pkg_at(nodes, id).name, lock, name) { return slot; }
+        slot = (slot + 1) % vec::len(names);
+    }
+    return slot;
+}
+
+fn pkg_lex(s: &Vec<i64>, a: pkg_span, t: &Vec<i64>, b: pkg_span) -> i64 {
+    let mut i = 0;
+    while a.start + i < a.end && b.start + i < b.end {
+        let x = vec::get(s, a.start + i);
+        let y = vec::get(t, b.start + i);
+        if x < y { return -1; }
+        if x > y { return 1; }
+        i = i + 1;
+    }
+    if a.end - a.start < b.end - b.start { return -1; }
+    if a.end - a.start > b.end - b.start { return 1; }
+    return 0;
+}
+
+fn pkg_edges(lock: &Vec<i64>, at: i64, nodes: &Vec<i64>, names: &Vec<i64>, edges: &mut Vec<i64>) -> i64 {
+    let mut p = pkg_trivia(lock, pkg_expect(lock, at, "["));
+    let mut previous = pkg_span { start: 0, end: 0 };
+    while pkg_byte(lock, p) != 93 {
+        let dep = pkg_string(lock, p);
+        let id = vec::get(names, pkg_slot(lock, nodes, names, dep));
+        pkg_check(id >= 0, "dependency must precede its consumer in lock");
+        pkg_check(pkg_lex(lock, previous, lock, dep) < 0, "duplicate or unordered dependency");
+        vec::push(edges, id);
+        previous = dep;
+        p = pkg_trivia(lock, dep.end + 1);
+        if pkg_byte(lock, p) != 93 { p = pkg_trivia(lock, pkg_expect(lock, p, ",")); }
+    }
+    return pkg_line(lock, p + 1);
+}
+
+// The seed finishes each package after visiting its sorted children. Every
+// completed node must be the next lock entry, including the final application.
+fn pkg_order(nodes: &Vec<i64>, edges: &Vec<i64>) {
+    let root = pkg_count(nodes) - 1;
+    let mut stack = vec::new();
+    vec::push(&mut stack, root);
+    vec::push(&mut stack, pkg_at(nodes, root).edges.start);
+    let mut finished = 0;
+    while vec::len(&stack) > 0 {
+        let edge = vec::pop(&mut stack);
+        let id = vec::pop(&mut stack);
+        if edge < pkg_at(nodes, id).edges.end {
+            vec::push(&mut stack, id);
+            vec::push(&mut stack, edge + 1);
+            let dep = vec::get(edges, edge);
+            if dep >= finished {
+                vec::push(&mut stack, dep);
+                vec::push(&mut stack, pkg_at(nodes, dep).edges.start);
+            }
+        } else {
+            pkg_check(id == finished, "unreachable or out-of-order package in lock");
+            finished = finished + 1;
+        }
+    }
+    return;
+}
+
+fn pkg_vendor(lock: &Vec<i64>, origin: pkg_span) -> bool {
+    return pkg_prefix(lock, origin.start, "vendor:");
+}
+
+fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span, sum: pkg_span) {
+    let mut expected = vec::new();
+    pkg_text(&mut expected, "vendor:");
+    pkg_append(&mut expected, lock, name);
+    vec::push(&mut expected, 47);
+    pkg_append(&mut expected, lock, version);
+    pkg_check(pkg_same(lock, origin, &expected, pkg_all(&expected)), "invalid vendor source in lock");
+    pkg_check(sum.end - sum.start == 64, "invalid checksum in lock");
+    let mut i = sum.start;
+    while i < sum.end {
+        let b = vec::get(lock, i);
+        pkg_check(pkg_digit(b) || b >= 97 && b <= 102, "invalid checksum in lock");
+        i = i + 1;
+    }
+    return;
+}
+
+fn pkg_lock(lock: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) {
+    let mut p = pkg_field(lock, pkg_start(lock), "format");
+    pkg_check(pkg_byte(lock, p) == 49, "unsupported lock format");
+    p = pkg_line(lock, p + 1);
+    // The required fields alone occupy more than 32 bytes per package.
+    let mut names = vec::new();
+    while vec::len(&names) <= vec::len(lock) / 32 { vec::push(&mut names, -1); }
+    while p < vec::len(lock) {
+        p = pkg_expect(lock, pkg_expect(lock, p, "[["), "package");
+        p = pkg_line(lock, pkg_expect(lock, p, "]]"));
+        let missing = pkg_span { start: 0, end: 0 };
+        let mut name = missing;
+        let mut version = missing;
+        let mut origin = missing;
+        let mut sum = missing;
+        let start = vec::len(edges);
+        let mut listed = false;
+        while p < vec::len(lock) && vec::get(lock, p) != 91 {
+            let key = pkg_key(lock, p);
+            p = pkg_expect(lock, pkg_after(lock, p, key), "=");
+            if pkg_is(lock, key, "dependencies") {
+                pkg_check(!listed, "duplicate dependencies in lock");
+                p = pkg_edges(lock, p, nodes, &names, edges);
+                listed = true;
+            } else {
+                let value = pkg_string(lock, p);
+                let mut known = false;
+                if pkg_is(lock, key, "name") {
+                    pkg_check(name.start == 0, "duplicate name in lock");
+                    name = value;
+                    known = true;
+                }
+                if pkg_is(lock, key, "version") {
+                    pkg_check(version.start == 0, "duplicate version in lock");
+                    version = value;
+                    known = true;
+                }
+                if pkg_is(lock, key, "source") {
+                    pkg_check(origin.start == 0, "duplicate source in lock");
+                    origin = value;
+                    known = true;
+                }
+                if !known {
+                    pkg_check(pkg_is(lock, key, "checksum") && sum.start == 0,
+                        "unknown or duplicate lock field");
+                    sum = value;
+                }
+                p = pkg_line(lock, value.end + 1);
+            }
+        }
+        pkg_check(name.start != 0 && version.start != 0 && origin.start != 0 && listed,
+            "missing field in locked package");
+        pkg_check(pkg_name(lock, name), "invalid package name");
+        let slot = pkg_slot(lock, nodes, &names, name);
+        pkg_check(vec::get(&names, slot) == -1, "duplicate package name in lock");
+        vec::set(&mut names, slot, pkg_count(nodes));
+        let locked = pkg_parse_version(lock, version, false);
+        if pkg_vendor(lock, origin) {
+            pkg_pin(lock, origin, name, version, sum);
+        } else {
+            pkg_check(sum.start == 0, "unexpected checksum on local package");
+        }
+        if p == vec::len(lock) {
+            pkg_check(pkg_is(lock, origin, "."), "expected application root");
+        } else {
+            pkg_check(pkg_vendor(lock, origin) || pkg_prefix(lock, origin.start, "path:"),
+                "unsupported dependency source");
+        }
+        pkg_store_node(nodes, pkg_node {
+            name: name, version: version, origin: origin, checksum: sum,
+            edges: pkg_span { start: start, end: vec::len(edges) }
+        });
+    }
+    pkg_check(pkg_count(nodes) > 0, "empty lock");
+    pkg_order(nodes, edges);
+    return;
+}

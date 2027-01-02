@@ -1,0 +1,51 @@
+fn begin_short(out: &mut Vec<i64>, left: i64, level: i64) -> i64 {
+    machine(out, "4885c0"); // test rax, rax
+    if level == 1 { return branch(out, 0x85); } // or: jnz
+    return branch(out, 0x84); // and: jz
+}
+
+fn end_short(out: &mut Vec<i64>, site: i64, left: i64, right: i64) {
+    patch_here(out, site);
+    return;
+}
+
+fn begin_if(out: &mut Vec<i64>, condition: i64) -> i64 {
+    machine(out, "4885c0");
+    return branch(out, 0x84);
+}
+
+fn begin_else(out: &mut Vec<i64>, site: i64) -> i64 {
+    let done = branch(out, 0xe9);
+    patch_here(out, site);
+    return done;
+}
+
+fn end_if(out: &mut Vec<i64>, site: i64) {
+    patch_here(out, site);
+    return;
+}
+
+fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    return vec::len(out);
+}
+
+fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 {
+    return begin_if(out, condition);
+}
+
+fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
+    let site = branch(out, 0xe9);
+    patch(out, site, head);
+    patch_here(out, done);
+    return;
+}
+
+fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
+    let mut handler = rt_assertion();
+    if kind == 1 { handler = rt_precondition(); }
+    if kind == 2 { handler = rt_postcondition(); }
+    if kind == 3 { handler = rt_invariant(); }
+    machine(out, "4885c0");
+    trap(out, 0x84, pos, handler);
+    return;
+}

@@ -1,0 +1,104 @@
+// State starts with cursor, temporary counter, expression budget, predicate mode,
+// root offset, end of the name index, newest borrowed local, next entry value,
+// first ownership error, newest vector owner and current namespace.
+// Modes are -2 for a proof-only range, -1 for old, 0 in code, 1 in other
+// contracts and 2 + twice the return type for postconditions. Add 1 during collection.
+fn buckets_start() -> i64 {
+    return 11;
+}
+
+fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
+    let stop = function_stop(s, functions, f);
+    let mut buckets = 8;
+    while buckets < (stop - vec::get(functions, f)) / 16 {
+        buckets = buckets * 2;
+    }
+    let start = buckets_start() + buckets;
+    vec::push(state, start);
+    while vec::len(state) < start {
+        vec::push(state, -1);
+    }
+    return;
+}
+
+fn locals_start(state: &Vec<i64>) -> i64 {
+    return vec::get(state, 5);
+}
+
+fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
+    return name_bucket(s, name, buckets_start(), locals_start(state));
+}
+
+fn name_bucket(s: &Vec<i64>, name: i64, start: i64, stop: i64) -> i64 {
+    let mask = stop - start - 1;
+    let mut hash = 0;
+    let mut i = name;
+    while letter(byte(s, i)) || digit(byte(s, i)) {
+        hash = (hash * 31 + byte(s, i)) & mask;
+        i = i + 1;
+    }
+    return start + hash;
+}
+
+// Local slots: name, type, mutability, moved, loan, previous bucket and loan,
+// first use of a loop input, definitely written in this iteration, previous owner,
+// cumulative machine words through this binding (including parameters).
+fn local_size() -> i64 {
+    return 11;
+}
+
+fn words(types: &Vec<i64>, ty: i64) -> i64 {
+    if !is_aggregate(ty) { return 1; }
+    if is_slice(ty) { return 2; }
+    return (layout_size(types, ty) + 7) / 8;
+}
+
+fn words_before(state: &Vec<i64>, i: i64) -> i64 {
+    if i == locals_start(state) { return 0; }
+    return vec::get(state, i - 1);
+}
+
+fn local(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
+    let mut i = vec::get(state, bucket(s, state, name));
+    while i >= 0 {
+        if same_name(s, vec::get(state, i), name) {
+            return i;
+        }
+        i = vec::get(state, i + 5);
+    }
+    return -1;
+}
+
+fn bind(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool) {
+    let head = bucket(s, state, name);
+    let previous = vec::get(state, head);
+    let index = vec::len(state);
+    vec::set(state, head, index);
+    push_local(functions, state, name, ty, mutable, previous);
+    return;
+}
+
+fn push_local(types: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutable: bool, previous: i64) {
+    let count = words_before(&state, vec::len(&state)) + words(types, ty);
+    vec::push(state, name);
+    vec::push(state, ty);
+    if mutable {
+        vec::push(state, 1);
+    } else {
+        vec::push(state, 0);
+    }
+    vec::push(state, 0);
+    vec::push(state, 0);
+    vec::push(state, previous);
+    vec::push(state, -1);
+    vec::push(state, -1);
+    vec::push(state, 1);
+    let owner = vec::get(state, 9);
+    vec::push(state, owner);
+    vec::push(state, count);
+    if is_owner(ty) {
+        let index = vec::len(state) - local_size();
+        vec::set(state, 9, index);
+    }
+    return;
+}

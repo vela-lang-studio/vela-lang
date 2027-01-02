@@ -1,0 +1,183 @@
+fn lookup(s: &Vec<i64>, functions: &Vec<i64>, module: i64, name: i64) -> i64 {
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if namespace(functions, f) == module && same_name(s, vec::get(functions, f), name) {
+            return f;
+        }
+        f = next_function(functions, f);
+    }
+    return -1;
+}
+
+fn skip_contracts(s: &Vec<i64>, state: &mut Vec<i64>) {
+    // Check clause order only when typing the declarations in source order.
+    while eat(s, state, "requires") || eat(s, state, "modifies") ||
+        eat(s, state, "ensures") || eat(s, state, "decreases") {
+        let mut braces = 0;
+        let mut brackets = 0;
+        while braces != 0 || brackets != 0 || !eat(s, state, ";") {
+            let pos = cursor(state);
+            check(byte(s, pos) >= 0 && (brackets > 0 || !matches(s, pos, ";")), pos, "expected ; after contract");
+            if matches(s, pos, "[") { brackets = brackets + 1; }
+            if brackets > 0 && matches(s, pos, "]") { brackets = brackets - 1; }
+            if matches(s, pos, "{") { braces = braces + 1; }
+            if matches(s, pos, "}") {
+                check(braces > 0, pos, "expected ; after contract");
+                braces = braces - 1;
+            }
+            step(s, state);
+        }
+    }
+    return;
+}
+
+fn skip_braces(s: &Vec<i64>, state: &mut Vec<i64>) {
+    expect(s, state, "{");
+    let mut depth = 1;
+    while depth > 0 {
+        let pos = cursor(state);
+        check(byte(s, pos) >= 0, pos, "expected }");
+        if matches(s, pos, "{") {
+            depth = depth + 1;
+            check(depth <= 64, pos, "block nesting limit exceeded");
+        }
+        if matches(s, pos, "}") {
+            depth = depth - 1;
+        }
+        step(s, state);
+    }
+    return;
+}
+
+// C has a single struct tag namespace across all linked packages. The
+// private representation of every unexposed record is still package-local.
+fn expose_record(s: &Vec<i64>, types: &mut Vec<i64>, ty: i64, pos: i64) {
+    if vec::get(types, ty + 3) == 2 { return; }
+    check(vec::get(types, ty + 3) != 0, pos, "C ABI requires a public struct");
+    let tag = vec::get(types, ty + 4);
+    check(!reserved_c_symbol(s, tag), pos, "reserved C symbol in struct");
+    let mut i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        check(!reserved_c_symbol(s, vec::get(types, i)), pos, "reserved C symbol in struct");
+        i = i + 4;
+    }
+    let mut other = vec::get(types, 2);
+    while other < vec::get(types, 0) {
+        check(vec::get(types, other + 3) != 2 || !same_name(s, tag, vec::get(types, other + 4)), pos, "duplicate C struct tag");
+        other = next_record(types, other);
+    }
+    vec::set(types, ty + 3, 2);
+    i = first_field(types, ty);
+    while i < next_record(types, ty) {
+        let child = vec::get(types, i + 1);
+        if is_record(child) { expose_record(s, types, child, pos); }
+        i = i + 4;
+    }
+    return;
+}
+
+fn check_signature(s: &Vec<i64>, types: &mut Vec<i64>, functions: &Vec<i64>, f: i64, public: bool) {
+    let name = vec::get(functions, f);
+    let ret = vec::get(functions, f + 1);
+    if public {
+        let mut j = f + 1;
+        while j < next_function(functions, f) {
+            let ty = vec::get(functions, j);
+            check(!is_record(ty) || vec::get(types, ty + 3) != 0, name, "public signature uses a private struct");
+            if j == f + 1 { j = first_parameter(f) + 1; } else { j = j + 2; }
+        }
+    }
+    if abi(functions, f) != 0 {
+        let mut i = first_parameter(f);
+        while i <= next_function(functions, f) {
+            let mut ty = ret;
+            if i < next_function(functions, f) { ty = vec::get(functions, i + 1); }
+            if is_record(ty) {
+                expose_record(s, types, ty, name);
+            } else {
+                let buffer = i < next_function(functions, f) && is_slice(ty);
+                check(ty == 0 || is_integer(ty) || buffer, name,
+                    "C ABI requires integer parameters, public structs or #[ptr_len] slices and an integer, public struct or unit return");
+            }
+            i = i + 2;
+        }
+    }
+    check(!is_vector_borrow(ret) && !is_slice(ret), name, "cannot return a borrow");
+    return;
+}
+
+fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, start: i64, module: i64) {
+    let mut state = vec::new();
+    vec::push(&mut state, skip(s, start));
+    while byte(s, cursor(&state)) >= 0 {
+        let public = eat(s, &mut state, "pub");
+        if eat(s, &mut state, "struct") {
+            check(!standard_module(module), cursor(&state), "unexpected standard library struct");
+            record(s, types, &mut state, public);
+        } else {
+            let mut kind = 0;
+            if eat(s, &mut state, "extern") {
+                expect(s, &mut state, "\"C\"");
+                if public { kind = 2; } else { kind = 1; }
+            }
+            expect(s, &mut state, "fn");
+            let name = ident(s, &mut state);
+            if kind != 0 {
+                check(c_linkage(), name, "C ABI requires the C emitter and a linker");
+                check(!reserved_c_symbol(s, name), name, "reserved C symbol");
+                vec::set(types, 4, 1);
+            }
+            check(lookup(s, functions, module, name) < 0, name, "duplicate function");
+            let f = vec::len(functions);
+            vec::push(functions, name);
+            vec::push(functions, 0);
+            vec::push(functions, 0);
+            vec::push(functions, 0);
+            let tag = 4 * module + kind;
+            if public { vec::push(functions, tag); } else { vec::push(functions, -tag); }
+            expect(s, &mut state, "(");
+            if !eat(s, &mut state, ")") {
+                let mut more = true;
+                while more {
+                    let ptr_len = eat(s, &mut state, "#");
+                    if ptr_len {
+                        expect(s, &mut state, "[");
+                        expect(s, &mut state, "ptr_len");
+                        expect(s, &mut state, "]");
+                    }
+                    let param = ident(s, &mut state);
+                    let mut earlier = first_parameter(f);
+                    while earlier < vec::len(functions) {
+                        check(!same_name(s, param, vec::get(functions, earlier)), param, "duplicate parameter");
+                        earlier = earlier + 2;
+                    }
+                    expect(s, &mut state, ":");
+                    let ty = parse_type(s, types, &mut state);
+                    if ptr_len {
+                        check(kind != 0 && is_slice(ty), param, "#[ptr_len] requires a C ABI slice parameter");
+                    } else {
+                        check(kind == 0 || !is_slice(ty), param, "C ABI slice parameters require #[ptr_len]");
+                    }
+                    vec::push(functions, param);
+                    vec::push(functions, ty);
+                    more = eat(s, &mut state, ",") && !matches(s, cursor(&state), ")");
+                }
+                expect(s, &mut state, ")");
+            }
+            let n = (vec::len(functions) - first_parameter(f)) / 2;
+            vec::set(functions, f + 3, n);
+            if eat(s, &mut state, "->") {
+                vec::set(functions, f + 1, parse_type(s, types, &mut state));
+            }
+            check_signature(s, types, functions, f, public);
+            vec::set(functions, f + 2, cursor(&state));
+            if kind == 1 {
+                expect(s, &mut state, ";");
+            } else {
+                skip_contracts(s, &mut state);
+                skip_braces(s, &mut state);
+            }
+        }
+    }
+    return;
+}

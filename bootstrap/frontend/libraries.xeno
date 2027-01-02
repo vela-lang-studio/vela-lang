@@ -1,0 +1,154 @@
+fn library(s: &Vec<i64>, name: i64) -> i64 {
+    let mut id = 1;
+    while id <= library_count() {
+        if matches(s, name, library_name(id)) { return id; }
+        id = id + 1;
+    }
+    return 0;
+}
+
+fn layout_query(s: &Vec<i64>, name: i64, member: i64) -> bool {
+    return member >= 0 && matches(s, name, "mem") &&
+        (matches(s, member, "size_of") || matches(s, member, "align_of") || matches(s, member, "offset_of"));
+}
+
+// Application calls name a module. A library may call its own helpers by
+// name. Scan tokens without entering strings, comments or field selections.
+fn references(s: &Vec<i64>, module: i64, start: i64, stop: i64, needed: &mut Vec<i64>) -> bool {
+    let mut files = false;
+    let mut p = start;
+    if module != 0 {
+        // An entry capture named old is not a call to a library helper.
+        let mut state = vec::new();
+        vec::push(&mut state, start);
+        skip_contracts(s, &mut state);
+        p = cursor(&state);
+    }
+    let mut previous = p;
+    while p < stop && byte(s, p) >= 0 {
+        let next = skip(s, end(s, p));
+        if matches(s, p, "fs") && matches(s, next, "::") { files = true; }
+        if module == 0 {
+            if matches(s, next, "::") {
+                let id = library(s, p);
+                let member = skip(s, end(s, next));
+                if id != 0 && !layout_query(s, p, member) {
+                    vec::push(needed, id);
+                    vec::push(needed, member);
+                }
+            }
+        } else {
+            if letter(byte(s, p)) && matches(s, next, "(") &&
+                !matches(s, previous, ".") && !matches(s, previous, "::") {
+                vec::push(needed, module);
+                vec::push(needed, p);
+            }
+        }
+        previous = p;
+        p = next;
+    }
+    return files;
+}
+
+fn imported(needed: &Vec<i64>, module: i64) -> bool {
+    let mut i = 0;
+    while i < vec::len(needed) {
+        if vec::get(needed, i) == module { return true; }
+        i = i + 2;
+    }
+    return false;
+}
+
+fn function_stop(s: &Vec<i64>, functions: &Vec<i64>, f: i64) -> i64 {
+    let next = next_function(functions, f);
+    if next < vec::len(functions) { return vec::get(functions, next); }
+    return vec::len(s);
+}
+
+// Keep all application functions. Follow library calls once per body,
+// deferring visibility and unknown-name errors to normal call checking.
+fn link_libraries(s: &Vec<i64>, functions: &Vec<i64>, roots: Vec<i64>, types: &mut Vec<i64>) {
+    let mut pending = roots;
+    let mut keep = vec::new();
+    if vec::len(&pending) != 0 {
+        while vec::len(&keep) < vec::len(functions) { vec::push(&mut keep, 0); }
+    }
+    while vec::len(&pending) > 0 {
+        let name = vec::pop(&mut pending);
+        let module = vec::pop(&mut pending);
+        let f = lookup(s, functions, module, name);
+        if f >= 0 && vec::get(&keep, f) == 0 {
+            vec::set(&mut keep, f, 1);
+            if references(s, module, vec::get(functions, f + 2), function_stop(s, functions, f), &mut pending) { vec::set(types, 5, 1); }
+        }
+    }
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        let next = next_function(functions, f);
+        if !standard_module(namespace(functions, f)) || vec::get(&keep, f) == 1 {
+            let mut i = f;
+            while i < next {
+                vec::push(types, vec::get(functions, i));
+                i = i + 1;
+            }
+        }
+        f = next;
+    }
+    return;
+}
+
+fn type_table() -> Vec<i64> {
+    let mut types = vec::new();
+    vec::push(&mut types, 16);
+    while vec::len(&types) < 8 { vec::push(&mut types, 0); }
+    while vec::len(&types) < 16 {
+        let size = width(vec::len(&types)) / 8;
+        vec::push(&mut types, size);
+    }
+    return types;
+}
+
+fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
+    let first = vec::len(types);
+    vec::set(types, 0, first);
+    vec::set(types, 1, vec::len(s));
+    vec::set(types, 2, first);
+    let mut functions = vec::new();
+    vec::push(&mut functions, 1);
+    let mut needed = vec::new();
+    let count = vec::get(types, 3);
+    if count == 0 {
+        declarations(s, types, &mut functions, 0, 0);
+        if references(&s, 0, skip(&s, 0), vec::len(&s), &mut needed) { vec::set(types, 5, 1); }
+    }
+    let mut package = 0;
+    while package < count {
+        let module = vec::get(types, 16 + package);
+        let start = vec::get(types, module);
+        // A library may consist entirely of record declarations.
+        let token = skip(s, start);
+        check(byte(s, token) >= 0 || module == application(types), start, "expected a function");
+        declarations(s, types, &mut functions, token, module);
+        if references(&s, 0, token, vec::len(&s), &mut needed) { vec::set(types, 5, 1); }
+        package = package + 1;
+    }
+    let mut base = vec::len(s) + 1;
+    let mut module = 1;
+    while module <= library_count() {
+        let source = library_source(module);
+        if imported(&needed, module) {
+            // Preserve a distinct EOF and the byte positions of skipped modules.
+            while vec::len(s) < base { vec::push(s, -1); }
+            let mut i = 0;
+            while i < text::len(source) {
+                vec::push(s, text::byte(source, i));
+                i = i + 1;
+            }
+            declarations(s, types, &mut functions, base, module);
+        }
+        base = base + text::len(source) + 1;
+        module = module + 1;
+    }
+    link_libraries(s, &functions, needed, types);
+    return;
+}

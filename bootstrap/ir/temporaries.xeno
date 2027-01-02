@@ -1,0 +1,20 @@
+// The low 32 bits of a temporary encode the type. Loan lifetimes compare
+// temporary numbers in evaluation order, independent of the type.
+fn type_of(id: i64) -> i64 {
+    return id & 0xffff_ffff;
+}
+
+fn next_temp(state: &Vec<i64>) -> i64 {
+    let n = vec::get(state, 1);
+    check(n < 0x7fff_ffff_0000_0000, cursor(state), "too many temporaries");
+    return n + 0x1_0000_0000;
+}
+
+fn fresh(state: &mut Vec<i64>, ty: i64) -> i64 {
+    if ty == 0 {
+        return 0;
+    }
+    let base = next_temp(state);
+    vec::set(state, 1, base);
+    return base + ty;
+}

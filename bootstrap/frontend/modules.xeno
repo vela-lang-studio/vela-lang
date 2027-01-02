@@ -1,0 +1,132 @@
+// A project header is strict ASCII. Source byte lengths exclude the LF
+// delimiters. Every numeric value is bounded by the size of the input.
+struct Decimal {
+    value: i64,
+    next: i64
+}
+
+fn decimal(input: &Vec<i64>, pos: i64) -> Decimal {
+    check(digit(byte(input, pos)), pos, "expected decimal project field");
+    let mut i = pos;
+    let mut value = 0;
+    while digit(byte(input, i)) {
+        let d = byte(input, i) - 48;
+        check(value <= (vec::len(input) - d) / 10, pos, "project field too large");
+        value = value * 10 + d;
+        i = i + 1;
+    }
+    return Decimal { value: value, next: i };
+}
+
+fn separator(input: &Vec<i64>, pos: i64, b: i64) -> i64 {
+    check(byte(input, pos) == b, pos, "expected project delimiter");
+    return pos + 1;
+}
+
+fn builtin_module(s: &Vec<i64>, name: i64) -> bool {
+    return matches(s, name, "io") || matches(s, name, "vec") ||
+        matches(s, name, "text") || matches(s, name, "std") ||
+        matches(s, name, "fs") || matches(s, name, "env");
+}
+
+// Namespace zero is a standalone input. Standard modules use the packer's
+// IDs. Package IDs index the type table, after the 16 reserved slots.
+// types[16+i] points to file start, dependency list offset, name and -1.
+// The dependency list contains a count followed by direct package IDs.
+fn standard_module(module: i64) -> bool {
+    return module > 0 && module <= library_count();
+}
+
+fn application(types: &Vec<i64>) -> i64 {
+    let count = vec::get(types, 3);
+    if count == 0 { return 0; }
+    return vec::get(types, 16 + count - 1);
+}
+
+fn project_sources(input: Vec<i64>, types: &mut Vec<i64>) -> Vec<i64> {
+    if byte(&input, 0) != 35 || byte(&input, 1) != 33 {
+        validate_utf8(&input, 0);
+        return input;
+    }
+    let magic = "#!xeno-project-v1\n";
+    let mut p = 0;
+    while p < text::len(magic) {
+        check(byte(&input, p) == text::byte(magic, p), p, "invalid project header");
+        p = p + 1;
+    }
+    let count = decimal(&input, p);
+    check(count.value > 0, p, "empty project");
+    p = separator(&input, count.next, 10);
+    vec::set(types, 3, count.value);
+    while vec::len(&types) < 16 + count.value { vec::push(types, 0); }
+    let mut s = vec::new();
+    let mut i = 0;
+    while i < count.value {
+        let name = p;
+        check(letter(byte(&input, p)) && !reserved(&input, p) &&
+            !builtin_module(&input, p) && library(&input, p) == 0, p, "invalid package name");
+        let mut j = 0;
+        while j < i {
+            check(!same_spelling(&input, name, &types, vec::get(&types, 16 + j) + 2), name, "duplicate package");
+            j = j + 1;
+        }
+        if i > 0 { vec::push(&mut s, -1); }
+        let start = vec::len(&s);
+        let module = vec::len(types);
+        vec::set(types, 16 + i, module);
+        vec::push(types, start);
+        vec::push(types, 0);
+        while letter(byte(&input, p)) || digit(byte(&input, p)) {
+            vec::push(types, byte(&input, p));
+            p = p + 1;
+        }
+        vec::push(types, -1);
+        let list = vec::len(types);
+        vec::set(types, module + 1, list);
+        let size = decimal(&input, separator(&input, p, 32));
+        let edges = decimal(&input, separator(&input, size.next, 32));
+        vec::push(types, edges.value);
+        p = edges.next;
+        j = 0;
+        while j < edges.value {
+            let at = separator(&input, p, 32);
+            let index = decimal(&input, at);
+            check(index.value < i, at, "expected earlier dependency");
+            let target = vec::get(types, 16 + index.value);
+            let mut k = 0;
+            while k < j {
+                check(vec::get(types, list + 1 + k) != target, at, "duplicate dependency");
+                k = k + 1;
+            }
+            vec::push(types, target);
+            j = j + 1;
+            p = index.next;
+        }
+        p = separator(&input, p, 10);
+        check(size.value <= vec::len(&input) - p, p, "truncated package source");
+        let stop = p + size.value;
+        while p < stop {
+            vec::push(&mut s, byte(&input, p));
+            p = p + 1;
+        }
+        p = separator(&input, p, 10);
+        validate_utf8(&s, start);
+        i = i + 1;
+    }
+    check(p == vec::len(&input), p, "trailing project bytes");
+    return s;
+}
+
+fn imported_module(s: &Vec<i64>, types: &Vec<i64>, owner: i64, name: i64) -> i64 {
+    if standard_module(owner) { return 0; }
+    let id = library(s, name);
+    if id != 0 || owner == 0 || builtin_module(s, name) { return id; }
+    let list = vec::get(types, owner + 1);
+    let mut i = 0;
+    while i < vec::get(types, list) {
+        let target = vec::get(types, list + 1 + i);
+        if same_spelling(s, name, types, target + 2) { return target; }
+        i = i + 1;
+    }
+    return -1;
+}

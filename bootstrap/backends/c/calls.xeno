@@ -1,0 +1,104 @@
+fn temp(id: i64) {
+    io::print("t");
+    // Keep vector temporary names stable across a compiler upgrade.
+    let ty = type_of(id);
+    let mut suffix = ty & 15;
+    if is_vector(ty) { suffix = 4 + vector_permission(ty); }
+    io::print((id >> 32) * 16 + suffix);
+    return;
+}
+
+fn declare(id: i64) {
+    if id != 0 {
+        write_type(type_of(id));
+        io::print(" ");
+        temp(id);
+        io::print("=");
+    }
+    return;
+}
+
+// C operands are already materialized as named temporaries.
+fn save_operand(out: &mut Vec<i64>) {
+    return;
+}
+
+fn write_arguments(args: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(args) {
+        if i > 0 {
+            io::print(",");
+        }
+        temp(vec::get(args, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    declare(id);
+    if matches(s, name, "vec") && matches(s, member, "new") {
+        io::println("(xeno_rt_vec){0};");
+        return;
+    }
+    if matches(s, member, "len") {
+        if matches(s, name, "vec") {
+            io::print("xeno_rt_vec_len(");
+            write_arguments(args);
+            io::println(");");
+        } else {
+            write_arguments(args);
+            io::println(".len;");
+        }
+        return;
+    }
+    io::print("xeno_rt_");
+    let printing = matches(s, member, "print") || matches(s, member, "println");
+    if printing {
+        if type_of(vec::get(args, 0)) == 14 {
+            io::print("print_i64");
+        } else {
+            io::print("print_str");
+        }
+    } else {
+        if matches(s, name, "vec") { io::print("vec_"); }
+        if matches(s, name, "text") { io::print("text_"); }
+        if matches(s, name, "fs") { io::print("fs_"); }
+        if matches(s, name, "env") && matches(s, member, "count") { io::print("arg_"); }
+        // Only builtin names checked by the front end reach this branch.
+        write_name(s, member);
+        if matches(s, name, "vec") {
+            let item = element_type(type_of(vec::get(args, 0)));
+            if item != 14 {
+                io::print("_");
+                write_integer_name(item);
+            }
+        }
+    }
+    io::print("(");
+    write_arguments(args);
+    if vec::len(args) > 0 { io::print(","); }
+    if printing {
+        if matches(s, member, "println") {
+            io::print("1,");
+        } else {
+            io::print("0,");
+        }
+    }
+    io::print(name);
+    io::println(");");
+    return;
+}
+
+fn reserve_result(out: &mut Vec<i64>, count: i64) {
+    return;
+}
+
+fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64) {
+    declare(id);
+    function_name(types, f);
+    io::print("(");
+    write_arguments(args);
+    io::println(");");
+    return;
+}

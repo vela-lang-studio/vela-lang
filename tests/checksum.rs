@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 
 fn harness(body: &str) -> xeno::Program {
-    let program = fs::read_to_string("bootstrap/checksum.xeno").unwrap();
+    let program = fs::read_to_string("bootstrap/project/checksum.xeno").unwrap();
     let source = format!(
         "{program}\nfn main() {{
         let mut data=vec::new(u8);

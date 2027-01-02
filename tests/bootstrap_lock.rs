@@ -5,8 +5,8 @@ use xeno::project::{self, LockMode};
 mod fixture;
 
 fn resolver(entry: &str) -> String {
-    let project = fs::read_to_string("bootstrap/project.xeno").unwrap();
-    let lock = fs::read_to_string("bootstrap/lock.xeno").unwrap();
+    let project = fixture::project_source();
+    let lock = fs::read_to_string("bootstrap/project/lock.xeno").unwrap();
     let files = include_str!("bootstrap_project/files.xeno");
     let main = include_str!("bootstrap_project/bundle.xeno").replace("project_bundle", entry);
     let list = r#"

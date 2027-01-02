@@ -21,17 +21,25 @@ target.add_argument("--c", action="store_true", help="pack the C emitter without
 args = cli.parse_args()
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 root = Path(__file__).resolve().parents[1]
-source = (root / "bootstrap/xenoc.xeno").read_text(encoding="utf-8")
-if not args.c:
-    source, _ = source.split("\n// C11 backend\n")
-    source += "\n" + (root / "bootstrap/x86_64.xeno").read_text(encoding="utf-8")
+bootstrap = root / "bootstrap"
+
+
+def package(directory):
+    names = (directory / "sources").read_text(encoding="utf-8").splitlines()
+    return "\n".join((directory / name).read_text(encoding="utf-8") for name in names)
+
+
+backend = "c" if args.c else "x86_64"
+print(package(bootstrap))
+print(package(bootstrap / "backends" / backend))
+if args.driver:
+    print(package(bootstrap / "project"))
+    print((bootstrap / "project/checksum.xeno").read_text(encoding="utf-8"))
+entry = "driver" if args.driver else "stream"
+print((bootstrap / f"cli/{entry}.xeno").read_text(encoding="utf-8"))
 
 # The order defines the logical source ranges after the user's input file.
 libraries = ("math", "mem", "bytes")
-print(source)
-parts = ("project", "checksum", "driver") if args.driver else ("stream",)
-for part in parts:
-    print((root / f"bootstrap/{part}.xeno").read_text(encoding="utf-8"))
 print(f"fn library_count() -> i64 {{ return {len(libraries)}; }}")
 for part in ("name", "source"):
     print(f"fn library_{part}(id: i64) -> str {{")

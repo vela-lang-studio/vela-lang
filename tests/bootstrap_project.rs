@@ -15,7 +15,7 @@ const HOST: &str = concat!(
 );
 
 fn loader_source() -> String {
-    let project = fs::read_to_string("bootstrap/project.xeno").unwrap();
+    let project = fixture::project_source();
     format!("{project}\n{HOST}")
 }
 
