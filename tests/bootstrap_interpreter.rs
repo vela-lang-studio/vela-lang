@@ -32,6 +32,43 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn guest_locks_neither_unlock_the_driver_nor_survive_normal_return() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().as_os_str().as_encoded_bytes();
+    for (setup, guest, finish) in [
+        (
+            "assert fs::lock(&dir,false);",
+            "assert !fs::unlock();assert !fs::lock(&dir,true);",
+            "assert fs::unlock();",
+        ),
+        (
+            "",
+            "assert !fs::unlock();assert fs::lock(&dir,true);assert !fs::lock(&dir,true);assert fs::unlock();assert fs::lock(&dir,false);",
+            "assert !fs::unlock();assert fs::lock(&dir,false);assert fs::unlock();",
+        ),
+    ] {
+        let main = format!(
+            "fn main() {{let dir=env::arg(0);{setup}interpret_source(read_source(),0);{finish}return;}}"
+        );
+        let source = format!("fn main()->i64 {{let dir=env::arg(0);{guest}return 42;}}");
+        let driver = packed().replace(
+            include_str!("../bootstrap/backends/interpreter/stream.xeno"),
+            &main,
+        );
+        let vm = xeno::compile(&driver).unwrap();
+        let mut output = Vec::new();
+        vm.run_with_args(&mut source.as_bytes(), &mut output, &[path])
+            .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
+        assert_eq!(output, b"42\n");
+        std::fs::File::open(root.path())
+            .unwrap()
+            .try_lock()
+            .unwrap();
+    }
+}
+
 #[test]
 fn driver_argument_prefix_is_not_visible_to_the_program() {
     let driver = packed().replace(

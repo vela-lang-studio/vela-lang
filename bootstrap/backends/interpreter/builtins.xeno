@@ -35,6 +35,8 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "read") { return 17; }
         if matches(s, member, "list") { return 18; }
         if matches(s, member, "create") { return 19; }
+        if matches(s, member, "lock") { return 20; }
+        if matches(s, member, "unlock") { return 21; }
     }
     error(name, "unsupported builtin in interpreter", "");
     return 0;
@@ -51,7 +53,7 @@ fn vm_operand(out: &Vec<i64>, values: &Vec<i64>, temps: i64, pc: i64) -> i64 {
 }
 
 fn vm_builtin(out: &Vec<i64>, values: &Vec<i64>, heap: &mut Vec<i64>, temps: i64, pc: i64,
-    ins: VmInstruction, skip_args: i64) -> i64 {
+    ins: VmInstruction, host: &mut [i64]) -> i64 {
     let kind = ins.a;
     let count = ins.b;
     let pos = ins.pos;
@@ -61,7 +63,7 @@ fn vm_builtin(out: &Vec<i64>, values: &Vec<i64>, heap: &mut Vec<i64>, temps: i64
     if count > 0 { arg = vm_operand(out, values, temps, pc); }
     if count > 1 { second = vm_operand(out, values, temps, pc + 1); }
     if count > 2 { third = vm_operand(out, values, temps, pc + 2); }
-    if kind >= 13 { return vm_host(heap, kind, arg, second, third, pos, skip_args); }
+    if kind >= 13 { return vm_host(heap, kind, arg, second, third, pos, host); }
     if kind >= 7 { return vm_vector(heap, kind, arg, second, third, pos); }
     if kind == 1 { return vm_input_byte(); }
     if kind == 2 {

@@ -4,6 +4,7 @@ fn publish_image(out: &Vec<i64>) {
 }
 
 fn vm_execute(out: &Vec<i64>, skip_args: i64) {
+    let mut host = vm_host_state(skip_args);
     let mut f = vec::get(out, 1);
     let mut pc = vec::get(out, f + 1);
     let mut values = vec::new();
@@ -31,6 +32,7 @@ fn vm_execute(out: &Vec<i64>, skip_args: i64) {
         if op == 4 {
             let value = vec::get(&values, base);
             if vec::len(&calls) == 0 {
+                vm_host_close(&host);
                 if a == 14 { vm_output_number(value, true); }
                 return;
             }
@@ -97,7 +99,7 @@ fn vm_execute(out: &Vec<i64>, skip_args: i64) {
             pc = pc + a;
         }
         if op == 15 {
-            let value = vm_builtin(out, &values, &mut heap, temps, pc, ins, skip_args);
+            let value = vm_builtin(out, &values, &mut heap, temps, pc, ins, &mut host);
             if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
             pc = pc + b;
         }

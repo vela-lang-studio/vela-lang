@@ -24,7 +24,14 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     let (input, expected) = fixture::offline();
     let bundle = fixture::run(&loader, &input).unwrap();
     assert_eq!(bundle, expected);
-    let mut cases:Vec<(&[u8],i32,&[u8])>=vec![
+    let root = tempfile::tempdir().unwrap();
+    let mut lock = "fn main()->i64 {let mut path=vec::new(u8);".to_string();
+    for byte in root.path().as_os_str().as_encoded_bytes() {
+        lock.push_str(&format!("vec::push(&mut path,u8({byte}));"));
+    }
+    lock.push_str("assert fs::lock(&path,true);assert !fs::lock(&path,false);assert fs::unlock();assert !fs::unlock();assert fs::lock(&path,false);return 42;}");
+    let mut cases: Vec<(&[u8], i32, &[u8])> = vec![
+        (lock.as_bytes(), 0, b"42\n"),
         (include_bytes!("../examples/integers.xeno"),0,b"42\n"),
         (&bundle,0,b"42\n"),
         (b"fn main()->i64 {let mut path=vec::new(u8);assert fs::cwd(&mut path);assert vec::len(&path)>0;return env::count();}",0,b"0\n"),
@@ -57,4 +64,8 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
         cases.push((source.as_bytes(), 0, expected));
     }
     stages::generations(&packed(), &cases);
+    std::fs::File::open(root.path())
+        .unwrap()
+        .try_lock()
+        .unwrap();
 }
