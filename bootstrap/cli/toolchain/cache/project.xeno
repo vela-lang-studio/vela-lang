@@ -17,8 +17,7 @@ fn cache_directory() -> Vec<u8> {
 fn cache_separate(root: &Vec<i64>, original: &Vec<i64>, dir: &Vec<u8>, cwd: &Vec<u8>) {
     let mut nodes = vec::new();
     let mut edges = vec::new();
-    let mut lock = pkg_values();
-    pkg_lock(original, &mut lock, &mut nodes, &mut edges);
+    let lock = pkg_lock(original, &mut nodes, &mut edges);
     let mut i = 0;
     while i < pkg_count(&nodes) {
         let location = pkg_dir(root, &lock, pkg_at(&nodes, i).origin);

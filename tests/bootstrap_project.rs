@@ -107,7 +107,12 @@ fn a_matching_but_invalid_locked_version_is_rejected() {
 #[test]
 fn invalid_path_sources_are_rejected_before_any_manifest_is_opened() {
     let original = fs::read_to_string("examples/offline/Xeno.lock").unwrap();
-    for path in ["path:", "path:/tmp/scale"] {
+    for path in [
+        "path:",
+        "path:/tmp/scale",
+        r"path:\x2ftmp/scale",
+        r"path:\U0000002f",
+    ] {
         let mut input = Vec::new();
         send(&mut input, b".");
         let lock = original.replace("path:scale", path);

@@ -17,7 +17,7 @@ fn pkg_hex_digit(b: i64) -> i64 {
 }
 
 fn pkg_scalar(out: &mut Vec<i64>, code: i64) {
-    pkg_check(code <= 1114111 && (code < 55296 || code > 57343), "invalid Unicode scalar in string escape");
+    pkg_check(code <= 0x10ffff && (code < 0xd800 || code > 0xdfff), "invalid Unicode scalar in string escape");
     pkg_check(code != 0, "NUL in project string");
     if code < 128 {
         vec::push(out, code);

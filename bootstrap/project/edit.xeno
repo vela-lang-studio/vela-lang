@@ -204,8 +204,7 @@ fn project_previous(root: &Vec<i64>) -> Vec<i64> {
 fn edit_unchanged(previous: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, original: &Vec<i64>) -> bool {
     let mut packages = vec::new();
     let mut direct = vec::new();
-    let mut next = pkg_values();
-    pkg_lock(original, &mut next, &mut packages, &mut direct);
+    let next = pkg_lock(original, &mut packages, &mut direct);
     if pkg_count(nodes) != pkg_count(&packages) || !pkg_same(edges, pkg_all(edges), &direct, pkg_all(&direct)) {
         return false;
     }
@@ -225,10 +224,10 @@ fn project_plan(root: &Vec<i64>, manifest: &Vec<i64>, previous: &Vec<i64>, updat
     let mut nodes = vec::new();
     let mut edges = vec::new();
     let mut pins = vec::new();
-    let mut lock = pkg_values();
+    let mut lock = vec::new();
     if vec::len(previous) != 1 || pkg_byte(previous, 0) != -1 {
         pkg_check(pkg_utf8(previous), "invalid UTF-8 in lock");
-        pkg_lock(previous, &mut lock, &mut nodes, &mut edges);
+        lock = pkg_lock(previous, &mut nodes, &mut edges);
         let mut i = 0;
         while !update && i < pkg_count(&nodes) {
             let node = pkg_at(&nodes, i);

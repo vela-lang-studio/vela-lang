@@ -250,6 +250,58 @@ fn invalid_table_forms_cannot_change_a_manifest_or_its_lock() {
 }
 
 #[test]
+fn escaped_pins_keep_their_original_bytes_but_checksums_use_raw_vendor_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = compile_driver(temp.path());
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    let root = temp.path().join("app");
+    copy_project(Path::new("examples/offline"), &root);
+    let path = root.join("Xeno.lock");
+    let initial = fs::read_to_string(&path)
+        .unwrap()
+        .replace("units", r"\x75nits")
+        .replace("1.2.0", r"1.\u0032.0")
+        .replace("fecf42", r"\u0066ecf42");
+    let lock = format!("# preserve this spelling\n{initial}");
+    fs::write(&path, &lock).unwrap();
+    success(run(&root, &driver, &["update", "--offline"]));
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+    let vendor = root.join("vendor/units");
+    copy_project(&vendor.join("1.2.0"), &vendor.join("1.3.0"));
+    let latest = vendor.join("1.3.0/Xeno.toml");
+    let text = fs::read_to_string(&latest).unwrap();
+    fs::write(&latest, text.replace("1.2.0", "1.3.0")).unwrap();
+    success(run(&root, &driver, &["remove", "units"]));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("vendor:units/1.2.0")
+    );
+    success(run(&root, seed, &["tree", "--offline", "--locked"]));
+    success(run(&root, &driver, &["add", "units@^1"]));
+    success(run(&root, &driver, &["update", "--offline"]));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("vendor:units/1.3.0")
+    );
+    let updated = tracked(&root);
+    let original = fs::read_to_string(&latest).unwrap();
+    fs::write(&latest, original.replace("\"units\"", r#""\x75nits""#)).unwrap();
+    let failure = run(&root, &driver, &["check", "--locked"]);
+    assert_eq!(failure.status.code(), Some(1));
+    assert_eq!(
+        failure.stdout,
+        b"#error project vendor checksum mismatch for vendor:units/1.3.0\n"
+    );
+    assert_eq!(tracked(&root), updated);
+    fs::remove_file(&path).unwrap();
+    success(run(&root, &driver, &["lock", "--offline"]));
+    assert_ne!(tracked(&root)[1], updated[1]);
+    success(run(&root, seed, &["check", "--locked"]));
+}
+
+#[test]
 fn edits_and_updates_preserve_pins_and_round_trip_a_real_project() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();

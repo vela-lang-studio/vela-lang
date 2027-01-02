@@ -124,8 +124,7 @@ fn pkg_from_lock(root: &Vec<i64>, library: bool, tree: bool, name: &mut Vec<i64>
     files: &mut Vec<i64>) -> Vec<i64> {
     let mut nodes = vec::new();
     let mut edges = vec::new();
-    let mut lock = pkg_values();
-    pkg_lock(original, &mut lock, &mut nodes, &mut edges);
+    let lock = pkg_lock(original, &mut nodes, &mut edges);
 
     let mut offsets = vec::new();
     let sources = pkg_sources(root, library, tree, &lock, &nodes, &edges, &mut offsets, files);

@@ -77,7 +77,8 @@ fn pkg_ordered(lock: &Vec<i64>, first: pkg_span, second: pkg_span) -> bool {
     return pkg_lex(lock, first, lock, second) < 0;
 }
 
-fn pkg_edges(s: &Vec<i64>, lock: &mut Vec<i64>, at: i64, nodes: &Vec<i64>, names: &Vec<i64>, edges: &mut Vec<i64>) -> i64 {
+fn pkg_edges(s: &Vec<i64>, lock: &mut Vec<i64>, at: i64,
+             nodes: &Vec<i64>, names: &Vec<i64>, edges: &mut Vec<i64>) -> i64 {
     let mut p = pkg_trivia(s, pkg_expect(s, at, "["));
     let mut previous = pkg_span { start: 0, end: 0 };
     while pkg_byte(s, p) != 93 {
@@ -142,9 +143,10 @@ fn pkg_pin(lock: &Vec<i64>, origin: pkg_span, name: pkg_span, version: pkg_span,
     return;
 }
 
-fn pkg_lock(s: &Vec<i64>, lock: &mut Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) {
-    let format = pkg_key(s, pkg_start(s), lock);
-    pkg_check(pkg_is(lock, format.span, "format"), "unsupported lock format");
+fn pkg_lock(s: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) -> Vec<i64> {
+    let mut lock = pkg_values();
+    let format = pkg_key(s, pkg_start(s), &mut lock);
+    pkg_check(pkg_is(&lock, format.span, "format"), "unsupported lock format");
     let mut p = pkg_expect(s, pkg_space(s, format.after), "=");
     pkg_check(pkg_byte(s, p) == 49, "unsupported lock format");
     p = pkg_line(s, p + 1);
@@ -152,8 +154,8 @@ fn pkg_lock(s: &Vec<i64>, lock: &mut Vec<i64>, nodes: &mut Vec<i64>, edges: &mut
     let mut names = vec::new();
     while vec::len(&names) <= vec::len(s) / 32 { vec::push(&mut names, -1); }
     while p < vec::len(s) {
-        let table = pkg_key(s, pkg_expect(s, p, "[["), lock);
-        pkg_check(pkg_is(lock, table.span, "package"), "unexpected table in lock");
+        let table = pkg_key(s, pkg_expect(s, p, "[["), &mut lock);
+        pkg_check(pkg_is(&lock, table.span, "package"), "unexpected table in lock");
         p = pkg_line(s, pkg_expect(s, pkg_space(s, table.after), "]]"));
         let missing = pkg_span { start: 0, end: 0 };
         let mut name = missing;
@@ -163,32 +165,32 @@ fn pkg_lock(s: &Vec<i64>, lock: &mut Vec<i64>, nodes: &mut Vec<i64>, edges: &mut
         let start = vec::len(edges);
         let mut listed = false;
         while p < vec::len(s) && vec::get(s, p) != 91 {
-            let key = pkg_key(s, p, lock);
+            let key = pkg_key(s, p, &mut lock);
             p = pkg_expect(s, pkg_space(s, key.after), "=");
-            if pkg_is(lock, key.span, "dependencies") {
+            if pkg_is(&lock, key.span, "dependencies") {
                 pkg_check(!listed, "duplicate dependencies in lock");
-                p = pkg_edges(s, lock, p, nodes, &names, edges);
+                p = pkg_edges(s, &mut lock, p, nodes, &names, edges);
                 listed = true;
             } else {
-                let token = pkg_quoted(s, p, lock);
+                let token = pkg_quoted(s, p, &mut lock);
                 let mut known = false;
-                if pkg_is(lock, key.span, "name") {
+                if pkg_is(&lock, key.span, "name") {
                     pkg_check(name.start == 0, "duplicate name in lock");
                     name = token.span;
                     known = true;
                 }
-                if pkg_is(lock, key.span, "version") {
+                if pkg_is(&lock, key.span, "version") {
                     pkg_check(version.start == 0, "duplicate version in lock");
                     version = token.span;
                     known = true;
                 }
-                if pkg_is(lock, key.span, "source") {
+                if pkg_is(&lock, key.span, "source") {
                     pkg_check(origin.start == 0, "duplicate source in lock");
                     origin = token.span;
                     known = true;
                 }
                 if !known {
-                    pkg_check(pkg_is(lock, key.span, "checksum") && sum.start == 0,
+                    pkg_check(pkg_is(&lock, key.span, "checksum") && sum.start == 0,
                         "unknown or duplicate lock field");
                     sum = token.span;
                 }
@@ -197,24 +199,24 @@ fn pkg_lock(s: &Vec<i64>, lock: &mut Vec<i64>, nodes: &mut Vec<i64>, edges: &mut
         }
         pkg_check(name.start != 0 && version.start != 0 && origin.start != 0 && listed,
             "missing field in locked package");
-        pkg_check(pkg_name(lock, name), "invalid package name");
-        let slot = pkg_slot(lock, nodes, &names, name);
+        pkg_check(pkg_name(&lock, name), "invalid package name");
+        let slot = pkg_slot(&lock, nodes, &names, name);
         pkg_check(vec::get(&names, slot) == -1, "duplicate package name in lock");
         vec::set(&mut names, slot, pkg_count(nodes));
-        let locked = pkg_parse_version(lock, version, false);
-        if pkg_vendor(lock, origin) {
-            pkg_pin(lock, origin, name, version, sum);
+        let locked = pkg_parse_version(&lock, version, false);
+        if pkg_vendor(&lock, origin) {
+            pkg_pin(&lock, origin, name, version, sum);
         } else {
             pkg_check(sum.start == 0, "unexpected checksum on local package");
         }
         if p == vec::len(s) {
-            pkg_check(pkg_is(lock, origin, "."), "expected application root");
+            pkg_check(pkg_is(&lock, origin, "."), "expected application root");
         } else {
-            if !pkg_vendor(lock, origin) {
-                pkg_check(origin.end - origin.start >= text::len("path:") && pkg_prefix(lock, origin.start, "path:"),
+            if !pkg_vendor(&lock, origin) {
+                pkg_check(origin.end - origin.start >= text::len("path:") && pkg_prefix(&lock, origin.start, "path:"),
                     "unsupported dependency source");
                 let path = origin.start + text::len("path:");
-                pkg_check(path < origin.end && vec::get(lock, path) != 47, "invalid path source in lock");
+                pkg_check(path < origin.end && vec::get(&lock, path) != 47, "invalid path source in lock");
             }
         }
         pkg_store_node(nodes, pkg_node {
@@ -224,5 +226,5 @@ fn pkg_lock(s: &Vec<i64>, lock: &mut Vec<i64>, nodes: &mut Vec<i64>, edges: &mut
     }
     pkg_check(pkg_count(nodes) > 0, "empty lock");
     pkg_order(nodes, edges);
-    return;
+    return lock;
 }

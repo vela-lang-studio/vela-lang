@@ -1,3 +1,4 @@
+// Names, paths and version constraints refer only to decoded bytes.
 struct pkg_request { name: pkg_span, path: pkg_span, req: pkg_span }
 
 fn pkg_requests(requests: &Vec<i64>) -> i64 {
@@ -23,7 +24,8 @@ fn pkg_new_request(s: &Vec<i64>, name: pkg_span, requests: &mut Vec<i64>) -> i64
     return at;
 }
 
-fn pkg_dependency_field(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, inline: bool, requests: &mut Vec<i64>, start: i64) -> i64 {
+fn pkg_dependency_field(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, inline: bool,
+                        requests: &mut Vec<i64>, start: i64) -> i64 {
     let key = pkg_key(s, at, values);
     let value = pkg_quoted(s, pkg_value_start(s, pkg_space(s, key.after), inline), values);
     let mut pos = start + 2;
@@ -37,7 +39,8 @@ fn pkg_dependency_field(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, inline: bo
     return value.after;
 }
 
-fn pkg_dependency(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, name: pkg_span, table: bool, requests: &mut Vec<i64>) -> i64 {
+fn pkg_dependency(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, name: pkg_span,
+                  table: bool, requests: &mut Vec<i64>) -> i64 {
     let start = pkg_new_request(values, name, requests);
     let mut m = at;
     if !table && pkg_quote(pkg_byte(s, m)) {
@@ -59,7 +62,8 @@ fn pkg_dependency(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, name: pkg_span, 
 
 // Index only dotted fields. A whole value or explicit subtable is always
 // a separate declaration, checked for duplicates by the graph consumer.
-fn pkg_dotted_request(s: &Vec<i64>, size: i64, name: pkg_span, requests: &mut Vec<i64>, dotted: &mut Vec<i64>) -> i64 {
+fn pkg_dotted_request(s: &Vec<i64>, size: i64, name: pkg_span,
+                      requests: &mut Vec<i64>, dotted: &mut Vec<i64>) -> i64 {
     // Even a.path='' needs nine bytes. Keep at least one vacant slot.
     if vec::len(dotted) == 0 {
         while vec::len(dotted) <= size / 8 { vec::push(dotted, -1); }
@@ -75,10 +79,11 @@ fn pkg_dotted_request(s: &Vec<i64>, size: i64, name: pkg_span, requests: &mut Ve
     return start;
 }
 
+// Keep the decoded name with the end of its declaration in the original file.
 struct pkg_item { name: pkg_span, end: i64 }
 
-fn pkg_dependency_item(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, inline: bool, requests: &mut Vec<i64>,
-                       dotted: &mut Vec<i64>) -> pkg_item {
+fn pkg_dependency_item(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, inline: bool,
+                       requests: &mut Vec<i64>, dotted: &mut Vec<i64>) -> pkg_item {
     let key = pkg_key(s, at, values);
     let name = key.span;
     let m = pkg_space(s, key.after);
@@ -100,7 +105,8 @@ fn pkg_locate(s: &Vec<i64>, wanted: &Vec<i64>, spans: &mut Vec<i64>, at: i64, it
     return;
 }
 
-// The opening token identifies the dependency syntax, the end is the insertion point.
+// Name and version are decoded. The dependency bounds identify the original
+// opening token and insertion point, even when prior tokens used escapes.
 struct pkg_identity { name: pkg_span, version: pkg_span, end: i64, dependencies: pkg_span }
 
 fn pkg_value_start(s: &Vec<i64>, at: i64, inline: bool) -> i64 {
@@ -114,7 +120,8 @@ fn pkg_inline_next(s: &Vec<i64>, at: i64) -> i64 {
     return pkg_trivia(s, pkg_expect(s, i, ","));
 }
 
-fn pkg_package_field(s: &Vec<i64>, values: &mut Vec<i64>, at: i64, current: pkg_identity, inline: bool) -> pkg_identity {
+fn pkg_package_field(s: &Vec<i64>, values: &mut Vec<i64>, at: i64,
+                     current: pkg_identity, inline: bool) -> pkg_identity {
     let mut identity = current;
     let key = pkg_key(s, at, values);
     let value = pkg_quoted(s, pkg_value_start(s, pkg_space(s, key.after), inline), values);
@@ -235,24 +242,24 @@ fn pkg_scan_manifest(s: &Vec<i64>, values: &mut Vec<i64>, requests: &mut Vec<i64
 
 fn pkg_manifest(original: &Vec<i64>, lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, node: pkg_node) {
     let mut requests = vec::new();
-    let mut s = pkg_values();
-    let identity = pkg_parse_manifest(original, &mut s, &mut requests);
-    pkg_check(pkg_same(&s, identity.name, lock, node.name), "package name differs from lock");
-    pkg_check(pkg_same(&s, identity.version, lock, node.version), "version differs from lock");
+    let mut values = pkg_values();
+    let identity = pkg_parse_manifest(original, &mut values, &mut requests);
+    pkg_check(pkg_same(&values, identity.name, lock, node.name), "package name differs from lock");
+    pkg_check(pkg_same(&values, identity.version, lock, node.version), "version differs from lock");
     let count = node.edges.end - node.edges.start;
     let mut seen = vec::new();
     while vec::len(&seen) < count { vec::push(&mut seen, 0); }
     let mut found = 0;
     while found < pkg_requests(&requests) {
         let request = pkg_request_at(&requests, found);
-        let dep = pkg_direct(&s, request.name, lock, nodes, edges, node.edges, &mut seen);
+        let dep = pkg_direct(&values, request.name, lock, nodes, edges, node.edges, &mut seen);
         if request.path.start != 0 {
-            let origin = pkg_path(lock, node.origin, &s, request.path);
+            let origin = pkg_path(lock, node.origin, &values, request.path);
             pkg_check(pkg_same(&origin, pkg_all(&origin), lock, dep.origin), "dependency path differs from lock");
         } else {
             pkg_check(pkg_vendor(lock, dep.origin), "expected a vendor dependency in lock");
         }
-        if request.req.start != 0 { pkg_requirement(&s, request.req, lock, dep.version); }
+        if request.req.start != 0 { pkg_requirement(&values, request.req, lock, dep.version); }
         found = found + 1;
     }
     pkg_check(found == count, "lock contains an undeclared direct dependency");
