@@ -389,3 +389,103 @@ fn malformed_requests_are_fatal_even_when_an_older_parent_has_no_dependencies() 
     let error = run_app("project_lock", input).unwrap_err();
     assert!(error.contains("invalid version"), "{error}");
 }
+
+#[test]
+fn an_unresolvable_cycle_reports_the_active_chain_without_emitting_partial_lock_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    fs::write(
+        root.join("Xeno.toml"),
+        "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\na={path='a'}",
+    )
+    .unwrap();
+    package(root, "a", "a", "1.0.0", "b={path='../b'}");
+    package(root, "b", "b", "1.0.0", "a={path='../a'}");
+    let input = fixture::file_sequence(
+        root,
+        &[
+            "Xeno.toml",
+            "src/main.xeno",
+            "a/Xeno.toml",
+            "a/src/lib.xeno",
+            "b/Xeno.toml",
+            "b/src/lib.xeno",
+        ],
+    );
+    let error = run_app("project_lock", input).unwrap_err();
+    assert!(
+        error.contains("dependency cycle") && error.contains("a -> b -> a"),
+        "{error}"
+    );
+    assert!(!root.join("Xeno.lock").exists());
+}
+
+#[test]
+fn conflicts_name_both_requesters_and_never_produce_a_partial_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    fs::write(root.join("Xeno.toml"), "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\nleft={path='left'}\nright={path='right'}").unwrap();
+    package(root, "left", "left", "1.0.0", "units={path='../one'}");
+    for dir in ["one", "two"] {
+        package(root, dir, "units", "1.0.0", "");
+    }
+    for (request, reason) in [
+        ("units={path='../two'}", "conflicting sources"),
+        ("units={path='../one',version='2'}", "version conflict"),
+        ("units='1'", "conflicting sources"),
+    ] {
+        package(root, "right", "right", "1.0.0", request);
+        let input = fixture::file_sequence(
+            root,
+            &[
+                "Xeno.toml",
+                "src/main.xeno",
+                "right/Xeno.toml",
+                "right/src/lib.xeno",
+                "left/Xeno.toml",
+                "left/src/lib.xeno",
+                "one/Xeno.toml",
+                "one/src/lib.xeno",
+            ],
+        );
+        let error = run_app("project_lock", input).unwrap_err();
+        for part in [reason, "units", "left", "right"] {
+            assert!(error.contains(part), "{error}");
+        }
+        assert!(!root.join("Xeno.lock").exists());
+    }
+}
+
+#[test]
+fn failed_reads_and_broken_pins_never_allow_selection_of_an_older_candidate() {
+    let mut input = fixture::file_sequence(
+        std::path::Path::new("examples/offline"),
+        &["Xeno.toml", "src/main.xeno"],
+    );
+    fixture::read(&mut input, "./vendor/units", b"1.9.0\x001.2.0\x00");
+    fixture::send(&mut input, b"./vendor/units/1.9.0/Xeno.toml");
+    input.extend(u16::MAX.to_le_bytes());
+    let error = run_app("project_lock", input).unwrap_err();
+    assert!(
+        error.contains("cannot read ./vendor/units/1.9.0/Xeno.toml"),
+        "{error}"
+    );
+    let mut bad = offline_lock(b"1.2.0\x001.1.0\x00");
+    let digest = fs::read_to_string("examples/offline/Xeno.lock").unwrap();
+    let digest = digest
+        .split("checksum = \"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let index = bad
+        .windows(digest.len())
+        .position(|window| window == digest.as_bytes())
+        .unwrap();
+    bad[index] = b'x';
+    let error = run_app("project_lock", bad).unwrap_err();
+    assert!(error.contains("invalid checksum"), "{error}");
+}
