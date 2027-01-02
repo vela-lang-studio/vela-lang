@@ -2,3 +2,14 @@ pub fn run(input: Vec<i64>, skip_args: i64) {
     interpret_source(input, skip_args);
     return;
 }
+
+pub fn check_test(input: Vec<i64>) {
+    let checked = compile_image(input);
+    return;
+}
+
+pub fn run_test(input: Vec<i64>) {
+    let image = compile_image(input);
+    vm_execute(&image, env::count(), false);
+    return;
+}

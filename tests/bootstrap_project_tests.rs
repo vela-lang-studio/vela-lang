@@ -46,6 +46,79 @@ fn application() -> tempfile::TempDir {
     dir
 }
 
+fn runner() -> String {
+    let entry = include_str!("../bootstrap/backends/interpreter/stream.xeno");
+    let library = include_str!("../bootstrap/backends/interpreter/library.xeno");
+    let main = include_str!("bootstrap_project_tests/run.xeno");
+    interpreter::packed().replacen(entry, &format!("{library}\n{}\n{main}", project_layer()), 1)
+}
+
+fn request(root: &Path) -> Vec<u8> {
+    [root.as_os_str().as_encoded_bytes(), b"\0*"].concat()
+}
+
+fn run(root: &Path) -> Result<Vec<u8>, String> {
+    let driver = runner();
+    let program =
+        xeno::compile(&driver).unwrap_or_else(|e| panic!("{}", e.render("runner", &driver)));
+    let mut data = Vec::new();
+    let input = request(root);
+    let mut remaining = input.as_slice();
+    match program.run_with_args(&mut remaining, &mut data, &[b"test", b"--locked"]) {
+        Ok(()) => {
+            assert_eq!(remaining, b"*");
+            Ok(data)
+        }
+        Err(err) => {
+            let text = String::from_utf8(data).unwrap();
+            assert!(text.contains("#error "), "{err:?} {text}");
+            Err(text)
+        }
+    }
+}
+
+#[test]
+fn every_entry_must_compile_for_the_interpreter_before_the_first_runs() {
+    let project = application();
+    let tests = project.path().join("tests");
+    fs::create_dir(&tests).unwrap();
+    fs::write(tests.join("a.xeno"), "fn main()->i64 {return 111;}").unwrap();
+    let b = tests.join("b.xeno");
+    for (src, reason) in [
+        ("fn missing(){return;}", "missing main"),
+        ("fn main()->i64{return false;}", "expected i64"),
+        (
+            r#"extern "C" fn absent();fn main(){return;}"#,
+            "interpreter cannot execute programs with C imports",
+        ),
+    ] {
+        fs::write(&b, src).unwrap();
+        let report = run(project.path()).unwrap_err();
+        assert!(
+            report.trim_start().starts_with("#error byte") && report.contains(reason),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn the_interpreter_keeps_driver_arguments_and_stdin_out_of_each_test() {
+    let project = application();
+    let tests = project.path().join("tests");
+    fs::create_dir(&tests).unwrap();
+    fs::write(
+        tests.join("1.xeno"),
+        "fn main()->i64 {assert io::read()==-1;return env::count();}",
+    )
+    .unwrap();
+    fs::write(
+        tests.join("2.xeno"),
+        "fn main()->i64 {assert io::read()==-1;return 17;}",
+    )
+    .unwrap();
+    assert_eq!(run(project.path()).unwrap(), b"0\n17\n");
+}
+
 fn list(root: &Path) -> Result<Vec<u8>, String> {
     let source = project_layer()
         + "
