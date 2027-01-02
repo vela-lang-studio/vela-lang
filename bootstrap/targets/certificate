@@ -1,4 +1,5 @@
 sources
+ir/erase_ranges.xeno
 verification/program.xeno
 verification/unsupported.xeno
 verification/certificate/sources

@@ -21,7 +21,8 @@ fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &
     let mut seen = vec::new();
     // Calls need temporary numbers to track loans, but no operand survives here.
     let temporary = vec::get(state, 1);
-    vec::set(state, 3, -2);
+    let record = record_write_ranges(out);
+    if record { vec::set(state, 3, -1); } else { vec::set(state, 3, -2); }
     while eat(s, state, "modifies") {
         let name = ident(s, state);
         let param = local(s, state, name);
@@ -38,6 +39,7 @@ fn write_ranges(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &
         let stop = value(out, s, functions, state);
         require_bound(type_of(stop), vec::get(state, 4));
         expect(s, state, "]");
+        if record { emit_write_range(out, index, first, stop, name); }
         expect(s, state, ";");
     }
     vec::set(state, 1, temporary);

@@ -1,0 +1,130 @@
+// The element at index -1 holds the logical length. No valid data index
+// can reach that slot, since every length fits a nonnegative signed word.
+fn mark_sequence(out: &mut Vec<i64>, feature: i64) {
+    let used = vec::get(out, 3);
+    vec::set(out, 3, used | feature);
+    return;
+}
+
+fn proof_sequence(out: &mut Vec<i64>, ty: i64) -> bool {
+    if ty == 3 { mark_sequence(out, 1); return true; }
+    if is_vector(ty) { mark_sequence(out, 2); return true; }
+    return false;
+}
+
+fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
+    mark_sequence(out, 1);
+    record_step(out, 17, 0, id, vec::len(bytes), 0);
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        vec::push(out, vec::get(bytes, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    check(member >= 0 && (matches(s, name, "text") || matches(s, name, "vec")), name, "unsupported builtin in verification");
+    if matches(s, member, "new") {
+        mark_sequence(out, 2);
+        record_step(out, 20, name, id, 0, 0);
+        return;
+    }
+    let first = vec::get(args, 0);
+    let mut second = 0;
+    if vec::len(args) > 1 { second = vec::get(args, 1); }
+    let mut kind = 0;
+    if matches(s, member, "len") { kind = 18; }
+    if matches(s, member, "byte") { kind = 19; }
+    if matches(s, member, "get") { kind = 21; }
+    if matches(s, member, "push") { kind = 22; }
+    if matches(s, member, "pop") { kind = 23; }
+    if matches(s, member, "set") { kind = 24; }
+    check(kind > 0, name, "unsupported sequence operation");
+    record_step(out, kind, name, id, first, second);
+    if kind == 24 { vec::push(out, vec::get(args, 2)); }
+    return;
+}
+
+// Moving a vector preserves its logical snapshot. The frontend checks that
+// the previous owner is no longer read. Allocator behavior is not modeled.
+fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) { return; }
+
+fn as_type(id: i64, ty: i64) -> i64 {
+    let from = type_of(id);
+    if from == ty { return id; }
+    assert is_vector(from) && is_vector(ty) && element_type(from) == element_type(ty);
+    return id - from + ty;
+}
+
+fn sequence_length(smt: &mut Vec<i64>, source: i64) -> i64 {
+    let id = define(smt, 14);
+    smt_text("(select ");
+    term(source);
+    smt_line(" #xffffffffffffffff))");
+    return id;
+}
+
+fn store_element(smt: &mut Vec<i64>, source: i64, index: i64, value: i64) -> i64 {
+    let id = define(smt, type_of(source));
+    smt_text("(store ");
+    term(source);
+    smt_text(" ");
+    term(index);
+    smt_text(" ");
+    let bits = width(type_of(value));
+    if bits < 64 {
+        smt_text("((_ zero_extend ");
+        smt_number(64 - bits);
+        smt_text(") ");
+        term(value);
+        smt_text(")");
+    } else { term(value); }
+    smt_line("))");
+    return id;
+}
+
+fn literal_sequence(out: &Vec<i64>, smt: &mut Vec<i64>, start: i64, n: i64) -> i64 {
+    let mut data = arbitrary(smt, 3);
+    let mut i = 0;
+    while i < n {
+        let index = constant(smt, 14, i);
+        let value = constant(smt, 14, vec::get(out, start + i));
+        data = store_element(smt, data, index, value);
+        i = i + 1;
+    }
+    let length_slot = constant(smt, 14, -1);
+    let length = constant(smt, 14, n);
+    return store_element(smt, data, length_slot, length);
+}
+
+fn prove_sequence(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
+    temps: &mut Vec<i64>, at: i64, op: ProofStep, assume: bool) {
+    if op.kind == 17 {
+        remember(temps, op.id, literal_sequence(out, smt, at + 5, op.a));
+        return;
+    }
+    if op.kind >= 20 && op.kind != 21 {
+        prove_vector_write(out, smt, state, temps, at, op);
+        return;
+    }
+    let source = temporary(temps, op.a);
+    let size = sequence_length(smt, source);
+    if op.kind == 18 { remember(temps, op.id, size); return; }
+    let index = temporary(temps, op.b);
+    let valid = binary(smt, 2, "bvult", index, size);
+    if op.kind == 19 {
+        arithmetic(smt, state, assume, valid, op.pos, "text index");
+        remember(temps, op.id, binary(smt, 14, "text_byte", source, index));
+    } else {
+        arithmetic(smt, state, assume, valid, op.pos, "vector index");
+        remember(temps, op.id, vector_item_at(smt, source, index));
+    }
+    return;
+}
+
+fn record_write_ranges(out: &Vec<i64>) -> bool { return true; }
+fn emit_write_range(out: &mut Vec<i64>, slot: i64, first: i64, stop: i64, pos: i64) {
+    unsupported(out);
+    return;
+}

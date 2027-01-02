@@ -8,6 +8,8 @@ use tempfile::TempDir;
 
 #[path = "bootstrap_verify/certificate.rs"]
 mod certificate;
+#[path = "bootstrap_verify/sequences.rs"]
+mod sequences;
 
 #[path = "support/child.rs"]
 mod child;
@@ -68,6 +70,11 @@ fn replay(dir: &Path, script: &str) -> String {
 fn self_hosted_verification_is_replayed_by_z3() {
     let work = verifier("verify");
     let dir = work.path();
+    sequences::text(dir);
+    sequences::vectors(dir);
+    sequences::short_circuit(dir);
+    sequences::loop_effects(dir);
+    sequences::exclusive(dir);
     recursive_termination(dir);
     loop_termination(dir);
     defined_invariants(dir);

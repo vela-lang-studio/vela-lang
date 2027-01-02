@@ -49,12 +49,12 @@ fn check_response(smt: &mut Vec<i64>, pos: i64, reason: str, consistency: bool) 
     return;
 }
 
-fn finish_responses(smt: &Vec<i64>) {
+fn finish_responses(smt: &Vec<i64>, features: i64) {
     if vec::len(smt) > 1 {
         check(vec::get(smt, 1) == vec::len(smt), 0, "unexpected solver response");
         io::print("checked ");
         io::print(vec::get(smt, 2));
-        io::print(" scalar obligations");
+        if features == 0 { io::print(" scalar obligations"); } else { io::print(" sequence obligations"); }
         if total_proof() { io::print(" (total correctness)"); }
         io::write(10);
     }

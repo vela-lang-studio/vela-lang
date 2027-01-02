@@ -28,13 +28,13 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     while i < stop {
         let op = proof_step(out, i);
         let mut next = after_step(i, op);
-        assert op.kind >= 1 && op.kind <= 16 || op.kind >= 32;
+        assert op.kind >= 1 && op.kind <= 24 || op.kind >= 32;
         let path_id = vec::get(state, 0);
         if op.kind == 1 {
             remember(&mut temps, op.id, constant(smt, type_of(op.id), op.a));
         }
-        if op.kind == 2 { remember(&mut temps, op.id, vec::get(state, 2 + op.a)); }
-        if op.kind == 3 { remember(&mut temps, op.id, vec::get(state, 1)); }
+        if op.kind == 2 { remember(&mut temps, op.id, as_type(vec::get(state, 2 + op.a), type_of(op.id))); }
+        if op.kind == 3 { remember(&mut temps, op.id, as_type(vec::get(state, 1), type_of(op.id))); }
         if op.kind == 4 {
             let test = temporary(&temps, op.id);
             if op.a == 1 && mode == 1 { query(smt, path_id, test, op.pos, "main precondition", false); }
@@ -62,16 +62,14 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
             let left = temporary(&temps, op.id);
             let mut guard = left;
             if op.a == 1 { guard = negate(smt, left); }
-            let skip_right = negate(smt, guard);
-            vec::push(&mut skipped, binary(smt, 2, "and", path_id, skip_right));
-            vec::set(state, 0, binary(smt, 2, "and", path_id, guard));
+            enter_short(smt, state, &mut skipped, guard);
         }
         if op.kind == 9 {
             let mut name = "and";
             if op.a == 1 { name = "or"; }
             let combined = binary(smt, 2, name, temporary(&temps, op.id), temporary(&temps, op.b));
             remember(&mut temps, op.id, combined);
-            vec::set(state, 0, binary(smt, 2, "or", vec::pop(&mut skipped), path_id));
+            leave_short(smt, state, &mut skipped);
         }
         if op.kind == 10 {
             prove_if(out, smt, state, f, i + 5, op, temporary(&temps, op.id));
@@ -96,6 +94,9 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
             arithmetic(smt, state, mode == 4, valid, op.pos, "negative measure");
             vec::set(state, 1, rank);
         }
+        if op.kind >= 17 && op.kind <= 24 {
+            prove_sequence(out, smt, state, &mut temps, i, op, mode == 4);
+        }
         if op.kind >= 32 {
             let id = operation(smt, state, mode == 4, op, temporary(&temps, op.a), temporary(&temps, op.b));
             remember(&mut temps, op.id, id);
@@ -108,8 +109,14 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
 
 fn publish_image(out: &Vec<i64>) {
     let mut smt = solver_input();
-    smt_line("(set-logic QF_BV)");
-    if total_proof() { smt_line("; total correctness of scalar IR"); }
+    let features = vec::get(out, 3);
+    if features == 0 {
+        smt_line("(set-logic QF_BV)");
+    } else {
+        smt_line("(set-logic QF_AUFBV)");
+        if (features & 1) != 0 { smt_text(utf8_model()); }
+    }
+    if total_proof() { smt_line("; total correctness"); }
     let mut at = vec::get(out, 2);
     while at < vec::len(out) {
         let mut f = proof_function(out, at);
@@ -131,16 +138,20 @@ fn publish_image(out: &Vec<i64>) {
         vec::set(&mut state, 1, 0);
         if f.post < f.stop {
             // Even a function with a constant return must have a well-defined specification.
-            let initial = vec::get(&state, 0);
-            if f.ret != 0 { vec::set(&mut state, 1, arbitrary(&mut smt, f.ret)); }
-            prove_steps(out, &mut smt, &mut state, f, f.post, f.stop, 2);
-            vec::set(&mut state, 0, initial);
-            vec::set(&mut state, 1, 0);
+            let mut candidate = copy_state(&state);
+            if f.ret != 0 { vec::set(&mut candidate, 1, arbitrary(&mut smt, f.ret)); }
+            i = 0;
+            while i < f.params {
+                let ty = vec::get(out, at + 7 + i);
+                if is_exclusive(ty) { vec::set(&mut candidate, 2 + i, arbitrary(&mut smt, ty)); }
+                i = i + 1;
+            }
+            prove_steps(out, &mut smt, &mut candidate, f, f.post, f.stop, 2);
         }
         prove_steps(out, &mut smt, &mut state, f, f.body, f.post, 0);
         smt_line("(pop 1)");
         at = f.stop;
     }
-    finish_responses(&smt);
+    finish_responses(&smt, features);
     return;
 }

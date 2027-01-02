@@ -1,3 +1,4 @@
 sources
+ir/erase_ranges.xeno
 backends/x86_64/sources
 cli/stream.xeno
