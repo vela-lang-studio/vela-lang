@@ -1,4 +1,4 @@
-# Linux x86-64 宿主子进程
+# Linux x86-64 宿主进程
 
 `process::run` 和 `process::run_quiet` 接收程序路径、参数和二进制输入。[`process::run_image`](process-images.md) 接收刚链接好的受信任原生映像和二进制输入。三个调用都等待一个直接子进程结束。种子解释器、[自举解释器](bootstrap-interpreter.md)、直接 ELF、C 应用及两条二代编译路径支持这三个调用。带 `main` 的应用对象可以稍后链接。
 
@@ -19,7 +19,29 @@ process::run_image(image: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i6
 
 `run` 与 `run_image` 继承当前进程的标准错误。`run_quiet` 另行捕获标准错误并检查长度，即使只有一个零字节也会失败。启动错误优先保留原始 errno。验证工具调用者应同时检查返回值恰为 `0` 和标准输出的完整内容。正常退出不证明求解成功。
 
-## 示例
+## 写入标准错误
+
+```rust
+process::write_stderr(bytes: &Vec<u8>) -> bool
+```
+
+当前进程可以把工具报告写入标准错误，保留标准输出供程序使用。调用共享借用输入向量，按原样写出每个字节，包括零字节和非 UTF-8 数据。调用者自行添加换行。空向量直接成功。该操作不启动子进程。
+
+返回 `true` 表示写入全部完成。写入中断会重试，短写会继续。写入报告错误或无法继续时返回 `false`，先前已经送出的字节仍可能可见。关闭的描述符、只读文件和 `/dev/full` 可以触发失败。宿主在程序启动时可能把缺失的标准描述符重新打开到 `/dev/null`，写入该设备会成功。
+
+调用保持进程的信号处置。管道读端关闭后，默认的 `SIGPIPE` 可能直接终止程序，调用来不及返回。忽略该信号时写入方可以收到错误并返回 `false`。实测种子命令的 Rust 启动代码忽略此信号，直接 ELF 和 C 应用继承启动方的设置。
+
+种子和自举的解释器、直接 ELF、C 应用支持该调用。契约、静态验证、Wasm、JIT、无宿主目标和不含应用入口的库均不支持。标准错误独立于 JIT 的引擎通信协议。
+
+[跨后端测试](../tests/support/process.rs)对照空缓冲、65,538 字节原始输出、只读和写满的通道、关闭的描述符、管道读端关闭与两种信号设置。[自举解释器测试](../tests/bootstrap_interpreter.rs)另行核对两个流的实际字节。Rust 的标准错误封装会把无效描述符视作成功，种子解释器因此直接检查宿主写入结果。直接 ELF 和 C 路径复用原有的完整写入循环。
+
+```sh
+cargo test --release --locked --offline --test process standard_error
+cargo test --release --locked --offline --test bootstrap both_compilers_run_explicit
+cargo test --release --locked --offline --test bootstrap_interpreter guest_standard_error
+```
+
+## 按路径启动工具的示例
 
 按原始参数执行显式路径的受信任工具。将下面程序保存为 `probe.xeno`。
 
