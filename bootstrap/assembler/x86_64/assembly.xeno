@@ -67,6 +67,6 @@ fn asm_runtime(source: &Vec<i64>, object: bool, exports: &mut Vec<i64>) -> Vec<i
         }
     }
     let linked = ra_layout(&image, &mut symbols, &mut sites);
-    ra_exports(&s, &origins, &symbols, exports);
+    ra_exports(&s, &origins, &symbols, vec::len(&linked), exports);
     return linked;
 }

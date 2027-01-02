@@ -12,17 +12,6 @@ fn ra_copy(s: &Vec<i64>, start: i64, end: i64, out: &mut Vec<i64>, origins: &mut
 // Keep original byte positions for arguments and all expanded instructions.
 struct ra_macro { name: ra_word, label: ra_word, message: ra_word, body: ra_word }
 
-fn ra_same(s: &Vec<i64>, a: ra_word, b: ra_word) -> bool {
-    let length = a.end - a.start;
-    if length != b.end - b.start { return false; }
-    let mut i = 0;
-    while i < length {
-        if vec::get(s, a.start + i) != vec::get(s, b.start + i) { return false; }
-        i = i + 1;
-    }
-    return true;
-}
-
 fn ra_after_line(s: &Vec<i64>, from: i64) -> i64 {
     let mut p = from;
     while p < vec::len(s) && vec::get(s, p) != 10 { p = p + 1; }

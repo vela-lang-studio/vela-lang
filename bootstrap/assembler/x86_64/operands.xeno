@@ -26,7 +26,8 @@ fn ra_gpr(s: &Vec<i64>, word: ra_word) -> i64 {
 fn ra_number(s: &Vec<i64>, word: ra_word, pos: i64) -> i64 {
     let mut i = word.start;
     let mut base = 10;
-    if i + 2 <= word.end && vec::get(s, i) == 48 && vec::get(s, i + 1) == 120 {
+    if i + 2 <= word.end && vec::get(s, i) == 48 {
+        ra_check(vec::get(s, i + 1) == 120, pos, "ambiguous integer");
         base = 16;
         i = i + 2;
     }

@@ -45,6 +45,17 @@ fn ra_token(s: &Vec<i64>, from: i64) -> ra_word {
     return ra_word { start: first, end: p };
 }
 
+fn ra_same(s: &Vec<i64>, a: ra_word, b: ra_word) -> bool {
+    let length = a.end - a.start;
+    if length != b.end - b.start { return false; }
+    let mut i = 0;
+    while i < length {
+        if vec::get(s, a.start + i) != vec::get(s, b.start + i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
 fn ra_is(s: &Vec<i64>, token: ra_word, word: str) -> bool {
     if token.end - token.start != text::len(word) { return false; }
     let mut i = 0;

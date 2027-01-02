@@ -494,18 +494,56 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     assert!(
         fs::read(dir.join("self.xeno")).unwrap() == fs::read(dir.join("reassembled.xeno")).unwrap()
     );
+    fs::copy("scripts/wasm.cjs", scripts.join("wasm.cjs")).unwrap();
+    success(run(dir, &driver, &["bootstrap", "-o", "new-tools"]));
+    success(run(
+        dir,
+        &driver,
+        &["build", "new-tools", "--locked", "-o", "new-xeno"],
+    ));
+    success(run(
+        dir,
+        &dir.join("new-xeno"),
+        &["build", "sample.xeno", "-o", "new-answer"],
+    ));
+    assert_eq!(success(run(dir, &dir.join("new-answer"), &[])), b"42!");
     let bad = changed.replacen("add byte ptr [rsi], 23", "unknown_opcode 1", 1);
     let pos = bad.find("unknown_opcode").unwrap();
     fs::write(dir.join(assembly), bad).unwrap();
     let failure = run(dir, &driver, &["pack", "--driver", "-o", "stale.xeno"]);
     assert_eq!(failure.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&failure.stdout).contains(&format!("runtime.S byte {pos}")),
-        "{failure:?}"
+    assert_eq!(
+        String::from_utf8_lossy(&failure.stdout),
+        format!("#error runtime.S byte {pos} unsupported instruction\n"),
     );
     let failure = run(dir, &driver, &["bootstrap", "-o", "invalid-tools"]);
     assert_eq!(failure.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&failure.stdout),
+        format!("#error runtime.S byte {pos} unsupported instruction\n"),
+    );
     assert!(!dir.join("invalid-tools").exists());
+    assert!(!dir.join("stale.xeno").exists());
+    for (body, reason) in [
+        ("ret\n", "missing public entry"),
+        (".global empty\nempty:\n", "entry outside .text"),
+        ("ret\n.global past\npast:\n", "entry outside .text"),
+    ] {
+        fs::write(
+            dir.join(assembly),
+            format!(".intel_syntax noprefix\n.text\n{body}"),
+        )
+        .unwrap();
+        let initial = Command::new(&pack).arg("--native").output().unwrap();
+        assert!(!initial.status.success());
+        let failed = run(dir, &driver, &["pack", "--native", "-o", "empty.xeno"]);
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&failed.stdout).contains(reason),
+            "{failed:?}"
+        );
+        assert!(!dir.join("empty.xeno").exists());
+    }
     for opts in [
         &["--driver", "-o", "stale.xeno"][..],
         &["-o", "stale.xeno"],

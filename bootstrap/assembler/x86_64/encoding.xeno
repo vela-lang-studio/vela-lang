@@ -145,10 +145,10 @@ fn ra_single(out: &mut Vec<i64>, s: &Vec<i64>, op: ra_word, a: ra_operand, pos: 
     return;
 }
 
-fn ra_binary(out: &mut Vec<i64>, s: &Vec<i64>, op: ra_word, a: ra_operand, b: ra_operand, pos: i64) {
+fn ra_binary(out: &mut Vec<i64>, s: &Vec<i64>, op: ra_word, group: i64,
+    a: ra_operand, b: ra_operand, pos: i64) {
     ra_check(a.kind == 1 || a.kind == 3, pos, "invalid destination");
     ra_check(a.kind != 3 || b.kind != 3, pos, "two memory operands");
-    let group = ra_index(s, op, "add or adc sbb and sub xor cmp");
     if b.kind == 2 {
         ra_check(a.width > 0, pos, "missing memory width");
         if ra_is(s, op, "mov") { ra_move_number(out, a, b.value, pos); return; }
@@ -223,29 +223,34 @@ fn ra_instruction(out: &mut Vec<i64>, s: &Vec<i64>, symbols: &mut Vec<i64>, site
         }
         return next.end;
     }
+    if ra_index(s, op, "push pop jmp sete inc dec neg div") >= 0 {
+        let single = ra_arg(s, symbols, next, pos);
+        ra_single(out, s, op, single, pos);
+        return single.end;
+    }
+    let group = ra_index(s, op, "add or adc sbb and sub xor cmp");
+    ra_check(group >= 0 || ra_index(s, op, "mov test shr movzx lea cmove xchg") >= 0,
+        pos, "unsupported instruction");
     let a = ra_arg(s, symbols, next, pos);
     let comma = ra_token(s, a.end);
-    if ra_is(s, comma, ",") {
-        let first = ra_token(s, comma.end);
-        let following = ra_token(s, first.end);
-        if ra_is(s, first, "[") && ra_is(s, following, "rip") {
-            ra_check(ra_is(s, op, "lea") && a.kind == 1 && a.width == 8, pos, "expected RIP-relative lea");
-            return ra_rip(out, s, symbols, sites, a.reg, following, pos);
-        }
-        if ra_is(s, following, "-") && ra_is(s, op, "mov") {
-            ra_check(a.kind == 1 && a.width == 4, pos, "expected 32-bit label difference");
-            let right = ra_token(s, following.end);
-            let plus = ra_reference(s, symbols, first, pos);
-            let minus = ra_reference(s, symbols, right, pos);
-            ra_move_number(out, a, 0, pos);
-            ra_fix(sites, vec::len(out) - 4, 4, plus, pos, minus, 0);
-            return right.end;
-        }
-        let b = ra_arg(s, symbols, first, pos);
-        ra_check(b.kind != 0, pos, "missing second operand");
-        ra_binary(out, s, op, a, b, pos);
-        return b.end;
+    ra_expect(s, comma, ",", pos);
+    let first = ra_token(s, comma.end);
+    let following = ra_token(s, first.end);
+    if ra_is(s, first, "[") && ra_is(s, following, "rip") {
+        ra_check(ra_is(s, op, "lea") && a.kind == 1 && a.width == 8, pos, "expected RIP-relative lea");
+        return ra_rip(out, s, symbols, sites, a.reg, following, pos);
     }
-    ra_single(out, s, op, a, pos);
-    return a.end;
+    if ra_is(s, following, "-") && ra_is(s, op, "mov") {
+        ra_check(a.kind == 1 && a.width == 4, pos, "expected 32-bit label difference");
+        let right = ra_token(s, following.end);
+        let plus = ra_reference(s, symbols, first, pos);
+        let minus = ra_reference(s, symbols, right, pos);
+        ra_move_number(out, a, 0, pos);
+        ra_fix(sites, vec::len(out) - 4, 4, plus, pos, minus, 0);
+        return right.end;
+    }
+    let b = ra_arg(s, symbols, first, pos);
+    ra_check(b.kind != 0, pos, "missing second operand");
+    ra_binary(out, s, op, group, a, b, pos);
+    return b.end;
 }

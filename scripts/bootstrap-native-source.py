@@ -62,11 +62,14 @@ def emit_runtime(root):
         image = (Path(work) / "image").read_bytes()
         symbols = check_output(["nm", "--defined-only", "-g", "runtime"], cwd=work, text=True)
 
+    entries = sorted((int(offset, 16), name)
+                     for offset, kind, name in map(str.split, symbols.splitlines())
+                     if kind == "T" and not name.startswith("_"))
+    if not entries or entries[-1][0] >= len(image):
+        raise ValueError("runtime.S requires public entries inside .text")
     print(f'fn runtime_image() -> str {{ return "{image.hex()}"; }}')
-    for line in sorted(symbols.splitlines()):
-        offset, kind, name = line.split()
-        if kind == "T" and not name.startswith("_"):
-            print(f'fn rt_{name}() -> i64 {{ return 0x{offset}; }}')
+    for offset, name in entries:
+        print(f'fn rt_{name}() -> i64 {{ return 0x{offset:016x}; }}')
 
 
 def emit_models(root, target):

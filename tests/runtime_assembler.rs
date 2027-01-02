@@ -369,3 +369,105 @@ fn both_runtime_variants_match_the_linked_text_and_every_public_symbol() {
         compare(&compiler, source, object);
     }
 }
+
+fn rejects(asm: &Assembler, before: &str, error_at: &str, message: &str, object: bool) {
+    let source = format!("{START}{before}{error_at}\n");
+    let out = asm.assemble(&source, object);
+    let offset = START.len() + before.len();
+    assert_eq!(out.status.code(), Some(1), "{source}: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("#error runtime.S byte {offset} {message}\n"),
+        "{source}"
+    );
+}
+
+#[test]
+fn invalid_instructions_refer_to_the_original_byte_even_after_macro_expansion() {
+    let asm = Assembler::new();
+    let prelude = "# 前置注释\r\n.ifdef XENO_BOOTSTRAP_OBJECT\r\n ret\r\n.endif\r\n";
+    for object in [false, true] {
+        rejects(
+            &asm,
+            prelude,
+            "bad_opcode 1",
+            "unsupported instruction",
+            object,
+        );
+        rejects(
+            &asm,
+            &format!("{prelude}.macro fatal label, msg\n\\label:\n  "),
+            "bad_opcode rax\n.endm\nfatal error, \"UTF-8 消息\"",
+            "unsupported instruction",
+            object,
+        );
+        rejects(
+            &asm,
+            prelude,
+            ".include \"file\"",
+            "unsupported instruction",
+            object,
+        );
+    }
+    let source = format!("{START}.ifdef XENO_BOOTSTRAP_OBJECT\nbad_opcode\n.endif\nret\n");
+    assert_eq!(asm.image(&source, false), (String::new(), vec![0xc3]));
+}
+
+#[test]
+fn invalid_operands_and_ambiguous_numbers_never_silently_change_the_encoding() {
+    let asm = Assembler::new();
+    for (line, reason) in [
+        ("mov eax,010", "ambiguous integer"),
+        ("mov eax,0x", "expected integer"),
+        ("mov eax,0x100000000", "integer outside 32 bits"),
+        ("mov al,256", "immediate out of range"),
+        ("mov rax,0xffffffff", "immediate out of range"),
+        ("shr rax,256", "immediate out of range"),
+        ("mov rax,ecx", "operand width mismatch"),
+        ("mov [rax],[rbx]", "two memory operands"),
+        ("mov [rax],123", "missing memory width"),
+        ("mov ax,", "missing second operand"),
+        ("movzx eax,dword ptr [rdx]", "invalid zero extension"),
+        ("mov rdi,[rax-2147483649]", "displacement out of range"),
+        ("mov rsi,[rsp*2]", "invalid index register"),
+        ("mov rdx,[rax + rdi*3]", "invalid index scale"),
+        ("lea rdx,[ecx+1]", "invalid address register"),
+        (".ascii \"hello", "unterminated string"),
+        ("syscall 1", "trailing operands"),
+    ] {
+        rejects(&asm, "entry: ret\n  ", line, reason, true);
+    }
+}
+
+#[test]
+fn unresolved_or_ambiguous_names_and_incomplete_directives_fail_at_the_source() {
+    let asm = Assembler::new();
+    for (before, rest, message) in [
+        ("", "rax: ret", "register used as symbol"),
+        ("", ".equ rip, 1", "register used as symbol"),
+        ("", ".global invalid.name", "invalid exported name"),
+        (".global ", "lost", "undefined global"),
+        ("", "jmp .Lmissing", "undefined label"),
+        ("", "lea rsi,[rip+missing]", "undefined label"),
+        ("here:\n", "mov edx,here-missing", "undefined label"),
+        ("dest:\n", "dest: ret", "duplicate label"),
+        (".global dest\n", ".global dest", "duplicate global"),
+        (".equ x,1\n", ".equ x,2", "duplicate constant"),
+        (".equ x,1\n", "call x", "expected text label"),
+        ("", ".ifdef XENO_BOOTSTRAP_OBJECT", "missing .endif"),
+        ("", ".endif", "invalid .endif"),
+        ("", ".macro foo symbol, message", "missing .endm"),
+        (
+            ".macro foo s, m\n.endm\n",
+            "foo x,message",
+            "invalid macro arguments",
+        ),
+        (
+            ".macro foo s, m\n.endm\n",
+            "foo 9,\"hi\"",
+            "invalid macro arguments",
+        ),
+    ] {
+        rejects(&asm, before, rest, message, true);
+    }
+}
