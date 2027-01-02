@@ -40,6 +40,28 @@ fn compile_helper(dir: &Path, name: &str, source: &str) {
     );
 }
 
+pub fn check_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let image = xeno::compile(
+        "fn main()->i64{assert env::count()==0;io::write(io::read());io::write(io::read());return io::read();}",
+    )
+    .unwrap()
+    .emit_elf()
+    .unwrap();
+    fs::write(dir.join("input"), [255, 0]).unwrap();
+    let src = PROBE.replace("process::run", "process::run_image");
+    for mut run in hosted(dir, &src) {
+        run.args(["image", "input"]);
+        fs::write(dir.join("image"), &image).unwrap();
+        assert_eq!(ok(&mut run), b"0\n\xff\0-1\n", "{run:?}");
+        for invalid in [&b""[..], b"#!/bin/sh\nexit 7\n", &image[..64]] {
+            fs::write(dir.join("image"), invalid).unwrap();
+            assert_eq!(ok(&mut run), b"-8\n*", "{run:?}");
+        }
+    }
+}
+
 pub fn check_status(hosted: impl Fn(&Path, &str) -> Vec<Command>) {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();

@@ -31,6 +31,47 @@ fn hosted(dir: &Path, source: &str) -> Vec<Command> {
 }
 
 #[test]
+fn a_linked_test_image_receives_only_its_own_input() {
+    let image = xeno::compile(
+        "fn main()->i64{assert env::count()==0;io::write(io::read());return io::read();}",
+    )
+    .unwrap()
+    .emit_elf()
+    .unwrap();
+    let runner = xeno::compile(
+        r#"
+        fn main()->i64 {
+            let mut image=vec::new(u8);
+            let mut b=io::read();
+            while b>=0 {
+                vec::push(&mut image,u8(b));
+                b=io::read();
+            }
+            let mut input=vec::new(u8);
+            vec::push(&mut input,u8(255));
+            let mut output=vec::new(u8);
+            let code=process::run_image(&image,&input,&mut output);
+            let mut i=0;
+            while i<vec::len(&output) {
+                io::write(i64(vec::get(&output,i)));
+                i=i+1;
+            }
+            return code;
+        }
+        "#,
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    runner.run(&mut image.as_slice(), &mut out).unwrap();
+    assert_eq!(out, b"\xff-1\n0\n");
+}
+
+#[test]
+fn all_hosted_backends_run_linked_images_and_reject_scripts_and_empty_input() {
+    process::check_image(hosted);
+}
+
+#[test]
 fn child_input_and_output_are_raw_owned_bytes() {
     let src = r#"
         fn main()->i64 {
@@ -71,9 +112,16 @@ fn child_can_write_large_output_before_consuming_large_input() {
 
 #[test]
 fn process_is_a_host_call_with_two_shared_arguments_and_an_exclusive_result() {
+    for operation in ["run", "run_quiet", "run_image"] {
+        check_process_call(operation);
+    }
+}
+
+fn check_process_call(operation: &str) {
     use xeno::NativeTarget::*;
     let body = "let mut a=vec::new(u8); let mut b=vec::new(u8); return process::run(&a,&a,&mut b);";
-    let program = xeno::compile(&format!("fn main()->i64{{{body}}}")).unwrap();
+    let source = |s: &str| s.replace("process::run", &format!("process::{operation}"));
+    let program = xeno::compile(&source(&format!("fn main()->i64{{{body}}}"))).unwrap();
     assert!(
         program
             .verify()
@@ -89,12 +137,12 @@ fn process_is_a_host_call_with_two_shared_arguments_and_an_exclusive_result() {
             .message
             .contains("host")
     );
-    let source = format!("pub extern \"C\" fn invoke()->i64{{{body}}}");
-    let lib = xeno::compile(&source).unwrap();
+    let library = source(&format!("pub extern \"C\" fn invoke()->i64{{{body}}}"));
+    let lib = xeno::compile(&library).unwrap();
     for target in [Shared, Static, Object] {
         let err = lib.emit_c(target).unwrap_err();
         assert_eq!(err.message, "host operations require an executable");
-        assert_eq!(err.offset, source.find("process::"));
+        assert_eq!(err.offset, library.find("process::"));
     }
     assert!(lib.emit_c(Freestanding).is_err());
     for (from, to) in [
@@ -107,15 +155,15 @@ fn process_is_a_host_call_with_two_shared_arguments_and_an_exclusive_result() {
         ("run(&a,&a,&mut b)", "spawn(&a,&a,&mut b)"),
         ("return process", "let c=a; return process"),
     ] {
-        let bad = body.replace(from, to);
+        let bad = source(&body.replace(from, to));
         assert!(
             xeno::compile(&format!("fn main()->i64{{{bad}}}")).is_err(),
             "{bad}"
         );
     }
-    assert!(xeno::compile("fn reject(a:&Vec<u8>,b:&mut Vec<u8>) requires process::run(a,a,b)==0; {return;} fn main(){return;}").is_err());
+    assert!(xeno::compile(&source("fn reject(a:&Vec<u8>,b:&mut Vec<u8>) requires process::run(a,a,b)==0; {return;} fn main(){return;}")).is_err());
     let valid = "fn process(a:&Vec<u8>, b:&mut Vec<u8>)->i64 {return process::run(a,a,b);} fn main(){return;}";
-    xeno::compile(valid).unwrap();
+    xeno::compile(&source(valid)).unwrap();
 }
 
 #[test]
