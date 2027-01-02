@@ -1,0 +1,97 @@
+// The command layer owns option syntax and publication order. Resolution
+// and manifest edits operate on in-memory bytes before either file changes.
+struct dependency_args { project: i64, name: i64, path: i64, version: i64 }
+
+fn driver_dependency_options(add: bool) -> dependency_args {
+    let mut args = dependency_args {project: -1, name: -1, path: -1, version: -1};
+    let mut i = 1;
+    while i < env::count() {
+        let arg = driver_arg(i);
+        if pkg_byte(&arg, 0) != 45 {
+            pkg_check(args.name < 0, "expected one package name");
+            args.name = i;
+        } else {
+            if !driver_is(&arg, "--offline") {
+                i = i + 1;
+                pkg_check(i < env::count(), "missing option value");
+                let value = driver_arg(i);
+                pkg_check(pkg_byte(&value, 0) != 45, "missing option value");
+                if driver_is(&arg, "--project") && args.project < 0 {
+                    args.project = i;
+                } else {
+                    if add && driver_is(&arg, "--path") && args.path < 0 {
+                        args.path = i;
+                    } else {
+                        pkg_check(add && driver_is(&arg, "--version") && args.version < 0, "invalid dependency option");
+                        args.version = i;
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    pkg_check(args.name >= 0, "expected a package name");
+    return args;
+}
+
+fn driver_edit_root(index: i64) -> Vec<i64> {
+    let path = driver_arg(index);
+    if pkg_is(&path, host_filename(&path), "Xeno.toml") {
+        let source = project_read(&path);
+        if !host_missing(&source) { return driver_root(&path, true); }
+    }
+    return path;
+}
+
+fn driver_candidate(args: dependency_args, add: bool, old: &Vec<i64>) -> Vec<i64> {
+    let spec = driver_arg(args.name);
+    if !add { return project_remove(old, &spec); }
+    let mut at = 0;
+    while at < vec::len(&spec) && vec::get(&spec, at) != 64 { at = at + 1; }
+    let mut name = vec::new();
+    pkg_append(&mut name, &spec, pkg_span {start: 0, end: at});
+    let mut path = vec::new();
+    let mut version = vec::new();
+    if at < vec::len(&spec) {
+        pkg_check(args.version < 0 && args.path < 0 && at + 1 < vec::len(&spec), "expected NAME@REQ");
+        pkg_append(&mut version, &spec, pkg_span {start: at + 1, end: vec::len(&spec)});
+    } else {
+        pkg_check(args.path >= 0 || args.version >= 0, "add requires NAME@REQ, --path or --version");
+        if args.path >= 0 { path = driver_arg(args.path); }
+        if args.version >= 0 { version = driver_arg(args.version); }
+    }
+    return project_add(old, &name, &path, &version);
+}
+
+fn driver_edit(add: bool) {
+    let args = driver_dependency_options(add);
+    let root = driver_edit_root(args.project);
+    host_lock(&root, false);
+    let original = pkg_file(&root, "Xeno.toml");
+    let previous = project_previous(&root);
+    let edited = driver_candidate(args, add, &original);
+    let next = project_plan(&root, &edited, &previous, false);
+    let manifest = pkg_join(&root, "Xeno.toml");
+    let lock = pkg_join(&root, "Xeno.lock");
+    pkg_check(host_publish(&manifest, &original, &edited), "cannot replace Xeno.toml");
+    if !host_publish(&lock, &previous, &next) {
+        pkg_check(host_publish(&manifest, &edited, &original), "cannot restore Xeno.toml after failed lock update");
+        pkg_check(false, "cannot publish Xeno.lock, restored Xeno.toml");
+    }
+    host_unlock();
+    return;
+}
+
+fn driver_update() {
+    let args = driver_options_for(false, false);
+    pkg_check(args.locked == 0, "cannot update a locked graph");
+    let root = driver_edit_root(args.input);
+    host_lock(&root, false);
+    let manifest = pkg_file(&root, "Xeno.toml");
+    let previous = project_previous(&root);
+    let next = project_plan(&root, &manifest, &previous, true);
+    let lock = pkg_join(&root, "Xeno.lock");
+    pkg_check(host_publish(&lock, &previous, &next), "cannot publish Xeno.lock");
+    host_unlock();
+    return;
+}

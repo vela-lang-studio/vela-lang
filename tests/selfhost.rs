@@ -539,3 +539,6 @@ fn init_refuses_conflicting_entries_before_publishing_any_source() {
     assert!(!run(dir, &driver, &["init", "alias/sub"]).status.success());
     assert!(!dir.join("target_dir/sub").exists());
 }
+
+#[path = "selfhost/edits.rs"]
+mod edits;

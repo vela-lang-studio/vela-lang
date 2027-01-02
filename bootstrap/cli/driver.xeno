@@ -19,9 +19,11 @@ fn driver_compile(input: Vec<i64>, options: driver_options) {
 }
 
 fn driver_project(root: &Vec<i64>, options: driver_options, tree: bool, lock: bool) {
+    host_lock(root, options.locked != 0);
     driver_ensure_lock(root, options.locked != 0);
     if tree || lock {
         let graph = project_tree(root);
+        host_unlock();
         if tree {
             let mut i = 0;
             while i < vec::len(&graph) {
@@ -30,7 +32,9 @@ fn driver_project(root: &Vec<i64>, options: driver_options, tree: bool, lock: bo
             }
         }
     } else {
-        driver_compile(project_bundle_for(root, options.library != 0), options);
+        let input = project_bundle_for(root, options.library != 0);
+        host_unlock();
+        driver_compile(input, options);
     }
     return;
 }
@@ -45,12 +49,23 @@ fn main() {
         io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header] [--allow-ffi] -o FILE");
         io::println("xeno check [file.xeno | project] [--lib] [--locked] [--offline]");
         io::println("xeno init [directory] [--name NAME] [--lib]");
+        io::println("xeno add NAME[@REQ] [--path DIR] [--version REQ] [--project PATH] [--offline]");
+        io::println("xeno remove NAME [--project PATH] [--offline]");
+        io::println("xeno update [project] [--offline]");
         io::println("xeno pack [--TARGET] -o FILE.xeno");
         io::println("xeno lock|tree [project] [--locked] [--offline]");
         return;
     }
     if driver_is(&command, "init") {
         driver_init();
+        return;
+    }
+    if driver_is(&command, "add") || driver_is(&command, "remove") {
+        driver_edit(driver_is(&command, "add"));
+        return;
+    }
+    if driver_is(&command, "update") {
+        driver_update();
         return;
     }
     if driver_is(&command, "pack") {
@@ -60,7 +75,7 @@ fn main() {
     let build = driver_is(&command, "build");
     let tree = driver_is(&command, "tree");
     let lock = driver_is(&command, "lock");
-    pkg_check(build || driver_is(&command, "check") || tree || lock, "expected build, check, lock or tree");
+    pkg_check(build || driver_is(&command, "check") || tree || lock, "unknown command");
     let options = driver_options_for(build, !tree && !lock);
     let path = driver_arg(options.input);
     let source = project_read(&path);

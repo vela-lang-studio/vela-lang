@@ -7,5 +7,6 @@ project/lock.xeno
 project/edit.xeno
 host/files.xeno
 host/dirs.xeno
+host/publish.xeno
 pack/sources
 cli/sources

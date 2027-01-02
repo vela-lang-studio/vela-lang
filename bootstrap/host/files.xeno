@@ -54,10 +54,3 @@ fn host_filename(path: &Vec<i64>) -> pkg_span {
     while first > 0 && vec::get(path, first - 1) != 47 { first = first - 1; }
     return pkg_span { start: first, end: n };
 }
-
-fn host_create(path: &Vec<i64>, data: &Vec<i64>) {
-    let name = host_bytes(path, 0);
-    let bytes = host_bytes(data, 0);
-    if !fs::create(&name, &bytes, false) { pkg_fail_at("cannot create ", path, pkg_all(path)); }
-    return;
-}
