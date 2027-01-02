@@ -1,14 +1,3 @@
-// Call operands precede the call. Their temporary IDs follow its fixed header.
-fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
-    record_step(out, 12, pos, id, f, vec::len(args));
-    let mut i = 0;
-    while i < vec::len(args) {
-        vec::push(out, vec::get(args, i));
-        i = i + 1;
-    }
-    return;
-}
-
 // Tarjan's algorithm with an explicit traversal stack. The spare slots in
 // the function index carry discovery number, low link and completed component.
 fn enter_call(out: &mut Vec<i64>, stack: &mut Vec<i64>, pending: &mut Vec<i64>, f: i64, order: i64) {

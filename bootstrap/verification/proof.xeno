@@ -1,3 +1,8 @@
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    proof_program(out, s, functions, entry);
+    return;
+}
+
 fn remember(temps: &mut Vec<i64>, id: i64, value_id: i64) {
     let slot = id >> 32;
     while vec::len(temps) <= slot { vec::push(temps, 0); }

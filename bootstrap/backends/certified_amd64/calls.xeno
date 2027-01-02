@@ -1,0 +1,72 @@
+// Keep an even number of prefix words under the call frame. Include the
+// padding in slot tracking, so every later offset still counts from RSP.
+fn machine_prefix(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>,
+    f: ProofFunction, stop: i64) {
+    let mut count = 0;
+    let mut i = action_at(out, f.body, stop);
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind == 6 && op.b == 1 { count = count + 1; }
+        i = action_at(out, i + 5, stop);
+    }
+    if count % 2 == 1 { machine_push(code, slots, -1); }
+    i = action_at(out, f.body, stop);
+    while i < stop {
+        let op = proof_step(out, i);
+        machine_expr(out, code, slots, f, op.id);
+        if op.kind == 4 { x64(code, 0x48_85_c0_75_02_0f_0b); }
+        else {
+            if op.b == 1 { machine_push(code, slots, op.a); }
+            else { store_local(code, slots, op.a); }
+        }
+        i = action_at(out, i + 5, stop);
+    }
+    return;
+}
+
+fn pop_arguments(code: &mut Vec<u8>, count: i64) {
+    let mut i = count;
+    while i > 0 {
+        i = i - 1;
+        let reg = argument_register(i);
+        if reg >= 8 { x64(code, 0x41); }
+        x64(code, 0x58 | (reg & 7));
+    }
+    return;
+}
+
+fn machine_call(out: &Vec<i64>, code: &mut Vec<u8>, slots: &mut Vec<i64>,
+    f: ProofFunction, plan: CertificatePlan) -> i64 {
+    machine_prefix(out, code, slots, f, plan.call);
+    let depth = vec::len(slots);
+    machine_push(code, slots, -1);
+    let mut i = 0;
+    while i < argument_limit() {
+        load_argument(code, i);
+        machine_push(code, slots, -1);
+        i = i + 1;
+    }
+    // Finish evaluating all arguments before changing any input register.
+    let n = vec::get(out, plan.call + 4);
+    i = 0;
+    while i < n {
+        machine_expr(out, code, slots, f, vec::get(out, plan.call + 5 + i));
+        machine_push(code, slots, -1);
+        i = i + 1;
+    }
+    pop_arguments(code, n);
+    let resume = relative(code, 0xe8);
+    pop_arguments(code, argument_limit());
+    x64(code, 0x41_5b);
+    while vec::len(slots) > depth { let word = vec::pop(slots); }
+    if plan.binding >= 0 {
+        x64(code, 0x49_89_c2);
+        extend_rax(code, vec::get(out, plan.helper + 1));
+        machine_bind(out, code, slots, f, plan.binding, plan.rest, f.post, false);
+    }
+    while vec::len(slots) > 0 {
+        let local = vec::pop(slots);
+        x64(code, 0x41_5b);
+    }
+    return resume;
+}

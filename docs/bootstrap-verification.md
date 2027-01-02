@@ -1,6 +1,6 @@
 # 用 Xeno 生成并重放标量证明义务
 
-这一步覆盖 [V09a、V09b、V09d、V10 和 V16](requirements.md)。二代自举编译器能构建独立的 Xeno 验证器。验证器从受检前端读取参数、临时值、契约和源码字节位置，独立生成 QF_BV 查询并逐条比对外部 Z3 的响应。它不执行待验证的函数。机器码精化与手写证明的现有入口见[机器码证书](certificates.md)。
+这一步覆盖 [V09a、V09b、V09d、V10 和 V16](requirements.md)。二代自举编译器能构建独立的 Xeno 验证器。验证器从受检前端读取参数、临时值、契约和源码字节位置，独立生成 QF_BV 查询并逐条比对外部 Z3 的响应。它不执行待验证的函数。需要将手写证明与对象字节关联时，另见[自举机器码证书](bootstrap-certificates.md)和[机器码模型](certificates.md)。
 
 ## 复验
 
@@ -20,7 +20,7 @@ bootstrap/verification/check.sh "$work/verify" < proof/examples/successor.xeno
 bootstrap/verification/check.sh "$work/verify" --total < examples/verified/termination.xeno
 ```
 
-[进程脚本](../bootstrap/verification/check.sh)把输入只保存一次。它用这份快照先生成 SMT，再运行 Z3，成功退出且错误流为空后用同一快照和响应文件重放。求解器每个查询的预算为 5 秒，整个进程的预算为 30 秒。只有脚本成功才表示本次外部求解及检查均通过。
+[进程脚本](../bootstrap/verification/check.sh)把输入只保存一次。它用这份快照先生成 SMT 并统计查询数，拒绝空查询集，再运行 Z3。成功退出且错误流为空后用同一快照和响应文件重放，核对响应数量和验证模式。求解器每个查询的预算为 5 秒，整个进程的预算为 30 秒。只有脚本成功才表示本次外部求解及检查均通过。
 
 要检查实际交给 Z3 的内容，可分步运行。
 

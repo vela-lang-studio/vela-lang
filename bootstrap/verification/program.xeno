@@ -1,4 +1,4 @@
-// The frontend still has to check every body. Delay SMT output until it succeeds.
+// The frontend still has to check every body. Delay proof output until it succeeds.
 // Each function records its name position, result, arity, end of preconditions,
 // body, postconditions and end, followed by parameter types and typed steps.
 struct ProofFunction {
@@ -18,9 +18,20 @@ fn proof_function(out: &Vec<i64>, f: i64) -> ProofFunction {
     };
 }
 
+fn option_is(index: i64, name: str) -> bool {
+    let arg = env::arg(index);
+    if vec::len(&arg) != text::len(name) { return false; }
+    let mut i = 0;
+    while i < vec::len(&arg) {
+        if i64(vec::get(&arg, i)) != text::byte(name, i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
 fn c_linkage() -> bool { return true; }
 
-fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+fn proof_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     vec::push(out, 0);
     let mut entry_pos = -1;
     if entry >= 0 { entry_pos = vec::get(functions, entry); }
@@ -163,7 +174,9 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
 }
 
 fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
-    record_step(out, 6, vec::get(state, i), id, (i - locals_start(state)) / local_size(), 0);
+    let mut fresh_binding = 0;
+    if declaration { fresh_binding = 1; }
+    record_step(out, 6, vec::get(state, i), id, (i - locals_start(state)) / local_size(), fresh_binding);
     return;
 }
 
@@ -200,5 +213,55 @@ fn end_if(out: &mut Vec<i64>, site: i64) {
     let stop = vec::len(out);
     if vec::get(out, site + 3) == 0 { vec::set(out, site + 3, stop); }
     vec::set(out, site + 4, stop);
+    return;
+}
+
+// Call operands precede the call. Their temporary IDs follow its fixed header.
+fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
+    record_step(out, 12, pos, id, f, vec::len(args));
+    let mut i = 0;
+    while i < vec::len(args) {
+        vec::push(out, vec::get(args, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn begin_measure(out: &Vec<i64>) -> i64 {
+    if total_proof() { return vec::len(out); }
+    return -1;
+}
+
+fn emit_measure(out: &mut Vec<i64>, start: i64, rank: i64, pos: i64) {
+    record_step(out, 15, pos, rank, start, 0);
+    return;
+}
+
+fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    let head = vec::len(out);
+    record_step(out, 13, 0, head + 5, 0, 0);
+    return head;
+}
+
+fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 {
+    record_step(out, 14, 0, condition, 0, 0);
+    return vec::len(out);
+}
+
+fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
+    // The frontend emits the invariants in source order before the test.
+    let mut i = head + 5;
+    let mut measure_pos = -1;
+    while i < done {
+        let op = proof_step(out, i);
+        if op.kind == 4 && op.a == 3 || op.kind == 15 { vec::set(out, head + 2, i + 5); }
+        if op.kind == 15 { measure_pos = op.pos; }
+        i = after_step(i, op);
+    }
+    check(!total_proof() || measure_pos >= 0, vec::get(&out, vec::get(&out, 0)), "missing loop decreases clause");
+    let stop = vec::len(out);
+    vec::set(out, head + 1, measure_pos);
+    vec::set(out, head + 3, done);
+    vec::set(out, head + 4, stop);
     return;
 }

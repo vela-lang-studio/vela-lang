@@ -27,13 +27,17 @@ cmp "$work/stage2" "$work/stage3"
 cmp "$work/stage3" "$work/stage4"
 sha256sum "$work"/stage[234]
 driver() { isolated "$work/stage2" "$@"; }
-for target in native c verify; do
-    driver pack "--$target" -o "$work/$target.xeno"
+mkdir "$work/products"
+for manifest in bootstrap/targets/*; do
+    target=${manifest##*/}
+    if [ "$target" = driver ]; then continue; fi
+    output="$work/products/$target"
+    driver pack "--$target" -o "$output.xeno"
     scripts/bootstrap-native-source.py "--$target" > "$work/reference"
-    cmp "$work/reference" "$work/$target.xeno"
-    driver build "$work/$target.xeno" -o "$work/$target"
+    cmp "$work/reference" "$output.xeno"
+    driver build "$output.xeno" -o "$output"
 done
-isolated "$work/native" < examples/count.xeno > "$work/count"
+isolated "$work/products/native" < examples/count.xeno > "$work/count"
 chmod +x "$work/count"
 test "$(isolated "$work/count")" = 42
 cp -R examples/offline "$work/demo"
@@ -43,5 +47,5 @@ cmp "$work/reference.lock" "$work/demo/Xeno.lock"
 driver check "$work/demo" --locked
 driver build "$work/demo" --locked -o "$work/app"
 test "$(isolated "$work/app")" = 42
-bootstrap/verification/check.sh "$work/verify" --total < examples/verified/termination.xeno
+bootstrap/verification/check.sh "$work/products/verify" --total < examples/verified/termination.xeno
 echo 'Repacked driver fixed point, compiler targets, offline build and termination checks passed'

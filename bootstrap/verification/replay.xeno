@@ -9,17 +9,6 @@ fn total_proof() -> bool {
     return env::count() == 1 || env::count() == 3;
 }
 
-fn option_is(index: i64, name: str) -> bool {
-    let arg = env::arg(index);
-    if vec::len(&arg) != text::len(name) { return false; }
-    let mut i = 0;
-    while i < vec::len(&arg) {
-        if i64(vec::get(&arg, i)) != text::byte(name, i) { return false; }
-        i = i + 1;
-    }
-    return true;
-}
-
 fn solver_input() -> Vec<i64> {
     let mut smt = vec::new();
     vec::push(&mut smt, 0);
