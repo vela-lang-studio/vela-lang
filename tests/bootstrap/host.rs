@@ -126,6 +126,8 @@ fn bootstrapped_directory_readers_emit_the_filename_and_terminator() {
 #[test]
 fn a_c_library_cannot_depend_on_the_process_entry_point() {
     let session = Session::bootstrap(Format::C);
+    session.compile_program(process::ABI_NAMES);
+    assert_eq!(session.run("program", b"").stdout, b"42\n");
     for body in [
         "return env::count();",
         "let a=env::arg(0); return 1;",

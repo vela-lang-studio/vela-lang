@@ -117,12 +117,12 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         #include <unistd.h>
         int main(int argc, char **argv) {
             if (argc < 3) return 10;
-            struct rlimit limit = {16, 16};
+            int mask=atoi(argv[1]);
+            struct rlimit limit = {mask==8 ? 5 : 16, 16};
             if (setrlimit(RLIMIT_NOFILE,&limit)!=0) return 11;
             for (int i=3; i<16; ++i) close(i);
-            if (dup2(1,15)!=15 || dup2(1,14)!=14 || fcntl(14,F_SETFD,FD_CLOEXEC)) return 12;
+            if (mask!=8 && (dup2(1,15)!=15 || dup2(1,14)!=14 || fcntl(14,F_SETFD,FD_CLOEXEC))) return 12;
             signal(SIGPIPE,SIG_IGN);
-            int mask=atoi(argv[1]);
             for (int i=0; i<3; ++i) if (mask & (1<<i)) close(i);
             execv(argv[2],argv+2);
             return 13;
@@ -164,6 +164,16 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
             let mut data=vec::new(u8);
             vec::push(&mut data,u8(255));
             let mut output=vec::new(u8);
+            if env::count()==3 {
+                vec::push(&mut output,u8(42));
+                assert process::run(&command,&data,&mut output)== -24;
+                assert process::run_quiet(&command,&data,&mut output)== -24;
+                assert vec::pop(&mut output)==u8(42);
+                assert fs::lock(&here,false);
+                assert fs::read(&path,&mut command);
+                assert fs::unlock();
+                return;
+            }
             let mut i=0;
             while i<12 {
                 if i%2==0 { assert fs::lock(&here,false); }
@@ -181,7 +191,8 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         }
     "#;
     for run in hosted(dir, program) {
-        for mask in 0..8 {
+        // Eight closed-stdio masks, then leave just two available descriptors.
+        for mask in 0..=8 {
             let mut launch = Command::new(dir.join("launcher"));
             launch
                 .current_dir(dir)
@@ -191,10 +202,13 @@ pub fn check_handles(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
                 .arg(run.get_program())
                 .args(run.get_args())
                 .args(["cmd", "."]);
+            if mask == 8 {
+                launch.arg("expect EMFILE");
+            }
             let output = child::output(&mut launch);
             assert!(output.status.success(), "{launch:?} -> {output:?}");
             assert!(output.stdout.is_empty());
-            let expected = if mask & 4 == 0 { 12 } else { 0 };
+            let expected = if mask < 4 { 12 } else { 0 };
             assert_eq!(output.stderr, vec![b'X'; expected], "{launch:?}");
         }
     }
@@ -240,3 +254,17 @@ pub fn check_exchange(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
         assert_eq!(fs::read(dir.join(output)).unwrap(), data);
     }
 }
+
+pub const ABI_NAMES: &str = r#"
+    extern "C" fn waitpid(n:i64)->i64;
+    extern "C" fn pipe2(n:i64)->i64;
+    extern "C" fn dup2(n:i64)->i64;
+    extern "C" fn signal(n:i64)->i64;
+    pub extern "C" fn process()->i64 {return 42;}
+    fn main()->i64 {
+        let process=vec::new(u8);
+        let mut out=vec::new(u8);
+        assert process::run(&process,&process,&mut out)== -22;
+        return process();
+    }
+"#;
