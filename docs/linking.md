@@ -6,9 +6,11 @@
 | --- | --- |
 | `xeno build APP --release` | 优化的可执行文件，入口来自 Xeno 的 `main` |
 | `xeno build INPUT [--lib] --emit obj` | 使用 `-fPIC` 的目标文件。存在 `main` 时保留应用入口，否则至少需要一个 C 导出 |
+| `xeno build INPUT [--lib] --emit static` | [带符号索引的静态库](static-libraries.md)，默认写入 `.xeno/libNAME.a`，外部引用留到最终链接时解析 |
 | `xeno build INPUT [--lib] --emit shared` | 位置无关共享库，默认写入 `.xeno/libNAME.so`。至少需要一个 C 导出，不生成 `main` 包装函数 |
 | `xeno build INPUT [--lib] --emit header` | [C ABI](native.md) 的函数声明与布局。调用方可在编译时检查类型 |
 | `xeno link --emit exe -o FILE INPUT...` | 从原生输入链接可执行文件，输入应提供 `main` |
+| `xeno link --emit static -o FILE OBJECT...` | 按显式顺序归档可重定位的 `.o` |
 | `xeno link --emit shared -o FILE INPUT...` | 从原生输入链接共享库，导出范围由这些输入的可见性决定 |
 
 `INPUT` 在构建命令中可以是单文件、项目目录或清单。项目同时包含应用和库时用 `--lib` 选择库。所有构建模式可用 `-o FILE` 指定输出，父目录须已存在。默认文件名使用源码文件名去掉扩展名或项目包名。`--emit freestanding` 保留独立目标语义，仍禁止 C 导入并检查无未解析符号。
@@ -62,7 +64,7 @@ done
 ## 输入、导出与签名检查
 
 - `build --release` 和 `build --emit shared` 用可重复的 `--link PATH` 指定外部输入。包含 C 导入或附加链接输入的构建需要 `--allow-ffi`，生成头文件除外。有 C 导入时，最终链接须显式提供输入。`--verified` 和 `--total` 都不能附加外部代码。
-- `xeno link` 直接接收受信任的本地文件，不读取项目清单或推断 Xeno 函数签名，也不接受证明选项。两条链接路径都接受 `.c`、`.o`、`.a`、`.so` 和 `.so.3.4` 一类带数字版本的库。按参数顺序链接，静态归档应放在使用它的目标文件之后。共享库的目标文件及归档成员须能进行位置无关链接。
+- `xeno link` 直接接收受信任的本地文件，不读取项目清单或推断 Xeno 函数签名，也不接受证明选项。生成可执行文件和共享库的两条链接路径都接受 `.c`、`.o`、`.a`、`.so` 和 `.so.3.4` 一类带数字版本的库。按参数顺序链接，静态归档应放在使用它的目标文件之后。独立生成共享库时若没有 `.o` 或 `.c` 实现，将[整包提取显式指定的归档](static-libraries.md#何时提取全部成员)。共享库的目标文件及归档成员须能进行位置无关链接。
 - `build --link helper.c` 会在生成目标文件时强制包含 Xeno 生成的头文件，C 编译器可以拒绝同名函数的错误声明。独立 `link` 编译的 `.c` 须自行包含正确声明。编译器不会还原预编译二进制的 C 类型。签名、对齐、内存有效性和调用约定仍由提供方与调用方保证。
 - `build --emit shared` 用匿名版本脚本只公开该程序的 C 导出，隐藏链接进来的辅助实现。独立 `link --emit shared` 无 Xeno 声明可供筛选，输入中可见的全局定义会按 ELF 规则公开。共享库用 `-Bsymbolic-functions` 将库内函数引用绑定到本库定义。链接时拒绝需要文本重定位、存在未解析强引用或直接依赖自身缺符号的共享库。
 - 参数支持绝对路径、相对路径、空格和逗号。前导连字符用 `./-part.o`，独立命令也可以写 `xeno link --emit exe -o app -- -part.o`。共享库文件名和写入搜索路径的目录分量须是 UTF-8，禁用冒号、美元符号和控制字符。
