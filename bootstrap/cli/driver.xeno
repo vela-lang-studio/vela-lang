@@ -23,9 +23,18 @@ fn driver_compile(input: Vec<i64>, options: driver_options, links: &Vec<i64>, en
     return;
 }
 
+fn driver_source(options: driver_options, graph: bool, entry: &mut Vec<i64>) -> Vec<i64> {
+    let mut name = vec::new();
+    return driver_read_source(options, graph, entry, &mut name);
+}
+
+fn driver_build_source(options: driver_options, entry: &mut Vec<i64>, name: &mut Vec<i64>) -> Vec<i64> {
+    return driver_read_source(options, false, entry, name);
+}
+
 // File inputs are unframed. Only the project loader may supply an
 // assembled frame. Release the project lock before any program runs.
-fn driver_source(options: driver_options, graph: bool, entry: &mut Vec<i64>) -> Vec<i64> {
+fn driver_read_source(options: driver_options, graph: bool, entry: &mut Vec<i64>, name: &mut Vec<i64>) -> Vec<i64> {
     let path = driver_arg(options.input);
     let source = project_read(&path);
     let file = !host_missing(&source);
@@ -45,7 +54,7 @@ fn driver_source(options: driver_options, graph: bool, entry: &mut Vec<i64>) -> 
     driver_ensure_lock(&root, options.locked != 0);
     let mut input = vec::new();
     if graph { input = project_tree(&root); }
-    else { input = project_snapshot(&root, options.library != 0, entry); }
+    else { input = project_named_snapshot(&root, options.library != 0, entry, name); }
     host_unlock();
     return input;
 }

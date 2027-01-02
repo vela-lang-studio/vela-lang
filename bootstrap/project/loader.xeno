@@ -42,7 +42,7 @@ fn pkg_entry_source(library: bool) -> str {
     return "src/main.xeno";
 }
 
-fn pkg_load(root: &Vec<i64>, library: bool, tree: bool) -> Vec<i64> {
+fn pkg_load(root: &Vec<i64>, library: bool, tree: bool, name: &mut Vec<i64>) -> Vec<i64> {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let lock = pkg_file(root, "Xeno.lock");
     let mut nodes = vec::new();
@@ -75,6 +75,7 @@ fn pkg_load(root: &Vec<i64>, library: bool, tree: bool) -> Vec<i64> {
         }
     }
     if tree { return pkg_tree(&lock, &nodes, &edges); }
+    pkg_append(name, &lock, pkg_at(&nodes, count - 1).name);
     let mut out = vec::new();
     if library {
         pkg_text(&mut out, "#!xeno-library-v1\n");
@@ -95,5 +96,6 @@ fn pkg_load(root: &Vec<i64>, library: bool, tree: bool) -> Vec<i64> {
 }
 
 fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
-    return pkg_load(root, false, false);
+    let mut name = vec::new();
+    return pkg_load(root, false, false, &mut name);
 }

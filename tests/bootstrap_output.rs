@@ -29,9 +29,14 @@ fn probe() -> &'static Path {
             let mut options = driver_options_for(&mut links, 2);
             let format = env::arg(2);
             options.emit = i64(vec::get(&format, 0)) - 48;
+            if env::count() > 3 {
+                let flag = driver_arg(3);
+                if driver_is(&flag, "--lib") { options.library = 1; }
+            }
             let mut entry = vec::new();
-            let input = driver_source(options, false, &mut entry);
-            let path = driver_build_path(&input, options, &entry, &links);
+            let mut name = vec::new();
+            let input = driver_build_source(options, &mut entry, &mut name);
+            let path = driver_build_path(&name, options, &entry, &links);
             let mut i = 0;
             while i < vec::len(&path) {
                 io::write(i64(vec::get(&path, i)));
@@ -112,4 +117,55 @@ fn formats_match_the_seed_target_names() {
         String::from_utf8_lossy(&result.stdout).contains("unknown output format"),
         "{result:?}"
     );
+}
+
+#[test]
+fn project_names_and_header_suffixes_follow_the_selected_snapshot() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    for (folder, package) in [("other", "helper"), ("with space", "stdint")] {
+        let root = dir.join(folder);
+        fs::create_dir_all(root.join("src")).unwrap();
+        let deps = if folder == "other" {
+            ""
+        } else {
+            "[dependencies]\nhelper = { path = '../other' }\n"
+        };
+        fs::write(
+            root.join("Xeno.toml"),
+            format!("[package]\nname = '{package}'\nversion = '1.0.0'\n{deps}"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.xeno"),
+            "pub fn answer() -> i64 { return 42; }",
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        ok(run(dir, &["with space", "2"])),
+        b"with space/.xeno/stdint.xeno.h"
+    );
+    assert_eq!(
+        ok(run(dir, &["with space/Xeno.toml", "4"])),
+        b"with space/.xeno/libstdint.so"
+    );
+    fs::write(
+        dir.join("with space/src/main.xeno"),
+        "fn main() { return; }",
+    )
+    .unwrap();
+    assert_eq!(
+        ok(run(dir, &["with space/", "2"])),
+        b"with space/.xeno/stdint.h"
+    );
+    assert_eq!(
+        ok(run(dir, &["with space", "2", "--lib"])),
+        b"with space/.xeno/stdint.xeno.h"
+    );
+    assert_eq!(
+        ok(run(&dir.join("with space"), &["Xeno.toml", "1"])),
+        b"./.xeno/stdint.o"
+    );
+    assert!(!dir.join("with space/.xeno").exists());
 }
