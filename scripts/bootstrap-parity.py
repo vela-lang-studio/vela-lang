@@ -91,7 +91,7 @@ def commands(root, run, seed):
     for verb in ("check", "build", "verify", "run"):
         bad = run(verb, "bad.xeno", error=b"unknown binding" if seed else b"#error byte 22 unknown local")
         located = b"bad.xeno:1:23" in bad.stderr
-        require(located == (seed or verb in ("check", "build")), (verb, bad))
+        require(located == (seed or verb in ("check", "build", "run")), (verb, bad))
     (root / "trap.xeno").write_text('fn main(){io::println("hello");assert false;return;}')
     for engine in [(), ("--jit",)]:
         trap = run("run", "trap.xeno", *engine, error=b"assertion failed")

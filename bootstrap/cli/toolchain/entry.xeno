@@ -73,7 +73,7 @@ fn driver_interpret(stop: i64, skip: i64) {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, stop);
     let mut entry = vec::new();
-    let input = driver_source(options, false, &mut entry);
+    let input = driver_source(options, options.engine != engine_jit(), &mut entry);
     if host_suffix(&entry, pkg_entry_source(true)) {
         pkg_fail_at("run requires an application with main, found library ", &entry, pkg_all(&entry));
     }
