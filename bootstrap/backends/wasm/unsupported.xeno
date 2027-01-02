@@ -1,6 +1,4 @@
 // Fail during checking, before a module can be published.
-fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }
-fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }
 fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }
 fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }
 fn emit_window_limit(out: &mut Vec<i64>, id: i64, count: i64, pos: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }

@@ -1,0 +1,115 @@
+fn wasm_imports(sigs: &mut Vec<i64>, imports: &mut Vec<i64>, read: i64, write: i64) {
+    wasm_u(imports, read + write);
+    if read != 0 {
+        wasm_name(imports, "xeno");
+        wasm_name(imports, "read");
+        vec::push(imports, 0);
+        wasm_u(imports, 0);
+        vec::push(sigs, 0x60);
+        vec::push(sigs, 0);
+        vec::push(sigs, 1);
+        vec::push(sigs, 0x7f);
+    }
+    if write != 0 {
+        wasm_name(imports, "xeno");
+        wasm_name(imports, "write");
+        vec::push(imports, 0);
+        wasm_u(imports, read);
+        vec::push(sigs, 0x60);
+        vec::push(sigs, 1);
+        vec::push(sigs, 0x7f);
+        vec::push(sigs, 0);
+    }
+    return;
+}
+
+fn wasm_byte_io(out: &mut Vec<i64>, read: bool, pos: i64) {
+    let slot = wasm_scratch(out);
+    wasm_fault(out, pos, 0);
+    if read {
+        vec::set(out, 10, 1);
+        wasm_index(out, 0x10, 0);
+        vec::push(out, 0xac);
+        wasm_index(out, 0x22, slot);
+        wasm_i64(out, 1);
+        vec::push(out, 0x7c);
+        wasm_i64(out, 256);
+    } else {
+        vec::set(out, 11, 1);
+        wasm_index(out, 0x22, slot);
+        wasm_i64(out, 255);
+    }
+    vec::push(out, 0x56);
+    wasm_trap(out, pos, 9);
+    wasm_get(out, slot);
+    if !read {
+        vec::push(out, 0xa7);
+        vec::push(out, -3);
+    }
+    wasm_fault(out, 0, 0);
+    return;
+}
+
+fn wasm_print(out: &mut Vec<i64>, ty: i64, newline: bool, pos: i64) {
+    vec::set(out, 11, 1);
+    wasm_fault(out, pos, 0);
+    if ty == 3 { wasm_print_text(out); }
+    else {
+        vec::set(out, 12, 1);
+        vec::push(out, -4);
+    }
+    if newline {
+        vec::push(out, 0x41);
+        vec::push(out, 10);
+        vec::push(out, -3);
+    }
+    wasm_fault(out, 0, 0);
+    return;
+}
+
+// The sign is printed once. Unsigned division on the magnitude works
+// for the entire signed range including the minimum value.
+fn wasm_decimal(sigs: &mut Vec<i64>, funcs: &mut Vec<i64>, bodies: &mut Vec<i64>, write: i64, ordinal: i64) {
+    vec::push(sigs, 0x60);
+    vec::push(sigs, 1);
+    vec::push(sigs, 0x7e);
+    vec::push(sigs, 0);
+    wasm_u(funcs, ordinal);
+    let mut body = vec::new();
+    vec::push(&mut body, 0);
+    wasm_get(&mut body, 0);
+    wasm_i64(&mut body, 0);
+    vec::push(&mut body, 0x53);
+    vec::push(&mut body, 0x04);
+    vec::push(&mut body, 0x40);
+    vec::push(&mut body, 0x41);
+    vec::push(&mut body, 45);
+    wasm_index(&mut body, 0x10, write);
+    wasm_i64(&mut body, 0);
+    wasm_get(&mut body, 0);
+    vec::push(&mut body, 0x7d);
+    wasm_set(&mut body, 0);
+    vec::push(&mut body, 0x0b);
+    wasm_get(&mut body, 0);
+    wasm_i64(&mut body, 10);
+    vec::push(&mut body, 0x5a);
+    vec::push(&mut body, 0x04);
+    vec::push(&mut body, 0x40);
+    wasm_get(&mut body, 0);
+    wasm_i64(&mut body, 10);
+    vec::push(&mut body, 0x80);
+    wasm_index(&mut body, 0x10, ordinal);
+    vec::push(&mut body, 0x0b);
+    wasm_get(&mut body, 0);
+    wasm_i64(&mut body, 10);
+    vec::push(&mut body, 0x82);
+    vec::push(&mut body, 0xa7);
+    vec::push(&mut body, 0x41);
+    vec::push(&mut body, 48);
+    vec::push(&mut body, 0x6a);
+    wasm_index(&mut body, 0x10, write);
+    vec::push(&mut body, 0x0b);
+    wasm_u(bodies, vec::len(&body));
+    wasm_bytes(bodies, &body, 0, vec::len(&body));
+    return;
+}

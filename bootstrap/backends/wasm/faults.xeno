@@ -52,7 +52,7 @@ fn wasm_diagnostics(image: &mut Vec<i64>, exports: &mut Vec<i64>) {
     vec::push(exports, 0);
     let mut errors = vec::new();
     wasm_name(&mut errors, "xeno.errors");
-    let messages = "assertion failed\0precondition failed\0postcondition failed\0loop invariant failed\0invalid boolean\0integer overflow\0division by zero\0shift count out of range";
+    let messages = "assertion failed\0precondition failed\0postcondition failed\0loop invariant failed\0invalid boolean\0integer overflow\0division by zero\0shift count out of range\0byte out of range\0text index out of bounds";
     let mut i = 0;
     while i < text::len(messages) {
         vec::push(&mut errors, text::byte(messages, i));

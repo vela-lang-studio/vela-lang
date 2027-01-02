@@ -36,7 +36,12 @@ fn node(bytes: &[u8], js: &str) -> Vec<u8> {
         const bytes=require("node:fs").readFileSync(0);
         const module=new WebAssembly.Module(bytes);
         assert(WebAssembly.validate(bytes));
-        const api=new WebAssembly.Instance(module).exports;"#;
+        const input=[], output=[], offsets=[];
+        const imports={xeno:{
+          read(){offsets.push(api["xeno.fault"].value>>8n);return input.shift()??-1;},
+          write(x){offsets.push(api["xeno.fault"].value>>8n);output.push(x);}
+        }};
+        const api=new WebAssembly.Instance(module,imports).exports;"#;
     let mut child = Command::new("node")
         .env_remove("NODE_OPTIONS")
         .args(["-e", &format!("{prefix}\n{js}")])
@@ -289,4 +294,117 @@ fn second_generations_emit_identical_modules_with_no_external_tools() {
         .map(|(s, image)| (s.as_bytes(), 0, image.as_slice()))
         .collect();
     stages::generations(&packed(), &cases);
+}
+
+#[test]
+fn project_exports_follow_the_selected_root_and_host_operations_fail_before_publication() {
+    let generator = compiler();
+    let dependency = "pub fn double(x:i64)->i64{return x*2;}";
+    let public = "pub fn answer()->i64{return scale::double(21);} fn hidden(){return;}";
+    for (kind, entry, name) in [
+        ("library", "", "answer"),
+        ("project", "fn main()->i64{return answer();}", "main"),
+    ] {
+        let root = format!("{public}{entry}");
+        let source = format!(
+            "#!xeno-{kind}-v1\n2\nscale {} 0\n{dependency}\napp {} 1 0\n{root}\n",
+            dependency.len(),
+            root.len()
+        );
+        let bytes = compile(&generator, &source).unwrap();
+        node(
+            &bytes,
+            &format!(
+                "assert.deepEqual(Object.keys(api).sort(),['{name}','xeno.fault']);assert.equal(api.{name}(),42n);"
+            ),
+        );
+    }
+    for (source, needle) in [
+        (
+            "fn f()->i64{return env::count();}fn main(){return;}",
+            "host operations",
+        ),
+        (r#"pub extern "C" fn f()->i64{return 42;}"#, "C ABI"),
+    ] {
+        let err = compile(&generator, source).unwrap_err();
+        assert!(err.contains(needle), "{err}");
+    }
+}
+
+#[test]
+fn byte_streams_are_selected_by_use_and_guarded_at_the_guest_call_site() {
+    let generator = compiler();
+    for (source, imports) in [
+        ("fn main(){io::write(255);return;}", "['write']"),
+        ("fn main()->i64{return io::read();}", "['read']"),
+    ] {
+        let image = compile(&generator, source).unwrap();
+        node(
+            &image,
+            &format!(
+                "assert.deepEqual(WebAssembly.Module.imports(module).map(x=>x.name),{imports});api.main();"
+            ),
+        );
+    }
+    let source =
+        "fn send(x:i64){io::write(x);return;}fn main()->i64{send(io::read());return io::read();}";
+    let image = compile(&generator, source).unwrap();
+    node(
+        &image,
+        &format!(
+            r#"input.push(255);
+        assert.equal(api.main(),-1n);
+        assert.deepEqual(output,[255]);
+        assert.deepEqual(offsets,[{}n,{}n,{}n]);
+        assert.equal(api["xeno.fault"].value,0n);
+        for(const bad of [-2,256]){{
+            input.push(bad);
+            assert.throws(()=>api.main(),WebAssembly.RuntimeError);
+            assert.equal(api["xeno.fault"].value>>8n,{}n);
+        }}"#,
+            source.find("io::read").unwrap(),
+            source.find("io::write").unwrap(),
+            source.rfind("io::read").unwrap(),
+            source.find("io::read").unwrap()
+        ),
+    );
+    compare_fault(&generator, "fn main(){io::write(256);return;}");
+    compare_fault(&generator, "fn main(){io::write(-1);return;}");
+}
+
+#[test]
+fn text_output_and_decimal_extremes_work_through_the_standard_host() {
+    let source = r#"fn greet(x:str)->str{return x;}
+        fn main()->i64 {
+            io::print(-9223372036854775808);io::println(9223372036854775807);
+            let s=greet("β\0X");io::println(s);
+            io::write(text::byte(s,1));io::print("");io::println(0);return text::len(s);
+        }"#;
+    let generator = compiler();
+    let mut expected = Vec::new();
+    xeno::compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut expected)
+        .unwrap();
+    let image = compile(&generator, source).unwrap();
+    node(
+        &image,
+        "assert.deepEqual(Object.keys(api).sort(),['main','xeno.fault']);",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("guest.wasm");
+    std::fs::write(&file, image).unwrap();
+    let actual = Command::new("node")
+        .args(["--liftoff-only", "scripts/wasm.cjs"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(actual.status.success(), "{actual:?}");
+    assert_eq!(actual.stdout, expected);
+    for index in [-1, 2] {
+        compare_fault(
+            &generator,
+            &format!(r#"fn main()->i64 {{return text::byte("β",{index});}}"#),
+        );
+    }
 }

@@ -6,4 +6,7 @@ flow.xeno
 operators.xeno
 faults.xeno
 widths.xeno
+builtins.xeno
+io.xeno
+text.xeno
 unsupported.xeno

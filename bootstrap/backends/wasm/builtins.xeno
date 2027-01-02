@@ -1,0 +1,20 @@
+fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    if matches(s, name, "env") || matches(s, name, "fs") {
+        error(name, "Wasm does not support host operations", "");
+    }
+    if matches(s, name, "io") && (matches(s, member, "read") || matches(s, member, "write")) {
+        wasm_byte_io(out, matches(s, member, "read"), name);
+        return;
+    }
+    if matches(s, name, "io") {
+        wasm_print(out, type_of(vec::get(args, 0)), matches(s, member, "println"), name);
+        return;
+    }
+    if matches(s, name, "text") {
+        if matches(s, member, "len") { wasm_text_length(out); }
+        else { wasm_text_byte(out, name); }
+        return;
+    }
+    error(name, "unsupported Wasm operation", "");
+    return;
+}
