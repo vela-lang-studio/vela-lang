@@ -18,9 +18,10 @@ fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
         return Err(format!("{} is a symlink", dir.display()));
     }
     fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    let mut name = name.to_owned();
-    name.push(extension);
-    Ok(dir.join(name))
+    let mut file = std::ffi::OsString::from(if extension == ".so" { "lib" } else { "" });
+    file.push(name);
+    file.push(extension);
+    Ok(dir.join(file))
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -85,6 +86,7 @@ impl Options {
                 self.target = Some(match super::value(flag, flags)? {
                     "wasm" => Target::Wasm,
                     "certified-obj" if flag == "--emit" => Target::Certified,
+                    "shared" if flag == "--emit" => Target::Native(NativeTarget::Shared),
                     "obj" if flag == "--emit" => Target::Native(NativeTarget::Object),
                     "freestanding" if flag == "--emit" => {
                         Target::Native(NativeTarget::Freestanding)
@@ -110,8 +112,8 @@ impl Options {
             return Err("certified-obj already checks its contract and cannot use --verified, --total or --allow-ffi".into());
         }
         if !self.links.is_empty() {
-            if self.target != Some(Target::Native(NativeTarget::Executable)) {
-                return Err("--link requires --release".into());
+            if !matches!(self.target, Some(Target::Native(target)) if target.links()) {
+                return Err("--link requires --release or --emit shared".into());
             }
             if self.checks_ir() {
                 return Err("verified builds cannot link external code".into());
@@ -136,7 +138,8 @@ impl Options {
             Target::Certified => (".o", None),
             Target::Wasm => (".wasm", Some("wasm")),
             Target::Native(NativeTarget::Executable) => ("", None),
-            Target::Native(NativeTarget::Object) => (".o", None),
+            Target::Native(NativeTarget::Shared) => (".so", None),
+            Target::Native(NativeTarget::Object | NativeTarget::ApplicationObject) => (".o", None),
             Target::Native(NativeTarget::Freestanding) => (".bare.o", None),
             Target::C => (".c", None),
             // Library names such as stdint must not shadow C headers on the include path.
@@ -174,6 +177,11 @@ impl Options {
             }
             let bytes = match target {
                 Target::Native(native) => {
+                    let native = if native == NativeTarget::Object {
+                        program.object_target()
+                    } else {
+                        native
+                    };
                     return program
                         .build_native(native, out, &self.links)
                         .map_err(report);
@@ -206,6 +214,10 @@ impl Options {
         }
         let cached = if target == Target::Certified {
             self.evidence.build(input, &path)?;
+            false
+        } else if matches!(target, Target::Native(_)) {
+            // The native publisher uses the final filename for the shared library's SONAME.
+            emit(&path)?;
             false
         } else if let (Input::Project(project), Some(key)) = (input, key) {
             let artifact = project.build(key, b"", emit)?;
