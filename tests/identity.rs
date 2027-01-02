@@ -1,6 +1,23 @@
 use std::{fs, process::Command};
 
 #[test]
+fn the_command_reports_its_package_version_without_opening_a_project() {
+    for option in ["-V", "--version"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .arg(option)
+            .current_dir(tempfile::tempdir().unwrap().path())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            concat!("xeno ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
 fn the_installed_command_scaffolds_and_builds_a_project_using_the_advertised_names() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
