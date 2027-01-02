@@ -108,6 +108,9 @@ fn a_bootstrapped_writer_can_publish_a_file_once() {
             assert !fs::replace(&name,&empty,&empty);
             assert fs::replace(&name,&data,&empty);
             assert fs::replace(&name,&empty,&data);
+            assert fs::publish(&name,&empty,false);
+            assert !fs::replace(&name,&data,&empty);
+            assert fs::publish(&name,&data,true);
             return 42;
         }",
         );
@@ -118,7 +121,12 @@ fn a_bootstrapped_writer_can_publish_a_file_once() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, b"42\n");
-        assert_eq!(std::fs::read(file).unwrap(), [42]);
+        assert_eq!(std::fs::read(&file).unwrap(), [42]);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }
 
@@ -165,6 +173,7 @@ fn a_c_library_cannot_depend_on_the_process_entry_point() {
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::read(&p,&mut d);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::list(&p,&mut d);return 1;",
         "let p=vec::new(u8); assert fs::create(&p,&p,false);return 1;",
+        "let p=vec::new(u8); assert fs::publish(&p,&p,false);return 1;",
     ] {
         let source = format!("pub extern \"C\" fn probe()->i64 {{{body}}}");
         let error = xeno::compile(&source)
