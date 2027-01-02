@@ -80,7 +80,7 @@ done
 
 ## 验证到哪里
 
-`--verified` 和 `--total` 检查类型化 Xeno 程序。它们不验证宿主 C 编译器、链接器及加载器。`--emit certified-obj` 生成的[受证对象](certificates.md)可以作为独立链接输入，证书绑定指定源码和整个目标文件。链接后的共享库和可执行文件具有不同的 ELF 布局，不能拿它们替代原对象执行 `verify --object`。保留原对象和证明文件以便重放。
+`--verified` 和 `--total` 检查类型化 Xeno 程序。它们不验证宿主 C 编译器、链接器及加载器。`--emit certified-obj` 生成的[受证对象](certificates.md)可以作为独立链接输入，证书绑定指定源码和整个目标文件。链接后的共享库和可执行文件具有不同的 ELF 布局，不能拿它们替代原对象执行 `verify --object`。保留原对象和证明文件以便重放。用 [`verify SOURCE --object OBJ --linked IMAGE`](bootstrap-linked-function.md) 可在复验原对象时同时检查同名定义和装载范围，报告函数字节数及映像摘要。
 
 [链接测试](../tests/linking.rs)将手证的 `successor` 对象链接进共享库，逐字节对比对象和共享库中的函数指令，并从真实 C 客户端验证边界输入。这是该次链接的实测证据。加载地址、重定位、外部函数、宿主环境与运行期行为仍在证明范围之外。
 
