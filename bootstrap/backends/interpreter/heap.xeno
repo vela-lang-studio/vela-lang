@@ -8,10 +8,14 @@ fn vm_heap() -> Vec<i64> {
     return heap;
 }
 
+fn vm_work_left(heap: &Vec<i64>) -> i64 {
+    return vec::get(heap, 0);
+}
+
 // Instructions such as a whole-array copy have variable cost. Charge
 // words or bytes before looping, independently of the instruction limit.
 fn vm_work(heap: &mut Vec<i64>, count: i64, pos: i64) {
-    let remaining = vec::get(heap, 0);
+    let remaining = vm_work_left(heap);
     check(count <= remaining, pos, "interpreter work limit exceeded");
     vec::set(heap, 0, remaining - count);
     return;
