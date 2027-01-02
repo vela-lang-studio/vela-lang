@@ -1,11 +1,17 @@
 // These operations return complete replacement bytes. Only the caller
 // creates files or publishes an edit after planning the entire graph.
 fn project_init_manifest(name: &Vec<i64>) -> Vec<i64> {
+    return project_manifest(name, "0.1.0");
+}
+
+fn project_manifest(name: &Vec<i64>, version: str) -> Vec<i64> {
     pkg_check(pkg_name(name, pkg_all(name)), "invalid package name");
     let mut out = vec::new();
     pkg_text(&mut out, "[package]\nname = \"");
     pkg_append(&mut out, name, pkg_all(name));
-    pkg_text(&mut out, "\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
+    pkg_text(&mut out, "\"\nversion = \"");
+    pkg_text(&mut out, version);
+    pkg_text(&mut out, "\"\n\n[dependencies]\n");
     return out;
 }
 
