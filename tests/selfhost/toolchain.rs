@@ -552,3 +552,9 @@ mod defaults;
 
 #[path = "toolchain/cache.rs"]
 mod cache;
+
+#[path = "toolchain/optimized.rs"]
+mod optimized;
+
+#[path = "toolchain/release_order.rs"]
+mod release_order;

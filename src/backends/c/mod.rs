@@ -438,6 +438,7 @@ impl Emitter<'_> {
                     ProcessMode::Path => "xeno_rt_process_run",
                     ProcessMode::Quiet => "xeno_rt_process_run_quiet",
                     ProcessMode::Image => "xeno_rt_process_run_image",
+                    ProcessMode::Files => "xeno_rt_process_run_files",
                 }
             }
             Builtin::Host(HostOp::File(op)) => {

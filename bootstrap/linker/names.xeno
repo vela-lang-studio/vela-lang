@@ -40,10 +40,14 @@ fn link_reject_name(data: &Vec<u8>, name: link_span, message: str) {
 }
 
 fn link_find(names: &Vec<i64>, data: &Vec<u8>, name: link_span) -> i64 {
-    let mut p = vec::get(names, link_bucket(data, name));
+    return link_find_in(names, data, data, name);
+}
+
+fn link_find_in(names: &Vec<i64>, data: &Vec<u8>, query: &Vec<u8>, name: link_span) -> i64 {
+    let mut p = vec::get(names, link_bucket(query, name));
     while p != 0 {
         let prior = link_part(names, p + 1);
-        if link_equal(data, prior, name) { return p; }
+        if link_same_bytes(data, prior, query, name) { return p; }
         p = vec::get(names, p);
     }
     return 0;

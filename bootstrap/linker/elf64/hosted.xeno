@@ -1,0 +1,172 @@
+// A hosted linker can resolve callbacks into the application, and can bind
+// data and weak symbols too. All visible definitions must be unambiguous.
+fn link_visible_definition(symbol: link_symbol) -> bool {
+    let visibility = (symbol.info >> 8) & 3;
+    return symbol.section != 0 && symbol.section != 0xfff1 && (visibility == 0 || visibility == 3) &&
+           (symbol.binding == 1 || symbol.binding == 2 || symbol.binding == 10);
+}
+
+fn link_hosted_runpath(inputs: &Vec<u8>, output: &Vec<u8>) -> Vec<u8> {
+    let mut providers = link_names();
+    let mut needed = vec::new();
+    return link_hosted_plan(inputs, output, &mut providers, &mut needed);
+}
+
+// Reconstruct both checks from the same immutable input frames. The driver
+// need not carry offsets into either symbol or dynamic string tables.
+fn link_hosted_plan(inputs: &Vec<u8>, output: &Vec<u8>, providers: &mut Vec<i64>, needed: &mut Vec<i64>) -> Vec<u8> {
+    let mut libraries = vec::new();
+    let product = link_basename(output, link_span { start: 0, end: vec::len(output) });
+    let mut p = 0;
+    while p < vec::len(inputs) {
+        let file = link_input(inputs, p);
+        link_check(link_is_library(inputs, file.name), "expected a shared library");
+        if link_runtime_library(output, product) {
+            link_check(!link_same_bytes(inputs, link_span { start: file.path.start, end: file.name.start },
+                output, link_span { start: 0, end: product.start }), "output shadows a runtime library");
+        }
+        link_check(link_valid_name(inputs, file.path) && link_byte(inputs, file.path.start) == 47,
+                   "expected an absolute shared library path");
+        let library = link_read_library(inputs, file, &mut libraries);
+        let mut name = file.name;
+        if library.soname.start == 0 { name = file.path; }
+        vec::push(needed, name.start);
+        vec::push(needed, name.end);
+        let mut i = library.elf.symbols.start;
+        while i < library.elf.symbols.end {
+            let symbol = link_symbol_at(inputs, library.elf, i);
+            if link_visible_definition(symbol) {
+                // One DSO may export several versions of the same symbol.
+                let prior = link_find(providers, inputs, symbol.name);
+                if prior != 0 && link_part(providers, prior + 1).start < file.data.start {
+                    link_reject_name(inputs, symbol.name, "conflicting dynamic symbol");
+                }
+                if prior == 0 { link_insert(providers, inputs, symbol.name); }
+            }
+            i = i + 24;
+        }
+        p = file.data.end;
+    }
+    return link_runpath(inputs, &libraries, output);
+}
+
+// GNU version requirements name their owning DSO separately. Patching a
+// DT_NEEDED alone must never leave an absolute filename in DT_VERNEED.
+fn link_version_libraries(image: &Vec<u8>, elf: link_elf, seen: &Vec<i64>, address: i64, count: i64) {
+    let mut found = false;
+    let mut p = elf.sections.start;
+    while p < elf.sections.end {
+        if link_read(image, p + 4, 4) == 0x6fff_fffe {
+            link_check(!found && count > 0 && address > 0 && link_read(image, p + 16, 8) == address &&
+                       link_read(image, p + 44, 4) == count &&
+                       link_read(image, p + 40, 4) == link_read(image, elf.symbol_table + 40, 4),
+                       "invalid ELF version requirements");
+            link_dynamic_mapping(image, elf, p);
+            let mut table = link_contents(image, elf.image, p);
+            let mut i = 0;
+            while i < count {
+                let entry = link_region(table, 0, 16);
+                let file = link_string(image, elf.strings, link_read(image, entry.start + 4, 4));
+                link_check(file.start == link_basename(image, file).start, "versioned shared library requires SONAME");
+                link_check(link_find(seen, image, file) != 0, "unknown versioned shared library");
+                let next = link_read(image, entry.start + 12, 4);
+                i = i + 1;
+                link_check((i == count && next == 0) || (i < count && next >= 16), "invalid ELF version chain");
+                table = link_span { start: link_region(table, next, 0).start, end: table.end };
+            }
+            found = true;
+        }
+        p = p + 64;
+    }
+    link_check(found || (count == 0 && address == 0), "missing ELF version requirements");
+    return;
+}
+
+fn link_check_hosted_image(image: &Vec<u8>, inputs: &Vec<u8>, paths: &Vec<u8>, providers: &Vec<i64>,
+                           needed: &Vec<i64>, original: bool) -> Vec<i64> {
+    let all = link_span { start: 0, end: vec::len(image) };
+    let file_type = link_elf_type(image, all);
+    let elf = link_read_elf(image, all, file_type, 11);
+    link_check(elf.symbols.end > elf.symbols.start, "missing ELF dynamic symbol table");
+    let dynamic = link_dynamic_entries(image, elf, true).entries;
+    let mut i = elf.symbols.start;
+    while i < elf.symbols.end {
+        let symbol = link_symbol_at(image, elf, i);
+        if link_visible_definition(symbol) && link_find_in(providers, inputs, image, symbol.name) != 0 {
+            link_reject_name(image, symbol.name, "conflicting dynamic symbol");
+        }
+        i = i + 24;
+    }
+    let mut edits = vec::new();
+    let mut seen = link_names();
+    let mut found = false;
+    let mut next = 0;
+    let mut versions = 0;
+    let mut count = 0;
+    let mut t = dynamic.start;
+    while t < dynamic.end {
+        let kind = link_read(image, t, 8);
+        let offset = link_read(image, t + 8, 8);
+        link_check(kind != 15, "unexpected shared library RPATH");
+        if kind == 0x6fff_fffe {
+            link_check(versions == 0 && offset > 0, "invalid ELF version requirements");
+            versions = offset;
+        }
+        if kind == 0x6fff_ffff {
+            link_check(count == 0 && offset > 0, "invalid ELF version requirements");
+            count = offset;
+        }
+        if kind == 29 {
+            let path = link_string(image, elf.strings, offset);
+            link_check(!found && link_same_bytes(image, path, paths, link_span { start: 0, end: vec::len(paths) }),
+                       "unexpected shared library RUNPATH");
+            found = true;
+        }
+        if kind == 1 {
+            let name = link_string(image, elf.strings, offset);
+            let base = link_basename(image, name);
+            link_unique(&mut seen, image, base, "duplicate shared library dependency");
+            if next < vec::len(needed) &&
+               link_same_bytes(image, base, inputs, link_basename(inputs, link_part(needed, next))) {
+                let mut expected = link_part(needed, next);
+                if !original { expected = link_basename(inputs, expected); }
+                link_check(link_same_bytes(image, name, inputs, expected), "unexpected shared library path");
+                if name.start != base.start {
+                    vec::push(&mut edits, t + 8);
+                    vec::push(&mut edits, base.start - elf.strings.start);
+                }
+                next = next + 2;
+            } else {
+                if !link_runtime_library(image, name) {
+                    link_reject_name(image, name, "unexpected shared library dependency");
+                }
+            }
+        }
+        t = t + 16;
+    }
+    link_check(found, "missing shared library RUNPATH");
+    if next < vec::len(needed) {
+        link_reject_name(inputs, link_basename(inputs, link_part(needed, next)), "missing shared library dependency");
+    }
+    link_version_libraries(image, elf, &seen, versions, count);
+    return edits;
+}
+
+// A path in DT_NEEDED shares the dynamic string pool. Change only the
+// entry's offset to select its existing basename, then re-read the image.
+fn link_finish_libraries(image: &mut Vec<u8>, inputs: &Vec<u8>, output: &Vec<u8>) {
+    if vec::len(inputs) == 0 { return; }
+    let mut providers = link_names();
+    let mut needed = vec::new();
+    let paths = link_hosted_plan(inputs, output, &mut providers, &mut needed);
+    let edits = link_check_hosted_image(image, inputs, &paths, &providers, &needed, true);
+    if vec::len(&edits) == 0 { return; }
+    let mut i = 0;
+    while i < vec::len(&edits) {
+        link_set(image, vec::get(&edits, i), vec::get(&edits, i + 1), 8);
+        i = i + 2;
+    }
+    link_check_executable(image);
+    let checked = link_check_hosted_image(image, inputs, &paths, &providers, &needed, false);
+    return;
+}

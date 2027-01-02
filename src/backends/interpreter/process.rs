@@ -1,5 +1,5 @@
 use super::{ProcessMode, Value};
-use rustix::fs::{MemfdFlags, memfd_create};
+use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -54,7 +54,31 @@ fn anonymous_file() -> io::Result<File> {
     Ok(memfd_create(c"xeno", MemfdFlags::CLOEXEC)?.into())
 }
 
-fn path_command(encoded: &[u8]) -> io::Result<Command> {
+// The child reopens the parent's sealed inputs by name. No descriptor
+// needs to survive exec, including during other concurrent launches.
+fn file_argument(data: &mut &[u8]) -> io::Result<File> {
+    let invalid = || io::Error::from_raw_os_error(22);
+    let (size, remaining) = data.split_first_chunk::<8>().ok_or_else(invalid)?;
+    let size = usize::try_from(u64::from_le_bytes(*size)).map_err(|_| invalid())?;
+    let (bytes, rest) = remaining.split_at_checked(size).ok_or_else(invalid)?;
+    let mut file = File::from(memfd_create(
+        c"xeno",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )?);
+    file.write_all(bytes)?;
+    fcntl_add_seals(
+        &file,
+        SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE,
+    )?;
+    *data = rest;
+    Ok(file)
+}
+
+fn path_command(
+    encoded: &[u8],
+    mut payload: Option<&[u8]>,
+    files: &mut Vec<File>,
+) -> io::Result<Command> {
     let invalid = || io::Error::from_raw_os_error(22);
     let mut args = encoded
         .strip_suffix(&[0])
@@ -65,13 +89,32 @@ fn path_command(encoded: &[u8]) -> io::Result<Command> {
         .filter(|path| path.contains(&b'/'))
         .ok_or_else(invalid)?;
     let mut command = Command::new(OsStr::from_bytes(program));
-    command.args(args.map(OsStr::from_bytes));
+    for arg in args {
+        if arg.is_empty()
+            && let Some(data) = &mut payload
+        {
+            let file = file_argument(data)?;
+            command.arg(format!(
+                "/proc/{}/fd/{}",
+                std::process::id(),
+                file.as_raw_fd()
+            ));
+            files.push(file);
+        } else {
+            command.arg(OsStr::from_bytes(arg));
+        }
+    }
+    if payload.is_some_and(|bytes| !bytes.is_empty()) {
+        return Err(invalid());
+    }
     Ok(command)
 }
 
 // Files let the child produce any amount of output before consuming its input.
 fn execute(source: &[i64], input: &[i64], output: &Value, mode: ProcessMode) -> io::Result<i64> {
     let encoded = source.iter().map(|&n| n as u8).collect::<Vec<_>>();
+    let input = input.iter().map(|&n| n as u8).collect::<Vec<_>>();
+    let mut files = Vec::new();
     let mut image;
     let mut command = if mode == ProcessMode::Image {
         if encoded.len() < 64 || !encoded.starts_with(b"\x7fELF\x02\x01\x01") {
@@ -88,11 +131,18 @@ fn execute(source: &[i64], input: &[i64], output: &Value, mode: ProcessMode) -> 
         command.arg0("xeno-test");
         command
     } else {
-        path_command(&encoded)?
+        path_command(
+            &encoded,
+            (mode == ProcessMode::Files).then_some(input.as_slice()),
+            &mut files,
+        )?
     };
     let mut stdin = anonymous_file()?;
-    stdin.write_all(&input.iter().map(|&n| n as u8).collect::<Vec<_>>())?;
-    stdin.rewind()?;
+    if mode != ProcessMode::Files {
+        stdin.write_all(&input)?;
+        stdin.rewind()?;
+    }
+    drop(input);
     let mut stdout = anonymous_file()?;
     command.stdin(stdin).stdout(stdout.try_clone()?);
     let stderr = (mode == ProcessMode::Quiet)
@@ -102,6 +152,7 @@ fn execute(source: &[i64], input: &[i64], output: &Value, mode: ProcessMode) -> 
         command.stderr(file.try_clone()?);
     }
     let status = command.status()?;
+    drop(files);
     if let Some(file) = stderr
         && file.metadata()?.len() != 0
     {

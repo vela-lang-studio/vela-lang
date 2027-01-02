@@ -709,6 +709,7 @@ impl<'a> Emitter<'a> {
                     HostOp::ProcessRun(ProcessMode::Path) => rt::PROCESS_RUN,
                     HostOp::ProcessRun(ProcessMode::Quiet) => rt::PROCESS_RUN_QUIET,
                     HostOp::ProcessRun(ProcessMode::Image) => rt::PROCESS_RUN_IMAGE,
+                    HostOp::ProcessRun(ProcessMode::Files) => rt::PROCESS_RUN_FILES,
                     HostOp::ArgCount => rt::ARG_COUNT,
                     HostOp::Arg => rt::ARG,
                     HostOp::EnvVar => rt::ENV_VAR,

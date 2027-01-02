@@ -1,6 +1,6 @@
 # Linux x86-64 宿主进程
 
-`process::run` 和 `process::run_quiet` 接收程序路径、参数和二进制输入。[`process::run_image`](process-images.md) 接收刚链接好的受信任原生映像和二进制输入。三个调用都等待一个直接子进程结束。种子解释器、[自举解释器](bootstrap-interpreter.md)、直接 ELF、C 应用及两条二代编译路径支持这三个调用。带 `main` 的应用对象可以稍后链接。
+`process::run` 和 `process::run_quiet` 接收程序路径、参数和二进制输入。[`process::run_image`](process-images.md) 接收刚链接好的受信任原生映像和二进制输入。[`process::run_files`](#给工具传多份独立文件)按顺序传递若干匿名文件。四种调用都等待一个直接子进程结束。种子解释器、[自举解释器](bootstrap-interpreter.md)、直接 ELF、C 应用及两条二代编译路径支持这四种调用。带 `main` 的应用对象可以稍后链接。
 
 ```rust
 process::run(argv: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i64
@@ -17,7 +17,51 @@ process::run_image(image: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i6
 | `-4095..-1` | 负 errno，例如参数编码无效 `-22`、路径不存在 `-2`、无执行权限 `-13`、格式错误 `-8`、描述符耗尽 `-24` | 保留旧值 |
 | `-4096` | `run_quiet` 在等待结束后发现标准错误文件非空 | 保留旧值 |
 
-`run` 与 `run_image` 继承当前进程的标准错误。`run_quiet` 另行捕获标准错误并检查长度，即使只有一个零字节也会失败。启动错误优先保留原始 errno。验证工具调用者应同时检查返回值恰为 `0` 和标准输出的完整内容。正常退出不证明求解成功。
+`run`、`run_files` 与 `run_image` 继承当前进程的标准错误。`run_quiet` 另行捕获标准错误并检查长度，即使只有一个零字节也会失败。启动错误优先保留原始 errno。验证工具调用者应同时检查返回值恰为 `0` 和标准输出的完整内容。正常退出不证明求解成功。
+
+## 给工具传多份独立文件
+
+```rust
+process::run_files(argv: &Vec<u8>, files: &Vec<u8>, output: &mut Vec<u8>) -> i64
+```
+
+应用需要把内存里的多份文件与现有路径交错传给同一个工具时，可以用这个入口。例如，链接器根据对象、归档和启动文件出现的顺序决定符号来源，提前合并一段对象可能改变结果。
+
+- `argv` 的第一个参数仍是含 `/` 的非空程序路径。以后每个空参数依次替换为一份匿名文件的路径。普通参数原样传递。需要传字面空参数时使用 `run`。
+- `files` 依次存放每份文件的八字节小端无符号长度和对应的原始字节。零长度文件有效。参数和文件数量必须相同。长度缺失、长度超出剩余字节或多出字节时，参数错误返回 `-22`，不启动子进程，保留原有输出。
+- 子进程的标准输入为空。返回值与输出替换规则同 `run`。准备文件时也可能因描述符不足等宿主错误失败。成功启动后，某个工具无法读取文件是该工具自身的执行错误。
+
+下面的 Xeno 程序向 `/bin/cat` 传两份各一字节的文件，顺序为 `4`、`2`。它检查原始输出再返回两个数字组成的整数。
+
+```rust
+fn main() -> i64 {
+    let mut argv = vec::new(u8);
+    let args = "/bin/cat\0\0\0";
+    let mut i = 0;
+    while i < text::len(args) {
+        vec::push(&mut argv, u8(text::byte(args, i)));
+        i = i + 1;
+    }
+    let mut files = vec::new(u8);
+    let mut n = 0;
+    while n < 2 {
+        vec::push(&mut files, u8(1));
+        while vec::len(&files) < 9 * n + 8 {
+            vec::push(&mut files, u8(0));
+        }
+        vec::push(&mut files, u8(text::byte("42", n)));
+        n = n + 1;
+    }
+    let mut output = vec::new(u8);
+    assert process::run_files(&argv, &files, &mut output) == 0;
+    assert vec::len(&output) == 2;
+    let a = i64(vec::get(&output, 0)) - 48;
+    let b = i64(vec::get(&output, 1)) - 48;
+    return a * 10 + b;
+}
+```
+
+Linux 实现为每份输入创建匿名内存文件，写完后封住写入、缩短与扩展。子进程收到 `/proc/<父进程号>/fd/<文件描述符>`，需要有读取该路径的权限。匿名文件描述符本身随 `exec` 关闭，父进程保留自己的副本到直接子进程结束。工具须在返回前读完全部输入，不能保存路径供下一次调用使用。文件内容封住后，工具本身仍须可信。这个接口不提供文件扩展名或沙箱。
 
 ## 写入标准错误
 
@@ -98,7 +142,7 @@ printf 'example (x : Nat) : x = x := by rfl\n#eval (6 * 7 : Nat)\n' | ./probe "$
 
 ## 实现与复查
 
-[种子前端](../src/frontend/builtins.rs) 使用 `HostOp::ProcessRun` 记录路径、严格路径或映像模式，调用者只见向量类型与状态值。[自举前端](../bootstrap/frontend/modules.xeno) 集中判断宿主模块，两种自举发射器共用入口资格与[参数检查](../bootstrap/frontend/calls.xeno)。从命令行启动宿主工具与为程序生成目标平台代码属于不同职责。系统调用号和平台 ABI 均留在 Linux x86-64 适配层内，未增加交叉编译选项。
+[种子前端](../src/frontend/builtins.rs) 使用 `HostOp::ProcessRun` 记录路径、严格路径、匿名文件参数或映像模式，调用者只见向量类型与状态值。[自举前端](../bootstrap/frontend/modules.xeno) 集中判断宿主模块，两种自举发射器共用入口资格与[参数检查](../bootstrap/frontend/calls.xeno)。从命令行启动宿主工具与为程序生成目标平台代码属于不同职责。系统调用号和平台 ABI 均留在 Linux x86-64 适配层内，未增加交叉编译选项。
 
 [解释器](../src/backends/interpreter/process.rs) 使用安全 Rust 文件和进程接口。[C 适配](../src/backends/c/process.h) 只在调用进程操作时引入，使用已有 `xeno_rt_` 内部命名空间，自举 C 文件仍用 `-I src/backends/c` 编译。[直接运行时](../src/backends/x86_64/runtime.S) 共用文件和终端的短写重试与向量读取循环。C 与直接运行时把启动错误写入设置了 close-on-exec 的独立管道。子程序启动后管道写端关闭，父进程可区分启动失败与退出码 127。重新绑定到同一编号时会显式清除关闭标记，避开 [dup2](https://man7.org/linux/man-pages/man2/dup.2.html) 在相同编号上保留标记的行为。三种模式均在采集成功后才替换旧向量。
 

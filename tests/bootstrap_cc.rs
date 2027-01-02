@@ -21,7 +21,7 @@ impl Driver {
             source.push('\n');
         }
         for file in include_str!("../bootstrap/cli/toolchain/sources").lines() {
-            if file == "linux_cc.xeno" {
+            if matches!(file, "linux_cc.xeno" | "linux_cc_dynamic.xeno") {
                 source.push_str(
                     &fs::read_to_string(format!("bootstrap/cli/toolchain/{file}")).unwrap(),
                 );
@@ -378,3 +378,6 @@ fn a_freestanding_library_needs_a_defined_function_and_cannot_import_weak_symbol
         driver.reject(&[cc, "bare", "weak.c", "weak.o"], "undefined symbol");
     }
 }
+
+#[path = "bootstrap_cc/dynamic.rs"]
+mod dynamic;
