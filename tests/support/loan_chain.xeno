@@ -1,0 +1,18 @@
+fn add(first:&Vec<i64>, x:i64, y:i64)->i64 {
+    return vec::get(first,0)+x+y;
+}
+fn both(b:&mut Vec<i64>, a:&Vec<i64>, c:&mut [i64])->i64 {
+    vec::push(b,vec::get(a,0));
+    c[0]=c[0]+1;
+    return c[0];
+}
+fn take(b:Vec<i64>)->i64 {
+    return vec::len(&b);
+}
+fn main()->i64 {
+    let mut a=vec::new();
+    let mut b=vec::new();
+    let mut c=[10,20];
+    vec::push(&mut a,30);
+    return add(&a, both(&mut b,&a,&mut c[..c.len()]), take(b));
+}
