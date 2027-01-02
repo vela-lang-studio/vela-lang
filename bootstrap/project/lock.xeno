@@ -18,7 +18,7 @@ fn lock_next(entries: &Vec<i64>, start: i64) -> pkg_span {
 }
 
 // An unreadable application must never silently fall back to the library.
-fn lock_entry(root: &Vec<i64>) -> str {
+fn lock_library(root: &Vec<i64>, library: bool) -> bool {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let dir = pkg_join(root, "src");
     let entries = lock_listing(&dir);
@@ -31,13 +31,18 @@ fn lock_entry(root: &Vec<i64>) -> str {
         if pkg_is(&entries, entry, "lib.xeno") { lib = true; }
         i = entry.end + 1;
     }
-    if app { return "src/main.xeno"; }
+    if library { pkg_check(lib, "expected src/lib.xeno"); }
+    if app && !library { return false; }
     pkg_check(lib, "expected src/main.xeno or src/lib.xeno");
-    return "src/lib.xeno";
+    return true;
+}
+
+fn project_bundle_for(root: &Vec<i64>, library: bool) -> Vec<i64> {
+    return pkg_load(root, lock_library(root, library), false);
 }
 
 fn project_tree(root: &Vec<i64>) -> Vec<i64> {
-    return pkg_load(root, lock_entry(root), true);
+    return pkg_load(root, lock_library(root, false), true);
 }
 
 // Keep the spans needed for traversal, releasing each file after its first read.
@@ -461,7 +466,8 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
 }
 
 fn project_lock(root: &Vec<i64>) -> Vec<i64> {
-    let entry = lock_entry(root);
+    let mut entry = "src/main.xeno";
+    if lock_library(root, false) { entry = "src/lib.xeno"; }
     let mut data = vec::new();
     let mut cache = vec::new();
     let mut requests = vec::new();

@@ -489,3 +489,42 @@ fn failed_reads_and_broken_pins_never_allow_selection_of_an_older_candidate() {
     let error = run_app("project_lock", bad).unwrap_err();
     assert!(error.contains("invalid checksum"), "{error}");
 }
+
+fn selected_bundle(library: bool, input: Vec<u8>, files: &[u8]) -> Result<Vec<u8>, String> {
+    let wrapper = format!(
+        "fn selected(root:&Vec<i64>) -> Vec<i64> {{ return project_bundle_for(root, {library}); }}"
+    );
+    fixture::run(
+        &format!("{}\n{wrapper}", resolver("selected")),
+        &with_sources(input, files),
+    )
+}
+
+#[test]
+fn entry_selection_keeps_the_locked_library_and_application_frames_distinct() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init_library(root, "units").unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    let lib = fs::read_to_string(root.join("src/lib.xeno")).unwrap();
+    let input = fixture::file_sequence(root, &["Xeno.lock", "Xeno.toml", "src/lib.xeno"]);
+    let expected = format!("#!xeno-library-v1\n1\nunits {} 0\n{lib}\n", lib.len());
+    assert_eq!(
+        selected_bundle(false, input.clone(), b"lib.xeno\0").unwrap(),
+        expected.as_bytes()
+    );
+    let main = "fn main()->i64{return 17;}";
+    fs::write(root.join("src/main.xeno"), main).unwrap();
+    let dual = b"lib.xeno\0main.xeno\0";
+    assert_eq!(
+        selected_bundle(true, input, dual).unwrap(),
+        expected.as_bytes()
+    );
+    let input = fixture::file_sequence(root, &["Xeno.lock", "Xeno.toml", "src/main.xeno"]);
+    assert_eq!(
+        selected_bundle(false, input.clone(), dual).unwrap(),
+        format!("#!xeno-project-v1\n1\nunits {} 0\n{main}\n", main.len()).as_bytes()
+    );
+    let error = selected_bundle(true, input, b"main.xeno\0").unwrap_err();
+    assert!(error.contains("src/lib.xeno"), "{error}");
+}

@@ -1,6 +1,6 @@
 # 用 Xeno 创建首份项目锁并展示锁定图
 
-[首次建锁和依赖图](../bootstrap/lock.xeno)与[锁定加载器](../bootstrap/project.xeno)共用清单、版本约束和相对路径规则。此处验收 [V10、V11、V12](requirements.md) 的依赖管理逻辑。宿主命令和文件发布单独验收。
+[首次建锁和依赖图](../bootstrap/project/lock.xeno)与[锁定加载器](../bootstrap/project/loader.xeno)共用清单、版本约束和相对路径规则。此处验收 [V10、V11、V12](requirements.md) 的依赖管理逻辑。宿主命令和文件发布单独验收。
 
 | Xeno 入口 | 读取范围 | 成功结果 |
 | --- | --- | --- |
