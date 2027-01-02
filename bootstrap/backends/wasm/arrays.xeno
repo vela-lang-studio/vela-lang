@@ -55,14 +55,18 @@ fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: 
     return;
 }
 
-// Split the mutable array from any earlier copies of the same value.
-fn wasm_split_array(out: &mut Vec<i64>, local_slot: i64, root: i64, fields: &Vec<i64>, ty: i64) {
+fn wasm_buffer_slot(out: &mut Vec<i64>, ty: i64) -> i64 {
     let key = vec::get(out, 0) + 3;
     if vec::get(out, key) == 0 {
         let fresh_buffer = wasm_local(out, ty);
         vec::set(out, key, fresh_buffer + 1);
     }
-    let buffer = vec::get(out, key) - 1;
+    return vec::get(out, key) - 1;
+}
+
+// Split the mutable array from any earlier copies of the same value.
+fn wasm_split_array(out: &mut Vec<i64>, local_slot: i64, root: i64, fields: &Vec<i64>, ty: i64) {
+    let buffer = wasm_buffer_slot(out, ty);
     wasm_i32(out, array_count(ty));
     wasm_gc(out, 7, 0);
     wasm_index(out, 0x22, buffer);
@@ -86,9 +90,10 @@ fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, f
         return;
     }
     if index == 0 {
-        let item = wasm_local(out, type_of(id));
+        let item = wasm_update_slot(out, type_of(id));
         wasm_set(out, item);
         wasm_replace(out, local_slot, ty, fields, item);
+        wasm_release_field(out, item, type_of(id));
         return;
     }
     let mut array = ty;

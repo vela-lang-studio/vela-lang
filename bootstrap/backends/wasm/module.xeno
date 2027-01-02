@@ -9,6 +9,9 @@ fn wasm_type(section: &mut Vec<i64>, code: &Vec<i64>, ty: i64, pos: i64) {
     return;
 }
 
+// Emit instructions in one pass once the imported function count is
+// known. Negative markers are local declarations, Xeno calls, byte writes,
+// decimal output, text payloads and constructor metadata, in that order.
 fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64, pos: i64) {
     let mut locals = vec::new();
     let mut body = vec::new();
@@ -16,6 +19,7 @@ fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64
     let mut i = vec::get(code, f + 1);
     while i < vec::get(code, f + 2) {
         let op = vec::get(code, i);
+        assert op >= -6 && op <= 255;
         i = i + 1;
         if op == -1 {
             count = count + 1;
@@ -64,7 +68,7 @@ fn wasm_exported(types: &Vec<i64>, code: &Vec<i64>, f: i64) -> bool {
     return vec::get(types, f + 4) > 0;
 }
 
-fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
+fn wasm_module(types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
     let mut image = vec::new();
     let mut i = 0;
     while i < 8 {
@@ -110,10 +114,10 @@ fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
         }
         wasm_u(&mut funcs, gc + first + vec::get(code, f));
         if wasm_exported(types, code, f) {
-            let name = vec::get(types, f);
-            let stop = end(s, name);
-            wasm_u(&mut exports, stop - name);
-            wasm_bytes(&mut exports, s, name, stop);
+            let name = vec::get(code, wasm_slot(code, vec::get(types, f)));
+            let size = vec::get(code, name);
+            wasm_u(&mut exports, size);
+            wasm_bytes(&mut exports, code, name + 1, name + 1 + size);
             vec::push(&mut exports, 0);
             wasm_u(&mut exports, first + vec::get(code, f));
         }
