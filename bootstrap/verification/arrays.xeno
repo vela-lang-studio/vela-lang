@@ -108,8 +108,7 @@ fn prove_array(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, temps: 
         } else {
             size = sequence_length(smt, temporary(temps, op.a));
         }
-        let valid = binary(smt, 2, "bvult", index, size);
-        arithmetic(smt, state, assume, valid, op.pos, "array index");
+        prove_index(smt, state, assume, index, size, op.pos, "array index");
         if op.id < 0 { prove_write(smt, state, -op.id, index, op.pos); }
         return;
     }

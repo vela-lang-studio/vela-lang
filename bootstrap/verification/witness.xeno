@@ -1,12 +1,28 @@
 // Stop at the first failed obligation. Keep its reply prefix length,
-// number of preceding checks, source position and label. The function
-// traversal appends its name position and the input symbol base.
+// number of preceding checks, source position, optional index and length
+// symbols, and label. The function appends its name and input symbol base.
 fn failed_goal(smt: &mut Vec<i64>, stop: i64, pos: i64, reason: str) {
     while vec::len(smt) > smt_header() { let discarded = vec::pop(smt); }
     vec::set(smt, 1, 0);
     vec::push(smt, pos);
+    vec::push(smt, 0);
+    vec::push(smt, 0);
     smt_text(smt, reason);
     vec::set(smt, 1, smt_header() - stop);
+    return;
+}
+
+// Traversal continues after a failed query. Only the operation that stopped
+// reply consumption can attach its operands to a counterexample.
+fn prove_index(smt: &mut Vec<i64>, state: &mut Vec<i64>, assume: bool,
+    index: i64, size: i64, pos: i64, reason: str) {
+    let valid = binary(smt, 2, "bvult", index, size);
+    let checking = vec::get(smt, 1) > 0;
+    arithmetic(smt, state, assume, valid, pos, reason);
+    if checking && vec::get(smt, 1) < 0 && vec::get(smt, 3) == 1 {
+        vec::set(smt, smt_header() + 1, index);
+        vec::set(smt, smt_header() + 2, size);
+    }
     return;
 }
 
@@ -45,7 +61,7 @@ fn model_fields(smt: &mut Vec<i64>, source: &Vec<i64>, types: &Vec<i64>, data: &
     let mut index = 0;
     while index < count {
         if left <= 0 { return -1; }
-        model_value(smt, source, data, path, input, index);
+        let discarded = model_value(smt, source, data, path, input, index);
         index = index + 1;
         left = left - 1;
     }
@@ -53,7 +69,7 @@ fn model_fields(smt: &mut Vec<i64>, source: &Vec<i64>, types: &Vec<i64>, data: &
 }
 
 fn model_value(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
-    path: &Vec<i64>, input: ModelInput, index: i64) {
+    path: &Vec<i64>, input: ModelInput, index: i64) -> i64 {
     let mut ty = input.ty;
     if is_array(ty) { ty = element_type(ty); }
     let mut expr = smt_buffer();
@@ -62,7 +78,7 @@ fn model_value(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
         // An array field reserves consecutive keys, one per element.
         field_term(&mut expr, input.root, input.offset + index, ty);
     } else { term(&mut expr, input.root); }
-    if vec::len(data) == 0 { model_request(smt, &expr); return; }
+    if vec::len(data) == 0 { model_request(smt, &expr); return 0; }
     if vec::get(smt, 0) != 0 { smt_text(smt, ", "); }
     let n = model_read(smt, data, &expr, ty, input.pos);
     let mut i = 0;
@@ -78,7 +94,14 @@ fn model_value(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
     }
     smt_byte(smt, 61);
     model_number(smt, ty, n);
-    return;
+    return n;
+}
+
+fn model_operand(smt: &mut Vec<i64>, data: &Vec<i64>, id: i64, pos: i64) -> i64 {
+    let mut expr = smt_buffer();
+    term(&mut expr, id);
+    if vec::len(data) == 0 { model_request(smt, &expr); return 0; }
+    return model_read(smt, data, &expr, 14, pos);
 }
 
 fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goal: &Vec<i64>, data: &Vec<i64>) {
@@ -90,6 +113,11 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
         smt_byte(smt, 40);
     }
     let pos = vec::get(goal, smt_header());
+    // A direct parameter can be the exact same symbol as an access operand.
+    // Read each symbol once, even when the failing index is the length.
+    let mut index_id = vec::get(goal, smt_header() + 1);
+    let size_id = vec::get(goal, smt_header() + 2);
+    let mut index = 0;
     let mut remaining = 64;
     let mut path = vec::new();
     let mut p = first_parameter(f);
@@ -99,7 +127,8 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
         let input = ModelInput { root: base + ty, ty: ty, offset: 0, pos: pos };
         vec::push(&mut path, vec::get(functions, p));
         if is_integer(ty) || ty == 2 {
-            model_value(smt, source, data, &path, input, 0);
+            let value = model_value(smt, source, data, &path, input, 0);
+            if input.root == index_id { index = value; index_id = 0; }
         }
         if is_record(ty) || is_array(ty) {
             remaining = model_fields(smt, source, functions, data, &mut path, input, remaining);
@@ -110,6 +139,19 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
     if reading {
         if remaining < 0 { smt_text(smt, ", ... (additional fields or elements omitted)"); }
         smt_byte(smt, 41);
+    }
+    if size_id != 0 {
+        if index_id != 0 { index = model_operand(smt, data, index_id, pos); }
+        let mut size = index;
+        if index_id != size_id { size = model_operand(smt, data, size_id, pos); }
+        if reading {
+            check(size >= 0 && (index < 0 || index >= size), pos, "invalid z3 counterexample");
+            smt_text(smt, " [index=");
+            model_number(smt, 14, index);
+            smt_text(smt, ", length=");
+            model_number(smt, 14, size);
+            smt_byte(smt, 93);
+        }
     }
     return;
 }
@@ -161,7 +203,7 @@ fn solver_diagnose(input: Vec<i64>, total: bool, responses: &Vec<u8>, replay: &V
         return;
     }
     let mut message = smt_buffer();
-    i = smt_header() + 1;
+    i = smt_header() + 3;
     while i < vec::len(&goal) - 2 {
         vec::push(&mut message, vec::get(&goal, i));
         i = i + 1;

@@ -22,6 +22,16 @@ fn self_hosted_counterexamples() {
     unknown(work.path());
 }
 
+#[test]
+fn indexed_counterexamples_use_the_first_failing_access() {
+    let work = verifier("verify");
+    access(work.path());
+    writes(work.path());
+    indexed_values(work.path());
+    repeated_operand(work.path());
+    earlier_failure(work.path());
+}
+
 fn scalar(dir: &Path) {
     let source = "fn main(){return;}
         fn successor(x:i64)->i64 ensures result>x; {return x+1;}";
@@ -186,6 +196,10 @@ fn fixed_arrays(dir: &Path) {
 fn compare_inputs(dir: &Path, source: &str, msg: &str) -> String {
     let seed = xeno::compile(source).unwrap().verify().unwrap_err();
     assert_eq!(seed.message, msg);
+    replay_model(dir, source, msg).0
+}
+
+fn replay_model(dir: &Path, source: &str, msg: &str) -> (String, usize) {
     let full = emit(dir, source);
     let answers = replay(dir, &full);
     let query = inspect(dir, &answers);
@@ -194,7 +208,7 @@ fn compare_inputs(dir: &Path, source: &str, msg: &str) -> String {
     let model = replay(dir, &query);
     refused(diagnose(dir, &model), msg);
     refused(super::total(dir, source), msg);
-    model
+    (model, query.matches("(get-value ").count())
 }
 
 fn aggregate_budget(dir: &Path) {
@@ -225,4 +239,128 @@ fn aggregate_budget(dir: &Path) {
         };
         refused(output, &format!("{fields}, flag=true{omitted})"));
     }
+}
+
+fn access(dir: &Path) {
+    let source = "fn main(){
+        let mut xs=vec::new();
+        vec::push(&mut xs,7);
+        let mut positions=vec::new();
+        vec::push(&mut positions,1);
+        let bad=vec::get(&xs,vec::pop(&mut positions));
+        let later=vec::get(&positions,-2);
+        return;
+    }";
+    let model = compare_access(dir, source, "vector", "main() [index=1, length=1]", 2);
+    let pos = source.find("vec::get").unwrap();
+    let (prefix, terms) = model.split_once("((").unwrap();
+    let (index, size) = terms.split_once("\n").unwrap();
+    for wrong in [
+        model.replacen("sat\n", "unsat\n", 1),
+        model.replacen("#x0000000000000001", "#x0000000000000000", 1),
+        model.replace("#x0000000000000001", "#xffffffffffffffff"),
+        model.replacen("#x0000000000000001", "#x00000001", 1),
+        format!("{prefix}{size}(({index}\n"),
+        format!("{prefix}(({index}\n"),
+        format!("{model}extra\n"),
+    ] {
+        let out = diagnose(dir, &wrong);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {pos} invalid z3 counterexample\n").as_bytes()
+        );
+    }
+}
+
+fn compare_access(dir: &Path, source: &str, kind: &str, expected: &str, terms: usize) -> String {
+    let seed = xeno::compile(source).unwrap().verify().unwrap_err();
+    assert_eq!(
+        seed.message,
+        format!("{kind} index out of bounds obligation counterexample in {expected}")
+    );
+    let message = format!("{kind} index obligation counterexample in {expected}");
+    let (model, count) = replay_model(dir, source, &message);
+    assert_eq!(count, terms);
+    model
+}
+
+fn writes(dir: &Path) {
+    let source = "fn main(){return;}
+        fn set(i:i64) requires i==3; {
+            let mut xs=vec::new(u16);
+            vec::push(&mut xs,u16(7));
+            vec::push(&mut xs,u16(8));
+            let last=vec::pop(&mut xs);
+            vec::set(&mut xs,i-1,last);
+            return;
+        }";
+    compare_access(dir, source, "vector", "set(i=3) [index=2, length=1]", 3);
+}
+
+fn indexed_values(dir: &Path) {
+    let source = "fn main(){
+        let a=[u16(42);5];
+        let value=(&a[2..4])[2];
+        return;
+    }";
+    compare_access(dir, source, "array", "main() [index=2, length=2]", 2);
+    let source = "struct Frame {data:[u8;3]}
+        fn main(){
+            let mut f=Frame{data:[u8(1);3]};
+            f.data[4294967296]=u8(2);
+            return;
+        }";
+    compare_access(
+        dir,
+        source,
+        "array",
+        "main() [index=4294967296, length=3]",
+        2,
+    );
+    let source = r#"fn main(){let x=text::byte("é\0",-9223372036854775808);return;}"#;
+    compare_access(
+        dir,
+        source,
+        "text",
+        "main() [index=-9223372036854775808, length=3]",
+        2,
+    );
+}
+
+fn repeated_operand(dir: &Path) {
+    let source = "fn main(){
+        let xs=vec::new();
+        let value=vec::get(&xs,vec::len(&xs));
+        return;
+    }";
+    let model = compare_access(dir, source, "vector", "main() [index=0, length=0]", 1);
+    let (_, value) = model.split_once("((").unwrap();
+    let extra = format!(
+        "{model}(({}",
+        value.replace("#x0000000000000000", "#x0000000000000001")
+    );
+    refused(diagnose(dir, &extra), "invalid z3 counterexample");
+    let source = "fn main(){return;}
+        fn pick(i:i64) requires i==3; {
+            let xs=vec::new();
+            let value=vec::get(&xs,i);
+            return;
+        }";
+    compare_access(dir, source, "vector", "pick(i=3) [index=3, length=0]", 2);
+}
+
+fn earlier_failure(dir: &Path) {
+    let source = "fn main(){assert false;let xs=[1,2];let bad=xs[3];return;}";
+    let full = emit(dir, source);
+    let answers = replay(dir, &full);
+    let query = inspect(dir, &answers);
+    assert!(!query.contains("(get-value "));
+    let out = diagnose(dir, &replay(dir, &query));
+    refused(out, "assertion obligation counterexample in main()\n");
+    let query = inspect(dir, "sat\nunsat\nunknown\n");
+    assert!(query.ends_with("(get-info :reason-unknown)\n"));
+    assert!(!query.contains("(get-value "));
+    let timeout = "sat\nunsat\nunknown\n(:reason-unknown \"timeout\")\n";
+    refused(diagnose(dir, timeout), "solver timeout");
 }

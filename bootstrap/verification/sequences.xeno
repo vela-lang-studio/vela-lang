@@ -108,12 +108,11 @@ fn prove_sequence(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     let size = sequence_length(smt, source);
     if op.kind == 18 { remember(temps, op.id, size); return; }
     let index = temporary(temps, op.b);
-    let valid = binary(smt, 2, "bvult", index, size);
     if op.kind == 19 {
-        arithmetic(smt, state, assume, valid, op.pos, "text index");
+        prove_index(smt, state, assume, index, size, op.pos, "text index");
         remember(temps, op.id, binary(smt, 14, "text_byte", source, index));
     } else {
-        arithmetic(smt, state, assume, valid, op.pos, "vector index");
+        prove_index(smt, state, assume, index, size, op.pos, "vector index");
         remember(temps, op.id, element_at(smt, source, index));
     }
     return;
