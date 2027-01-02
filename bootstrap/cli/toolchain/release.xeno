@@ -15,11 +15,22 @@ fn driver_check_runtime_names(path: &Vec<u8>) {
     return;
 }
 
-// C inputs join the program object in an in-memory bundle. Explicit objects
-// and indexed archives retain their command-line order. DSOs follow both.
+// Objects before the last C source join it in the in-memory bundle. Moving
+// a weak definition across a source file would change which definition wins.
+fn driver_last_source(links: &Vec<i64>) -> i64 {
+    let mut i = vec::len(links);
+    while i > 0 {
+        i = i - 1;
+        let path = env::arg(vec::get(links, i));
+        let name = link_basename(&path, link_span { start: 0, end: vec::len(&path) });
+        if link_suffix(&path, name, ".c") { return i; }
+    }
+    return -1;
+}
+
 fn driver_release_inputs(links: &Vec<i64>, cwd: &Vec<u8>, sources: &mut Vec<u8>,
                          args: &mut Vec<u8>, libraries: &mut Vec<u8>) {
-    let mut archive = false;
+    let last = driver_last_source(links);
     let mut i = 0;
     while i < vec::len(links) {
         let raw = env::arg(vec::get(links, i));
@@ -32,19 +43,23 @@ fn driver_release_inputs(links: &Vec<i64>, cwd: &Vec<u8>, sources: &mut Vec<u8>,
             link_add(libraries, &path, &data);
         } else {
             pkg_check(vec::len(libraries) == 0, "shared libraries must follow all objects and archives");
-            if link_suffix(&path, name, ".c") {
-                pkg_check(!archive, "C sources must precede archives");
-                link_copy(sources, &path, all);
-                vec::push(sources, u8(0));
-            } else {
+            let source = link_suffix(&path, name, ".c");
+            if !source {
                 if link_suffix(&path, name, ".o") {
                     link_check_object(&data, false);
                 } else {
                     pkg_check(link_suffix(&path, name, ".a"), "expected a .c, .o, .a or .so file");
+                    pkg_check(i > last, "C sources must precede archives");
                     let mut members = vec::new();
                     let index = archive_index(&data, link_span { start: 0, end: vec::len(&data) }, &mut members);
-                    archive = true;
                 }
+            }
+            if i <= last {
+                if source {
+                    let empty = vec::new(u8);
+                    link_add(sources, &path, &empty);
+                } else { link_add(sources, &path, &data); }
+            } else {
                 link_copy(args, &path, all);
                 vec::push(args, u8(0));
             }
@@ -64,17 +79,18 @@ fn driver_release_objects(cc: &Vec<u8>, source: &Vec<u8>, header: &Vec<u8>, sour
     link_add(&mut bundle, &application, &object);
     let mut at = 0;
     while at < vec::len(sources) {
-        let mut path = vec::new(u8);
+        let file = link_input(sources, at);
         let mut member = vec::new(u8);
         archive_decimal(&mut member, at);
         link_text(&mut member, ".o");
-        while vec::get(sources, at) != u8(0) {
-            vec::push(&mut path, vec::get(sources, at));
-            at = at + 1;
-        }
-        at = at + 1;
-        let host = driver_cc_host(cc, header, &path);
+        let mut host = vec::new(u8);
+        if link_suffix(sources, file.name, ".c") {
+            let mut path = vec::new(u8);
+            link_copy(&mut path, sources, file.path);
+            host = driver_cc_host(cc, header, &path);
+        } else { link_copy(&mut host, sources, file.data); }
         link_add(&mut bundle, &member, &host);
+        at = file.data.end;
     }
     return link_archive(&bundle);
 }

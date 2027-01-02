@@ -211,3 +211,50 @@ fn a_moved_optimized_application_still_finds_its_exact_shared_callback() {
     );
     assert_eq!(success(run(dir, &result, &[])), b"42\n");
 }
+
+#[test]
+fn weak_definitions_keep_their_input_order_across_compiled_and_source_files() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = tools(dir);
+    fs::write(
+        dir.join("app.xeno"),
+        r#"extern "C" fn c_value()->i64;
+        fn main()->i64{return c_value();}"#,
+    )
+    .unwrap();
+    for (name, value) in [("first", 42), ("last", 17)] {
+        let source = format!("{name}.c");
+        fs::write(dir.join(&source),format!("#include <stdint.h>\n__attribute__((weak)) int64_t c_value(void){{return {value};}}\n")).unwrap();
+        cc(dir, &["-c", &source]);
+    }
+    let compiler = executable(&std::env::var("CC").unwrap_or_else(|_| "cc".into()));
+    for (first, second) in [
+        ("first.o", "last.c"),
+        ("first.c", "last.o"),
+        ("first.o", "last.o"),
+        ("first.c", "last.c"),
+    ] {
+        success(run(
+            dir,
+            &driver,
+            &[
+                "build",
+                "app.xeno",
+                "--release",
+                "--allow-ffi",
+                "--cc",
+                compiler.to_str().unwrap(),
+                "--link",
+                first,
+                "--link",
+                second,
+            ],
+        ));
+        assert_eq!(
+            success(run(dir, &dir.join(".xeno/app"), &[])),
+            b"42\n",
+            "{first}, {second}"
+        );
+    }
+}
