@@ -1,0 +1,90 @@
+fn remember(temps: &mut Vec<i64>, id: i64, value_id: i64) {
+    let slot = id >> 32;
+    while vec::len(temps) <= slot { vec::push(temps, 0); }
+    vec::set(temps, slot, value_id);
+    return;
+}
+
+fn temporary(temps: &Vec<i64>, id: i64) -> i64 {
+    let value_id = vec::get(temps, id >> 32);
+    assert value_id > 0 && type_of(value_id) == type_of(id);
+    return value_id;
+}
+
+// The state holds the current path, return value and local bindings.
+fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
+    start: i64, stop: i64, entry: bool, spec: bool) {
+    let mut temps = vec::new();
+    let mut i = start;
+    while i < stop {
+        let op = proof_step(out, i);
+        assert op.kind >= 1 && op.kind <= 6 || op.kind >= 32;
+        let path_id = vec::get(state, 0);
+        if op.kind == 1 {
+            let ty = type_of(op.id);
+            let id = define(smt, ty);
+            if ty == 2 {
+                if op.a == 1 { smt_text("true"); } else { smt_text("false"); }
+            } else {
+                bit_literal(ty, op.a);
+            }
+            smt_line(")");
+            remember(&mut temps, op.id, id);
+        }
+        if op.kind == 2 { remember(&mut temps, op.id, vec::get(state, 2 + op.a)); }
+        if op.kind == 3 { remember(&mut temps, op.id, vec::get(state, 1)); }
+        if op.kind == 4 {
+            let test = temporary(&temps, op.id);
+            if op.a == 1 && entry { query(smt, path_id, test, op.pos, "main precondition", false); }
+            if op.a == 2 && !spec { query(smt, path_id, test, op.pos, "postcondition", false); }
+            if op.a == 0 { query(smt, path_id, test, op.pos, "assertion", false); }
+            vec::set(state, 0, binary(smt, 2, "and", path_id, test));
+        }
+        if op.kind == 5 { vec::set(state, 1, temporary(&temps, op.id)); }
+        if op.kind == 6 {
+            let slot = 2 + op.a;
+            if slot == vec::len(state) { vec::push(state, 0); }
+            vec::set(state, slot, temporary(&temps, op.id));
+        }
+        if op.kind >= 32 {
+            let id = operation(smt, path_id, op, temporary(&temps, op.a), temporary(&temps, op.b));
+            remember(&mut temps, op.id, id);
+        }
+        i = i + 5;
+    }
+    return;
+}
+
+fn publish_image(out: &Vec<i64>) {
+    smt_line("(set-logic QF_BV)");
+    let mut smt = solver_input();
+    let mut at = 2;
+    while at < vec::len(out) {
+        let f = proof_function(out, at);
+        smt_line("(push 1)");
+        let mut state = vec::new();
+        vec::push(&mut state, 0);
+        vec::push(&mut state, 0);
+        let mut i = at + 7;
+        while i < f.start {
+            vec::push(&mut state, arbitrary(&mut smt, vec::get(out, i)));
+            i = i + 1;
+        }
+        prove_steps(out, &mut smt, &mut state, f.start, f.captures, vec::get(out, 1) == f.pos, false);
+        query(&mut smt, vec::get(&state, 0), 0, f.pos, "inconsistent preconditions", true);
+        prove_steps(out, &mut smt, &mut state, f.captures, f.body, false, false);
+        if f.post < f.stop {
+            // Even a function with a constant return must have a well-defined specification.
+            let initial = vec::get(&state, 0);
+            if f.ret != 0 { vec::set(&mut state, 1, arbitrary(&mut smt, f.ret)); }
+            prove_steps(out, &mut smt, &mut state, f.post, f.stop, false, true);
+            vec::set(&mut state, 0, initial);
+            vec::set(&mut state, 1, 0);
+        }
+        prove_steps(out, &mut smt, &mut state, f.body, f.stop, false, false);
+        smt_line("(pop 1)");
+        at = f.stop;
+    }
+    finish_responses(&smt);
+    return;
+}

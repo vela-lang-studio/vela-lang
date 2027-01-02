@@ -1,0 +1,45 @@
+# 用 Xeno 生成并重放标量证明义务
+
+这一步覆盖 [V09a、V09b、V09d、V10 和 V16](requirements.md)。二代自举编译器能构建独立的 Xeno 验证器。验证器从受检前端读取参数、临时值、契约和源码字节位置，独立生成 QF_BV 查询并逐条比对外部 Z3 的响应。它不执行待验证的函数。机器码精化与手写证明的现有入口见[机器码证书](certificates.md)。
+
+## 复验
+
+在 Linux x86-64 上从仓库根目录运行。需要种子编译器、Python 3、GNU binutils 和 Z3。若已保留二代编译器，可直接打包并编译验证器。
+
+```sh
+set -eu
+work=$(mktemp -d)
+scripts/bootstrap-native-source.py > "$work/compiler.xeno"
+xeno build "$work/compiler.xeno" -o "$work/stage1"
+PATH=/nonexistent "$work/stage1" < "$work/compiler.xeno" > "$work/stage2"
+chmod +x "$work/stage2"
+scripts/bootstrap-native-source.py --verify > "$work/verify.xeno"
+PATH=/nonexistent "$work/stage2" < "$work/verify.xeno" > "$work/verify"
+chmod +x "$work/verify"
+bootstrap/verification/check.sh "$work/verify" < proof/examples/successor.xeno
+```
+
+[进程脚本](../bootstrap/verification/check.sh)把输入只保存一次。它用这份快照先生成 SMT，再运行 Z3，成功退出且错误流为空后用同一快照和响应文件重放。求解器每个查询的预算为 5 秒，整个进程的预算为 30 秒。只有脚本成功才表示本次外部求解及检查均通过。
+
+要检查实际交给 Z3 的内容，可分步运行。
+
+```sh
+"$work/verify" < proof/examples/successor.xeno > "$work/goals.smt2"
+z3 -t:5000 -T:30 "$work/goals.smt2" > "$work/answers"
+"$work/verify" --check "$work/answers" < proof/examples/successor.xeno
+```
+
+独立使用 `--check` 只比较响应序列，无法鉴别响应文件的来源或时效。不要从已有文件推断新程序通过了验证。
+
+## 语义和证据
+
+- 输入须有 `main` 或根包的 `pub extern "C"` 导出。所有函数都要检查，包括从未调用的函数。参数与结果支持 `i64`、`bool` 和无值返回。支持常量、局部变量、赋值、`old`、`+`、`==`、`<`、`>`、前后置、断言和显式返回。
+- 一般函数的前置条件逐条安全求值并成为假设，合取必须有解。`main` 还须从无条件入口满足前置。先捕获入口值，再对任意候选返回值检查后置的安全性，最后证明函数体的实际结果满足后置。断言先证明再用于后续推理。加法检查 65 位精确和能否按原符号扩展还原。
+- [加一](../proof/examples/successor.xeno)实测返回 `sat`、`unsat`、`unsat`。第一条表示输入存在，后两条排除溢出与违反后置的输入。去掉上界会在加号处报告溢出反例。另有[交换局部变量](../proof/examples/swap.xeno)的验证。Z3 遇到极小资源预算返回 `unknown` 时，验证器单独报告。显式 `timeout`、缺失、多余或畸形响应都失败。仅返回 `unknown` 时不猜测原因。
+- 目前只证明部分正确性。函数级 `decreases` 由前端检查类型，不产生终止证明。不支持的运算、分支、循环、调用、C 导入、运行时聚合值、借用和 I/O 会被拒绝。尚未从模型提取反例参数。验证依赖前端、步骤与源码对应关系、SMT 编码、Z3、响应检查和进程脚本，未证明资源可用性、验证器本身和目标机器码。普通构建没有自动启用此验证器。
+
+[独立测试](../tests/bootstrap_verify.rs)可用 `cargo test --locked --test bootstrap_verify` 运行。实测第二、第三代编译器在无命令搜索路径的环境下分别生成逐字节相同的验证器，均通过加一函数。原有自举与分包测试同时通过。
+
+## 架构复查
+
+按 improve-codebase-architecture 复查了两个风险。第一，流式输出可能在后续函数出错前发布部分查询。[前端适配](../bootstrap/verification/program.xeno)按函数记录受检步骤，[证明遍历](../bootstrap/verification/proof.xeno)等所有函数成功后才输出。第二，分离的回复文件可能过期。进程脚本只消费一次源码，[重放](../bootstrap/verification/replay.xeno)与生成共用查询顺序和目标位置。`--verify` 读取独立清单，不打包 C 或 AMD64 发射器，也无需汇编运行时。后续仍须为尚未建模的语法扩充证明规则。
