@@ -210,3 +210,91 @@ fn reads_require_distinct_bytes_and_are_not_proof_observations() {
         assert!(compile(&bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn creating_outputs_publishes_new_files_and_never_replaces_an_existing_name() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("keep"), b"keep").unwrap();
+    symlink("nested", root.join("jump")).unwrap();
+    symlink("real", root.join("dangling")).unwrap();
+    let data = (0_u8..=255).cycle().take(196_609).collect::<Vec<_>>();
+    fs::write(root.join("bytes"), &data).unwrap();
+    let source = r#"fn main()->i64 {
+        let input=env::arg(0);
+        let mut raw=vec::new(u8);
+        assert fs::read(&input,&mut raw);
+        let mut dest=env::arg(1);
+        let empty=env::arg(2);
+        let no_bytes=vec::new(u8);
+        assert fs::create(&dest,&raw,true);
+        assert !fs::create(&dest,&no_bytes,false);
+        assert fs::create(&empty,&no_bytes,false);
+        let mut i=3;
+        while i<env::count() {
+            let bad=env::arg(i);
+            assert !fs::create(&bad,&raw,false);
+            i=i+1;
+        }
+        let mut invalid=env::arg(3);
+        vec::push(&mut invalid,u8(0));
+        assert !fs::create(&invalid,&raw,true);
+        let mut copy=vec::new(u8);
+        assert fs::read(&dest,&mut copy);
+        assert vec::len(&copy)==vec::len(&raw);
+        assert vec::get(&copy,196607)==u8(255);
+        return 42;
+    }"#;
+    let src = root.join("write.xeno");
+    fs::write(&src, source).unwrap();
+    let xeno = env!("CARGO_BIN_EXE_xeno");
+    for name in ["run", "direct", "release"] {
+        let mut cmd = Command::new(xeno);
+        if name == "run" {
+            cmd.arg("run").arg(&src).arg("--");
+        } else {
+            let output = root.join(name);
+            cmd.arg("build").arg(&src);
+            if name == "release" {
+                cmd.arg("--release");
+            }
+            let status = cmd.arg("-o").arg(&output).output().unwrap();
+            assert!(status.status.success(), "{status:?}");
+            cmd = Command::new(output);
+        }
+        let file = root.join(format!("nested/data {name}"));
+        let empty = format!("empty-{name}");
+        let args = [
+            "jump/no",
+            "keep",
+            "dangling",
+            "missing/no",
+            "nested/",
+            "..",
+            "",
+            &"x".repeat(4096),
+        ];
+        let result = cmd
+            .current_dir(root)
+            .arg("bytes")
+            .arg(&file)
+            .arg(&empty)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"42\n");
+        assert_eq!(fs::read(&file).unwrap(), data);
+        assert_ne!(fs::metadata(file).unwrap().permissions().mode() & 0o100, 0);
+        assert_eq!(fs::read(root.join(&empty)).unwrap(), b"");
+        assert_eq!(
+            fs::metadata(root.join(empty)).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        assert!(!root.join("nested/no").exists());
+        assert!(!root.join("real").exists());
+        assert_eq!(fs::read(root.join("keep")).unwrap(), b"keep");
+    }
+}

@@ -460,3 +460,112 @@ fs_read:
     pop r14
     pop r13
     ret
+
+# Create a new regular file. Keep the inode anonymous until the write and fsync
+# succeed, then link it relative to the very same opened parent directory.
+# rdi = path slot, rsi = data slot, rdx = executable.
+.global fs_create
+fs_create:
+    push rbx
+    push r13
+    push r14
+    push r15
+    mov r15, [rsi]
+    mov ebx, 0x180          # 0600
+    test rdx, rdx
+    jz .Lcreate_path
+    mov ebx, 0x1c0          # 0700
+.Lcreate_path:
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lcreate_failed
+    lea r14, [rsp + rax]
+    cmp byte ptr [r14 - 1], '/'
+    je .Lcreate_failed
+    lea rdi, [rip + .Ldot]
+.Lcreate_parent:
+    cmp r14, rsp
+    je .Lcreate_dir
+    cmp byte ptr [r14 - 1], '/'
+    je .Lcreate_split
+    dec r14
+    jmp .Lcreate_parent
+.Lcreate_split:
+    mov byte ptr [r14 - 1], 0
+    mov rdi, rsp
+    cmp byte ptr [rsp], 0
+    jne .Lcreate_dir
+    lea rdi, [rip + .Lroot]
+.Lcreate_dir:
+    mov esi, 0x10000        # O_DIRECTORY
+    call .Lopen
+    test rax, rax
+    js .Lcreate_failed
+    mov r13, rax
+    push 4                  # RESOLVE_NO_SYMLINKS
+    push rbx
+    push 0x490001           # O_TMPFILE | O_WRONLY | O_CLOEXEC
+    mov rdi, r13
+    lea rsi, [rip + .Ldot]
+    mov rdx, rsp
+    mov r10d, 24
+    mov eax, 437            # openat2
+    syscall
+    add rsp, 24
+    xor ebx, ebx
+    test rax, rax
+    js .Lcreate_close_dir
+    mov rdi, rax
+    test r15, r15
+    jz .Lcreate_sync
+    mov rdx, [r15]
+    lea rsi, [r15 + 16]
+.Lcreate_write:
+    test rdx, rdx
+    jz .Lcreate_sync
+    mov eax, 1
+    syscall
+    cmp rax, -4
+    je .Lcreate_write
+    test rax, rax
+    jle .Lcreate_close
+    add rsi, rax
+    sub rdx, rax
+    jmp .Lcreate_write
+.Lcreate_sync:
+    mov eax, 74             # fsync
+    syscall
+    test rax, rax
+    jnz .Lcreate_close
+    lea rsi, [rip + .Ldot + 1]
+    mov rdx, r13
+    mov r10, r14
+    mov r8d, 0x1000         # AT_EMPTY_PATH
+    mov eax, 265            # linkat
+    syscall
+    test rax, rax
+    sete bl
+.Lcreate_close:
+    mov eax, 3
+    syscall
+.Lcreate_close_dir:
+    mov rdi, r13
+    mov eax, 3
+    syscall
+    mov eax, ebx
+    jmp .Lcreate_return
+.Lcreate_failed:
+    xor eax, eax
+.Lcreate_return:
+    add rsp, 4096
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
+.Ldot:
+    .asciz "."
+.Lroot:
+    .asciz "/"

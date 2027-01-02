@@ -412,6 +412,10 @@ impl Emitter<'_> {
                     "host operations require an executable",
                 ));
             }
+            Builtin::Host(HostOp::CreateFile) => {
+                *self.files = true;
+                "xeno_rt_fs_create"
+            }
             Builtin::Host(HostOp::ReadFile) => {
                 *self.files = true;
                 "xeno_rt_fs_read"

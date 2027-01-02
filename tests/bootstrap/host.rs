@@ -64,3 +64,29 @@ fn a_bootstrapped_program_can_read_a_binary_file_without_a_host_command() {
         assert_eq!(output.stdout, b"42\n");
     }
 }
+
+#[test]
+fn a_bootstrapped_writer_can_publish_a_file_once() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let file = session.work.path().join("new file");
+        session.compile_program(
+            "fn main()->i64 {
+            let mut data=vec::new(u8);
+            vec::push(&mut data,u8(42));
+            let name=env::arg(0);
+            assert fs::create(&name,&data,false);
+            assert !fs::create(&name,&name,true);
+            return 42;
+        }",
+        );
+        let output = Command::new(session.work.path().join("program"))
+            .env("PATH", "/nonexistent")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"42\n");
+        assert_eq!(std::fs::read(file).unwrap(), [42]);
+    }
+}

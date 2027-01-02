@@ -693,21 +693,23 @@ impl<'a> Emitter<'a> {
     fn builtin(&mut self, builtin: Builtin, args: &[Expr], pos: usize) -> Result<(), Diagnostic> {
         use Builtin::*;
         match builtin {
-            Host(HostOp::ReadFile) => {
-                self.expr(&args[0])?;
-                self.bytes.push(0x50);
-                self.expr(&args[1])?;
-                self.bytes.extend([0x48, 0x89, 0xc6, 0x5f, 0xb9]); // mov rsi, rax / pop rdi / mov ecx, pos
-                self.source_position(pos);
-                self.runtime(rt::FS_READ);
-            }
-            Host(HostOp::ArgCount) => self.runtime(rt::ARG_COUNT),
-            Host(HostOp::Arg) => {
-                self.expr(&args[0])?;
-                self.bytes.extend([0x48, 0x89, 0xc7]); // mov rdi, rax
-                self.bytes.push(0xb9);
-                self.source_position(pos);
-                self.runtime(rt::ARG);
+            Host(op) => {
+                for arg in args {
+                    self.expr(arg)?;
+                    self.bytes.push(0x50);
+                }
+                // Pop the arguments into rdi, rsi, rdx. The source offset follows in ecx.
+                self.bytes.extend(&[0x5a, 0x5e, 0x5f][3 - args.len()..]);
+                if op != HostOp::ArgCount {
+                    self.bytes.push(0xb9);
+                    self.source_position(pos);
+                }
+                self.runtime(match op {
+                    HostOp::ArgCount => rt::ARG_COUNT,
+                    HostOp::Arg => rt::ARG,
+                    HostOp::ReadFile => rt::FS_READ,
+                    HostOp::CreateFile => rt::FS_CREATE,
+                });
             }
             Read => self.io(rt::READ_BYTE, pos),
             Write => {

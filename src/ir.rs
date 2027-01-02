@@ -585,6 +585,7 @@ pub enum HostOp {
     ArgCount,
     Arg,
     ReadFile,
+    CreateFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

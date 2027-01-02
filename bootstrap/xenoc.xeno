@@ -1176,11 +1176,20 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
         return 0;
     }
-    if matches(s, name, "fs") && matches(s, member, "read") {
-        check(n == 2, name, "invalid arguments");
+    if matches(s, name, "fs") {
+        let create = matches(s, member, "create");
+        check(create || matches(s, member, "read"), name, "unknown builtin");
+        check(create && n == 3 || !create && n == 2, name, "invalid arguments");
         let path = type_of(vec::get(args, 0));
-        if !accepts(path, vector_type(9, 1)) { require_kind(path, vector_type(9, 1), first_pos); }
-        require_kind(type_of(vec::get(args, 1)), vector_type(9, 2), second_pos);
+        let data = type_of(vec::get(args, 1));
+        let bytes = vector_type(9, 1);
+        if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
+        if create {
+            if !accepts(data, bytes) { require_kind(data, bytes, second_pos); }
+            require_kind(type_of(vec::get(args, 2)), 2, last_pos);
+        } else {
+            require_kind(data, vector_type(9, 2), second_pos);
+        }
         return 2;
     }
     if matches(s, name, "env") {

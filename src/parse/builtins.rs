@@ -40,6 +40,7 @@ pub(super) fn call(
         ("io", "println") => (Println, &[printable], Unit),
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
+        ("fs", "create") => (Host(HostOp::CreateFile), &[bytes, bytes, Bool], Bool),
         ("fs", "read") => (Host(HostOp::ReadFile), &[bytes, buffer], Bool),
         ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
         ("env", "arg") => (Host(HostOp::Arg), &[Ty::I64], Vector(Integer::U8)),

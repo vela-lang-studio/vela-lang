@@ -851,20 +851,19 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         vector_access(out, s, member, element_type(type_of(vec::get(args, 0))), name);
         return;
     }
-    if matches(s, name, "fs") {
-        machine(out, "5e5fb9"); // pop rsi / pop rdi / mov ecx, pos
-        dword(out, name);
-        runtime_branch(out, 0xe8, rt_fs_read());
-        return;
-    }
-    if matches(s, name, "env") {
+    if matches(s, name, "env") || matches(s, name, "fs") {
         if matches(s, member, "count") {
             runtime_branch(out, 0xe8, rt_arg_count());
-        } else {
-            machine(out, "5fb9"); // pop rdi / mov ecx, pos
-            dword(out, name);
-            runtime_branch(out, 0xe8, rt_arg());
+            return;
         }
+        if vec::len(args) == 3 { vec::push(out, 0x5a); }
+        if vec::len(args) >= 2 { vec::push(out, 0x5e); }
+        machine(out, "5fb9"); // pop rdi / mov ecx, pos
+        dword(out, name);
+        let mut target = rt_arg();
+        if matches(s, member, "read") { target = rt_fs_read(); }
+        if matches(s, member, "create") { target = rt_fs_create(); }
+        runtime_branch(out, 0xe8, target);
         return;
     }
     if matches(s, member, "read") {
