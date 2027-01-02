@@ -40,7 +40,13 @@ pub(super) fn call(
         ("io", "println") => (Println, &[printable], Unit),
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
-        ("process", "run") => (Host(HostOp::ProcessRun), &[bytes, bytes, buffer], Ty::I64),
+        ("process", "run" | "run_quiet") => (
+            Host(HostOp::ProcessRun {
+                quiet: name == "run_quiet",
+            }),
+            &[bytes, bytes, buffer],
+            Ty::I64,
+        ),
         ("fs", "lock") => (Host(HostOp::File(FileOp::Lock)), &[bytes, Bool], Bool),
         ("fs", "unlock") => (Host(HostOp::File(FileOp::Unlock)), &[], Bool),
         ("fs", "cwd") => (Host(HostOp::File(FileOp::CurrentDir)), &[buffer], Bool),

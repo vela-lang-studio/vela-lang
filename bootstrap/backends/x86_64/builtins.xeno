@@ -99,7 +99,8 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         machine(out, "5fb9"); // pop rdi / mov ecx, pos
         dword(out, name);
         let mut target = rt_arg();
-        if matches(s, name, "process") { target = rt_process_run(); }
+        if matches(s, member, "run") { target = rt_process_run(); }
+        if matches(s, member, "run_quiet") { target = rt_process_run_quiet(); }
         if matches(s, member, "lock") { target = rt_fs_lock(); }
         if matches(s, member, "read") { target = rt_fs_read(); }
         if matches(s, member, "list") { target = rt_fs_list(); }
