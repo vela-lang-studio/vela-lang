@@ -41,7 +41,7 @@ fn consumer(dir: &Path) {
             let mut input = vec::new();
             let mut b = io::read();
             while b >= 0 { vec::push(&mut input, b); b = io::read(); }
-            let image = c::build(input);
+            let image = c::build(input, env::count() == 2);
             let path = env::arg(0);
             assert fs::create(&path, &image, false);
             return;
@@ -102,18 +102,50 @@ fn a_locked_consumer_receives_the_same_c_bytes_as_the_streaming_compiler() {
 }
 
 #[test]
-fn a_library_frame_retains_c_callbacks_and_array_layouts() {
+fn a_library_frame_requires_permission_for_imports_and_retains_c_callbacks_and_layouts() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     consumer(dir);
     let source = include_str!("../examples/ffi/arrays.xeno");
     let frame = format!("#!xeno-library-v1\n1\nnet {} 0\n{source}\n", source.len());
     let file = dir.join("out.c");
-    let output = emit(dir, Command::new(dir.join("consumer")).arg(&file), &frame);
+    let denied = emit(dir, Command::new(dir.join("consumer")).arg(&file), &frame);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let pos = source.find("c_route").unwrap();
+    assert_eq!(
+        denied.stdout,
+        format!("\n#error byte {pos} C imports require --allow-ffi\n").as_bytes()
+    );
+    assert!(!file.exists());
+    let output = emit(
+        dir,
+        Command::new(dir.join("consumer"))
+            .arg(&file)
+            .arg("--allow-ffi"),
+        &frame,
+    );
     assert!(success(output).is_empty());
+    compiler(dir, "c");
+    let streaming = success(emit(dir, &mut Command::new(dir.join("c")), &frame));
+    assert_eq!(fs::read(&file).unwrap(), streaming);
     let header = xeno::compile(source).unwrap().c_header();
     fs::write(dir.join("arrays.h"), header).unwrap();
     assert!(compile_and_run(dir, Some("examples/ffi/arrays.c")).is_empty());
+}
+
+#[test]
+fn exporting_to_c_needs_no_import_permission() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer(dir);
+    let source = r#"pub extern "C" fn answer()->i64 {return 42;}"#;
+    let frame = format!("#!xeno-library-v1\n1\nnet {} 0\n{source}\n", source.len());
+    let file = dir.join("out.c");
+    let output = emit(dir, Command::new(dir.join("consumer")).arg(&file), &frame);
+    assert!(success(output).is_empty());
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("int64_t answer(void)"));
+    assert!(!text.contains("int main("));
 }
 
 #[test]

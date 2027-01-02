@@ -47,8 +47,8 @@ fn c_number(out: &mut Vec<i64>, n: i64) {
     return;
 }
 
-pub fn build(input: Vec<i64>) -> Vec<u8> {
-    let out = compile_image(input);
+pub fn build(input: Vec<i64>, allow_ffi: bool) -> Vec<u8> {
+    let out = compile_artifact(input, false, allow_ffi);
     let mut bytes = vec::new(u8);
     let mut i = vec::get(&out, 1);
     while i < vec::len(&out) {

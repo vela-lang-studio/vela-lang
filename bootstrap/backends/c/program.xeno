@@ -98,5 +98,5 @@ fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     return;
 }
 
-// Streaming writes eagerly. The library consumes compile_image directly.
+// Streaming writes eagerly. The library takes the compiled artifact directly.
 fn publish_image(out: &Vec<i64>) { return; }
