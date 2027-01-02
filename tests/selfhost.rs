@@ -401,6 +401,21 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         assert!(embedded.contains(&format!("fn lean_{part}() -> str")));
     }
     assert!(fs::read(dir.join("c.xeno")).unwrap() == fs::read(dir.join("custom.xeno")).unwrap());
+    for invalid in [
+        "cli/stream.xeno\u{b}cli/stream.xeno\n",
+        "cli/stream.xeno\rcli/stream.xeno\n",
+        "cli/stream.xeno\r",
+        "cli/../cli/stream.xeno\n",
+        "cli//stream.xeno\n",
+        "cli/stream.xeno\n\n",
+    ] {
+        fs::write(targets.join("custom"), invalid).unwrap();
+        let initial = Command::new(&pack).arg("--custom").output().unwrap();
+        assert!(!initial.status.success(), "host accepted {invalid:?}");
+        let result = run(dir, &driver, &["pack", "--custom", "-o", "bad.xeno"]);
+        assert!(!result.status.success(), "driver accepted {invalid:?}");
+        assert!(!dir.join("bad.xeno").exists());
+    }
     success(run(
         dir,
         &driver,
