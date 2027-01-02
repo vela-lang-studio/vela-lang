@@ -15,7 +15,8 @@ fn main() {
     }
     let mut entry = vec::new();
     let mut name = vec::new();
-    let input = driver_build_source(options, &mut entry, &mut name);
+    let mut lock = vec::new();
+    let input = driver_build_source(options, &mut entry, &mut name, &mut lock);
     let path = driver_build_path(&name, options, &entry, &links);
     if publish {
         let mut data = vec::new(u8);

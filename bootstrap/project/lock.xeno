@@ -51,14 +51,18 @@ fn project_bundle_for(root: &Vec<i64>, library: bool) -> Vec<i64> {
 // implicit library. No subsequent read can change the proof's scope.
 fn project_snapshot(root: &Vec<i64>, library: bool, path: &mut Vec<i64>) -> Vec<i64> {
     let mut name = vec::new();
-    return project_named_snapshot(root, library, path, &mut name);
+    let mut lock = vec::new();
+    return project_named_snapshot(root, library, path, &mut name, &mut lock);
 }
 
-fn project_named_snapshot(root: &Vec<i64>, library: bool, path: &mut Vec<i64>, name: &mut Vec<i64>) -> Vec<i64> {
+fn project_named_snapshot(root: &Vec<i64>, library: bool, path: &mut Vec<i64>, name: &mut Vec<i64>,
+                          lock: &mut Vec<i64>) -> Vec<i64> {
     let selected = lock_library(root, library);
     let source = pkg_join(root, pkg_entry_source(selected));
     pkg_append(path, &source, pkg_all(&source));
-    return pkg_load(root, selected, false, name);
+    let bytes = pkg_file(root, "Xeno.lock");
+    pkg_append(lock, &bytes, pkg_all(&bytes));
+    return pkg_from_lock(root, selected, false, name, lock);
 }
 
 fn project_tree(root: &Vec<i64>) -> Vec<i64> {
