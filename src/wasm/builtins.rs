@@ -52,6 +52,7 @@ impl Body<'_> {
             self.seq(&[I64Const((pos as i64) << 8), GlobalSet(0)]);
         }
         match builtin {
+            Builtin::Host(_) => unreachable!("host operations are rejected during Wasm planning"),
             Builtin::VecNew => self.vec_new(),
             Builtin::VecLen => self.vec_len(),
             Builtin::VecGet | Builtin::VecSet => self.vec_access(pos, builtin == Builtin::VecSet),

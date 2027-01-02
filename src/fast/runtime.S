@@ -58,7 +58,7 @@ print_i64:
 .Lwrite_failed:
     cmp edi, 2
     je .Lfailed
-    mov rdi, r12
+    mov rdi, r10
     jmp _output_error
 .Lfailed:
     mov edi, 1
@@ -123,7 +123,7 @@ read_byte:
     cmp rax, -4
     je .Lread
     test rax, rax
-    mov rdi, r12
+    mov rdi, r10
     js _input_error
     pop rax
     jnz .Lhave_byte
@@ -197,7 +197,7 @@ vec_index:
 
 .global vec_push
 vec_push:
-    mov r12, rcx
+    mov r11, rcx
     mov rax, [rdi]
     test rax, rax
     jz .Lneed_space
@@ -216,9 +216,10 @@ vec_push:
 # Return the mapping in rax and the current logical length in rcx.
 .global vec_grow
 vec_grow:
-    mov r12, rcx
+    mov r11, rcx
     mov rax, [rdi]
 .Lgrow:
+    push r11                # source offset across mmap / mremap
     test rax, rax
     jz .Lallocate
     push rdi
@@ -253,12 +254,63 @@ vec_grow:
 .Lallocated:
     pop rsi
     pop rdi
+    add rsp, 8
     mov [rdi], rax
     mov rcx, [rax]
     ret
 .Lallocation_error:
-    mov rdi, r12
+    mov rdi, [rsp + 16]
     jmp _vec_allocation
+
+# The ELF entry preserves the initial stack pointer in r12.
+.global arg_count
+arg_count:
+    mov rax, [r12]
+    test rax, rax
+    jz .Lcount_done
+    dec rax
+.Lcount_done:
+    ret
+
+failure _arg_bounds, "argument index out of bounds"
+
+# rdi = index, rcx = source offset. Copy argv[index+1] to an owned byte vector.
+.global arg
+arg:
+    call arg_count
+    cmp rdi, rax
+    jae .Lbad_argument
+    mov rsi, [r12 + rdi*8 + 16]
+    push 0
+    push rcx
+.Larg_more:
+    cmp byte ptr [rsi], 0
+    je .Larg_done
+    lea rdi, [rsp + 8]
+    mov rcx, [rsp]
+    call vec_grow
+    mov rdx, [rax + 8]
+    sub rdx, 16
+.Larg_copy:
+    mov r8b, [rsi]
+    test r8b, r8b
+    jz .Larg_stored
+    mov [rax + rcx + 16], r8b
+    inc rsi
+    inc rcx
+    cmp rcx, rdx
+    jb .Larg_copy
+    mov [rax], rcx
+    jmp .Larg_more
+.Larg_stored:
+    mov [rax], rcx
+.Larg_done:
+    add rsp, 8
+    pop rax
+    ret
+.Lbad_argument:
+    mov rdi, rcx
+    jmp _arg_bounds
 
 .global vec_drop
 vec_drop:

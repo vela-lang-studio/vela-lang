@@ -1176,6 +1176,17 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
         return 0;
     }
+    if matches(s, name, "env") {
+        if matches(s, member, "count") {
+            check(n == 0, name, "invalid arguments");
+            return 14;
+        }
+        if matches(s, member, "arg") {
+            check(n == 1, name, "invalid arguments");
+            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
+            return vector_type(9, 0);
+        }
+    }
     if matches(s, name, "io") {
         if matches(s, member, "read") {
             check(n == 0, name, "invalid arguments");
@@ -2598,6 +2609,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
     } else {
         if matches(s, name, "vec") { io::print("vec_"); }
         if matches(s, name, "text") { io::print("text_"); }
+        if matches(s, name, "env") && matches(s, member, "count") { io::print("arg_"); }
         // Only builtin names checked by the front end reach this branch.
         write_name(s, member);
         if matches(s, name, "vec") {
@@ -3216,7 +3228,7 @@ fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
 }
 
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    io::print("int main(void){");
+    io::print("int main(int argc,char **argv){xeno_rt_args(argc,argv);");
     if vec::get(functions, entry + 1) == 14 {
         io::print("xeno_rt_print_i64(");
         function_name(functions, entry);

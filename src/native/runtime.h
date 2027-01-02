@@ -107,6 +107,27 @@ xeno_rt_vector(int32_t, _i32)
 xeno_rt_vector(uint32_t, _u32)
 xeno_rt_vector(uint64_t, _u64)
 #undef xeno_rt_vector
+
+static int xeno_rt_argc;
+static char **xeno_rt_argv;
+
+static inline void xeno_rt_args(int argc, char **argv) {
+    xeno_rt_argc = argc > 0 ? argc - 1 : 0;
+    xeno_rt_argv = argv;
+}
+
+static inline int64_t xeno_rt_arg_count(size_t offset) {
+    (void)offset;
+    return xeno_rt_argc;
+}
+
+static inline xeno_rt_vec xeno_rt_arg(int64_t i, size_t offset) {
+    if (i < 0 || i >= xeno_rt_argc) xeno_rt_fail(offset, "argument index out of bounds");
+    xeno_rt_vec result = {0};
+    const unsigned char *p = (const unsigned char *)xeno_rt_argv[i+1];
+    while (*p) xeno_rt_vec_push_u8(&result, *p++, offset);
+    return result;
+}
 #endif
 
 static inline int64_t xeno_rt_signed_shl(int64_t value, uint64_t count, unsigned width) {

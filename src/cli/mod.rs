@@ -15,7 +15,7 @@ const USAGE: &str = "usage: xeno init [dir] [--name NAME] [--lib]
        xeno check [input] [--lib]
        xeno build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
        xeno build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
-       xeno run [input] [--jit]
+       xeno run [input] [--jit] [-- ARG ...]
        xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
        xeno verify [input] [--lib] [--total] [--emit-smt FILE]
        xeno verify FILE --object OBJ [--proof PROOF]
@@ -58,9 +58,14 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     } else {
         LockMode::Default
     };
+    let mut program_args = Vec::new();
     let mut flags = args[1..].iter().map(String::as_str);
     while let Some(flag) = flags.next() {
         match flag {
+            "--" if command == "run" => {
+                program_args.extend(flags.map(str::as_bytes));
+                break;
+            }
             "--locked" if mode == LockMode::Default => mode = LockMode::Locked,
             "--offline" => (),
             "--lib" if entry == Entry::Auto && matches!(command, "check" | "build" | "verify") => {
@@ -137,7 +142,13 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         }
         writeln!(io::stdout().lock(), "{summary}").map_err(|err| err.to_string())?;
     } else if command == "run" {
-        run(&program, jit, &mut io::stdin().lock(), report)?;
+        run(
+            &program,
+            jit,
+            &mut io::stdin().lock(),
+            &program_args,
+            report,
+        )?;
     }
     Ok(())
 }
@@ -146,15 +157,20 @@ fn run(
     program: &xeno::Program,
     jit: bool,
     input: &mut dyn io::Read,
+    args: &[&[u8]],
     report: impl FnOnce(xeno::Diagnostic) -> String,
 ) -> Result<(), String> {
-    let execute = if jit {
-        xeno::Program::run_jit
-    } else {
-        xeno::Program::run
-    };
     let mut output = io::stdout().lock();
-    execute(program, input, &mut output).map_err(report)?;
+    if jit {
+        if !args.is_empty() {
+            return Err("JIT does not support program arguments".into());
+        }
+        program.run_jit(input, &mut output).map_err(report)?;
+    } else {
+        program
+            .run_with_args(input, &mut output, args)
+            .map_err(report)?;
+    }
     output.flush().map_err(|err| err.to_string())
 }
 

@@ -41,6 +41,7 @@ impl Program {
         };
         code.bytes.extend_from_slice(rt::CODE);
         let entry = code.bytes.len();
+        code.bytes.extend([0x49, 0x89, 0xe4]); // mov r12, rsp (initial argc and argv)
         code.call(self.entry()?, &[])?;
         if function.ret == Ty::I64 {
             code.print_number(true, function.pos);
@@ -157,7 +158,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn io(&mut self, handler: usize, pos: usize) {
-        self.bytes.extend([0x41, 0xbc]); // mov r12d, source offset
+        self.bytes.extend([0x41, 0xba]); // mov r10d, source offset
         self.source_position(pos);
         self.runtime(handler);
     }
@@ -692,6 +693,14 @@ impl<'a> Emitter<'a> {
     fn builtin(&mut self, builtin: Builtin, args: &[Expr], pos: usize) -> Result<(), Diagnostic> {
         use Builtin::*;
         match builtin {
+            Host(HostOp::ArgCount) => self.runtime(rt::ARG_COUNT),
+            Host(HostOp::Arg) => {
+                self.expr(&args[0])?;
+                self.bytes.extend([0x48, 0x89, 0xc7]); // mov rdi, rax
+                self.bytes.push(0xb9);
+                self.source_position(pos);
+                self.runtime(rt::ARG);
+            }
             Read => self.io(rt::READ_BYTE, pos),
             Write => {
                 self.expr(&args[0])?;

@@ -171,7 +171,7 @@ impl Program {
         }
         if target == NativeTarget::Executable {
             let id = self.entry()?;
-            out.push_str("\nint main(void) {\n");
+            out.push_str("\nint main(int argc, char **argv) {\n    xeno_rt_args(argc, argv);\n");
             if self.functions[id].ret == Ty::I64 {
                 writeln!(out, "    xeno_rt_print_i64(xeno_rt_f{id}(), 1, 0);").unwrap();
             } else {
@@ -400,6 +400,14 @@ impl Emitter<'_> {
             Builtin::VecPush => "xeno_rt_vec_push",
             Builtin::TextLen => return Ok(format!("({}).len", values[0])),
             Builtin::TextByte => "xeno_rt_text_byte",
+            Builtin::Host(_) if self.target != NativeTarget::Executable => {
+                return Err(Diagnostic::new(
+                    expr.pos,
+                    "host operations require an executable",
+                ));
+            }
+            Builtin::Host(HostOp::ArgCount) => "xeno_rt_arg_count",
+            Builtin::Host(HostOp::Arg) => "xeno_rt_arg",
             Builtin::Read => "xeno_rt_read",
             Builtin::Write => "xeno_rt_write",
             Builtin::Print | Builtin::Println => {

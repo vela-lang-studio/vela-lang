@@ -151,6 +151,12 @@ pub(super) fn expression(
         Kind::Builtin(op, args) => {
             use Builtin::*;
             match op {
+                Host(_) => {
+                    return Err(Diagnostic::new(
+                        expr.pos,
+                        "unsupported host operation in verification",
+                    ));
+                }
                 VecPop | VecPush => visit(Effect::Write(borrow_slot(&args[0])?, Change::Value)),
                 VecSet => visit(Effect::Write(borrow_slot(&args[0])?, Change::Elements)),
                 VecNew | VecLen | VecGet | TextLen | TextByte | Read | Write | Print | Println => {}

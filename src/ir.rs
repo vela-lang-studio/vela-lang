@@ -581,7 +581,14 @@ pub struct Function {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOp {
+    ArgCount,
+    Arg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
+    Host(HostOp),
     VecNew,
     VecLen,
     VecGet,

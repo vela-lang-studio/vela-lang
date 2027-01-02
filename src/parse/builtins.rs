@@ -7,6 +7,7 @@ pub(super) fn call(
     pos: usize,
     args: Vec<Expr>,
 ) -> Result<Expr, Diagnostic> {
+    use crate::ir::HostOp;
     use Builtin::*;
     use Ty::*;
     // Invalid receivers still get the ordinary arity or expected-vector diagnostic.
@@ -31,6 +32,8 @@ pub(super) fn call(
         ("io", "println") => (Println, &[printable], Unit),
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
+        ("env", "count") => (Host(HostOp::ArgCount), &[], Ty::I64),
+        ("env", "arg") => (Host(HostOp::Arg), &[Ty::I64], Vector(Integer::U8)),
         ("io", "read") => (Read, &[], Ty::I64),
         ("io", "write") => (Write, &[Ty::I64], Unit),
         _ => {

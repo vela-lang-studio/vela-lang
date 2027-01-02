@@ -37,6 +37,7 @@ impl TypeIds {
 // Imported functions precede every Xeno function in the Wasm index space.
 #[derive(Default)]
 struct Usage {
+    host: Option<usize>,
     read: bool,
     write: bool,
     decimal: bool,
@@ -101,6 +102,9 @@ impl Usage {
         expr.walk(&mut |e| {
             self.ty(e.ty);
             match &e.kind {
+                Kind::Builtin(Builtin::Host(_), _) => {
+                    self.host.get_or_insert(e.pos);
+                }
                 Kind::Builtin(Builtin::Read, _) => self.read = true,
                 Kind::Builtin(Builtin::Write, _) => self.write = true,
                 Kind::Builtin(Builtin::Print | Builtin::Println, args) => {
@@ -144,6 +148,12 @@ impl Program {
                 used.expr(clause);
             }
             used.block(&f.body);
+        }
+        if let Some(pos) = used.host {
+            return Err(Diagnostic::new(
+                pos,
+                "Wasm does not support host operations",
+            ));
         }
         used.fields(&self.records);
         let vectors = self.functions.iter().any(uses_vectors);
