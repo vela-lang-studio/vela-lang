@@ -1,0 +1,93 @@
+// Function IDs already reserve five slots in the shared signature table.
+// Reuse those indices for position, entry, postconditions, locals and
+// temporaries. Slot zero tracks the current function, slot one the entry.
+fn c_linkage() -> bool { return true; }
+
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        check(abi(functions, f) != 1, vec::get(functions, f), "interpreter cannot execute programs with C imports");
+        f = next_function(functions, f);
+    }
+    check(entry >= 0, 0, "missing main");
+    check(vec::len(functions) <= 1048576, 0, "interpreter program limit exceeded");
+    while vec::len(out) < vec::len(functions) { vec::push(out, 0); }
+    vec::set(out, 1, entry);
+    return;
+}
+
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
+    let start = vec::len(out);
+    vec::set(out, 0, f);
+    vec::set(out, f, vec::get(functions, f));
+    vec::set(out, f + 1, start);
+    vec::set(out, f + 3, vec::get(functions, f + 3));
+    return;
+}
+
+fn vm_pos(out: &Vec<i64>) -> i64 {
+    return vec::get(out, vec::get(out, 0));
+}
+
+// Instructions retain source positions and typed temporary numbers.
+fn vm_emit(out: &mut Vec<i64>, kind: i64, pos: i64, id: i64, a: i64, b: i64) {
+    let slot = vec::get(out, 0) + 4;
+    if (id >> 32) > vec::get(out, slot) { vec::set(out, slot, id >> 32); }
+    let mut source = pos;
+    if source < 0 { source = vm_pos(out); }
+    check(vec::len(out) <= 1048576 - 5, source, "interpreter program limit exceeded");
+    vec::push(out, kind);
+    vec::push(out, source);
+    vec::push(out, id);
+    vec::push(out, a);
+    vec::push(out, b);
+    return;
+}
+
+fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
+    vm_emit(out, 1, -1, id, n, 0);
+    return;
+}
+
+fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    vm_emit(out, 2, -1, 0, id, 0);
+    return;
+}
+
+fn emit_return(out: &mut Vec<i64>) {
+    vm_emit(out, 3, -1, 0, 0, 0);
+    return;
+}
+
+fn begin_postconditions(out: &mut Vec<i64>) {
+    let f = vec::get(out, 0);
+    let start = vec::len(out);
+    vec::set(out, f + 2, start);
+    return;
+}
+
+fn end_function(out: &mut Vec<i64>, ret: i64) {
+    vm_emit(out, 4, -1, 0, ret, 0);
+    return;
+}
+
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) { return; }
+fn begin_block(out: &mut Vec<i64>) { return; }
+fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) { return; }
+fn save_operand(out: &mut Vec<i64>) { return; }
+fn begin_measure(out: &Vec<i64>) -> i64 { return -1; }
+fn emit_measure(out: &mut Vec<i64>, start: i64, rank: i64, pos: i64) { return; }
+
+fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaration: bool) {
+    let slot = 1 + (i - locals_start(state)) / local_size();
+    let count = vec::get(out, 0) + 3;
+    if slot > vec::get(out, count) { vec::set(out, count, slot); }
+    vm_emit(out, 5, vec::get(state, i), 0, slot, id);
+    return;
+}
+
+fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
+    let slot = 1 + (i - locals_start(state)) / local_size();
+    vm_emit(out, 6, vec::get(state, i), id, slot, 0);
+    return;
+}

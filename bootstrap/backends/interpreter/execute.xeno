@@ -1,0 +1,60 @@
+// Each activation holds its result first, then locals and numbered temporaries.
+fn vm_slot(temps: i64, id: i64) -> i64 {
+    return temps + (id >> 32);
+}
+
+fn publish_image(out: &Vec<i64>) {
+    let f = vec::get(out, 1);
+    let mut pc = vec::get(out, f + 1);
+    let temps = vec::get(out, f + 3);
+    let size = 1 + temps + vec::get(out, f + 4);
+    check(size <= 262144, vec::get(out, f), "interpreter memory limit exceeded");
+    let mut values = vec::new();
+    while vec::len(&values) < size { vec::push(&mut values, 0); }
+    let mut steps = 0;
+    while true {
+        let op = vec::get(out, pc);
+        let pos = vec::get(out, pc + 1);
+        let id = vec::get(out, pc + 2);
+        let a = vec::get(out, pc + 3);
+        let b = vec::get(out, pc + 4);
+        check(steps < 1000000, pos, "interpreter instruction limit exceeded");
+        steps = steps + 1;
+        pc = pc + 5;
+        if op == 1 { vec::set(&mut values, vm_slot(temps, id), a); }
+        if op == 2 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            vec::set(&mut values, 0, value);
+        }
+        if op == 3 { pc = vec::get(out, f + 2); }
+        if op == 4 {
+            if a == 14 { io::println(vec::get(&values, 0)); }
+            return;
+        }
+        if op == 5 {
+            let value = vec::get(&values, vm_slot(temps, b));
+            vec::set(&mut values, a, value);
+        }
+        if op == 6 {
+            let value = vec::get(&values, a);
+            vec::set(&mut values, vm_slot(temps, id), value);
+        }
+        if op == 7 || op == 8 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            if value == op - 7 { pc = b; }
+        }
+        if op == 9 { pc = b; }
+        if op == 10 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            vec::set(&mut values, vm_slot(temps, id), value);
+        }
+        if op >= 32 {
+            let mut left = 0;
+            if a != -1 { left = vec::get(&values, vm_slot(temps, a)); }
+            let right = vec::get(&values, vm_slot(temps, b));
+            let value = vm_binary(op, left, right, pos);
+            vec::set(&mut values, vm_slot(temps, id), value);
+        }
+    }
+    return;
+}

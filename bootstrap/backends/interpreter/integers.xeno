@@ -1,0 +1,64 @@
+// Operators keep their source bytes, with a possible second byte in bits 8..15.
+fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
+    let level = precedence(s, pos);
+    check(type_of(id) == 14 && level >= 9 || type_of(id) == 2 && type_of(b) != 15,
+        pos, "unsupported interpreter operator");
+    let mut op = byte(s, pos);
+    if end(s, pos) == pos + 2 { op = op | (byte(s, pos + 1) << 8); }
+    vm_emit(out, op, pos, id, a, b);
+    return;
+}
+
+fn vm_arithmetic(op: i64, a: i64, b: i64, pos: i64) -> i64 {
+    // Guard before evaluating so a host trap cannot hide the guest position.
+    let lo = -9223372036854775808;
+    let hi = 9223372036854775807;
+    if op == 43 {
+        check(b <= 0 || a <= hi - b, pos, "integer overflow");
+        check(b >= 0 || a >= lo - b, pos, "integer overflow");
+        return a + b;
+    }
+    if op == 45 {
+        check(b <= 0 || a >= lo + b, pos, "integer overflow");
+        check(b >= 0 || a <= hi + b, pos, "integer overflow");
+        return a - b;
+    }
+    if op == 42 {
+        if b > 0 { check(a >= lo / b && a <= hi / b, pos, "integer overflow"); }
+        if b < 0 {
+            check(a >= hi / b, pos, "integer overflow");
+            check(b == -1 || a <= lo / b, pos, "integer overflow");
+        }
+        return a * b;
+    }
+    check(b != 0, pos, "division by zero");
+    check(a != lo || b != -1, pos, "integer overflow");
+    if op == 47 { return a / b; }
+    assert op == 37;
+    return a % b;
+}
+
+fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
+    if type_of(id) != 2 { vm_unsupported(out); }
+    vm_emit(out, 33, -1, id, -1, operand);
+    return;
+}
+
+fn vm_flag(value: bool) -> i64 {
+    if value { return 1; }
+    return 0;
+}
+
+fn vm_binary(op: i64, a: i64, b: i64, pos: i64) -> i64 {
+    if op == 33 { return 1 - b; }
+    if op == 60 { return vm_flag(a < b); }
+    if op == 62 { return vm_flag(a > b); }
+    if (op >> 8) == 61 {
+        let first = op & 255;
+        if first == 61 { return vm_flag(a == b); }
+        if first == 33 { return vm_flag(a != b); }
+        if first == 60 { return vm_flag(a <= b); }
+        return vm_flag(a >= b);
+    }
+    return vm_arithmetic(op, a, b, pos);
+}
