@@ -133,6 +133,16 @@ static inline _Bool xeno_rt_path(const xeno_rt_vec *path, char name[4096]) {
     return 1;
 }
 
+static inline _Bool xeno_rt_fs_same_file(const xeno_rt_vec *left, const xeno_rt_vec *right,
+                                         size_t pos) {
+    (void)pos;
+    char name[4096];
+    struct stat a, b;
+    return xeno_rt_path(left, name) && stat(name, &a) == 0 &&
+           xeno_rt_path(right, name) && stat(name, &b) == 0 &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
 static inline int xeno_rt_open(const char *path, int flags) {
     struct open_how how = {
         .flags = (unsigned)(flags | O_NOCTTY | O_NONBLOCK | O_CLOEXEC),

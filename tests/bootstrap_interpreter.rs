@@ -267,6 +267,7 @@ fn host_paths_and_binary_data_obey_the_same_create_and_read_contract() {
         assert !fs::publish(&dir,&data,true);
         assert fs::publish(&file,&next,false);
         assert fs::publish(&file,&data,true);
+        assert fs::same_file(&file,&file) && !fs::same_file(&dir,&file);
         return 42;
     }";
     let data = b"\0\xffX";

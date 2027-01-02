@@ -53,7 +53,8 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
         "let mut old=vec::new(u8);vec::push(&mut old,u8(255));let next=vec::new(u8);
         assert !fs::replace(&path,&next,&next);assert fs::replace(&path,&old,&next);
         assert !fs::replace(&path,&old,&next);assert fs::replace(&path,&next,&old);
-        assert fs::publish(&path,&next,true);assert fs::publish(&path,&old,false);return 42;}",
+        assert fs::publish(&path,&next,true);assert fs::publish(&path,&old,false);
+        assert fs::same_file(&path,&path);return 42;}",
     );
     cases.push((replace.as_bytes(), 0, b"42\n"));
     let mut examples: Vec<_> = std::fs::read_dir("examples/verified")

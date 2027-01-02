@@ -451,6 +451,7 @@ pub enum FileOp {
     ListDir,
     CreateFile,
     PublishFile,
+    SameFile,
     ReplaceFile,
     CreateDir,
     CurrentDir,

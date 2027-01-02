@@ -716,6 +716,7 @@ impl<'a> Emitter<'a> {
                         FileOp::ReplaceFile => rt::FS_REPLACE,
                         FileOp::CreateFile => rt::FS_CREATE,
                         FileOp::PublishFile => rt::FS_PUBLISH,
+                        FileOp::SameFile => rt::FS_SAME_FILE,
                         FileOp::CreateDir => rt::FS_MKDIR,
                         FileOp::CurrentDir => rt::FS_CWD,
                         FileOp::Lock => rt::FS_LOCK,

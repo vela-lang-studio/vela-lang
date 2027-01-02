@@ -69,6 +69,10 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         return status;
     }
     let path = vm_to_bytes(heap, arg, pos);
+    if kind == 32 {
+        let other = vm_to_bytes(heap, second, pos);
+        return vm_flag(fs::same_file(&path, &other));
+    }
     if kind == 22 {
         let expected = vm_to_bytes(heap, second, pos);
         let replacement = vm_to_bytes(heap, third, pos);

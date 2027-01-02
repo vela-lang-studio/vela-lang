@@ -89,6 +89,7 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "replace") { return rt_fs_replace(); }
         if matches(s, member, "create") { return rt_fs_create(); }
         if matches(s, member, "publish") { return rt_fs_publish(); }
+        if matches(s, member, "same_file") { return rt_fs_same_file(); }
     }
     error(name, "unsupported host operation in native backend", "");
     return 0;
