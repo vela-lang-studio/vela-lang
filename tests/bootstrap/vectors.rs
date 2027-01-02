@@ -7,9 +7,109 @@ pub(super) fn check(session: &Session) {
         b"42\n",
     );
     reject_invalid_uses(session);
+    every_width(session);
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     if let super::Format::Elf = session.format {
         packed_storage(session);
+    }
+}
+
+fn every_width(session: &Session) {
+    let mut source = String::new();
+    let mut calls = String::new();
+    let mut expected_bytes = String::new();
+    for (ty, edge, width) in [
+        ("i8", "-128", 1),
+        ("u8", "255", 1),
+        ("i16", "-32768", 2),
+        ("u16", "65535", 2),
+        ("i32", "-2147483648", 4),
+        ("u32", "4294967295", 4),
+        ("i64", "-9223372036854775808", 8),
+        ("u64", "0xffff_ffff_ffff_ffff", 8),
+    ] {
+        // Cross a page even for bytes. Leave adjacent slots distinguishable.
+        source += &format!(
+            "fn make_{ty}(k:{ty})->Vec<{ty}>
+                ensures vec::len(&result)==4097;
+                ensures vec::get(&result,0)==k;
+            {{
+                let mut v:Vec<{ty}>=vec::new({ty},);
+                vec::push(&mut v,k);
+                let mut i=1;
+                while i<4097 {{ vec::push(&mut v,{ty}(i & 127)); i=i+1; }}
+                return v;
+            }}
+            fn peek_{ty}(v:&Vec<{ty}>)->{ty} {{ return vec::get(v,0); }}
+            fn edit_{ty}(v:&mut Vec<{ty}>)
+                requires vec::len(v)==4097;
+                modifies v[4096..4097];
+                ensures vec::get(v,4096)==old(vec::get(v,0));
+            {{
+                let k=peek_{ty}(v);
+                vec::set(v,4096,k);
+                return;
+            }}
+            fn test_{ty}() {{
+                let k={ty}({edge});
+                let mut a=make_{ty}(k);
+                edit_{ty}(&mut a);
+                let mut v:Vec<{ty}>=vec::new({ty});
+                v=a;
+                assert vec::get(&v,4095)=={ty}(127);
+                assert vec::pop(&mut v)==k;
+                let mut i=4096;
+                while i>1 {{
+                    i=i-1;
+                    assert vec::pop(&mut v)=={ty}(i & 127);
+                }}
+                let first:{ty}=vec::pop(&mut v);
+                assert first==k && vec::len(&v)==0;
+                return;
+            }}\n"
+        );
+        calls += &format!("test_{ty}();");
+        expected_bytes += &format!("{}\n", 8192 * width);
+    }
+    source += &format!("fn main()->i64{{{calls}return 42;}}");
+    session.expect(&source, b"", b"42\n");
+    if let super::Format::C = session.format {
+        // Reallocate to a distinct address each time and report the actual
+        // bytes of the final allocation when its unique owner releases it.
+        let code = session.run("stage2", source.as_bytes());
+        assert!(code.status.success(), "{code:?}");
+        let mut probe = br#"
+            #include <stdlib.h>
+            #include <stdio.h>
+            #include <string.h>
+            static void *owner;
+            static size_t bytes;
+            static void *grow(void *old, size_t n) {
+                if (old!=owner || n<=bytes) abort();
+                void *p=malloc(n);
+                if (!p) abort();
+                if (old) { memcpy(p,old,bytes); free(old); }
+                bytes=n;
+                return owner=p;
+            }
+            static void drop(void *p) {
+                if (!p) return;
+                if (p!=owner) abort();
+                fprintf(stderr,"%zu\n",bytes);
+                free(p);
+                owner=NULL;
+                bytes=0;
+            }
+            #define realloc grow
+            #define free drop
+        "#
+        .to_vec();
+        probe.extend_from_slice(&code.stdout);
+        session.install(&probe, "probe");
+        let measured = session.run("probe", b"");
+        assert!(measured.status.success(), "{measured:?}");
+        assert_eq!(measured.stdout, b"42\n");
+        assert_eq!(measured.stderr, expected_bytes.as_bytes());
     }
 }
 
