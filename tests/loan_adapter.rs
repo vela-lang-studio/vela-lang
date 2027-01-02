@@ -1,30 +1,15 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, process::Command};
+
+#[path = "support/adapter.rs"]
+mod adapter;
+use adapter::success;
 
 #[path = "support/axioms.rs"]
 mod axioms;
 #[path = "support/child.rs"]
 mod child;
-
-fn success(cmd: &mut Command) -> Vec<u8> {
-    let out = child::output(cmd);
-    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-    out.stdout
-}
-
-fn build_caller(dir: &Path, object: &[u8]) {
-    let packed = success(Command::new("scripts/bootstrap-native-source.py").arg("--driver"));
-    let driver = xeno::compile(std::str::from_utf8(&packed).unwrap()).unwrap();
-    fs::write(dir.join("driver"), driver.emit_elf().unwrap()).unwrap();
-    fs::set_permissions(dir.join("driver"), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(dir.join("loan.o"), object).unwrap();
-    success(
-        Command::new("python3")
-            .arg("tests/support/loan_replay.py")
-            .arg(dir),
-    );
-}
 
 #[test]
 fn six_linked_callers_receive_the_certified_result_above_their_unchanged_frame() {
@@ -34,7 +19,8 @@ fn six_linked_callers_receive_the_certified_result_above_their_unchanged_frame()
     let source = format!("pub extern \"C\" {policy}");
     let spec = include_str!("../proof/LoanAction.lean");
     let certificate = xeno::certify(&source, Some(spec)).unwrap();
-    build_caller(dir, &certificate.object);
+    fs::write(dir.join("loan.o"), &certificate.object).unwrap();
+    adapter::build_caller(dir, "loan");
     let image = success(Command::new("scripts/bootstrap-loan-adapter.py").arg(dir));
 
     let mut proof = certificate.lean;
