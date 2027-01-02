@@ -30,17 +30,17 @@ fn main() -> i64 {
 | 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、[转义与多行值](docs/bootstrap-strings.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)、[会话内按包复用](docs/bootstrap-session.md)和[源文件定位](docs/bootstrap-diagnostics.md) |
 | 完整自举 | 推进中 | [一条命令重建三代](docs/bootstrap-rebuild.md)，七包源码、锁、目标文件和程序逐字节一致，已通过[搬迁后的四包验收](docs/bootstrap-readiness.md)和[解释运行编译器](docs/bootstrap-compact-vm.md)。仍有[种子命令差异](docs/bootstrap-parity.md) |
 | Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)、[含越界下标的候选反例](docs/bootstrap-counterexamples.md#越界时的下标和长度)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。[Lean 重放](docs/lean-replay-cost.md)保持 30 秒时限。16 个示例共核对 6,235 字节。用 [`bootstrap --replay-core`](docs/bootstrap-replay-core.md) 另核对[范围检查](docs/bootstrap-verified-core.md)、[基址换算](docs/bootstrap-verified-address.md)和[借用判定](docs/bootstrap-verified-loan.md)共 2,350 字节，尚无整库或全工具链证明 |
-| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-codegen.md#编译与链接成本)实测比 rustc 快 7.48 至 17.19 倍。[优化构建](docs/bootstrap-release-cost.md)在 2,048 函数样本最快达 4.93 倍，64 函数时慢于 rustc，部分[运行负载](docs/bootstrap-codegen.md#用户程序运行)有差距 |
+| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-native-loads.md#编译成本)速度为同轮 rustc 的 8.15 至 17.42 倍。[优化构建](docs/bootstrap-release-cost.md)在 2,048 函数样本最快达 4.93 倍，64 函数时慢于 rustc，[短循环](docs/bootstrap-native-loads.md#短函数与标准库)有回退 |
 | 编译器分包与扩展 | 已分包 | [前端、各后端与验证器](docs/compiler-packages.md)分目录维护。为交叉编译预留目标与 ABI 接口，本阶段不提供跨平台编译 |
 
 **近期进展与下一步**
 
-- [x] [常量除数优化](docs/bootstrap-release-cost.md)使 2,048 函数样本的完整优化构建省时 13.5% 至 23.3%（直接驱动）。小样本有回退。
 - [x] [解释运行、验证与 JIT](docs/bootstrap-diagnostics.md#运行和验证共用原快照)能从原文件快照定位失败的断言，保留字节诊断协议。
 - [x] [自举复验命令](docs/bootstrap-replay-core.md)核对三个受证函数和八条定理报告，按包名和函数名检查每个调用方。
-- [ ] 缩短直接原生程序的向量访问时间，检查小函数和 C 调用的寄存器开销。
+- [x] [600 万次向量索引读写](docs/bootstrap-native-loads.md)从 13.34 降到 11.57 毫秒，仍需同轮优化 Rust 的 2.78 倍时间。
 - [ ] 把槽链表的登记与释放接到借用证明，核对嵌套调用的首次冲突。
 - [ ] 扩展解释器运行时错误定位，补齐验证和 Wasm 前端的源文件位置。
+- [ ] 在不授予文件或进程权限的情况下，让两套编译器支持可移植的标准错误输出。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 
