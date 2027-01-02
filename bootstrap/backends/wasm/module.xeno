@@ -1,0 +1,61 @@
+fn wasm_exported(types: &Vec<i64>, code: &Vec<i64>, f: i64) -> bool {
+    let root = application(types);
+    if namespace(types, f) != root { return false; }
+    if root == 0 { return true; }
+    if vec::get(types, 7) == 0 { return vec::get(code, 1) == f; }
+    return vec::get(types, f + 4) > 0;
+}
+
+fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
+    let mut image = vec::new();
+    let mut i = 0;
+    while i < 8 {
+        vec::push(&mut image, (0x0000_0001_6d73_6100 >> (i * 8)) & 255);
+        i = i + 1;
+    }
+    let count = vec::get(code, 2);
+    let mut sigs = vec::new();
+    let mut funcs = vec::new();
+    let mut exports = vec::new();
+    let mut bodies = vec::new();
+    wasm_u(&mut sigs, count);
+    wasm_u(&mut funcs, count);
+    wasm_u(&mut bodies, count);
+    let mut visible = 0;
+    let mut f = vec::get(types, 0);
+    while f < vec::len(types) {
+        if wasm_exported(types, code, f) { visible = visible + 1; }
+        f = next_function(types, f);
+    }
+    wasm_u(&mut exports, visible);
+    f = vec::get(types, 0);
+    while f < vec::len(types) {
+        vec::push(&mut sigs, 0x60);
+        vec::push(&mut sigs, 0);
+        if vec::get(types, f + 1) == 0 {
+            vec::push(&mut sigs, 0);
+        } else {
+            vec::push(&mut sigs, 1);
+            vec::push(&mut sigs, 0x7e);
+        }
+        wasm_u(&mut funcs, vec::get(code, f));
+        if wasm_exported(types, code, f) {
+            let name = vec::get(types, f);
+            let stop = end(s, name);
+            wasm_u(&mut exports, stop - name);
+            wasm_bytes(&mut exports, s, name, stop);
+            vec::push(&mut exports, 0);
+            wasm_u(&mut exports, vec::get(code, f));
+        }
+        let start = vec::get(code, f + 1);
+        let stop = vec::get(code, f + 2);
+        wasm_u(&mut bodies, stop - start);
+        wasm_bytes(&mut bodies, code, start, stop);
+        f = next_function(types, f);
+    }
+    wasm_section(&mut image, 1, &sigs);
+    wasm_section(&mut image, 3, &funcs);
+    wasm_section(&mut image, 7, &exports);
+    wasm_section(&mut image, 10, &bodies);
+    return image;
+}

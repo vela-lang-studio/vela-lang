@@ -1,0 +1,71 @@
+// A module may export functions without an entry. The shared declaration
+// and body passes still enforce application and library rules.
+fn compile_wasm(input: Vec<i64>) -> Vec<i64> {
+    let mut functions = type_table();
+    vec::set(&mut functions, 6, 2);
+    let s = declared_source(input, &mut functions);
+    let code = compile_functions(&s, &functions, true);
+    return wasm_module(&s, &functions, &code);
+}
+
+fn c_linkage() -> bool { return false; }
+
+// A signature reserves five words. Reuse its index for each function's
+// ordinal and the range of its body in the emission buffer.
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    while vec::len(out) < vec::len(functions) { vec::push(out, 0); }
+    vec::set(out, 1, entry);
+    let mut f = vec::get(functions, 0);
+    let mut count = 0;
+    while f < vec::len(functions) {
+        let pos = vec::get(functions, f);
+        check(abi(functions, f) == 0, pos, "Wasm does not support C ABI");
+        check(vec::get(functions, f + 3) == 0, pos, "unsupported Wasm parameters");
+        let ty = vec::get(functions, f + 1);
+        check(ty == 0 || ty == 14, pos, "unsupported Wasm result");
+        vec::set(out, f, count);
+        count = count + 1;
+        f = next_function(functions, f);
+    }
+    vec::set(out, 2, count);
+    return;
+}
+
+fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64) {
+    let start = vec::len(out);
+    vec::set(out, 0, f);
+    vec::set(out, 3, vec::get(functions, f));
+    vec::set(out, f + 1, start);
+    vec::push(out, 0);
+    return;
+}
+
+fn end_function(out: &mut Vec<i64>, ret: i64) {
+    vec::push(out, 0x0b);
+    let stop = vec::len(out);
+    let f = vec::get(out, 0);
+    vec::set(out, f + 2, stop);
+    return;
+}
+
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) { return; }
+
+fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
+    vec::push(out, 0x42);
+    wasm_i(out, n);
+    return;
+}
+
+fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) { return; }
+
+fn emit_return(out: &mut Vec<i64>) {
+    vec::push(out, 0x0f);
+    return;
+}
+
+fn begin_postconditions(out: &mut Vec<i64>) { return; }
+fn begin_block(out: &mut Vec<i64>) { return; }
+fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) { return; }
+fn save_operand(out: &mut Vec<i64>) { return; }
+fn begin_measure(out: &Vec<i64>) -> i64 { return -1; }
+fn emit_measure(out: &mut Vec<i64>, start: i64, rank: i64, pos: i64) { return; }
