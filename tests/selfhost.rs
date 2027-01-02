@@ -112,7 +112,10 @@ fn an_independent_driver_rebuilds_itself_and_a_locked_offline_project() {
             &["build", "--verified", "small.xeno", "-o", "failed"][..],
             "option",
         ),
-        (&["build", "--emit", "unknown", "-o", "failed"][..], "option"),
+        (
+            &["build", "--emit", "unknown", "-o", "failed"][..],
+            "option",
+        ),
     ] {
         let result = run(dir, &driver, args);
         assert!(!result.status.success(), "{args:?}");

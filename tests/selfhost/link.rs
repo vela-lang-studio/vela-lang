@@ -66,7 +66,11 @@ fn one_native_object_supports_archive_shared_and_both_directions_of_the_c_abi() 
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let driver = compile_driver(dir);
-    success(run(dir, &driver, &["init", "--lib", "math", "--name", "calc"]));
+    success(run(
+        dir,
+        &driver,
+        &["init", "--lib", "math", "--name", "calc"],
+    ));
     fs::write(
         dir.join("math/src/lib.xeno"),
         include_str!("../../examples/ffi/math.xeno"),
