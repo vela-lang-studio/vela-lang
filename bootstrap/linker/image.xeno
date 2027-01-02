@@ -19,7 +19,7 @@ fn link_output(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool, source: bool) -
     let mut providers = link_names();
     let mut exports = link_names();
     let mut libraries = vec::new();
-    link_fill(&mut out, 512);
+    link_fill(&mut out, link_text_start());
     let entry = vec::len(&out);
     let mut site = 0;
     if !shared { site = link_start(&mut out); }
@@ -59,19 +59,6 @@ fn link_output(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool, source: bool) -
         link_sections(&mut out, tables);
         return out;
     }
-    let size = vec::len(&out);
-    let bss = link_align(size, 4096);
-    let memory = vec::get(&placements, 0);
-    link_check(bss + memory <= 0x7fff_ffff, "linked program too large");
-    link_relocate(&mut out, inputs, &units, &placements, &globals, bss);
-    link_segment(&mut out, 0, 1, 5, 0, size, size, 4096);
-    let mut stack = 1;
-    if memory > 0 {
-        link_fill(&mut out, bss);
-        link_segment(&mut out, 1, 1, 6, bss, 0, memory, 4096);
-        stack = 2;
-    }
-    link_header(&mut out, entry, stack + 1);
-    link_segment(&mut out, stack, 0x6474e551, 6, 0, 0, 0, 16);
+    link_static_program(&mut out, inputs, &units, &placements, &globals, entry);
     return out;
 }

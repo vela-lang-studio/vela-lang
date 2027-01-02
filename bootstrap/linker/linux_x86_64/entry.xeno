@@ -1,3 +1,7 @@
+fn link_page_size() -> i64 {
+    return 4096;
+}
+
 fn link_machine() -> i64 {
     return 62; // EM_X86_64
 }
