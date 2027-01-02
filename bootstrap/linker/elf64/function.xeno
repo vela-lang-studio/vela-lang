@@ -12,9 +12,17 @@ fn link_function_bytes(data: &Vec<u8>, elf: link_elf, symbol: link_symbol) -> li
     return link_region(bytes, symbol.value - address, symbol.size);
 }
 
+fn link_first_function_candidate(data: &Vec<u8>, elf: link_elf) -> i64 {
+    let p = elf.symbols.start;
+    if elf.symbol_table == 0 { return p; }
+    link_check(link_read(data, p, 8) == 0 && link_read(data, p + 8, 8) == 0 && link_read(data, p + 16, 8) == 0,
+               "invalid ELF null symbol");
+    return p + 24;
+}
+
 fn link_object_function(data: &Vec<u8>, elf: link_elf) -> link_symbol {
     link_check(elf.symbols.end - elf.symbols.start == 48, "expected a single ELF function");
-    let symbol = link_symbol_at(data, elf, elf.symbols.start + 24);
+    let symbol = link_symbol_at(data, elf, link_first_function_candidate(data, elf));
     let section = link_section(elf.sections, symbol.section);
     link_check(symbol.value == 0 && symbol.size == link_read(data, section + 32, 8), "expected a single ELF function");
     let mut p = elf.sections.start;
@@ -28,7 +36,7 @@ fn link_object_function(data: &Vec<u8>, elf: link_elf) -> link_symbol {
 
 fn link_function_definition(object: &Vec<u8>, wanted: link_symbol, image: &Vec<u8>, elf: link_elf) -> i64 {
     let mut found = 0;
-    let mut p = elf.symbols.start;
+    let mut p = link_first_function_candidate(image, elf);
     while p < elf.symbols.end {
         let symbol = link_symbol_at(image, elf, p);
         if link_same_bytes(object, wanted.name, image, symbol.name) {
@@ -38,6 +46,27 @@ fn link_function_definition(object: &Vec<u8>, wanted: link_symbol, image: &Vec<u
         p = p + 24;
     }
     return found;
+}
+
+fn link_function_dynamic(image: &Vec<u8>, elf: link_elf, kind: i64, shared: bool) {
+    if elf.symbol_table == 0 {
+        link_check(kind == 2, "missing ELF dynamic symbol table");
+        let table = link_program_headers(image, elf.image);
+        let mut p = table.start;
+        while p < table.end {
+            link_check(link_read(image, p, 4) != 2, "missing ELF dynamic symbol table");
+            p = p + 56;
+        }
+        return;
+    }
+    let entries = link_dynamic_entries(image, elf, !shared).entries;
+    let mut at = entries.start;
+    while at < entries.end {
+        let tag = link_read(image, at, 8);
+        link_check(tag < 35 || tag > 37, "unsupported packed ELF relocations");
+        at = at + 16;
+    }
+    return;
 }
 
 // An executable need not export its functions. A shared library may
@@ -145,10 +174,7 @@ fn link_check_function(object: &Vec<u8>, image: &Vec<u8>) -> i64 {
     if !shared { link_check_executable(image); }
     let elf = link_read_elf(image, bytes, kind, 2);
     let dynamic = link_read_elf(image, bytes, kind, 11);
-    if kind == 3 || dynamic.symbol_table != 0 {
-        link_check(dynamic.symbol_table != 0, "missing ELF dynamic symbol table");
-        let entries = link_dynamic_entries(image, dynamic, !shared);
-    }
+    link_function_dynamic(image, dynamic, kind, shared);
     let symbol = link_image_function(object, wanted, image, elf, dynamic, shared);
     if symbol.size != wanted.size { link_reject_name(object, wanted.name, "linked function size differs"); }
     let code = link_function_bytes(image, elf, symbol);
