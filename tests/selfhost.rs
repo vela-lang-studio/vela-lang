@@ -362,8 +362,6 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         let model = format!("{name}.lean");
         fs::copy(Path::new("proof").join(&model), models.join(model)).unwrap();
     }
-    // Exercise embedding independently of the optional certificate emitter.
-    fs::write(targets.join("certificate"), "cli/stream.xeno\n").unwrap();
     let assembly = Path::new("src/backends/x86_64/runtime.S");
     fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
     fs::copy(assembly, dir.join(assembly)).unwrap();
@@ -397,6 +395,28 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         packed(mode, name);
     }
     let embedded = fs::read_to_string(dir.join("models.xeno")).unwrap();
+    success(run(
+        dir,
+        &driver,
+        &["build", "models.xeno", "-o", "certifier"],
+    ));
+    let proof = Path::new("proof/examples/successor.lean");
+    let source = Path::new("proof/examples/successor.xeno");
+    let generated = success(
+        Command::new(dir.join("certifier"))
+            .arg("--object")
+            .stdin(fs::File::open(source).unwrap())
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap(),
+    );
+    let expected = xeno::certify(
+        &fs::read_to_string(source).unwrap(),
+        Some(&fs::read_to_string(proof).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(generated, expected.object);
     for part in ["model", "loop", "steps", "prefix", "calls"] {
         assert!(embedded.contains(&format!("fn lean_{part}() -> str")));
     }
