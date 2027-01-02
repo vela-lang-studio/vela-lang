@@ -253,8 +253,8 @@ fn rejection_before_output(dir: &Path) {
             "unsupported builtin in verification",
         ),
         (
-            "struct Pair { x:i64 } fn main(){return;} fn unused(){let x = Pair{x:1}; return;}",
-            "unsupported operation in verification",
+            "fn main(){return;} fn unused(){let count=env::count();return;}",
+            "unsupported builtin in verification",
         ),
         (
             "fn main(){return;} fn bad() -> i64 {return true;}",

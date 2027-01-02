@@ -44,7 +44,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, param_words:
     vec::set(out, f, at);
     let pos = vec::get(functions, f);
     let ret = vec::get(functions, f + 1);
-    check(ret == 0 || ret == 2 || is_integer(ret) || proof_sequence(out, ret), pos, "unsupported result type in verification");
+    check(ret == 0 || ret == 2 || is_integer(ret) || proof_data(out, ret), pos, "unsupported result type in verification");
     vec::push(out, pos);
     vec::push(out, ret);
     vec::push(out, params);
@@ -55,7 +55,7 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, param_words:
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let ty = vec::get(functions, i + 1);
-        check(ty == 2 || is_integer(ty) || proof_sequence(out, ty), vec::get(functions, i), "unsupported parameter type in verification");
+        check(ty == 2 || is_integer(ty) || proof_data(out, ty), vec::get(functions, i), "unsupported parameter type in verification");
         vec::push(out, ty);
         i = i + 2;
     }
@@ -94,7 +94,10 @@ fn save_operand(out: &mut Vec<i64>) { return; }
 // 25 binds one exclusive parameter to its entry write range.
 // 26 constructs an array. 27 checks bounds before 28 reads or 29 writes.
 // 30 selects a slice and 31 limits a vector window to 64 KiB.
-// Operators use their source token bytes. The type is carried by each temporary.
+// Operators use their source token bytes. For records 0x10000..0x10003
+// construct, initialize, read and assign a field. 0x10004..0x10006 read,
+// update and borrow an array field, with its logical region after the step.
+// The type is carried by each temporary.
 struct ProofStep { kind: i64, pos: i64, id: i64, a: i64, b: i64 }
 
 fn proof_step(out: &Vec<i64>, i: i64) -> ProofStep {
@@ -105,7 +108,7 @@ fn proof_step(out: &Vec<i64>, i: i64) -> ProofStep {
 fn after_step(i: i64, op: ProofStep) -> i64 {
     if op.kind == 12 || op.kind == 16 { return i + 5 + op.b; }
     if op.kind == 17 || op.kind == 26 { return i + 5 + op.a; }
-    if op.kind == 24 { return i + 6; }
+    if op.kind == 24 || op.kind >= 0x10004 && op.kind <= 0x10006 { return i + 6; }
     return i + 5;
 }
 
