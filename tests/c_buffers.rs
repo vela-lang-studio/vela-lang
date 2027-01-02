@@ -106,7 +106,7 @@ fn entry_checks_cover_byte_ranges_before_contracts_and_accept_empty_or_adjacent_
         r#"
         int main(int argc, char **argv) {
             uint32_t words[4] = {0};
-            uint8_t *p = (uint8_t *)words;
+            uint8_t *p = (uint8_t *)&words;
             if (argc == 1) {
                 if (v_shared(p,12,p+4,12)!=24) return 1;
                 if (v_pair(p,4,0,words+1,2,p+12,4)!=10) return 2;
