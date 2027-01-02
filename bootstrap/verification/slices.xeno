@@ -1,0 +1,66 @@
+fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
+    if vec::len(fields) != 0 {
+        let index = (binding - locals_start(state)) / local_size();
+        record_step(out, 0x10006, vec::get(state, binding), id, index, 0);
+        vec::push(out, array_region(fields));
+    } else {
+        emit_local(out, state, binding, id);
+    }
+    return;
+}
+
+fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
+    record_step(out, 30, pos, id, start, stop);
+    return;
+}
+
+fn emit_window_limit(out: &mut Vec<i64>, id: i64, count: i64, pos: i64) {
+    record_step(out, 31, pos, id, count, 0);
+    return;
+}
+
+fn prove_window(smt: &mut Vec<i64>, state: &mut Vec<i64>, temps: &mut Vec<i64>, op: ProofStep, assume: bool) {
+    let source = temporary(temps, op.id);
+    let size = sequence_length(smt, source);
+    if op.kind == 31 {
+        let limit = constant(smt, 14, op.a);
+        let fits = binary(smt, 2, "bvule", size, limit);
+        arithmetic(smt, state, assume, fits, op.pos, "slice length");
+        return;
+    }
+    let mut start = 0;
+    if op.a == 0 { start = constant(smt, 14, 0); } else { start = temporary(temps, op.a); }
+    let mut stop = size;
+    if op.b != 0 { stop = temporary(temps, op.b); }
+    let ordered = binary(smt, 2, "bvule", start, stop);
+    let fits = binary(smt, 2, "bvule", stop, size);
+    let valid = binary(smt, 2, "and", ordered, fits);
+    arithmetic(smt, state, assume, valid, op.pos, "slice bounds");
+    let length = binary(smt, 14, "bvsub", stop, start);
+    let id = begin_sequence(smt, type_of(source), length);
+    smt_text(smt, "(");
+    element_map(smt, source);
+    smt_text(smt, " (bvadd i ");
+    term(smt, start);
+    smt_line(smt, ")))");
+    remember(temps, op.id, id);
+    return;
+}
+
+// Compare the relative index as unsigned. An index below start wraps
+// above every legal slice length, so it retains the original element.
+fn replace_window(smt: &mut Vec<i64>, original: i64, start: i64, returned: i64) -> i64 {
+    let size = sequence_length(smt, original);
+    let length = sequence_length(smt, returned);
+    let id = begin_sequence(smt, type_of(original), size);
+    smt_text(smt, "(let ((j (bvsub i ");
+    term(smt, start);
+    smt_text(smt, "))) (ite (bvult j ");
+    term(smt, length);
+    smt_text(smt, ") (");
+    element_map(smt, returned);
+    smt_text(smt, " j) ");
+    read_element(smt, original);
+    smt_line(smt, ")))");
+    return id;
+}

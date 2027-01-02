@@ -8,6 +8,19 @@ fn note_effect(effects: &mut Vec<i64>, slot: i64, keep_length: bool) {
     return;
 }
 
+// A callee with a declared frame cannot resize this vector. Its precise
+// interval may depend on each iteration, so retain just the length here.
+fn restricted_parameter(out: &Vec<i64>, target: i64, param: i64) -> bool {
+    let f = proof_function(out, vec::get(out, target));
+    let mut i = f.captures;
+    while i < f.measure {
+        let op = proof_step(out, i);
+        if op.kind == 25 && op.id == proof_slot(param) { return true; }
+        i = after_step(i, op);
+    }
+    return false;
+}
+
 // Include the guard, nested loops and both arms, even if one returns.
 fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, start: i64, stop: i64) {
     let mut effects = vec::new();
@@ -17,11 +30,17 @@ fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, star
         let op = proof_step(out, i);
         if op.kind == 6 { note_effect(&mut effects, proof_slot(op.a), false); }
         if op.kind >= 22 && op.kind <= 24 { note_effect(&mut effects, op.a, op.kind == 24); }
+        if op.kind == 0x10003 || op.kind == 0x10005 { note_effect(&mut effects, op.a, false); }
+        if op.kind == 29 { note_effect(&mut effects, op.a, true); }
         if op.kind == 12 || op.kind == 16 {
             let mut j = 0;
             while j < op.b {
                 let arg = vec::get(out, i + 5 + j);
-                if arg < 0 { note_effect(&mut effects, -arg, false); }
+                if arg < 0 {
+                    let origin = proof_step(out, -arg);
+                    let fixed = is_slice(type_of(origin.id)) || restricted_parameter(out, op.a, j);
+                    note_effect(&mut effects, proof_slot(origin.a), fixed);
+                }
                 j = j + 1;
             }
         }

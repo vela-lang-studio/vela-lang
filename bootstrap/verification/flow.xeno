@@ -11,6 +11,11 @@ fn copy_state(state: &Vec<i64>) -> Vec<i64> {
 fn merge_value(smt: &mut Vec<i64>, test: i64, left: i64, right: i64) -> i64 {
     if left == right { return left; }
     assert type_of(left) == type_of(right);
+    if is_record(type_of(left)) {
+        let id = symbol(smt, type_of(left));
+        merge_elements(smt, id, test, left, right);
+        return id;
+    }
     let id = define(smt, type_of(left));
     smt_text(smt, "(ite ");
     term(smt, test);
@@ -19,7 +24,7 @@ fn merge_value(smt: &mut Vec<i64>, test: i64, left: i64, right: i64) -> i64 {
     smt_text(smt, " ");
     term(smt, right);
     smt_line(smt, "))");
-    if is_vector(type_of(id)) { merge_elements(smt, id, test, left, right); }
+    if is_vector(type_of(id)) || is_indexed(type_of(id)) { merge_elements(smt, id, test, left, right); }
     return id;
 }
 

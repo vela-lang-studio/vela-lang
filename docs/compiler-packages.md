@@ -12,7 +12,7 @@
 | 契约与证明 | [verification](../src/verification) 与 [Lean 模型](../proof/Compiler.lean) | [verification](../bootstrap/verification)，当前覆盖[标量与序列契约](bootstrap-verification.md)与[机器码证明子集](bootstrap-certificates.md) |
 | 开发用 x86-64 | [x86_64](../src/backends/x86_64) | [x86_64](../bootstrap/backends/x86_64) |
 | C11 与头文件 | [c](../src/backends/c) | [c](../bootstrap/backends/c) 与 [header](../bootstrap/backends/header) |
-| 解释、Wasm 和即时编译 | [interpreter](../src/backends/interpreter)、[wasm](../src/backends/wasm)、[jit](../src/backends/jit) | [Xeno 解释器](bootstrap-interpreter.md)与其[宿主适配](../bootstrap/backends/interpreter/host.xeno)。[Wasm 后端](bootstrap-wasm.md)可在引擎内重建。JIT 待迁移 |
+| 解释、Wasm 和即时编译 | [interpreter](../src/backends/interpreter)、[wasm](../src/backends/wasm)、[jit](../src/backends/jit) | [Xeno 解释器](bootstrap-interpreter.md)与其[宿主适配](../bootstrap/backends/interpreter/host.xeno)。[Wasm 后端](bootstrap-wasm.md)可在引擎内重建。[JIT](bootstrap-jit.md)由统一驱动传入模块 |
 | 受证对象生成 | [certified_amd64](../src/backends/certified_amd64) | [AMD64 编码](../bootstrap/backends/certified_amd64)与[证明重放](../bootstrap/verification/certificate) |
 | 原生目标文件的链接与归档 | [linker](../src/linker) | [自举链接器](bootstrap-linker.md)分离[ELF 格式](../bootstrap/linker/elf64)和[目标平台](../bootstrap/linker/linux_x86_64) |
 
@@ -21,6 +21,10 @@
 `compile` 和 `Project::compile` 经绑定、类型与所有权检查后返回完整 `Program`。`verify`、`verify_total` 和解释器都在这个类型上工作。每个应用和依赖函数都是验证根。开发 ELF 的缓存命中可能只检查一个包的签名。[绑定计划](../src/frontend/bind.rs)此时只借出 `LinkInput` 及分组，[项目层](../src/project/elf.rs)决定复用规则，[直接后端](../src/backends/x86_64/fragment.rs)解码并重定位每个片段。链接输入不能取得完整程序引用。
 
 自举实现没有复制 Rust 的整棵结构化 IR。[公共源码清单](../bootstrap/sources)确定前端和类型表的顺序。[自举打包器](bootstrap-pack.md)从[目标清单](../bootstrap/targets)选择各包。每个自举后端的 `sources` 只列本目录的文件，新增实现时应同时提供受支持语义和超出范围的拒绝测试。项目驱动选入[命令入口](../bootstrap/cli/sources)、[文件适配](../bootstrap/host)、[打包器](../bootstrap/pack)、[项目加载器](../bootstrap/project/sources)和实际需要的生成器。打包过程不再搜索源码注释。变更目录要同时核对构建脚本、运行时汇编、测试夹具和现行示例。指定旧提交的历史复现实验使用当时的文件树。
+
+## 多包工具链
+
+[集成入口](bootstrap-toolchain.md)按[组合清单](../bootstrap/toolchain)生成独立的 Xeno 应用与库包。目标内按展开后的相对路径选择源文件，替换独立入口或装入只有库入口的适配器。项目内依赖仍通过常规公开名字和锁来检查。`bootstrap` 不把宿主路径或目标参数写入锁。与[早期决定](adr/0011-compiler-packages.md)相比，单个目标保留自身命名空间，多个目标共存于同一个应用时按包隔离。
 
 ## 验收
 

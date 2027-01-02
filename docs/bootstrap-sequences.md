@@ -1,6 +1,6 @@
-# 自举验证器中的文本、向量和写入范围
+# 自举验证器中的序列、结构体和写入范围
 
-这一步覆盖 [V02、V08、V09a、V09b、V09d、V10 和 V16](requirements.md)。验证器用 Xeno 从受检源程序生成 QF_AUFBV 查询，依赖外部 Z3。它支持文本、拥有者向量、共享和独占向量借用及 `modifies`。本页的证据涉及源程序契约，不覆盖分配器、资源耗尽或通用机器码实现。
+这一步覆盖 [V02、V08、V09a、V09b、V09d、V10 和 V16](requirements.md)。验证器用 Xeno 从受检源程序生成 QF_AUFBV 查询，依赖外部 Z3。它支持文本、向量、定长数组、共享与独占借用、切片、按值结构体及 `modifies`。本页的证据涉及源程序契约，不覆盖分配器、资源耗尽或通用机器码实现。
 
 ## 独立重放
 
@@ -77,3 +77,43 @@ done
 ## 证明边界
 
 向量与文本的安全依赖受检前端的借用、移动和类型判定。向量长度采用非负的 64 位有符号数，逻辑容量没有分配器和主机地址空间模型。验证器不检查外部 C 导入和文件或进程操作的行为，此类程序会被拒绝。尚未从 Z3 模型恢复具体反例参数。机器码路径仍按[独立证书](bootstrap-certificates.md)的子集执行。
+
+## 定长数组与切片
+
+自举验证器用[固定长度的元素读函数](../bootstrap/verification/arrays.xeno)表示定长数组。数组和向量都以元素下标寻址，使用元素的实际位宽。数组按值传递和返回，更新副本会生成新读函数，原值仍可读取。重复初始化只求值一次，包括长度为 65,536 的字节数组。读写都检查完整的 64 位下标，左侧检查先于赋值右侧的求值。
+
+[切片](../bootstrap/verification/slices.xeno)保留元素类型和固定长度。先检查起点与终点的有序性和源长度，再检查从向量借出的窗口总大小不超过 64 KiB。读操作把相对下标加到起点，写回按同一位置变换访问调用后的元素。转交独占切片时，先把下级的写入范围平移到本级下标，再证明包含关系。下级没有 `modifies` 条款时，可改整个借出窗口，包括长度为零的情况。
+
+架构复查发现形参占用的机器字数可能多于形参个数。验证器从已检查的签名读取形参数量，不依赖宿主的栈布局。[写入分析](../bootstrap/verification/effects.xeno)保留每个独占实参的原绑定和已经求值的窗口起点。端点即使包含弹出操作也只求值一次。循环头在通过受限形参写向量时保留长度，去掉写入范围后就不能沿用这个事实。
+
+[数组和切片回归](../tests/bootstrap_verify/aggregates.rs)包含动态窗口、独占转交、后续迭代和短路更新。[紧凑报文](../examples/verified/packed_frame.xeno)与[向量窗口](../examples/verified/vector_window.xeno)分别通过 419 和 144 条总正确性查询。可以把整个[字节序标准库](../std/bytes.xeno)作为纯 Xeno 库独立验证。
+
+```sh
+{
+    printf '#!xeno-library-v1\n1\nwire %s 0\n' "$(wc -c < std/bytes.xeno)"
+    cat std/bytes.xeno
+    printf '\n'
+} | bootstrap/verification/check.sh "$work/verify" --total
+```
+
+实测 24 个函数产生 24 条可满足入口和 1,314 条未发现反例的查询。把小端 64 位写函数最后一次写入改成固定零，会在后置条件处失败。这些结论针对源程序中的元素和索引。外部传入的指针、内存布局、分配和真实读写指令仍需要其他证据。
+
+## 按值结构体和嵌套字段
+
+[字段模型](../bootstrap/verification/records.xeno)使用前端检查过的偏移量，为嵌套结构体和数组划分互不重叠的逻辑区间。整数取对应位宽的低位，数组在自己的区间内以元素序号寻址。副本有独立的字段读函数，整体替换、分支赋值和按下标更新都保留区间以外的字段。读取不观察填充字节。验证不涉及 C 内存布局、字节序或实际写入的机器指令。
+
+架构复查发现仅保留借出时的局部变量无法定位数组字段。现在[独占借用](../bootstrap/verification/effects.xeno)同时保存字段区间与已求值的窗口起点。调用返回时，先把结果写回窗口，再把整个字段放回原结构体。进入循环归纳时，只要循环有可能改写某个字段，就对整个结构体取任意同类型值。此时若需要依赖其他字段的值，应在不变式中写明。
+
+[回归测试](../tests/bootstrap_verify/aggregates.rs)覆盖跨包结构体、嵌套赋值、整数位宽、初始化顺序、按值复制、动态借用和 64 KiB 数组字段的最后一项。把[报文](../examples/verified/packet.xeno)中的目标端口误改为来源端口会得到后置反例。若允许观察下标与写入下标相同，就无法证明该位置的元素保持。
+
+重放全部源程序示例可运行以下命令。
+
+```sh
+set -eu
+for src in examples/verified/*.xeno; do
+    printf '%s ' "$src"
+    bootstrap/verification/check.sh "$work/verify" --total < "$src"
+done
+```
+
+本次以真实 Z3 跑通这 16 份源程序的 1,696 条查询。其中[计数器](../examples/verified/counter.xeno)、[报文](../examples/verified/packet.xeno)和[内联字段](../examples/verified/inline_frame.xeno)分别为 34、22、98 条。含结构体的摘要也使用 `sequence obligations`，表示验证器使用了元素读函数。独立的[机器码证书](bootstrap-certificates.md)示例位于 `proof/examples`，其验证子集仍拒绝结构体和数组。

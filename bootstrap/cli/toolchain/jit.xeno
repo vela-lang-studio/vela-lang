@@ -1,0 +1,37 @@
+fn driver_write(bytes: &Vec<u8>) {
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        io::write(i64(vec::get(bytes, i)));
+        i = i + 1;
+    }
+    return;
+}
+
+fn driver_jit(input: Vec<i64>, options: driver_options) {
+    let mut info = vec::new();
+    let module = wasm::for_execution(input, &mut info);
+    let entry = vec::get(&info, 0);
+    pkg_check(entry >= 0, "missing main function");
+    let mut node = vec::new(u8);
+    if options.node >= 0 { node = env::arg(options.node); }
+    let mut data = vec::new(u8);
+    if vec::get(&info, 1) != 0 {
+        let mut b = io::read();
+        while b >= 0 {
+            vec::push(&mut data, u8(b));
+            b = io::read();
+        }
+    }
+    let mut output = vec::new(u8);
+    let mut message = vec::new(u8);
+    let status = jit::execute(&node, &module, entry, &data, &mut output, &mut message);
+    driver_write(&output);
+    if status.kind != 0 {
+        if status.kind == 1 { error_prefix(status.position); }
+        else { io::print("#error JIT "); }
+        driver_write(&message);
+        io::write(10);
+        assert false;
+    }
+    return;
+}

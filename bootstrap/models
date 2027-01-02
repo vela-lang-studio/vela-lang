@@ -4,3 +4,4 @@ certificate lean_loop proof/Loop.lean
 certificate lean_steps proof/Steps.lean
 certificate lean_prefix proof/Prefix.lean
 certificate lean_calls proof/Calls.lean
+jit jit_runner scripts/wasm.cjs

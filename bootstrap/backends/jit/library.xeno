@@ -1,0 +1,6 @@
+// The full driver may request the installed Node.js from PATH by omitting
+// an executable. Explicit paths use the same checks as the standalone adapter.
+pub fn execute(node: &Vec<u8>, module: &Vec<i64>, entry: i64, input: &Vec<u8>,
+               output: &mut Vec<u8>, message: &mut Vec<u8>) -> jit_status {
+    return jit_invoke(node, jit_runner(), module, entry, input, output, message);
+}

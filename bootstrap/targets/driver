@@ -12,3 +12,4 @@ host/dirs.xeno
 host/publish.xeno
 pack/sources
 cli/sources
+cli/native.xeno

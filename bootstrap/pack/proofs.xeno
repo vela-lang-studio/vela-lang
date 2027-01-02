@@ -24,7 +24,7 @@ fn pack_models(out: &mut Vec<i64>, target: &Vec<i64>) {
         let owner = pack_word(&rows, i, row.end, true);
         let name = pack_word(&rows, owner.end + 1, row.end, false);
         let path = pack_path(&base, &rows, pkg_span { start: name.end + 1, end: row.end });
-        pkg_check(host_suffix(&path, ".lean") || host_suffix(&path, ".smt2"), "invalid model path");
+        pkg_check(host_suffix(&path, ".lean") || host_suffix(&path, ".smt2") || host_suffix(&path, ".cjs"), "invalid model path");
         if pkg_same(&rows, owner, target, pkg_all(target)) {
             let source = pack_read(&path);
             pkg_text(out, "fn ");

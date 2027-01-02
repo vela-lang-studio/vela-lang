@@ -191,6 +191,18 @@ fn model_selection(dir: &Path) {
     for (source, reason) in [
         ("fn main(){return;}", "unsupported certified function set"),
         (
+            r#"pub extern "C" fn f(x:i64)->i64 {let a=[x;2];return a[0];}"#,
+            "unsupported operation in verification",
+        ),
+        (
+            r#"pub struct Pair {x:i64} pub extern "C" fn f(p:Pair)->i64 {return p.x;}"#,
+            "unsupported parameter type in verification",
+        ),
+        (
+            r#"pub extern "C" fn f(x:i64)->i64 {let mut v=vec::new();vec::push(&mut v,x);return x;}"#,
+            "unsupported builtin in verification",
+        ),
+        (
             "pub extern \"C\" fn f(x:i64)->i64 ensures result == old(x); {return x;}",
             "unsupported certified old",
         ),

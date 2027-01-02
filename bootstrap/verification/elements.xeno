@@ -6,11 +6,16 @@ fn element_map(smt: &mut Vec<i64>, id: i64) {
     return;
 }
 
+fn element_sort(smt: &mut Vec<i64>, id: i64) {
+    if is_record(type_of(id)) { sort(smt, 14); } else { sort(smt, element_type(type_of(id))); }
+    return;
+}
+
 fn arbitrary_elements(smt: &mut Vec<i64>, id: i64) {
     smt_text(smt, "(declare-fun ");
     element_map(smt, id);
     smt_text(smt, " ((_ BitVec 64)) ");
-    sort(smt, element_type(type_of(id)));
+    element_sort(smt, id);
     smt_line(smt, ")");
     return;
 }
@@ -19,7 +24,7 @@ fn begin_elements(smt: &mut Vec<i64>, id: i64) {
     smt_text(smt, "(define-fun ");
     element_map(smt, id);
     smt_text(smt, " ((i (_ BitVec 64))) ");
-    sort(smt, element_type(type_of(id)));
+    element_sort(smt, id);
     smt_text(smt, " ");
     return;
 }

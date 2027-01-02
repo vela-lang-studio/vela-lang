@@ -1,0 +1,141 @@
+// A record maps the checked offset of each scalar field to its low bits
+// in a 64-bit cell. Padding is unobservable. Nested records use the same
+// offsets relative to the start of their own disjoint region.
+fn field_region(types: &Vec<i64>, offset: i64, ty: i64) -> i64 {
+    let mut count = 1;
+    if is_record(ty) { count = layout_size(types, ty); }
+    if is_array(ty) { count = array_count(ty); }
+    return offset + (count << 32);
+}
+
+// A field's checked byte offset reserves at least one distinct key per
+// array element. Within that region keys are element ordinals, not bytes.
+fn array_region(fields: &Vec<i64>) -> i64 {
+    let count = array_count(vec::get(fields, 1));
+    return vec::get(fields, 0) + (count << 32);
+}
+
+fn array_field(smt: &mut Vec<i64>, record: i64, region: i64, element: i64) -> i64 {
+    let ty = array_tag(element, region >> 32);
+    return project_field(smt, record, region & 0xffff_ffff, ty);
+}
+
+fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    mark_sequence(out, 8);
+    record_step(out, 0x10000, 0, id, 0, 0);
+    return;
+}
+
+fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
+    let region = field_region(types, vec::get(types, field + 2), type_of(item));
+    record_step(out, 0x10001, vec::get(types, field), id, region, item);
+    return;
+}
+
+fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
+    record_step(out, 0x10002, 0, id, base, vec::get(fields, 0));
+    return;
+}
+
+fn project_field(smt: &mut Vec<i64>, source: i64, offset: i64, ty: i64) -> i64 {
+    if is_integer(ty) {
+        let id = define(smt, ty);
+        smt_text(smt, "((_ extract ");
+        smt_number(smt, width(ty) - 1);
+        smt_text(smt, " 0) (");
+        element_map(smt, source);
+        smt_text(smt, " ");
+        bit_literal(smt, 14, offset);
+        smt_line(smt, ")))");
+        return id;
+    }
+    let mut id = 0;
+    if is_array(ty) {
+        let count = constant(smt, 14, array_count(ty));
+        id = begin_sequence(smt, ty, count);
+        smt_text(smt, "((_ extract ");
+        smt_number(smt, width(element_type(ty)) - 1);
+        smt_text(smt, " 0) ");
+    } else {
+        assert is_record(ty);
+        id = symbol(smt, ty);
+        begin_elements(smt, id);
+    }
+    smt_text(smt, "(");
+    element_map(smt, source);
+    smt_text(smt, " (bvadd i ");
+    bit_literal(smt, 14, offset);
+    if is_array(ty) { smt_text(smt, ")"); }
+    smt_line(smt, ")))");
+    return id;
+}
+
+fn replace_field(smt: &mut Vec<i64>, original: i64, region: i64, value: i64) -> i64 {
+    let id = symbol(smt, type_of(original));
+    begin_elements(smt, id);
+    smt_text(smt, "(let ((j (bvsub i ");
+    bit_literal(smt, 14, region & 0xffff_ffff);
+    smt_text(smt, "))) (ite (bvult j ");
+    bit_literal(smt, 14, region >> 32);
+    smt_text(smt, ") ");
+    if is_integer(type_of(value)) {
+        extend(smt, value, 64);
+    } else {
+        let array = is_array(type_of(value));
+        if array {
+            smt_text(smt, "((_ zero_extend ");
+            smt_number(smt, 64 - width(element_type(type_of(value))));
+            smt_text(smt, ") ");
+        }
+        smt_text(smt, "(");
+        element_map(smt, value);
+        smt_text(smt, " j)");
+        if array { smt_text(smt, ")"); }
+    }
+    smt_text(smt, " ");
+    read_element(smt, original);
+    smt_line(smt, ")))");
+    return id;
+}
+
+fn prove_record(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
+    temps: &mut Vec<i64>, at: i64, op: ProofStep) {
+    if op.kind == 0x10000 {
+        remember(temps, op.id, arbitrary(smt, type_of(op.id)));
+        return;
+    }
+    if op.kind == 0x10001 {
+        let value = replace_field(smt, temporary(temps, op.id), op.a, temporary(temps, op.b));
+        remember(temps, op.id, value);
+        return;
+    }
+    if op.kind == 0x10002 {
+        let value = project_field(smt, temporary(temps, op.a), op.b, type_of(op.id));
+        remember(temps, op.id, value);
+        return;
+    }
+    if op.kind == 0x10006 {
+        let source = vec::get(state, proof_slot(op.a));
+        let field = array_field(smt, source, vec::get(out, at + 5), element_type(type_of(op.id)));
+        remember(temps, op.id, as_type(field, type_of(op.id)));
+        return;
+    }
+    let original = vec::get(state, op.a);
+    if op.kind == 0x10003 {
+        let value = replace_field(smt, original, op.b, temporary(temps, op.id));
+        vec::set(state, op.a, value);
+        return;
+    }
+    let region = vec::get(out, at + 5);
+    let field = array_field(smt, original, region, type_of(op.id));
+    let index = temporary(temps, op.b);
+    if op.kind == 0x10004 {
+        remember(temps, op.id, element_at(smt, field, index));
+        return;
+    }
+    assert op.kind == 0x10005;
+    let size = sequence_length(smt, field);
+    let updated = store_element(smt, field, index, temporary(temps, op.id), size);
+    vec::set(state, op.a, replace_field(smt, original, region, updated));
+    return;
+}

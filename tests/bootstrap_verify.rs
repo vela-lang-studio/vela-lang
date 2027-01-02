@@ -6,6 +6,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+#[path = "bootstrap_verify/aggregates.rs"]
+mod aggregates;
 #[path = "bootstrap_verify/buffer.rs"]
 mod buffer;
 #[path = "bootstrap_verify/certificate.rs"]
@@ -251,8 +253,8 @@ fn rejection_before_output(dir: &Path) {
             "unsupported builtin in verification",
         ),
         (
-            "fn main(){return;} fn unused(){let x = [1,2]; return;}",
-            "unsupported operation in verification",
+            "fn main(){return;} fn unused(){let count=env::count();return;}",
+            "unsupported builtin in verification",
         ),
         (
             "fn main(){return;} fn bad() -> i64 {return true;}",

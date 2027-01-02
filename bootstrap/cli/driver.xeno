@@ -1,4 +1,4 @@
-fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>) -> Vec<u8> {
+fn driver_native(input: Vec<i64>, options: driver_options, links: &Vec<i64>) -> Vec<u8> {
     if options.emit == emit_header() {
         let header = compile_header(input);
         return host_bytes(&header, 0);
@@ -23,28 +23,33 @@ fn driver_compile(input: Vec<i64>, options: driver_options, links: &Vec<i64>) {
     return;
 }
 
-fn driver_project(root: &Vec<i64>, options: driver_options, links: &Vec<i64>, tree: bool, lock: bool) {
-    host_lock(root, options.locked != 0);
-    driver_ensure_lock(root, options.locked != 0);
-    if tree || lock {
-        let graph = project_tree(root);
-        host_unlock();
-        if tree {
-            let mut i = 0;
-            while i < vec::len(&graph) {
-                io::write(vec::get(&graph, i));
-                i = i + 1;
-            }
-        }
-    } else {
-        let input = project_bundle_for(root, options.library != 0);
-        host_unlock();
-        driver_compile(input, options, links);
+// File inputs are unframed. Only the project loader may supply an
+// assembled frame. Release the project lock before any program runs.
+fn driver_source(options: driver_options, graph: bool) -> Vec<i64> {
+    let path = driver_arg(options.input);
+    let source = project_read(&path);
+    let file = !host_missing(&source);
+    let manifest = file && pkg_is(&path, host_filename(&path), "Xeno.toml");
+    if file && !manifest {
+        pkg_check(!graph && options.locked == 0 && options.library == 0, "expected a project directory or Xeno.toml");
+        pkg_check(!pkg_prefix(&source, 0, "#!"), "expected a source file");
+        return source;
     }
-    return;
+    if !manifest {
+        let listing = project_list(&path);
+        if host_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
+    }
+    let root = driver_root(&path, manifest);
+    host_lock(&root, options.locked != 0);
+    driver_ensure_lock(&root, options.locked != 0);
+    let mut input = vec::new();
+    if graph { input = project_tree(&root); }
+    else { input = project_bundle_for(&root, options.library != 0); }
+    host_unlock();
+    return input;
 }
 
-fn main() {
+fn driver_main() {
     if env::count() == 0 {
         compile_source(read_source());
         return;
@@ -58,6 +63,7 @@ fn main() {
         io::println("xeno add NAME[@REQ] [--path DIR] [--version REQ] [--project PATH] [--offline]");
         io::println("xeno remove NAME [--project PATH] [--offline]");
         io::println("xeno update [project] [--offline]");
+        io::println("xeno bootstrap -o NEW_DIRECTORY");
         io::println("xeno pack [--TARGET] -o FILE.xeno");
         io::println("xeno lock|tree [project] [--locked] [--offline]");
         return;
@@ -78,6 +84,10 @@ fn main() {
         driver_update();
         return;
     }
+    if driver_is(&command, "bootstrap") {
+        driver_bootstrap();
+        return;
+    }
     if driver_is(&command, "pack") {
         driver_pack();
         return;
@@ -87,22 +97,15 @@ fn main() {
     let lock = driver_is(&command, "lock");
     pkg_check(build || driver_is(&command, "check") || tree || lock, "unknown command");
     let mut links = vec::new();
-    let options = driver_options_for(build, !tree && !lock, &mut links);
-    let path = driver_arg(options.input);
-    let source = project_read(&path);
-    let file = !host_missing(&source);
-    let manifest = file && pkg_is(&path, host_filename(&path), "Xeno.toml");
-    if file && !manifest {
-        pkg_check(!tree && !lock && options.locked == 0 && options.library == 0, "expected a project directory or Xeno.toml");
-        pkg_check(!pkg_prefix(&source, 0, "#!"), "expected a source file");
-        driver_compile(source, options, &links);
-    } else {
-        if !manifest {
-            let listing = project_list(&path);
-            if host_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
+    let options = driver_options_for(&mut links, env::count());
+    let input = driver_source(options, tree || lock);
+    if tree {
+        let mut i = 0;
+        while i < vec::len(&input) {
+            io::write(vec::get(&input, i));
+            i = i + 1;
         }
-        let root = driver_root(&path, manifest);
-        driver_project(&root, options, &links, tree, lock);
     }
+    if !tree && !lock { driver_compile(input, options, &links); }
     return;
 }
