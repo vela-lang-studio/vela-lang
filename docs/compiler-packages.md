@@ -33,4 +33,4 @@ cargo test --offline --locked --test packaging --test incremental
 cargo test --offline --locked --test selfhost --test bootstrap_object --test bootstrap_library --test bootstrap_verify
 ```
 
-[自举项目驱动](bootstrap-driver.md)说明如何只用二代编译器检查项目和生成目标文件。
+[自举项目驱动](bootstrap-driver.md)说明如何只用二代编译器检查项目和生成目标文件。另见[可重定位对象](bootstrap-object.md)和[库与头文件](bootstrap-libraries.md)的跨代校验。
