@@ -704,6 +704,66 @@ fn guest_standard_error_preserves_bytes_and_leaves_stdout_separate() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+fn host_inputs_obey_the_guest_heap_budget_and_keep_the_old_bytes_on_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("interpreter");
+    let source = dir.path().join("input");
+    std::fs::write(
+        &source,
+        b"fn main()->i64{
+        let mut bytes=vec::new(u8);
+        vec::push(&mut bytes,u8(42));
+        let mut ok=false;
+        if env::count()==0 {
+            ok=process::image(&mut bytes);
+        } else {
+            let path=env::arg(0);
+            ok=fs::read_private(&path,&mut bytes);
+        }
+        if ok {
+            assert vec::get(&bytes,0)==u8(127);
+            if vec::len(&bytes)==262144 {
+                let mut key=vec::new(u8);
+                vec::push(&mut key,u8(65));
+                let mut first=vec::new(u8);
+                assert env::var(&key,&mut first);
+                assert vec::len(&first)==65537;
+                let mut second=vec::new(u8);
+                vec::push(&mut second,u8(42));
+                assert !env::var(&key,&mut second);
+                assert vec::len(&second)==1 && vec::get(&second,0)==u8(42);
+            }
+            return vec::len(&bytes);
+        }
+        assert vec::len(&bytes)==1;
+        return i64(vec::get(&bytes,0));
+    }",
+    )
+    .unwrap();
+    let mut image = interpreter().emit_elf().unwrap();
+    let len = image.len();
+    // One 262144-cell image leaves space for only one 131072-cell environment value.
+    for (wanted, result) in [(len, len), (262144, 262144), (262145, 42), (4194304, 42)] {
+        image.resize(wanted, 0);
+        std::fs::write(&exe, &image).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for file in [None, Some(&exe)] {
+            let out = Command::new(&exe)
+                .env("A", "v".repeat(65537))
+                .args(file)
+                .stdin(std::fs::File::open(&source).unwrap())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{file:?}: {out:?}");
+            assert_eq!(out.stdout, format!("{result}\n").as_bytes());
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failure() {
     let vm = interpreter();
     let root = tempfile::tempdir().unwrap();
@@ -740,6 +800,15 @@ fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failu
         assert vec::len(&out)==5 && vec::get(&out,0)==u8(0);
         assert process::run_image(&bad,&data,&mut out)==-8;
         assert vec::len(&out)==5 && vec::get(&out,1)==u8(50);
+        vec::push(&mut args,u8(0));
+        assert process::run_files(&args,&data,&mut out)==-22;
+        assert vec::len(&out)==5;
+        let mut files=vec::new(u8);
+        vec::push(&mut files,u8(1));
+        while vec::len(&files)<8 {vec::push(&mut files,u8(0));}
+        vec::push(&mut files,u8(42));
+        assert process::run_files(&args,&files,&mut out)==0;
+        assert vec::len(&out)==1 && vec::get(&out,0)==u8(42);
         return i64(vec::get(&data,1));
     }";
     let mut output = Vec::new();

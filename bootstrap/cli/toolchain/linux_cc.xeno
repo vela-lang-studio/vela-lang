@@ -32,16 +32,18 @@ fn driver_cc_command(cc: &Vec<u8>, compile: bool) -> Vec<u8> {
     return command;
 }
 
-fn driver_cc_run(command: &mut Vec<u8>, input: &Vec<u8>, failure: str) -> Vec<u8> {
+fn driver_cc_run(command: &mut Vec<u8>, input: &Vec<u8>, failure: str, files: bool) -> Vec<u8> {
     link_text(command, "-o\0/proc/self/fd/1\0");
     let mut output = vec::new(u8);
-    let status = process::run(command, input, &mut output);
+    let mut status = 0;
+    if files { status = process::run_files(command, input, &mut output); }
+    else { status = process::run(command, input, &mut output); }
     link_check(status == 0, failure);
     return output;
 }
 
 fn driver_cc_object(command: &mut Vec<u8>, input: &Vec<u8>, bare: bool) -> Vec<u8> {
-    let object = driver_cc_run(command, input, "C compiler failed");
+    let object = driver_cc_run(command, input, "C compiler failed", false);
     link_check_object(&object, bare);
     return object;
 }
@@ -63,6 +65,15 @@ fn driver_cc_host(cc: &Vec<u8>, header: &Vec<u8>, path: &Vec<u8>) -> Vec<u8> {
 }
 
 // The driver supplies complete, NUL-terminated arguments from its link plan.
+fn driver_cc_finish(command: &mut Vec<u8>, input: &Vec<u8>, args: &Vec<u8>, files: bool) -> Vec<u8> {
+    let n = vec::len(args);
+    link_check(n == 0 || link_byte(args, n - 1) == 0, "unterminated C link argument");
+    link_copy(command, args, link_span { start: 0, end: n });
+    let image = driver_cc_run(command, input, "C linker failed", files);
+    link_check_executable(&image);
+    return image;
+}
+
 fn driver_cc_link(cc: &Vec<u8>, object: &Vec<u8>, args: &Vec<u8>) -> Vec<u8> {
     let mut command = driver_cc_command(cc, false);
     if link_is_archive(object, link_span { start: 0, end: vec::len(object) }) {
@@ -72,10 +83,27 @@ fn driver_cc_link(cc: &Vec<u8>, object: &Vec<u8>, args: &Vec<u8>) -> Vec<u8> {
         link_check_object(object, false);
         link_text(&mut command, "/proc/self/fd/0\0");
     }
-    let n = vec::len(args);
-    link_check(n == 0 || link_byte(args, n - 1) == 0, "unterminated C link argument");
-    link_copy(&mut command, args, link_span { start: 0, end: n });
-    let image = driver_cc_run(&mut command, object, "C linker failed");
-    link_check_executable(&image);
-    return image;
+    return driver_cc_finish(&mut command, object, args, false);
+}
+
+// A partial link would select archive members without the final startup files.
+// Pass each object separately, with each archive in its original position.
+fn driver_cc_link_files(cc: &Vec<u8>, inputs: &Vec<u8>, args: &Vec<u8>) -> Vec<u8> {
+    let mut command = driver_cc_command(cc, false);
+    let mut files = vec::new(u8);
+    let mut at = 0;
+    while at < vec::len(inputs) {
+        let file = link_input(inputs, at);
+        if link_suffix(inputs, file.name, ".a") {
+            link_check(link_byte(inputs, file.path.start) == 47, "expected an absolute archive path");
+            link_copy(&mut command, inputs, file.path);
+        } else {
+            let elf = link_object(inputs, file.data);
+            link_put(&mut files, file.data.end - file.data.start, 8);
+            link_copy(&mut files, inputs, file.data);
+        }
+        vec::push(&mut command, u8(0));
+        at = file.data.end;
+    }
+    return driver_cc_finish(&mut command, &files, args, true);
 }
