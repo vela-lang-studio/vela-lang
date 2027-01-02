@@ -144,3 +144,41 @@ pub(super) fn libraries(dir: &Path) {
         refused(super::solve(dir, &bad), reason);
     }
 }
+
+#[test]
+fn standalone_functions_verify_without_a_process_entry_or_an_export() {
+    let work = super::verifier("verify");
+    let dir = work.path();
+    let source = "fn next(x:i64)->i64 requires x<100; ensures result==x+1; {return x+1;}";
+    let out = super::total(dir, source);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"checked 5 scalar obligations (total correctness)\n"
+    );
+    super::checked(dir, source);
+
+    for (bad, reason) in [
+        (
+            "fn hidden()->i64 ensures result==1; {return 0;} pub fn ok(){return;}",
+            "postcondition obligation counterexample",
+        ),
+        ("fn main(x:i64){return;}", "main cannot have parameters"),
+        ("fn bad()->i64{return missing;}", "unknown local"),
+        (
+            "fn bad(){io::println(2);return;}",
+            "unsupported builtin in verification",
+        ),
+        (
+            "extern \"C\" fn input()->i64; fn other(){return;}",
+            "unsupported C import",
+        ),
+        (
+            "fn bad(x:i64)->i64 requires x<x; {return x;}",
+            "inconsistent preconditions",
+        ),
+        ("struct Only { field:i64 }", "missing SMT obligations"),
+    ] {
+        refused(super::total(dir, bad), reason);
+    }
+}
