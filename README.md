@@ -35,12 +35,12 @@ fn main() -> i64 {
 
 **近期进展与下一步**
 
-- [x] [缩短向量访问和标量操作](docs/bootstrap-codegen.md)。15 项开发版运行耗时中位数下降 4.8% 至 47.4%，越界检查保留。
 - [x] [`bootstrap --rebuild`](docs/bootstrap-rebuild.md) 在空工具搜索路径下完成三代独立链接，并对照第四代默认构建。
 - [x] [多包源文件定位](docs/bootstrap-diagnostics.md)覆盖自举 `check`、直接原生构建和会话。错误指向本轮读取的文件、行和列。
-- [ ] 在自举验证失败时列出结构体和定长数组的候选反例值，保持求解时限和复询检查。
+- [x] 自举验证失败时显示[嵌套字段和定长数组的候选反例值](docs/bootstrap-counterexamples.md)。字段与元素共享 64 项显示上限，验证仍覆盖完整输入。
 - [ ] 缩短解释器处理大块字节输入的时间，复查堆预算和原有失败语义。
 - [ ] 让自举工具识别清单和锁中的字符串转义，保留编辑时未修改的原文。
+- [ ] 优化解释器读取和执行指令的过程，核对超限时停止的位置和已有输出。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 
