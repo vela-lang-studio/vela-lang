@@ -1,0 +1,4 @@
+fn write_location(message: &Vec<u8>) {
+    let sent = process::write_stderr(message);
+    return;
+}

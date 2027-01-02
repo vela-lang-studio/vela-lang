@@ -2,6 +2,12 @@ pub fn generate(input: &Vec<i64>, total: bool) -> Vec<i64> {
     return solver_query(copy_state(input), total);
 }
 
+pub fn generate_at(input: &Vec<i64>, total: bool, files: &Vec<i64>) -> Vec<i64> {
+    let mut source = copy_state(input);
+    attach_files(&mut source, files);
+    return solver_query(source, total);
+}
+
 pub fn replay(input: &Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
     return solver_check(copy_state(input), total, responses);
 }
@@ -22,3 +28,5 @@ pub fn diagnose(input: &Vec<i64>, total: bool, responses: &Vec<u8>, replay: &Vec
     solver_diagnose(copy_state(input), total, responses, replay);
     return;
 }
+
+fn location_byte(byte: i64) -> bool { return io::write_err(byte); }

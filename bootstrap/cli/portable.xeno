@@ -1,0 +1,9 @@
+// A delivery failure must not suppress the original diagnostic.
+fn write_location(message: &Vec<u8>) {
+    let mut i = 0;
+    while i < vec::len(message) {
+        if !location_byte(i64(vec::get(message, i))) { return; }
+        i = i + 1;
+    }
+    return;
+}

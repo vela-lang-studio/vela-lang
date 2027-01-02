@@ -1,5 +1,6 @@
 sources
-frontend/stream.xeno
+cli/diagnostics.xeno
+cli/portable.xeno
 verification/sources
 verification/options.xeno
 verification/stream.xeno
