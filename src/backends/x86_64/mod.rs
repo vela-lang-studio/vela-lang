@@ -709,6 +709,7 @@ impl<'a> Emitter<'a> {
                     HostOp::File(op) => match op {
                         FileOp::ReadFile => rt::FS_READ,
                         FileOp::ListDir => rt::FS_LIST,
+                        FileOp::ReplaceFile => rt::FS_REPLACE,
                         FileOp::CreateFile => rt::FS_CREATE,
                         FileOp::CreateDir => rt::FS_MKDIR,
                         FileOp::CurrentDir => rt::FS_CWD,

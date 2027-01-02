@@ -44,6 +44,11 @@ pub(super) fn call(
         ("fs", "unlock") => (Host(HostOp::File(FileOp::Unlock)), &[], Bool),
         ("fs", "cwd") => (Host(HostOp::File(FileOp::CurrentDir)), &[buffer], Bool),
         ("fs", "mkdir") => (Host(HostOp::File(FileOp::CreateDir)), &[bytes], Bool),
+        ("fs", "replace") => (
+            Host(HostOp::File(FileOp::ReplaceFile)),
+            &[bytes, bytes, bytes],
+            Bool,
+        ),
         ("fs", "create") => (
             Host(HostOp::File(FileOp::CreateFile)),
             &[bytes, bytes, Bool],

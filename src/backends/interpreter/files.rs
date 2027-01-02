@@ -1,10 +1,8 @@
 //! The interpreter follows the native Linux file policy, including intermediate components.
+mod publish;
 use super::{FileOp, Value};
-use rustix::fs::{AtFlags, CWD, Mode, OFlags, ResolveFlags, linkat, openat2};
-use std::{
-    fs::File,
-    io::{Read, Write},
-};
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+use std::{fs::File, io::Read};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -29,8 +27,15 @@ impl State {
             FileOp::Unlock => drop(self.locked.take()?),
             FileOp::CurrentDir => *args[0].vector().borrow_mut() = cwd()?,
             FileOp::CreateDir => return mkdir(&args[0].elements()),
+            FileOp::ReplaceFile => {
+                return publish::replace(
+                    &args[0].elements(),
+                    &args[1].elements(),
+                    &args[2].elements(),
+                );
+            }
             FileOp::CreateFile => {
-                return create(
+                return publish::create(
                     &args[0].elements(),
                     &args[1].elements(),
                     args[2].number() != 0,
@@ -102,35 +107,6 @@ fn mkdir(path: &[i64]) -> Option<()> {
     let path = path_bytes(path)?;
     let (dir, name) = parent_dir(&path)?;
     rustix::fs::mkdirat(&dir, name, Mode::RWXU).ok()
-}
-
-// Link a completed anonymous file into the directory used for its creation.
-// The final path component is never opened or followed.
-fn create(path: &[i64], bytes: &[i64], executable: bool) -> Option<()> {
-    let path = path_bytes(path)?;
-    let (dir, name) = parent_dir(&path)?;
-    let mode = if executable {
-        Mode::RWXU
-    } else {
-        Mode::RUSR | Mode::WUSR
-    };
-    let fd = openat2(
-        &dir,
-        c".",
-        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
-        mode,
-        ResolveFlags::NO_SYMLINKS,
-    )
-    .ok()?;
-    let mut file = File::from(fd);
-    let mut buf = Vec::new();
-    for chunk in bytes.chunks(8192) {
-        buf.clear();
-        buf.extend(chunk.iter().map(|&b| b as u8));
-        file.write_all(&buf).ok()?;
-    }
-    file.sync_all().ok()?;
-    linkat(&file, c"", &dir, name, AtFlags::EMPTY_PATH).ok()
 }
 
 fn list(path: &[i64]) -> Option<Vec<i64>> {
