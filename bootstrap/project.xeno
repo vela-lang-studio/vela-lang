@@ -11,6 +11,19 @@ fn pkg_check(ok: bool, reason: str) {
     return;
 }
 
+fn pkg_fail_at(reason: str, bytes: &Vec<i64>, span: pkg_span) {
+    io::print("#error project ");
+    io::print(reason);
+    let mut i = span.start;
+    while i < span.end {
+        io::write(vec::get(bytes, i));
+        i = i + 1;
+    }
+    io::write(10);
+    assert false;
+    return;
+}
+
 fn pkg_byte(data: &Vec<i64>, i: i64) -> i64 {
     if i >= vec::len(data) { return -1; }
     return vec::get(data, i);
@@ -80,14 +93,7 @@ fn pkg_file(dir: &Vec<i64>, name: str) -> Vec<i64> {
     pkg_text(&mut path, name);
     let data = project_read(&path);
     if vec::len(&data) == 1 && pkg_byte(&data, 0) == -1 {
-        io::print("#error project cannot read ");
-        let mut i = 0;
-        while i < vec::len(&path) {
-            io::write(vec::get(&path, i));
-            i = i + 1;
-        }
-        io::write(10);
-        assert false;
+        pkg_fail_at("cannot read ", &path, pkg_all(&path));
     }
     pkg_check(pkg_utf8(&data), "invalid UTF-8 in project file");
     return data;
@@ -848,7 +854,9 @@ fn project_bundle(root: &Vec<i64>) -> Vec<i64> {
         let source = pkg_file(&dir, entry);
         if pkg_vendor(&lock, node.origin) {
             let actual = project_checksum(&manifest, &source);
-            pkg_check(pkg_same(&actual, pkg_all(&actual), &lock, node.checksum), "vendor checksum mismatch");
+            if !pkg_same(&actual, pkg_all(&actual), &lock, node.checksum) {
+                pkg_fail_at("vendor checksum mismatch for ", &lock, node.origin);
+            }
         }
         pkg_manifest(&manifest, &lock, &nodes, &edges, node);
         pkg_append(&mut sources, &source, pkg_all(&source));
