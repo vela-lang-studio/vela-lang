@@ -1,29 +1,31 @@
-fn wasm_imports(sigs: &mut Vec<i64>, imports: &mut Vec<i64>, read: i64, write: i64, gc: i64) {
-    wasm_u(imports, read + write);
-    if read != 0 {
-        wasm_name(imports, "xeno");
-        wasm_name(imports, "read");
-        vec::push(imports, 0);
-        wasm_u(imports, gc);
-        vec::push(sigs, 0x60);
-        vec::push(sigs, 0);
-        vec::push(sigs, 1);
-        vec::push(sigs, 0x7f);
-    }
-    if write != 0 {
-        wasm_name(imports, "xeno");
-        wasm_name(imports, "write");
-        vec::push(imports, 0);
-        wasm_u(imports, gc + read);
-        vec::push(sigs, 0x60);
-        vec::push(sigs, 1);
-        vec::push(sigs, 0x7f);
-        vec::push(sigs, 0);
-    }
+fn wasm_byte_import(sigs: &mut Vec<i64>, imports: &mut Vec<i64>, name: str, index: i64, args: i64, results: i64) {
+    wasm_name(imports, "xeno");
+    wasm_name(imports, name);
+    vec::push(imports, 0);
+    wasm_u(imports, index);
+    vec::push(sigs, 0x60);
+    vec::push(sigs, args);
+    if args != 0 { vec::push(sigs, 0x7f); }
+    vec::push(sigs, results);
+    if results != 0 { vec::push(sigs, 0x7f); }
     return;
 }
 
-fn wasm_byte_io(out: &mut Vec<i64>, read: bool, pos: i64) {
+fn wasm_imports(sigs: &mut Vec<i64>, imports: &mut Vec<i64>, read: i64, write: i64, diagnostic: i64, gc: i64) {
+    wasm_u(imports, read + write + diagnostic);
+    if read != 0 { wasm_byte_import(sigs, imports, "read", gc, 0, 1); }
+    if write != 0 { wasm_byte_import(sigs, imports, "write", gc + read, 1, 0); }
+    if diagnostic != 0 { wasm_byte_import(sigs, imports, "write_err", gc + read + write, 1, 1); }
+    return;
+}
+
+fn wasm_output(out: &mut Vec<i64>, mask: i64) {
+    let flags = vec::get(out, 11);
+    vec::set(out, 11, flags | mask);
+    return;
+}
+
+fn wasm_byte_io(out: &mut Vec<i64>, read: bool, diagnostic: bool, pos: i64) {
     let slot = wasm_scratch(out);
     wasm_fault(out, pos, 0);
     if read {
@@ -35,7 +37,6 @@ fn wasm_byte_io(out: &mut Vec<i64>, read: bool, pos: i64) {
         vec::push(out, 0x7c);
         wasm_i64(out, 256);
     } else {
-        vec::set(out, 11, 1);
         wasm_index(out, 0x22, slot);
         wasm_i64(out, 255);
     }
@@ -44,14 +45,28 @@ fn wasm_byte_io(out: &mut Vec<i64>, read: bool, pos: i64) {
     wasm_get(out, slot);
     if !read {
         vec::push(out, 0xa7);
-        vec::push(out, -3);
+        if diagnostic {
+            wasm_output(out, 2);
+            vec::push(out, -7);
+            // Reuse the byte scratch word. An unsigned comparison rejects negative replies too.
+            vec::push(out, 0xad);
+            wasm_index(out, 0x22, slot);
+            wasm_i64(out, 1);
+            vec::push(out, 0x56);
+            wasm_trap(out, pos, 16);
+            wasm_get(out, slot);
+            vec::push(out, 0xa7);
+        } else {
+            wasm_output(out, 1);
+            vec::push(out, -3);
+        }
     }
     wasm_fault(out, 0, 0);
     return;
 }
 
 fn wasm_print(out: &mut Vec<i64>, ty: i64, newline: bool, pos: i64) {
-    vec::set(out, 11, 1);
+    wasm_output(out, 1);
     wasm_fault(out, pos, 0);
     if ty == 3 { wasm_print_text(out); }
     else {
