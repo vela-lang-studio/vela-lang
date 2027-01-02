@@ -36,6 +36,11 @@ static inline long xeno_rt_send(long fd, const void *data, size_t len) {
     return 0;
 }
 
+static inline _Bool xeno_rt_process_write_stderr(const xeno_rt_vec *bytes, size_t pos) {
+    (void)pos;
+    return xeno_rt_send(2, bytes->data, bytes->len) == 0;
+}
+
 // A closed standard descriptor can be allocated to the memfd itself.
 // dup2(fd,fd) would leave its close-on-exec flag set.
 static inline long xeno_rt_redirect(long fd, long dest) {

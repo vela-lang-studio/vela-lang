@@ -1044,7 +1044,21 @@ failure c_buffer_overflow, "C buffer address overflow"
 failure c_buffer_overlap, "overlapping C buffers"
 .endif
 
-# All process calls share the same input, capture and wait protocol.
+.global process_write_stderr
+process_write_stderr:
+    mov rsi, [rdi]
+    mov eax, 1
+    test rsi, rsi
+    jz .Lwritten
+    mov rdx, [rsi]
+    add rsi, 16
+    mov edi, 2
+    call .Lwrite_all
+    shr rax, 63
+    xor eax, 1              # successful writes return a nonnegative count
+    ret
+
+# All process launches share the same input, capture and wait protocol.
 # Keep the argv pointers and pending output in two private vector slots.
 .equ .Lpr_argv, 0
 .equ .Lpr_bytes, 8

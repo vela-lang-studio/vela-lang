@@ -10,6 +10,21 @@ use std::os::unix::{
 };
 use std::process::Command;
 
+pub(super) fn write_stderr(arg: &Value) -> bool {
+    let bytes = arg.elements().iter().map(|&n| n as u8).collect::<Vec<_>>();
+    let mut pending = bytes.as_slice();
+    // std::io::Stderr reports success on EBADF.
+    let stderr = io::stderr();
+    while !pending.is_empty() {
+        match rustix::io::write(&stderr, pending) {
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) | Ok(0) => return false,
+            Ok(written) => pending = &pending[written..],
+        }
+    }
+    true
+}
+
 pub(super) fn run(args: &[Value], mode: ProcessMode) -> i64 {
     execute(&args[0].elements(), &args[1].elements(), &args[2], mode)
         .unwrap_or_else(|error| -i64::from(error.raw_os_error().unwrap_or(5)))

@@ -424,6 +424,10 @@ impl Emitter<'_> {
                     "host operations require an executable",
                 ));
             }
+            Builtin::Host(HostOp::WriteStderr) => {
+                self.runtime.process = true;
+                "xeno_rt_process_write_stderr"
+            }
             Builtin::Host(HostOp::ProcessRun(mode)) => {
                 self.runtime.process = true;
                 match mode {

@@ -74,6 +74,7 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "arg") { return rt_arg(); }
     }
     if matches(s, name, "process") {
+        if matches(s, member, "write_stderr") { return rt_process_write_stderr(); }
         if matches(s, member, "run") { return rt_process_run(); }
         if matches(s, member, "run_quiet") { return rt_process_run_quiet(); }
         if matches(s, member, "run_image") { return rt_process_run_image(); }
