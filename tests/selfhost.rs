@@ -291,3 +291,34 @@ fn the_driver_builds_distinct_application_and_library_objects_for_the_linker() {
         success(run(&root, &root.join("client"), &[]));
     }
 }
+
+#[test]
+fn an_object_with_a_c_import_requires_explicit_permission_in_the_driver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let driver = compile_driver(dir);
+    fs::write(
+        dir.join("app.xeno"),
+        include_str!("../examples/ffi/use_host.xeno"),
+    )
+    .unwrap();
+    success(run(dir, &driver, &["check", "app.xeno"]));
+    let object = ["build", "app.xeno", "--emit", "obj", "-o", "app.o"];
+    let rejected = run(dir, &driver, &object);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("--allow-ffi"));
+    assert!(!dir.join("app.o").exists());
+    let mut permitted = object.to_vec();
+    permitted.push("--allow-ffi");
+    success(run(dir, &driver, &permitted));
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ffi/host.c");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .current_dir(dir)
+            .args(["link", "--emit", "exe", "-o", "app", "app.o"])
+            .arg(host)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(success(run(dir, &dir.join("app"), &[])), b"42\n");
+}

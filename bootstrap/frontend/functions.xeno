@@ -47,17 +47,18 @@ fn compile_source(input: Vec<i64>) {
 }
 
 fn compile_image(input: Vec<i64>) -> Vec<i64> {
-    return compile_artifact(input, false);
+    return compile_artifact(input, false, true);
 }
 
 fn compile_object(input: Vec<i64>) -> Vec<i64> {
-    return compile_artifact(input, true);
+    return compile_artifact(input, true, true);
 }
 
-fn compile_artifact(input: Vec<i64>, object: bool) -> Vec<i64> {
+fn compile_artifact(input: Vec<i64>, object: bool, allow_ffi: bool) -> Vec<i64> {
     let mut functions = type_table();
     if object { vec::set(&mut functions, 6, 1); }
-    return compile_with_table(input, functions);
+    let s = declared_source(input, &mut functions);
+    return compile_functions(&s, &functions, allow_ffi);
 }
 
 fn declared_source(input: Vec<i64>, functions: &mut Vec<i64>) -> Vec<i64> {
@@ -71,7 +72,7 @@ fn declared_source(input: Vec<i64>, functions: &mut Vec<i64>) -> Vec<i64> {
 fn checked_source(input: Vec<i64>, functions: &mut Vec<i64>) -> Vec<i64> {
     vec::set(functions, 6, 2);
     let s = declared_source(input, functions);
-    let checked = compile_functions(&s, functions);
+    let checked = compile_functions(&s, functions, true);
     return s;
 }
 
@@ -81,13 +82,7 @@ fn check_source(input: Vec<i64>) {
     return;
 }
 
-fn compile_with_table(input: Vec<i64>, table: Vec<i64>) -> Vec<i64> {
-    let mut functions = table;
-    let s = declared_source(input, &mut functions);
-    return compile_functions(&s, &functions);
-}
-
-fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>) -> Vec<i64> {
+fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> Vec<i64> {
     let root = application(functions);
     let library = vec::get(functions, 7) != 0;
     let mut f = vec::get(functions, 0);
@@ -96,6 +91,7 @@ fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>) -> Vec<i64> {
     while f < vec::len(functions) {
         let name = vec::get(functions, f);
         if abi(functions, f) != 0 {
+            check(allow_ffi || abi(functions, f) != 1, name, "C imports require --allow-ffi");
             let mut previous = vec::get(functions, 0);
             while previous < f {
                 check(abi(functions, previous) == 0 || !same_name(s, vec::get(functions, previous), name), name, "duplicate C symbol");
