@@ -64,6 +64,17 @@ fn a_moved_shared_library_can_call_back_into_the_xeno_application() {
                 .current_dir("/")),
             "42\n"
         );
+        fs::remove_file(d.path("moved/lib, x=1/lib host.so.3.4")).unwrap();
+        let missing = child::output(
+            Command::new(d.path("moved/bin/app"))
+                .env_clear()
+                .current_dir("/"),
+        );
+        assert_eq!(missing.status.code(), Some(127), "{missing:?}");
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("lib host.so.3.4"),
+            "{missing:?}"
+        );
         fs::remove_dir_all(d.path("moved")).unwrap();
     }
 }
@@ -211,6 +222,14 @@ fn section(image: &[u8], kind: u8) -> usize {
         .unwrap()
 }
 
+fn program_header(image: &[u8], kind: usize) -> usize {
+    let phdr = word(image, 32);
+    (phdr..phdr + 56 * (word(image, 56) & 0xffff))
+        .step_by(56)
+        .find(|p| word(image, *p) & 0xffffffff == kind)
+        .unwrap()
+}
+
 fn tag(image: &[u8], kind: usize) -> usize {
     let dynamic = section(image, 6);
     let start = word(image, dynamic + 24);
@@ -227,9 +246,16 @@ fn only_the_offset_of_the_unversioned_needed_string_may_change() {
     let lib = d.path(name);
     let input = lib.to_str().unwrap();
     library(&d, "gcc", name, "int keep(void){return 1;}", &[]);
+    let inspect = ["", "inspect", "raw", "checked", input];
+    fs::create_dir(d.path("other")).unwrap();
+    let shadow = d.path("other/libkeep.so");
+    fs::copy(&lib, &shadow).unwrap();
+    raw_image(&d, &[shadow.to_str().unwrap(), "-Wl,-rpath,$ORIGIN"]);
+    d.reject(&inspect, "unexpected shared library path");
+    raw_image(&d, &[input, "-Wl,-rpath,$ORIGIN", "-lm"]);
+    d.reject(&inspect, "unexpected shared library dependency");
     let original = raw_image(&d, &[input, "-Wl,-rpath,$ORIGIN"]);
     let slot = tag(&original, 1) + 8;
-    let inspect = ["", "inspect", "raw", "checked", input];
     let mut broken = original.clone();
     let symbols = section(&original, 2);
     broken[symbols + 24..symbols + 32].copy_from_slice(&(slot as u64).to_le_bytes());
@@ -267,7 +293,15 @@ fn a_fixed_address_program_can_export_a_callback_to_a_shared_library() {
         .current_dir(d.0.path())
         .args(["-no-pie", "app.c", "-Wl,-rpath,$ORIGIN", "-o", "raw"])
         .arg(&lib));
-    d.success(&["", "inspect", "raw", "app", lib.to_str().unwrap()]);
+    let inspect = ["", "inspect", "raw", "app", lib.to_str().unwrap()];
+    let raw = fs::read(d.path("raw")).unwrap();
+    let mut missing = raw.clone();
+    let interp = program_header(&raw, 3);
+    missing[interp..interp + 4].fill(0);
+    fs::write(d.path("raw"), missing).unwrap();
+    d.reject(&inspect, "missing ELF interpreter");
+    fs::write(d.path("raw"), raw).unwrap();
+    d.success(&inspect);
     run(Command::new(d.path("app")).env_clear().current_dir("/"));
 }
 
@@ -360,11 +394,7 @@ fn the_loader_and_section_tables_must_describe_the_same_dynamic_bytes() {
     let original = raw_image(&d, &[input, "-Wl,-rpath,$ORIGIN"]);
     let symbols = section(&original, 11);
     let names = word(&original, 40) + 64 * (word(&original, symbols + 40) & 0xffffffff);
-    let phdr = word(&original, 32);
-    let dynamic = (phdr..phdr + 56 * (word(&original, 56) & 0xffff))
-        .step_by(56)
-        .find(|p| word(&original, *p) & 0xffffffff == 2)
-        .unwrap();
+    let dynamic = program_header(&original, 2);
     let inspect = ["", "inspect", "raw", "checked", input];
     for (offset, reason) in [
         (dynamic + 16, "invalid ELF dynamic segment"),

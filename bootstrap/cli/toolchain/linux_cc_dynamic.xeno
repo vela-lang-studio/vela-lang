@@ -3,9 +3,7 @@
 fn driver_cc_libraries(inputs: &Vec<u8>, output: &Vec<u8>) -> Vec<u8> {
     let mut args = vec::new(u8);
     if vec::len(inputs) == 0 { return args; }
-    let mut providers = link_names();
-    let mut needed = vec::new();
-    let paths = link_hosted_runpath(inputs, output, &mut providers, &mut needed);
+    let paths = link_hosted_runpath(inputs, output);
     link_text(&mut args, "-Wl,--enable-new-dtags\0-Xlinker\0--rpath=");
     link_copy(&mut args, &paths, link_span { start: 0, end: vec::len(&paths) });
     link_text(&mut args, "\0-Wl,--push-state,--no-as-needed\0");

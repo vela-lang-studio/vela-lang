@@ -6,7 +6,15 @@ fn link_visible_definition(symbol: link_symbol) -> bool {
            (symbol.binding == 1 || symbol.binding == 2 || symbol.binding == 10);
 }
 
-fn link_hosted_runpath(inputs: &Vec<u8>, output: &Vec<u8>, providers: &mut Vec<i64>, needed: &mut Vec<i64>) -> Vec<u8> {
+fn link_hosted_runpath(inputs: &Vec<u8>, output: &Vec<u8>) -> Vec<u8> {
+    let mut providers = link_names();
+    let mut needed = vec::new();
+    return link_hosted_plan(inputs, output, &mut providers, &mut needed);
+}
+
+// Reconstruct both checks from the same immutable input frames. The driver
+// need not carry offsets into either symbol or dynamic string tables.
+fn link_hosted_plan(inputs: &Vec<u8>, output: &Vec<u8>, providers: &mut Vec<i64>, needed: &mut Vec<i64>) -> Vec<u8> {
     let mut libraries = vec::new();
     let mut p = 0;
     while p < vec::len(inputs) {
@@ -145,7 +153,7 @@ fn link_finish_libraries(image: &mut Vec<u8>, inputs: &Vec<u8>, output: &Vec<u8>
     if vec::len(inputs) == 0 { return; }
     let mut providers = link_names();
     let mut needed = vec::new();
-    let paths = link_hosted_runpath(inputs, output, &mut providers, &mut needed);
+    let paths = link_hosted_plan(inputs, output, &mut providers, &mut needed);
     let edits = link_check_hosted_image(image, inputs, &paths, &providers, &needed, true);
     if vec::len(&edits) == 0 { return; }
     let mut i = 0;

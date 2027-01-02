@@ -2,10 +2,14 @@
 // headers before trusting section metadata about a dependency.
 fn link_dynamic_segment(data: &Vec<u8>, table: link_span, executable: bool) -> i64 {
     let mut segment = 0;
+    let mut interpreter = false;
     let mut p = table.start;
     while p < table.end {
         let kind = link_read(data, p, 4);
-        link_check(executable || kind != 3, "expected a shared library without an interpreter");
+        if kind == 3 {
+            link_check(executable, "expected a shared library without an interpreter");
+            interpreter = true;
+        }
         if kind == 2 {
             let n = link_read(data, p + 32, 8);
             link_check(segment == 0 && n > 0, "invalid ELF dynamic segment");
@@ -13,6 +17,7 @@ fn link_dynamic_segment(data: &Vec<u8>, table: link_span, executable: bool) -> i
         }
         p = p + 56;
     }
+    link_check(!executable || interpreter, "missing ELF interpreter");
     link_check(segment != 0, "missing ELF dynamic segment");
     return segment;
 }
