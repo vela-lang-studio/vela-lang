@@ -82,3 +82,132 @@ exec "{}" "$@""#,
     );
     assert!(!dir.join("bad").exists());
 }
+
+fn cc(dir: &Path, args: &[&str]) {
+    success(
+        Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap(),
+    );
+}
+
+fn ffi_client(dir: &Path) {
+    let source = ["math", "use_host"]
+        .map(|file| fs::read_to_string(format!("examples/ffi/{file}.xeno")).unwrap())
+        .join("\n");
+    fs::write(dir.join("app.xeno"), source).unwrap();
+    fs::write(
+        dir.join("local.h"),
+        "#include <stdint.h>\nint64_t v_add(int64_t,int64_t);\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("impl, x=1.c"),
+        "#include \"local.h\"\nint64_t c_add(int64_t x,int64_t y){return v_add(x,y);}\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn release_links_callbacks_from_source_object_and_indexed_archive() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = tools(dir);
+    ffi_client(dir);
+    cc(dir, &["-c", "impl, x=1.c", "-o", "impl.o"]);
+    fs::write(
+        dir.join("dead.c"),
+        "extern void missing(void);void dead(void){missing();}",
+    )
+    .unwrap();
+    cc(dir, &["-c", "dead.c", "-o", "dead.o"]);
+    success(
+        Command::new("ar")
+            .current_dir(dir)
+            .args(["rcs", "lib host.a", "impl.o", "dead.o"])
+            .output()
+            .unwrap(),
+    );
+    let compiler = executable(&std::env::var("CC").unwrap_or_else(|_| "cc".into()));
+    for input in ["impl, x=1.c", "impl.o", "lib host.a"] {
+        let args = [
+            "build",
+            "app.xeno",
+            "--release",
+            "--allow-ffi",
+            "--link",
+            input,
+            "--cc",
+            compiler.to_str().unwrap(),
+        ];
+        success(run(dir, &driver, &args));
+        assert_eq!(success(run(dir, &dir.join(".xeno/app"), &[])), b"42\n");
+    }
+    fs::write(dir.join("bad.c"), "int c_add(int x, int y){return x+y;}").unwrap();
+    let failure = run(
+        dir,
+        &driver,
+        &[
+            "build",
+            "app.xeno",
+            "--release",
+            "--allow-ffi",
+            "--link",
+            "bad.c",
+        ],
+    );
+    assert!(
+        !failure.status.success() && String::from_utf8_lossy(&failure.stderr).contains("c_add"),
+        "{failure:?}"
+    );
+    assert_eq!(success(run(dir, &dir.join(".xeno/app"), &[])), b"42\n");
+}
+
+#[test]
+fn a_moved_optimized_application_still_finds_its_exact_shared_callback() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = tools(dir);
+    ffi_client(dir);
+    fs::create_dir_all(dir.join("layout/lib, x=1")).unwrap();
+    fs::create_dir(dir.join("layout/bin")).unwrap();
+    let lib = "layout/lib, x=1/lib host.so.3.4";
+    cc(dir, &["-fPIC", "-shared", "impl, x=1.c", "-o", lib]);
+    let args = [
+        "build",
+        "app.xeno",
+        "--release",
+        "--allow-ffi",
+        "--link",
+        lib,
+        "-o",
+        "layout/bin/app",
+    ];
+    for name in ["libc.so.6", "libgcc_s.so.1"] {
+        let shadow = dir.join("layout/lib, x=1").join(name);
+        fs::write(&shadow, b"").unwrap();
+        assert!(!run(dir, &driver, &args).status.success());
+        assert!(!dir.join("layout/bin/app").exists());
+        fs::remove_file(shadow).unwrap();
+    }
+    success(run(dir, &driver, &args));
+    fs::rename(dir.join("layout"), dir.join("moved")).unwrap();
+    let result = dir.join("moved/bin/app");
+    let image = String::from_utf8(success(
+        Command::new("readelf")
+            .args(["-dW"])
+            .arg(&result)
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert!(
+        image.contains("$ORIGIN/../lib, x=1")
+            && image.contains("[lib host.so.3.4]")
+            && !image.contains(dir.to_str().unwrap()),
+        "{image}"
+    );
+    assert_eq!(success(run(dir, &result, &[])), b"42\n");
+}

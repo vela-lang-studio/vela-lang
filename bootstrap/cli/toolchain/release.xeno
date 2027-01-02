@@ -1,0 +1,105 @@
+// A RUNPATH directory also participates in resolution of implicit libraries.
+fn driver_check_runtime_names(path: &Vec<u8>) {
+    let file = host_values(path);
+    let parent = host_parent(&file);
+    let entries = lock_listing(&parent);
+    let bytes = host_bytes(&entries, 0);
+    let mut at = 0;
+    while at < vec::len(&entries) {
+        let entry = lock_next(&entries, at);
+        if link_runtime_library(&bytes, link_span { start: entry.start, end: entry.end }) {
+            pkg_fail_at("shadowed runtime library ", &entries, entry);
+        }
+        at = entry.end + 1;
+    }
+    return;
+}
+
+// C inputs join the program object in an in-memory bundle. Explicit objects
+// and indexed archives retain their command-line order. DSOs follow both.
+fn driver_release_inputs(links: &Vec<i64>, cwd: &Vec<u8>, sources: &mut Vec<u8>,
+                         args: &mut Vec<u8>, libraries: &mut Vec<u8>) {
+    let mut archive = false;
+    let mut i = 0;
+    while i < vec::len(links) {
+        let raw = env::arg(vec::get(links, i));
+        let data = driver_read_link(&raw);
+        let path = link_absolute(cwd, &raw);
+        let all = link_span { start: 0, end: vec::len(&path) };
+        let name = link_basename(&path, all);
+        if link_is_library(&path, name) {
+            driver_check_runtime_names(&path);
+            link_add(libraries, &path, &data);
+        } else {
+            pkg_check(vec::len(libraries) == 0, "shared libraries must follow all objects and archives");
+            if link_suffix(&path, name, ".c") {
+                pkg_check(!archive, "C sources must precede archives");
+                link_copy(sources, &path, all);
+                vec::push(sources, u8(0));
+            } else {
+                if link_suffix(&path, name, ".o") {
+                    link_check_object(&data, false);
+                } else {
+                    pkg_check(link_suffix(&path, name, ".a"), "expected a .c, .o, .a or .so file");
+                    let mut members = vec::new();
+                    let index = archive_index(&data, link_span { start: 0, end: vec::len(&data) }, &mut members);
+                    archive = true;
+                }
+                link_copy(args, &path, all);
+                vec::push(args, u8(0));
+            }
+        }
+        i = i + 1;
+    }
+    driver_shadows(libraries);
+    return;
+}
+
+fn driver_release_objects(cc: &Vec<u8>, source: &Vec<u8>, header: &Vec<u8>, sources: &Vec<u8>) -> Vec<u8> {
+    let object = driver_cc_compile(cc, source, false);
+    if vec::len(sources) == 0 { return object; }
+    let mut bundle = vec::new(u8);
+    let mut application = vec::new(u8);
+    link_text(&mut application, "program.o");
+    link_add(&mut bundle, &application, &object);
+    let mut at = 0;
+    while at < vec::len(sources) {
+        let mut path = vec::new(u8);
+        let mut member = vec::new(u8);
+        archive_decimal(&mut member, at);
+        link_text(&mut member, ".o");
+        while vec::get(sources, at) != u8(0) {
+            vec::push(&mut path, vec::get(sources, at));
+            at = at + 1;
+        }
+        at = at + 1;
+        let host = driver_cc_host(cc, header, &path);
+        link_add(&mut bundle, &member, &host);
+    }
+    return link_archive(&bundle);
+}
+
+fn driver_release(input: Vec<i64>, cc: &Vec<u8>, links: &Vec<i64>, output: &Vec<u8>) -> Vec<u8> {
+    let mut cwd = vec::new(u8);
+    pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
+    let path = link_absolute(&cwd, output);
+    let mut hosts = vec::new(u8);
+    let mut args = vec::new(u8);
+    let mut libraries = vec::new(u8);
+    driver_release_inputs(links, &cwd, &mut hosts, &mut args, &mut libraries);
+    let dynamic = driver_cc_libraries(&libraries, &path);
+    link_copy(&mut args, &dynamic, link_span { start: 0, end: vec::len(&dynamic) });
+    let mut header = vec::new(u8);
+    if vec::len(&hosts) != 0 {
+        let mut snapshot = vec::new();
+        pkg_append(&mut snapshot, &input, pkg_all(&input));
+        let text = compile_header(snapshot);
+        header = host_bytes(&text, 0);
+    }
+    // The option parser requires explicit FFI permission for every link input.
+    let source = c::translation_unit(input, vec::len(links) != 0);
+    let objects = driver_release_objects(cc, &source, &header, &hosts);
+    let mut image = driver_cc_link(cc, &objects, &args);
+    link_finish_libraries(&mut image, &libraries, &path);
+    return image;
+}

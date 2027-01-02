@@ -4,6 +4,7 @@ jit.xeno
 linux_tools.xeno
 linux_cc.xeno
 linux_cc_dynamic.xeno
+release.xeno
 evidence.xeno
 test_native.xeno
 test.xeno
