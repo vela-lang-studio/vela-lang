@@ -116,7 +116,7 @@ fn link_tables(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, libraries:
         let path = link_runpath(data, libraries, output);
         runpath = link_string_add(&mut names, &path, link_span { start: 0, end: vec::len(&path) });
     }
-    let text = link_span { start: 512, end: vec::len(out) };
+    let text = link_span { start: link_text_start(), end: vec::len(out) };
     let first = link_align(text.end, 8);
     link_fill(out, first);
     let mut imports = vec::new();
@@ -134,7 +134,7 @@ fn link_tables(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, libraries:
     link_fill(out, rel);
     let relocations = link_span { start: rel, end: rel + count * 24 };
 
-    let writable = link_align(relocations.end, 4096);
+    let writable = link_align(relocations.end, link_page_size());
     let got = link_span { start: writable, end: writable + count * 8 };
     i = 0;
     while i < count {
@@ -162,7 +162,7 @@ fn link_tables(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, libraries:
     if !shared { link_tag(out, 0x6fff_fffb, 0x0800_0000); } // DF_1_PIE
     link_tag(out, 0, 0);
     let dynamic = link_span { start: got.end, end: vec::len(out) };
-    let bss = link_align(dynamic.end, 4096);
+    let bss = link_align(dynamic.end, link_page_size());
     link_check(bss + memory <= 0x7fff_ffff, "linked program too large");
     return link_dynamic_tables { text: text, symbols: symbols, strings: strings, hash: hash,
         relocations: relocations, got: got, interpreter: interpreter, dynamic: dynamic,
@@ -177,14 +177,14 @@ fn link_dynamic_segments(out: &mut Vec<u8>, tables: link_dynamic_tables, entry: 
     if entry != 0 {
         let interp = tables.interpreter;
         let n = interp.end - interp.start;
-        link_segment(out, 0, 6, 4, 64, 7 * 56, 7 * 56, 8); // PT_PHDR
+        link_segment(out, 0, 6, 4, 64, link_pie_headers(), link_pie_headers(), 8); // PT_PHDR
         link_segment(out, 1, 3, 4, interp.start, n, n, 1); // PT_INTERP
         load = 2;
     }
     link_header(out, entry, load + 5);
     let rx = tables.relocations.end;
-    link_segment(out, load, 1, 5, 0, rx, rx, 4096); // PT_LOAD RX
-    link_segment(out, load + 1, 1, 6, rw, size, tables.bss.end - rw, 4096); // PT_LOAD RW
+    link_segment(out, load, 1, 5, 0, rx, rx, link_page_size()); // PT_LOAD RX
+    link_segment(out, load + 1, 1, 6, rw, size, tables.bss.end - rw, link_page_size()); // PT_LOAD RW
     link_segment(out, load + 2, 2, 6, tables.dynamic.start, dynamic_size, dynamic_size, 8); // PT_DYNAMIC
     link_segment(out, load + 3, 0x6474e552, 4, rw, size, tables.bss.start - rw, 1); // PT_GNU_RELRO
     link_segment(out, load + 4, 0x6474e551, 6, 0, 0, 0, 16); // PT_GNU_STACK

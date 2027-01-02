@@ -3,7 +3,7 @@ fn link_address(address: i64, bss: i64) -> i64 {
     return address;
 }
 
-fn link_operand(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, globals: &Vec<i64>, base: i64, index: i64) -> i64 {
+fn link_operand(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, globals: &Vec<i64>, base: i64, index: i64, kind: i64) -> i64 {
     link_check(index < (elf.symbols.end - elf.symbols.start) / 24, "invalid relocation symbol index");
     let symbol = link_symbol_at(data, elf, elf.symbols.start + index * 24);
     if symbol.binding == 0 {
@@ -12,13 +12,18 @@ fn link_operand(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, globals: &
     let name = symbol.name;
     let global = link_find(globals, data, name);
     if global == 0 { link_reject_name(data, name, "undefined symbol"); }
-    return link_global_at(globals, global).address;
+    let target = link_global_at(globals, global);
+    if (link_call_relocation(kind) || (symbol.info & 15) == 2) && (target.info & 15) != 2 {
+        link_reject_name(data, name, "expected function");
+    }
+    return target.address;
 }
 
 // Only process RELA sections applied to the loaded image.
 fn link_relocate_section(out: &mut Vec<u8>, data: &Vec<u8>, elf: link_elf, p: i64, base: i64,
                          placements: &Vec<i64>, globals: &Vec<i64>, bss: i64) {
     let index = link_read(data, p + 44, 4);
+    link_check(index != 0, "invalid ELF relocation target");
     let section = link_section(elf.sections, index);
     if (link_read(data, section + 8, 8) & 2) == 0 { return; }
     let dst = vec::get(placements, base + index);
@@ -35,7 +40,7 @@ fn link_relocate_section(out: &mut Vec<u8>, data: &Vec<u8>, elf: link_elf, p: i6
         let symbol = link_read(data, i + 12, 4);
         let addend = link_read(data, i + 16, 8);
         link_check(offset >= 0 && offset < bytes, "invalid ELF relocation offset");
-        let operand = link_operand(data, elf, placements, globals, base, symbol);
+        let operand = link_operand(data, elf, placements, globals, base, symbol, kind);
         link_patch(out, kind, link_address(operand, bss), addend, dst + offset, bytes - offset);
         i = i + 24;
     }
