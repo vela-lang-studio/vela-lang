@@ -33,6 +33,20 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
 }
 
 #[test]
+fn driver_argument_prefix_is_not_visible_to_the_program() {
+    let driver = packed().replace(
+        include_str!("../bootstrap/backends/interpreter/stream.xeno"),
+        "fn main(){interpret_source(read_source(),2);return;}",
+    );
+    let vm = xeno::compile(&driver).unwrap();
+    let source = b"fn main()->i64 {assert env::count()==1;let arg=env::arg(0);return i64(vec::get(&arg,0));}";
+    let mut output = Vec::new();
+    vm.run_with_args(&mut &source[..], &mut output, &[b"run", b"program", b"*"])
+        .unwrap();
+    assert_eq!(output, b"42\n");
+}
+
+#[test]
 fn c_imports_and_entryless_exports_are_rejected_before_guest_output() {
     let vm = interpreter();
     seed_failure(
@@ -298,9 +312,11 @@ fn stream_input(source: &str, input: &[u8]) {
     }}",
         source.len()
     );
-    let vm =
-        xeno::compile(&packed().replace(include_str!("../bootstrap/cli/stream.xeno"), &driver))
-            .unwrap();
+    let vm = xeno::compile(&packed().replace(
+        include_str!("../bootstrap/backends/interpreter/stream.xeno"),
+        &driver,
+    ))
+    .unwrap();
     let mut expected = Vec::new();
     xeno::compile(source)
         .unwrap()

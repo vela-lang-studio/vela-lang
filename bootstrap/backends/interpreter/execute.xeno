@@ -1,4 +1,9 @@
 fn publish_image(out: &Vec<i64>) {
+    vm_execute(out, 0);
+    return;
+}
+
+fn vm_execute(out: &Vec<i64>, skip_args: i64) {
     let mut f = vec::get(out, 1);
     let mut pc = vec::get(out, f + 1);
     let mut values = vec::new();
@@ -91,7 +96,7 @@ fn publish_image(out: &Vec<i64>) {
             pc = pc + a;
         }
         if op == 15 {
-            let value = vm_builtin(out, &values, &mut heap, temps, pc, a, b, pos);
+            let value = vm_builtin(out, &values, &mut heap, temps, pc, a, b, pos, skip_args);
             if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
             pc = pc + b;
         }
