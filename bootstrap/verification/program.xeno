@@ -100,6 +100,7 @@ fn save_operand(out: &mut Vec<i64>) { return; }
 // 13 is a loop, 14 the end of its test, 15 a measure and 16 a recursive call.
 // 17 is a UTF-8 literal, 18 reads a length, and 19 reads a UTF-8 byte.
 // 20..24 cover vector creation, get, push, pop and set. Set carries a third operand.
+// 25 binds one exclusive parameter to its entry write range.
 // Operators use their source token bytes. The type is carried by each temporary.
 struct ProofStep { kind: i64, pos: i64, id: i64, a: i64, b: i64 }
 

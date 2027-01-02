@@ -9,7 +9,7 @@ fn index_writes(out: &mut Vec<i64>, f: ProofFunction) {
         if op.kind == 2 && is_exclusive(type_of(op.id)) {
             let index = op.id >> 32;
             while vec::len(&slots) <= index { vec::push(&mut slots, 0); }
-            vec::set(&mut slots, index, op.a + 2);
+            vec::set(&mut slots, index, proof_slot(op.a));
         }
         if op.kind >= 22 && op.kind <= 24 {
             let slot = vec::get(&slots, op.a >> 32);
@@ -35,25 +35,6 @@ fn index_writes(out: &mut Vec<i64>, f: ProofFunction) {
     return;
 }
 
-fn with_length(smt: &mut Vec<i64>, sequence: i64, size: i64) -> i64 {
-    let index = constant(smt, 14, -1);
-    return store_element(smt, sequence, index, size);
-}
-
-fn vector_item_at(smt: &mut Vec<i64>, source: i64, index: i64) -> i64 {
-    let ty = element_type(type_of(source));
-    if width(ty) == 64 { return binary(smt, ty, "select", source, index); }
-    let value = define(smt, ty);
-    smt_text("((_ extract ");
-    smt_number(width(ty) - 1);
-    smt_text(" 0) (select ");
-    term(source);
-    smt_text(" ");
-    term(index);
-    smt_line(")))");
-    return value;
-}
-
 fn prove_vector_write(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     temps: &mut Vec<i64>, at: i64, op: ProofStep) {
     if op.kind == 20 {
@@ -70,23 +51,24 @@ fn prove_vector_write(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
         let value = temporary(temps, vec::get(out, at + 5));
         let valid = binary(smt, 2, "bvult", index, size);
         query(smt, path_id, valid, op.pos, "vector index", false);
-        vec::set(state, op.a, store_element(smt, source, index, value));
+        prove_write(smt, state, op.a, index, op.pos);
+        vec::set(state, op.a, store_element(smt, source, index, value, size));
         return;
     }
+    prove_write(smt, state, op.a, 0, op.pos);
     let one = constant(smt, 14, 1);
     if op.kind == 22 {
         let limit = constant(smt, 14, 0x7fff_ffff_ffff_ffff);
         let room = binary(smt, 2, "bvult", size, limit);
         query(smt, path_id, room, op.pos, "vector length overflow", false);
-        let updated = store_element(smt, source, size, temporary(temps, op.b));
         let longer = binary(smt, 14, "bvadd", size, one);
-        vec::set(state, op.a, with_length(smt, updated, longer));
+        vec::set(state, op.a, store_element(smt, source, size, temporary(temps, op.b), longer));
     } else {
         assert op.kind == 23;
         let nonempty = binary(smt, 2, "bvuge", size, one);
         query(smt, path_id, nonempty, op.pos, "empty vector", false);
         let last = binary(smt, 14, "bvsub", size, one);
-        remember(temps, op.id, vector_item_at(smt, source, last));
+        remember(temps, op.id, element_at(smt, source, last));
         vec::set(state, op.a, with_length(smt, source, last));
     }
     return;

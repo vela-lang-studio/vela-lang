@@ -1,0 +1,81 @@
+// vN is the length. eN is a unary read function at the exact element width.
+// This keeps bounds independent of the chain of element updates.
+fn element_map(id: i64) {
+    smt_text("e");
+    smt_number(id >> 32);
+    return;
+}
+
+fn arbitrary_elements(id: i64) {
+    smt_text("(declare-fun ");
+    element_map(id);
+    smt_text(" ((_ BitVec 64)) ");
+    sort(element_type(type_of(id)));
+    smt_line(")");
+    return;
+}
+
+fn begin_elements(id: i64) {
+    smt_text("(define-fun ");
+    element_map(id);
+    smt_text(" ((i (_ BitVec 64))) ");
+    sort(element_type(type_of(id)));
+    smt_text(" ");
+    return;
+}
+
+fn read_element(source: i64) {
+    smt_text("(");
+    element_map(source);
+    smt_text(" i)");
+    return;
+}
+
+fn element_at(smt: &mut Vec<i64>, source: i64, index: i64) -> i64 {
+    let value = define(smt, element_type(type_of(source)));
+    smt_text("(");
+    element_map(source);
+    smt_text(" ");
+    term(index);
+    smt_line("))");
+    return value;
+}
+
+fn begin_sequence(smt: &mut Vec<i64>, ty: i64, size: i64) -> i64 {
+    let id = define(smt, ty);
+    term(size);
+    smt_line(")");
+    begin_elements(id);
+    return id;
+}
+
+fn with_length(smt: &mut Vec<i64>, source: i64, size: i64) -> i64 {
+    let id = begin_sequence(smt, type_of(source), size);
+    read_element(source);
+    smt_line(")");
+    return id;
+}
+
+fn store_element(smt: &mut Vec<i64>, source: i64, index: i64, value: i64, size: i64) -> i64 {
+    let id = begin_sequence(smt, type_of(source), size);
+    smt_text("(ite (= i ");
+    term(index);
+    smt_text(") ");
+    term(value);
+    smt_text(" ");
+    read_element(source);
+    smt_line("))");
+    return id;
+}
+
+fn merge_elements(id: i64, test: i64, left: i64, right: i64) {
+    begin_elements(id);
+    smt_text("(ite ");
+    term(test);
+    smt_text(" ");
+    read_element(left);
+    smt_text(" ");
+    read_element(right);
+    smt_line("))");
+    return;
+}

@@ -19,6 +19,7 @@ fn merge_value(smt: &mut Vec<i64>, test: i64, left: i64, right: i64) -> i64 {
     smt_text(" ");
     term(right);
     smt_line("))");
+    if is_vector(type_of(id)) { merge_elements(id, test, left, right); }
     return id;
 }
 
@@ -39,7 +40,7 @@ fn prove_if(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: ProofFu
     while i < count {
         let id = merge_value(smt, test, vec::get(&yes, i), vec::get(state, i));
         vec::set(state, i, id);
-        i = i + 1;
+        i = i + 3;
     }
     let continuation = binary(smt, 2, "or", vec::get(&yes, 0), vec::get(state, 0));
     vec::set(state, 0, continuation);
@@ -55,7 +56,7 @@ fn enter_short(smt: &mut Vec<i64>, state: &mut Vec<i64>, skipped: &mut Vec<i64>,
     let mut i = 2;
     while i < vec::len(state) {
         vec::push(skipped, vec::get(state, i));
-        i = i + 1;
+        i = i + 3;
     }
     vec::push(skipped, guard);
     vec::set(state, 0, binary(smt, 2, "and", path_id, guard));
@@ -66,7 +67,7 @@ fn leave_short(smt: &mut Vec<i64>, state: &mut Vec<i64>, skipped: &mut Vec<i64>)
     let guard = vec::pop(skipped);
     let mut i = vec::len(state);
     while i > 2 {
-        i = i - 1;
+        i = i - 3;
         let id = merge_value(smt, guard, vec::get(state, i), vec::pop(skipped));
         vec::set(state, i, id);
     }

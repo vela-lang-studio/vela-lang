@@ -1,0 +1,93 @@
+// The state starts with path and result. Each binding holds its changing
+// value and two immutable entry symbols. Zero bounds denote no restriction.
+fn proof_slot(index: i64) -> i64 { return 2 + 3 * index; }
+fn push_binding(state: &mut Vec<i64>, id: i64) {
+    vec::push(state, id);
+    vec::push(state, 0);
+    vec::push(state, 0);
+    return;
+}
+
+struct WriteRange { first: i64, stop: i64 }
+
+fn write_range(state: &Vec<i64>, slot: i64) -> WriteRange {
+    return WriteRange { first: vec::get(state, slot + 1), stop: vec::get(state, slot + 2) };
+}
+
+fn record_write_ranges(out: &Vec<i64>) -> bool { return true; }
+
+fn emit_write_range(out: &mut Vec<i64>, slot: i64, first: i64, stop: i64, pos: i64) {
+    record_step(out, 25, pos, proof_slot(slot), first, stop);
+    return;
+}
+
+fn prove_range(smt: &mut Vec<i64>, state: &mut Vec<i64>, temps: &Vec<i64>, op: ProofStep) {
+    let first = temporary(temps, op.a);
+    let stop = temporary(temps, op.b);
+    let size = sequence_length(smt, vec::get(state, op.id));
+    // Unsigned comparison with the nonnegative length excludes negatives.
+    let ordered = binary(smt, 2, "bvule", first, stop);
+    let fits = binary(smt, 2, "bvule", stop, size);
+    let valid = binary(smt, 2, "and", ordered, fits);
+    query(smt, vec::get(state, 0), valid, op.pos, "invalid modifies range", false);
+    vec::set(state, op.id + 1, first);
+    vec::set(state, op.id + 2, stop);
+    return;
+}
+
+fn prove_write(smt: &mut Vec<i64>, state: &Vec<i64>, slot: i64, index: i64, pos: i64) {
+    let region = write_range(state, slot);
+    if region.first == 0 { return; }
+    // Resizing operations have no element index and are forbidden.
+    let mut valid = -1;
+    if index != 0 {
+        let start = binary(smt, 2, "bvule", region.first, index);
+        let end = binary(smt, 2, "bvult", index, region.stop);
+        valid = binary(smt, 2, "and", start, end);
+    }
+    query(smt, vec::get(state, 0), valid, pos, "write outside modifies range", false);
+    return;
+}
+
+fn prove_forward(smt: &mut Vec<i64>, path_id: i64, outer: WriteRange, inner: WriteRange, pos: i64) {
+    if outer.first == 0 { return; }
+    let mut valid = -1;
+    if inner.first != 0 {
+        let empty = binary(smt, 2, "=", inner.first, inner.stop);
+        let starts = binary(smt, 2, "bvule", outer.first, inner.first);
+        let ends = binary(smt, 2, "bvule", inner.stop, outer.stop);
+        let subset = binary(smt, 2, "and", starts, ends);
+        valid = binary(smt, 2, "or", empty, subset);
+    }
+    query(smt, path_id, valid, pos, "call outside modifies range", false);
+    return;
+}
+
+// An arbitrary read after a call or a loop back edge must still observe
+// the original elements outside the frozen entry range.
+fn freshen_slot(smt: &mut Vec<i64>, state: &mut Vec<i64>, slot: i64, keep_length: bool) {
+    let original = vec::get(state, slot);
+    let unknown = arbitrary(smt, type_of(original));
+    let region = write_range(state, slot);
+    let mut value_id = unknown;
+    if region.first != 0 {
+        let size = sequence_length(smt, original);
+        value_id = begin_sequence(smt, type_of(original), size);
+        smt_text("(ite (and (bvule ");
+        term(region.first);
+        smt_text(" i) (bvult i ");
+        term(region.stop);
+        smt_text(")) ");
+        read_element(unknown);
+        smt_text(" ");
+        read_element(original);
+        smt_line("))");
+    } else {
+        if keep_length {
+            let length = sequence_length(smt, original);
+            value_id = with_length(smt, unknown, length);
+        }
+    }
+    vec::set(state, slot, value_id);
+    return;
+}

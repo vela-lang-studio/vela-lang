@@ -15,7 +15,8 @@ fn term(id: i64) {
 
 fn sort(ty: i64) {
     if ty == 2 { smt_text("Bool"); return; }
-    if ty == 3 || is_vector(ty) { smt_text("(Array (_ BitVec 64) (_ BitVec 64))"); return; }
+    if is_vector(ty) { smt_text("(_ BitVec 64)"); return; }
+    if ty == 3 { smt_text("(Array (_ BitVec 64) (_ BitVec 64))"); return; }
     smt_text("(_ BitVec ");
     smt_number(width(ty));
     smt_text(")");
@@ -29,7 +30,13 @@ fn arbitrary(smt: &mut Vec<i64>, ty: i64) -> i64 {
     smt_text(" ");
     sort(ty);
     smt_line(")");
-    if ty == 3 || is_vector(ty) {
+    if is_vector(ty) {
+        arbitrary_elements(id);
+        smt_text("(assert (bvsge ");
+        term(id);
+        smt_line(" #x0000000000000000))");
+    }
+    if ty == 3 {
         smt_text("(assert (bvsge (select ");
         term(id);
         smt_line(" #xffffffffffffffff) #x0000000000000000))");

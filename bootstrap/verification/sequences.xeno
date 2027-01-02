@@ -1,5 +1,3 @@
-// The element at index -1 holds the logical length. No valid data index
-// can reach that slot, since every length fits a nonnegative signed word.
 fn mark_sequence(out: &mut Vec<i64>, feature: i64) {
     let used = vec::get(out, 3);
     vec::set(out, 3, used | feature);
@@ -58,6 +56,8 @@ fn as_type(id: i64, ty: i64) -> i64 {
 }
 
 fn sequence_length(smt: &mut Vec<i64>, source: i64) -> i64 {
+    if is_vector(type_of(source)) { return source - type_of(source) + 14; }
+    // The shared text model reserves index -1 for the logical byte length.
     let id = define(smt, 14);
     smt_text("(select ");
     term(source);
@@ -65,21 +65,14 @@ fn sequence_length(smt: &mut Vec<i64>, source: i64) -> i64 {
     return id;
 }
 
-fn store_element(smt: &mut Vec<i64>, source: i64, index: i64, value: i64) -> i64 {
+fn store_text(smt: &mut Vec<i64>, source: i64, index: i64, value: i64) -> i64 {
     let id = define(smt, type_of(source));
     smt_text("(store ");
     term(source);
     smt_text(" ");
     term(index);
     smt_text(" ");
-    let bits = width(type_of(value));
-    if bits < 64 {
-        smt_text("((_ zero_extend ");
-        smt_number(64 - bits);
-        smt_text(") ");
-        term(value);
-        smt_text(")");
-    } else { term(value); }
+    term(value);
     smt_line("))");
     return id;
 }
@@ -90,12 +83,12 @@ fn literal_sequence(out: &Vec<i64>, smt: &mut Vec<i64>, start: i64, n: i64) -> i
     while i < n {
         let index = constant(smt, 14, i);
         let value = constant(smt, 14, vec::get(out, start + i));
-        data = store_element(smt, data, index, value);
+        data = store_text(smt, data, index, value);
         i = i + 1;
     }
     let length_slot = constant(smt, 14, -1);
     let length = constant(smt, 14, n);
-    return store_element(smt, data, length_slot, length);
+    return store_text(smt, data, length_slot, length);
 }
 
 fn prove_sequence(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
@@ -118,13 +111,7 @@ fn prove_sequence(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
         remember(temps, op.id, binary(smt, 14, "text_byte", source, index));
     } else {
         arithmetic(smt, state, assume, valid, op.pos, "vector index");
-        remember(temps, op.id, vector_item_at(smt, source, index));
+        remember(temps, op.id, element_at(smt, source, index));
     }
-    return;
-}
-
-fn record_write_ranges(out: &Vec<i64>) -> bool { return true; }
-fn emit_write_range(out: &mut Vec<i64>, slot: i64, first: i64, stop: i64, pos: i64) {
-    unsupported(out);
     return;
 }

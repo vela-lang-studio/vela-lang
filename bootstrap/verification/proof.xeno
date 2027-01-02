@@ -28,12 +28,12 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     while i < stop {
         let op = proof_step(out, i);
         let mut next = after_step(i, op);
-        assert op.kind >= 1 && op.kind <= 24 || op.kind >= 32;
+        assert op.kind >= 1 && op.kind <= 25 || op.kind >= 32;
         let path_id = vec::get(state, 0);
         if op.kind == 1 {
             remember(&mut temps, op.id, constant(smt, type_of(op.id), op.a));
         }
-        if op.kind == 2 { remember(&mut temps, op.id, as_type(vec::get(state, 2 + op.a), type_of(op.id))); }
+        if op.kind == 2 { remember(&mut temps, op.id, as_type(vec::get(state, proof_slot(op.a)), type_of(op.id))); }
         if op.kind == 3 { remember(&mut temps, op.id, as_type(vec::get(state, 1), type_of(op.id))); }
         if op.kind == 4 {
             let test = temporary(&temps, op.id);
@@ -50,8 +50,8 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
         }
         if op.kind == 5 || op.kind == 14 { vec::set(state, 1, temporary(&temps, op.id)); }
         if op.kind == 6 {
-            let slot = 2 + op.a;
-            if slot == vec::len(state) { vec::push(state, 0); }
+            let slot = proof_slot(op.a);
+            if slot == vec::len(state) { push_binding(state, 0); }
             vec::set(state, slot, temporary(&temps, op.id));
         }
         if op.kind == 7 {
@@ -97,6 +97,7 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
         if op.kind >= 17 && op.kind <= 24 {
             prove_sequence(out, smt, state, &mut temps, i, op, mode == 4);
         }
+        if op.kind == 25 { prove_range(smt, state, &temps, op); }
         if op.kind >= 32 {
             let id = operation(smt, state, mode == 4, op, temporary(&temps, op.a), temporary(&temps, op.b));
             remember(&mut temps, op.id, id);
@@ -126,7 +127,7 @@ fn publish_image(out: &Vec<i64>) {
         vec::push(&mut state, 0);
         let mut i = at + 7;
         while i < f.start {
-            vec::push(&mut state, arbitrary(&mut smt, vec::get(out, i)));
+            push_binding(&mut state, arbitrary(&mut smt, vec::get(out, i)));
             i = i + 1;
         }
         let mut pre = 0;
@@ -143,7 +144,7 @@ fn publish_image(out: &Vec<i64>) {
             i = 0;
             while i < f.params {
                 let ty = vec::get(out, at + 7 + i);
-                if is_exclusive(ty) { vec::set(&mut candidate, 2 + i, arbitrary(&mut smt, ty)); }
+                if is_exclusive(ty) { vec::set(&mut candidate, proof_slot(i), arbitrary(&mut smt, ty)); }
                 i = i + 1;
             }
             prove_steps(out, &mut smt, &mut candidate, f, f.post, f.stop, 2);

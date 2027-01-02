@@ -160,6 +160,25 @@ pub(super) fn exclusive(dir: &Path) {
             dir,
             &source.replace("ensures vec::len", "modifies xs[0..0]; ensures vec::len"),
         ),
-        "unsupported operation in verification",
+        "write outside modifies range obligation counterexample",
     );
+}
+
+pub(super) fn vector_lengths(dir: &Path) {
+    let stores = (0..40)
+        .map(|i| format!("vec::set(xs, {i}, 3);"))
+        .collect::<String>();
+    let program = format!(
+        "fn main(){{return;}}
+        fn run(xs:&mut Vec<i64>, b:bool) requires vec::len(xs)==40; {{
+            {stores}
+            if b {{vec::push(xs,3);}} else {{let x=vec::pop(xs);}}
+            assert (b && vec::len(xs)==41) || (!b && vec::len(xs)==39);
+            assert vec::get(xs,0)==3;
+            return;
+        }}"
+    );
+    checked(dir, &program);
+    // Length tests must not traverse the forty element stores.
+    assert!(!emit(dir, &program).contains("#xffffffffffffffff"));
 }
