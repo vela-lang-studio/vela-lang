@@ -13,7 +13,27 @@
 
 ## 清单和锁的范围
 
-清单支持 `[package]` 中的 `name` 和 `version`，支持 `[dependencies]` 下的版本字符串、含 `path` 或 `version` 的单行内联表以及 `[dependencies.name]`。路径可同时附带约束。支持表和字段调序、注释、UTF-8 BOM、LF、CRLF、单引号字面串和无转义双引号串。包名使用 ASCII 标识符，排除关键字、类型和内建模块。未知或重复字段、缺少必需字段都会失败。当前不解析任意 TOML，顶层点键、顶层内联表、字符串转义、多行字符串和多行内联依赖表会被拒绝。
+[清单解析器](../bootstrap/project/manifest.xeno)读取 `package` 的 `name`、`version` 和可选的 `dependencies`。依赖可以是版本字符串，也可以由 `path`、`version` 或两者共同声明。显式的 `[package]`、`[dependencies]`、`[dependencies.scale]` 表与顶层点键、内联表都可使用。下面两份清单可分别替换[离线样例的根清单](../examples/offline/Xeno.toml)，原锁仍然有效。
+
+```toml
+package.name = "answer"
+package.version = "0.1.0"
+dependencies.scale.path = "scale"
+dependencies.units = "^1.0"
+dependencies.scale.version = "^1.0"
+```
+
+```toml
+package = { name = "answer", version = "0.1.0" }
+dependencies = {
+    scale = { path = "scale", version = "^1.0" },
+    units.version = "^1.0",
+}
+```
+
+点键的各段可用引号包围。顶层键必须写在第一个表头之前。`[dependencies]` 表内也可使用 `scale.path` 和 `scale.version`。同一依赖的两个字段可以隔着其他声明。内联表允许换行、注释和尾逗号，条目间仍须有逗号。内联表闭合后不能再给它补字段。点键定义过的表不能再用同名表头重开。重复定义、未知键或缺少必需字段都会失败。
+
+支持 UTF-8 BOM、LF、CRLF、单引号字面串和无转义双引号串。包名使用 ASCII 标识符，排除关键字、类型和内建模块。当前只覆盖这组清单语法，字符串转义和多行字符串仍会被拒绝。版本库包的摘要包含清单原文，即使仅改变写法，已有摘要也会失效。
 
 锁格式是 `format = 1` 和一组 `[[package]]`，每项要有名字、版本、来源及直接依赖数组。数组允许分行、注释和尾逗号。来源为根包 `.`、可编辑库 `path:相对位置` 或本地版本库 `vendor:包名/完整版本`。只有版本库有必填的 `checksum`。版本库在根目录的 `vendor/` 下。路径依赖相对声明它的清单计算，支持开头的 `../`、`./` 和重复斜杠。拒绝绝对依赖路径、指回根目录的路径和同一声明中普通目录名之后的 `..`，避免折叠未访问的目录。
 
@@ -28,6 +48,22 @@
 [离线样例](../examples/offline)的输出共 301 字节。编号 0 为 `units`，编号 1 为 `scale` 且依赖 0，编号 2 为 `answer` 且依赖 1 和 0。直接边保留按包名排序的顺序。把锁中 `units` 的摘要首位改掉后，两个第二代编译器生成的加载程序都以状态 1 退出，只输出 `#error project vendor checksum mismatch for vendor:units/1.2.0` 和一个 LF。
 
 ## 复验和架构复查
+
+### 点键和内联表
+
+[锁定加载](../tests/bootstrap_project.rs)、[首次建锁](../tests/bootstrap_lock.rs)和[编辑](../tests/bootstrap_project/edit.rs)使用同一个解析器。复查发现按依赖名到最后一个字段整段删除会误删中间的包字段或其他依赖。现在解析器按原文记录各次声明的位置，编辑器仅替换相应范围。点键按包名索引，每次命中后逐字节核对。刻意让 `Aa` 和 `BB` 使用相同散列值并交错声明时，路径和版本仍各自对应正确的依赖。锁格式、版本选择、路径检查和摘要输入均保持原样。
+
+[命令行回归](../tests/selfhost/edits.rs)对三种清单分别建锁、删除和加回路径库与版本库。每步都与种子比较清单内容和锁字节，再交叉读取对方的锁。16 种非法声明分别经 `check --locked`、`remove`、`update` 拒绝，原清单和锁保持不变。
+
+```sh
+cargo test --locked --offline --test bootstrap_project --test bootstrap_lock
+cargo test --locked --offline --test selfhost edits::
+CC=clang cargo test --locked --offline --test bootstrap_project --test bootstrap_lock both_second_generation
+```
+
+在 `9a7e652` 加上本轮项目模块改动后，[七包工具链](bootstrap-toolchain.md)连续三代与保留对象后独立链接的程序逐字节相同。将这份工具链的根依赖分别改成点键和多行内联表，六个依赖包改用内联表。每种写法以独立空缓存连续构建两次，四个程序仍与原程序一致。离线样例改用点键根清单和内联表路径库后，`verify --total` 通过 8 条标量义务，直接原生、解释器、JIT 和独立 Wasm 均输出 `42`。
+
+### 原始加载器的复验
 
 在 Linux x86-64 的仓库根目录运行。需要可离线构建的种子依赖、Python、GNU binutils、C 编译器和[项目回归所用工具](../README.md)。
 

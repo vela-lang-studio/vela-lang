@@ -76,7 +76,7 @@ P="$d/project"
 ## 兼容性与下一步
 
 - `--help` 都可用。无参数时种子显示帮助，自举保留标准输入编译协议，空输入报错，输入 `fn main()->i64{return 42;}` 输出 ELF。基点三工具均不识别 `-V` 和 `--version`，后续 `4176110` 已加入支持。
-- 常规 `[package]` 表通过。顶层点键 `package.name`、`package.version` 或顶层内联 `package = { … }` 可由种子读取，自举按[支持的 TOML 子集](bootstrap-project.md)拒绝。种子也不接受本次自举 `test --jit --node` 和 `verify --solver` 的路径参数。
+- 常规 `[package]` 表通过。顶层点键 `package.name`、`package.version` 或顶层内联 `package = { … }` 可由种子读取，早期自举工具拒绝。`6ac0eb1` 加入了[点键和内联表](bootstrap-project.md#点键和内联表)支持。仍拒绝转义与多行字符串。种子也不接受本次自举 `test --jit --node` 和 `verify --solver` 的路径参数。
 - 两边都拒绝省略 `return`、省略分号、向量移动后复用、常量零取余与越界窄化。自举输出 `#error byte` 并在标准错误报告断言，种子报告文件、行列和上下文。应在命令行补源位置映射并保留流式协议。
 - 四包项目增加 C 导出后，普通测试仍能运行，原生测试拒绝导出，JIT 测试拒绝 C ABI。独立应用的 JIT 仍能得到 45。不能把应用入口和库测试支持的边界混为一谈。
 
