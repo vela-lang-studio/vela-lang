@@ -47,6 +47,21 @@ class BenchTests(unittest.TestCase):
             self.assertEqual(len(row[stage + "_ms"]), 1)
             self.assertGreater(row["median_ms"][stage], 0)
 
+    def test_packed_vectors_use_the_byte_stream_for_every_storage_width(self):
+        script = pathlib.Path(__file__).with_name("packed_vectors.py")
+        result = subprocess.run(
+            [sys.executable, "-B", script, "--elements", "519", "--rounds", "1"],
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(result.stdout)
+        answers = [sum((i + x) & 255 for i in range(519)) for x in (17, 59)]
+        for width in (8, 16, 32, 64):
+            case = data["runs"][f"u{width}"]
+            self.assertEqual(case["outputs"], answers)
+            self.assertEqual(case["payload_bytes"], 519 * width // 8)
+            for name in ("direct", "release", "rust_opt"):
+                self.assertEqual(len(case["results"][name]["execute_ms"]), 12)
+
     def test_each_seed_occurs_in_both_measurement_orders(self):
         data = self.invoke("--samples", "4", "run", "--scale", "1")
         pairs = {(sample["seed"],sample["first"]) for sample in data["order"]}
