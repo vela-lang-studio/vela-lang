@@ -1,0 +1,8 @@
+pub extern "C" fn window_end(offset:u64, pairs:u64, trim:u64) -> u64
+    requires pairs <= u64(0x7fff_ffff_ffff_ffff);
+    requires offset <= u64(0xffff_ffff_ffff_ffff) - pairs * u64(2);
+    requires trim <= offset;
+    ensures result == (offset - trim) + (pairs << 1);
+{
+    return offset + pairs * u64(2) - trim;
+}

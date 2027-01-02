@@ -60,7 +60,10 @@ impl Project {
 fn append_type(out: &mut Vec<u8>, ty: Ty) {
     out.extend_from_slice(ty.name().as_bytes());
     out.push(0);
-    if let Ty::Slice(s) = ty {
+    if let Ty::Vector(item) = ty {
+        append_type(out, Ty::Int(item));
+    }
+    if let Ty::Slice(s) | Ty::VectorRef(s) = ty {
         out.push(u8::from(s.exclusive));
         append_type(out, Ty::Int(s.item));
     }

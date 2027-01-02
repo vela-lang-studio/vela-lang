@@ -28,7 +28,7 @@ impl TypeIds {
             | Ty::I64
             | Ty::U64
             | Ty::Str => I64,
-            Ty::Vector | Ty::Shared | Ty::Exclusive => vector::VECTOR_TYPE,
+            Ty::Vector(_) | Ty::VectorRef(_) => vector::VECTOR_TYPE,
             Ty::Unit => unreachable!("unit has no Wasm value"),
         }
     }
@@ -114,10 +114,10 @@ impl Usage {
 }
 
 fn uses_vectors(f: &Function) -> bool {
-    f.ret == Ty::Vector
+    f.ret.is_owner()
         || f.locals
             .iter()
-            .any(|l| l.ty == Ty::Vector || l.ty.is_vector_borrow())
+            .any(|l| l.ty.is_owner() || l.ty.is_vector_borrow())
 }
 
 impl Program {

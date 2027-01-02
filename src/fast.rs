@@ -239,7 +239,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn borrow(&mut self, id: usize, reg: u8) {
-        let owner = self.function.locals[id].ty == Ty::Vector;
+        let owner = self.function.locals[id].ty.is_owner();
         self.frame(if owner { 0x8d } else { 0x8b }, id, reg);
     }
 
@@ -328,7 +328,7 @@ impl<'a> Emitter<'a> {
             self.check(condition, rt::POSTCONDITION)?;
         }
         for (id, local) in f.locals.iter().enumerate() {
-            if local.ty == Ty::Vector {
+            if local.ty.is_owner() {
                 self.drop_vector(id);
             }
         }
@@ -441,7 +441,7 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
         self.expr(value)?;
-        if value.ty == Ty::Vector {
+        if value.ty.is_owner() {
             self.bytes.push(0x50);
             self.drop_vector(id);
             self.bytes.push(0x58);
@@ -490,6 +490,9 @@ impl<'a> Emitter<'a> {
             Kind::Builtin(builtin, args) => self.builtin(*builtin, args, expr.pos)?,
             Kind::Cast(inner) => {
                 self.expr(inner)?;
+                if self.ranges.fits(inner, expr.ty) {
+                    return Ok(());
+                }
                 if expr.ty.needs_sign_check(inner.ty) {
                     self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
                     self.trap(0x88, expr.pos, rt::OVERFLOW); // js
@@ -519,6 +522,21 @@ impl<'a> Emitter<'a> {
                 {
                     self.expr(left)?;
                     self.positive_divisor(*op, d);
+                } else if *op == Op::BitAnd
+                    && left.ty == Ty::I64
+                    && let Kind::Int(value) = right.kind
+                    && let Ok(mask) = u32::try_from(value)
+                {
+                    self.expr(left)?;
+                    match mask {
+                        0xff => self.extend(Ty::U8),
+                        0xffff => self.extend(Ty::U16),
+                        u32::MAX => self.extend(Ty::U32),
+                        _ => {
+                            self.bytes.push(0x25); // and eax, imm32
+                            self.bytes.extend(mask.to_le_bytes());
+                        }
+                    }
                 } else if let Kind::Int(value) = right.kind
                     && let Ok(n) = i32::try_from(value)
                     && (matches!(op, Op::Add | Op::Sub) || (*op == Op::Mul && left.ty.signed()))
@@ -551,14 +569,16 @@ impl<'a> Emitter<'a> {
             }
             Kind::Unit => self.bytes.extend([0x31, 0xc0]),
             Kind::Call(id, args) => self.call(*id, args)?,
-            Kind::Local(id) if expr.ty == Ty::Vector => {
+            Kind::Local(id) if expr.ty.is_owner() => {
                 self.slot(0x8d, *id);
                 self.bytes.extend([0x48, 0x89, 0xc1, 0x48, 0x8b, 0x01]); // mov rcx, rax / mov rax, [rcx]
                 self.bytes.extend([0x48, 0xc7, 0x01, 0, 0, 0, 0]); // clear the moved-from owner
             }
             Kind::Local(id) => self.slot(0x8b, *id),
             Kind::Borrow(id) => self.borrow(*id, 0),
-            Kind::Result if expr.ty == Ty::Shared => self.slot(0x8d, self.function.locals.len()),
+            Kind::Result if expr.ty.is_vector_borrow() => {
+                self.slot(0x8d, self.function.locals.len())
+            }
             Kind::Result => self.slot(0x8b, self.function.locals.len()),
         }
         Ok(())

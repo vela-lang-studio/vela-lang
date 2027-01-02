@@ -355,7 +355,7 @@ impl Body<'_> {
             Kind::Result => self.emit(I::LocalGet(self.result_temp)),
             Kind::Local(id) | Kind::Borrow(id) => {
                 self.emit(I::LocalGet(*id as u32));
-                if expr.ty == Ty::Vector {
+                if expr.ty.is_owner() {
                     self.clear_vector(*id as u32);
                 }
             }

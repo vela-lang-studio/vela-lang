@@ -25,6 +25,9 @@ else
 fi
 cd "$work"
 "$root/scripts/bootstrap-native-source.py" > compiler.vela
+if [ "$cross" = true ]; then
+    "$root/scripts/bootstrap-native-source.py" --c > velac.vela
+fi
 ./vela build compiler.vela -o stage1
 rm -- ./vela
 unset VELA CARGO_TARGET_DIR CC
@@ -88,6 +91,12 @@ for compiler in stage2 stage3; do
     test "$status" -eq 1
     test ! -s actual
     grep -q '^error at byte [0-9][0-9]*: assertion failed$' trap.err
+    for example in alignment packed_frame; do
+        PATH=/nonexistent "./$compiler" < "$root/examples/verified/$example.vela" > library
+        chmod +x library
+        PATH=/nonexistent ./library > actual
+        cmp expected actual
+    done
     reject "$compiler" 'fn main(){return}' 'expected ;'
     reject "$compiler" 'fn main()->i64{42;}' 'expected explicit return'
     reject "$compiler" 'fn main()->i64{return false;}' 'return type mismatch'
@@ -108,7 +117,7 @@ echo "Native ELF fixed point, independent programs, rejections and source mutati
 
 if [ "$cross" = true ]; then
     # Rebuild the C emitter using only the native compiler, then reverse roles.
-    PATH=/nonexistent ./stage2 < "$root/bootstrap/velac.vela" > emit-c
+    PATH=/nonexistent ./stage2 < velac.vela > emit-c
     chmod +x emit-c
     PATH=/nonexistent ./emit-c < compiler.vela > native.c
     "$host_cc" -std=c11 -O3 -I"$root/src/native" -x c - -o via-c < native.c

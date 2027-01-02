@@ -17,10 +17,10 @@ else
     rm -r -- "$work/seed"
 fi
 
-cd "$root"
-"$work/vela" build bootstrap/velac.vela --release -o "$work/stage1"
-cp bootstrap/velac.vela src/native/runtime.h "$work/"
 cd "$work"
+"$root/scripts/bootstrap-native-source.py" --c > velac.vela
+cp "$root/src/native/runtime.h" .
+./vela build velac.vela --release -o stage1
 rm -- ./vela
 unset VELA CARGO_TARGET_DIR
 export PATH=/usr/bin:/bin LC_ALL=C
@@ -65,11 +65,18 @@ fn append(xs: &mut Vec<i64>, a: i64, b: i64) {
 }
 SAMPLE
 printf 'sum=42\n' > expected
+printf '42\n' > number
 for compiler in stage2 stage3; do
     "./$compiler" < sample.vela > sample.c
     compile_c sample
     printf '\004\002' | ./sample > actual
     cmp expected actual
+    for example in alignment packed_frame; do
+        PATH=/nonexistent "./$compiler" < "$root/examples/verified/$example.vela" > library.c
+        compile_c library
+        PATH=/nonexistent ./library > actual
+        cmp number actual
+    done
     reject "$compiler" 'fn main(){return}' 'expected ;'
     reject "$compiler" 'fn main()->i64{return false;}' 'return type mismatch'
     reject "$compiler" 'fn main(){let x=vec::new();let y=x;let z=x;return;}' 'moved vector'

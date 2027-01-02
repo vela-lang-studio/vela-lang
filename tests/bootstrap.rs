@@ -4,6 +4,8 @@ use tempfile::TempDir;
 
 #[path = "bootstrap/slices.rs"]
 mod slices;
+#[path = "bootstrap/stdlib.rs"]
+mod stdlib;
 
 enum Format {
     C,
@@ -22,25 +24,18 @@ impl Session {
             work: tempfile::tempdir().unwrap(),
             format,
         };
+        let mut bundle = Command::new("scripts/bootstrap-native-source.py");
         let mut seed = Command::new(env!("CARGO_BIN_EXE_vela"));
-        seed.arg("build");
-        let source = match session.format {
-            Format::C => {
-                seed.args(["bootstrap/velac.vela", "--release"]);
-                include_bytes!("../bootstrap/velac.vela").to_vec()
-            }
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Format::Elf => {
-                let source = Command::new("scripts/bootstrap-native-source.py")
-                    .output()
-                    .unwrap();
-                assert!(source.status.success(), "{source:?}");
-                let path = session.work.path().join("compiler.vela");
-                fs::write(&path, &source.stdout).unwrap();
-                seed.arg(path);
-                source.stdout
-            }
-        };
+        let path = session.work.path().join("compiler.vela");
+        seed.arg("build").arg(&path);
+        if let Format::C = session.format {
+            bundle.arg("--c");
+            seed.arg("--release");
+        }
+        let packed = bundle.output().unwrap();
+        assert!(packed.status.success(), "{packed:?}");
+        let source = packed.stdout;
+        fs::write(&path, &source).unwrap();
         let output = seed
             .arg("-o")
             .arg(session.work.path().join("stage1"))
@@ -85,6 +80,7 @@ impl Session {
         let path = self.work.path().join("input");
         fs::write(&path, input).unwrap();
         Command::new(self.work.path().join(binary))
+            .env("PATH", "/nonexistent")
             .stdin(Stdio::from(fs::File::open(path).unwrap()))
             .output()
             .unwrap()
@@ -220,6 +216,7 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 }
 
 fn check_programs(session: Session) {
+    stdlib::check(&session);
     functions_and_control_flow(&session);
     operand_diagnostics(&session);
     fixed_width_integers(&session);
@@ -1626,23 +1623,11 @@ fn entry_rejections(session: &Session) {
 }
 
 fn write_ranges(session: &Session) {
-    // Keep the example's loop and contracts. The bootstrap subset lacks bytes::.
-    let (clear, _) = include_str!("../examples/verified/write_range.vela")
-        .split_once("fn main()")
-        .unwrap();
-    let source = format!(
-        "{clear}
-        fn main()->i64 {{
-            let mut v=vec::new();
-            vec::push(&mut v,41);
-            vec::push(&mut v,99);
-            vec::push(&mut v,1);
-            clear(&mut v,1,2);
-            assert vec::get(&v,1)==0;
-            return vec::get(&v,0)+vec::get(&v,2);
-        }}"
+    session.expect(
+        include_str!("../examples/verified/write_range.vela"),
+        b"",
+        b"42\n",
     );
-    session.expect(&source, b"", b"42\n");
 
     // Bounds can trap if evaluated. Ordinary compilation only checks their validity.
     let clauses = r#"modifies modifies[~(1/0)..vec::get(modifies,-1)];

@@ -6,7 +6,7 @@ pub fn check(function: &Function) -> Result<(), Diagnostic> {
         || function
             .locals
             .iter()
-            .any(|local| local.ty == Ty::Vector || local.ty.is_borrow())
+            .any(|local| local.ty.is_owner() || local.ty.is_borrow())
     {
         let mut state = State {
             function,
@@ -55,7 +55,7 @@ impl State<'_> {
                 Stmt::Let(id, expr) | Stmt::Assign(id, expr) => {
                     self.expr(expr)?;
                     self.path.moved.remove(id);
-                    if expr.ty == Ty::Vector && self.loop_inputs.is_some() {
+                    if expr.ty.is_owner() && self.loop_inputs.is_some() {
                         self.path.written.insert(*id);
                     }
                 }
@@ -188,14 +188,14 @@ impl State<'_> {
                         format!("use of moved vector '{}'", self.function.locals[*id].name),
                     ));
                 }
-                if self.function.locals[*id].ty == Ty::Vector {
+                if self.function.locals[*id].ty.is_owner() {
                     self.record_use(*id, expr.pos);
                 }
                 if expr.ty.is_borrow() {
                     self.borrow(*id, expr.pos, expr.ty.is_exclusive())?;
                 } else {
-                    self.access(*id, expr.pos, expr.ty == Ty::Vector)?;
-                    if expr.ty == Ty::Vector {
+                    self.access(*id, expr.pos, expr.ty.is_owner())?;
+                    if expr.ty.is_owner() {
                         self.path.moved.insert(*id);
                     }
                 }
