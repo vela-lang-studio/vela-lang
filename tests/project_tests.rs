@@ -280,6 +280,44 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_output_points_to_the_test_entry_or_explicit_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let calc = library_with_tests(tmp.path());
+    let test = calc.join("tests").join("aa.vela");
+    for (source, location) in [
+        ("fn main() -> i64 { return 17; }", "1:4"),
+        ("fn main() {\n    io::println(17);\n    return;\n}", "2:5"),
+    ] {
+        fs::write(&test, source).unwrap();
+        for args in [
+            &["test", "--locked"][..],
+            &["test", "--jit", "--locked"],
+            #[cfg(target_arch = "x86_64")]
+            &["test", "--native", "--locked"],
+        ] {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+                .current_dir(&calc)
+                .stdout(full)
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+            let report = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                report.contains(&format!("{}:{location}: error:", test.display()))
+                    && !report.contains(" passed"),
+                "{args:?}: {report}"
+            );
+        }
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn native_tests_run_temporary_elf_files_and_translate_traps_to_source_locations() {
