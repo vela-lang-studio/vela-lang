@@ -32,7 +32,7 @@ pub(super) fn check(session: &Session) {
 
 fn recompile_library(session: &Session) {
     let work = session.work.path();
-    for dir in ["bootstrap", "scripts", "std", "src/fast"] {
+    for dir in ["bootstrap", "scripts", "std", "src/backends/x86_64"] {
         fs::create_dir_all(work.join(dir)).unwrap();
     }
     let script = "scripts/bootstrap-native-source.py";
@@ -44,7 +44,7 @@ fn recompile_library(session: &Session) {
         "std/bytes.xeno",
         "std/math.xeno",
         "std/mem.xeno",
-        "src/fast/runtime.S",
+        "src/backends/x86_64/runtime.S",
     ] {
         fs::copy(path, work.join(path)).unwrap();
     }

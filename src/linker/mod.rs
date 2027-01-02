@@ -1,4 +1,5 @@
-use super::{Abi, Diagnostic, NativeTarget, Program};
+//! Link separately compiled native inputs or archive them for later use.
+use crate::{Diagnostic, NativeTarget, Program, ir::Abi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};

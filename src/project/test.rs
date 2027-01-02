@@ -1,5 +1,5 @@
 use super::{Project, read_text, reject_link};
-use crate::{Diagnostic, Program, parse::Module};
+use crate::{Diagnostic, Program, frontend::Module};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -78,7 +78,7 @@ impl ProjectTest<'_> {
             source: &self.source,
             base: self.base,
         };
-        crate::compile_modules(self.project.libraries().chain([test]))
+        crate::frontend::compile_modules(self.project.libraries().chain([test]))
     }
 
     /// Render an offset against the libraries, test entry and standard library.

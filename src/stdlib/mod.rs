@@ -8,17 +8,17 @@ const LIBRARIES: &[Source] = &[
     Source {
         name: "math",
         path: "std/math.xeno",
-        text: include_str!("../std/math.xeno"),
+        text: include_str!("../../std/math.xeno"),
     },
     Source {
         name: "mem",
         path: "std/mem.xeno",
-        text: include_str!("../std/mem.xeno"),
+        text: include_str!("../../std/mem.xeno"),
     },
     Source {
         name: "bytes",
         path: "std/bytes.xeno",
-        text: include_str!("../std/bytes.xeno"),
+        text: include_str!("../../std/bytes.xeno"),
     },
 ];
 
@@ -39,7 +39,7 @@ pub(super) fn sources(start: usize) -> impl Iterator<Item = (usize, &'static Sou
 // Only the functions supplied implicitly by the toolchain may be removed.
 pub(super) fn link<T>(
     program: &mut crate::Program,
-    groups: &mut [(crate::parse::Group, T)],
+    groups: &mut [(crate::ir::Group, T)],
     embedded: impl Iterator<Item = usize>,
 ) {
     let mut keep = vec![true; program.functions.len()];

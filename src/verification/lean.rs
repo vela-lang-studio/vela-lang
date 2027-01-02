@@ -24,7 +24,7 @@ fn approved(line: &str, name: &str) -> bool {
             })
 }
 
-pub(super) fn check(source: &mut String, counted: bool) -> Result<(), Diagnostic> {
+pub(crate) fn check(source: &mut String, counted: bool) -> Result<(), Diagnostic> {
     use std::fmt::Write;
     let mut names = std::iter::once("Xeno.object_correct")
         .chain(if counted { LOOP_RESULTS } else { &[] }.iter().copied());

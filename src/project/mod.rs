@@ -26,7 +26,7 @@ fn create(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
-    if !crate::parse::is_identifier(name) || crate::parse::builtin_module(name) {
+    if !crate::frontend::is_identifier(name) || crate::frontend::builtin_module(name) {
         return Err(format!("invalid package name {name:?}"));
     }
     Ok(())
@@ -181,17 +181,18 @@ impl Project {
 
     /// Compile in dependency order. Only an application supplies main.
     pub fn compile(&self) -> Result<crate::Program, crate::Diagnostic> {
-        crate::compile_modules(self.modules())
+        crate::frontend::compile_modules(self.modules())
     }
 
-    fn modules(&self) -> impl Iterator<Item = crate::parse::Module<'_>> {
-        self.sources().map(|(base, package)| crate::parse::Module {
-            package: Some((&package.name, &package.version)),
-            library: package.is_library(),
-            dependencies: &package.dependencies,
-            source: &package.source,
-            base,
-        })
+    fn modules(&self) -> impl Iterator<Item = crate::frontend::Module<'_>> {
+        self.sources()
+            .map(|(base, package)| crate::frontend::Module {
+                package: Some((&package.name, &package.version)),
+                library: package.is_library(),
+                dependencies: &package.dependencies,
+                source: &package.source,
+                base,
+            })
     }
 
     /// Interpret a diagnostic offset against the same snapshot used for compilation.

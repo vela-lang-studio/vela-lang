@@ -22,7 +22,7 @@ impl Program {
 
     pub(crate) fn link(
         &self,
-        modules: impl IntoIterator<Item = (crate::parse::Group, Fragment)>,
+        modules: impl IntoIterator<Item = (Group, Fragment)>,
     ) -> Result<Vec<u8>, Diagnostic> {
         self.require_xeno_abi()?;
         let function = &self.functions[self.entry()?];

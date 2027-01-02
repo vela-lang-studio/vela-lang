@@ -1,6 +1,6 @@
 mod amd64;
 mod elf;
-mod lean;
+use crate::verification::lean;
 use crate::{Diagnostic, compile, ir::*};
 
 #[derive(Debug)]
@@ -139,9 +139,9 @@ fn build(
             term,
             "Calls.",
             concat!(
-                include_str!("../proof/Prefix.lean"),
+                include_str!("../../../proof/Prefix.lean"),
                 "\n",
-                include_str!("../proof/Calls.lean")
+                include_str!("../../../proof/Calls.lean")
             ),
             Some(Call {
                 helper: h,
@@ -155,9 +155,9 @@ fn build(
             reflect_loop(body, function, pos)?,
             "Loop.",
             concat!(
-                include_str!("../proof/Loop.lean"),
+                include_str!("../../../proof/Loop.lean"),
                 "\n",
-                include_str!("../proof/Steps.lean")
+                include_str!("../../../proof/Steps.lean")
             ),
             None,
         )
@@ -211,7 +211,7 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
     };
     let mut lean = format!(
         "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\n{stack_measure}def text : List Nat := {text:?}\n\n{theorem}\n\nend Xeno\n",
-        model = include_str!("../proof/Compiler.lean")
+        model = include_str!("../../../proof/Compiler.lean")
     );
     lean::check(&mut lean, loop_pos.is_some())?;
     Ok(Certificate {

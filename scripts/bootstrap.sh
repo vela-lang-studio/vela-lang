@@ -19,7 +19,7 @@ fi
 
 cd "$work"
 "$root/scripts/bootstrap-native-source.py" --c > xenoc.xeno
-cp "$root/src/native/runtime.h" .
+cp "$root/src/backends/c/runtime.h" .
 ./xeno build xenoc.xeno --release -o stage1
 rm -- ./xeno
 unset XENO CARGO_TARGET_DIR

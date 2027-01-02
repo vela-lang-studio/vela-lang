@@ -19,7 +19,7 @@ impl Program {
                 "--no-wasm-jitless",
                 "--no-wasm-lazy-compilation",
                 "-e",
-                include_str!("../../scripts/wasm.cjs"),
+                include_str!("../../../scripts/wasm.cjs"),
                 "--",
                 "xeno-pipe",
             ])

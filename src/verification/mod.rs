@@ -2,6 +2,7 @@
 mod arrays;
 mod calls;
 mod frame;
+pub(crate) mod lean;
 mod records;
 mod scalar;
 mod sequence;
@@ -596,7 +597,7 @@ impl<'a> Proof<'a> {
             writeln!(prelude, "; total correctness of {scope}").unwrap();
         }
         if self.uses_text {
-            prelude.push_str(include_str!("verify/utf8.smt2"));
+            prelude.push_str(include_str!("utf8.smt2"));
         }
         for goal in &mut self.goals {
             goal.end += prelude.len();

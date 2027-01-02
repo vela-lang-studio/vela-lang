@@ -43,7 +43,7 @@ if args.c:
     sys.exit(0)
 
 with TemporaryDirectory() as work:
-    check_output(["as", "--64", root / "src/fast/runtime.S", "-o", "runtime.o"], cwd=work)
+    check_output(["as", "--64", root / "src/backends/x86_64/runtime.S", "-o", "runtime.o"], cwd=work)
     check_output(["ld", "-nostdlib", "-Ttext=0", "--entry=0", "-o", "runtime", "runtime.o"], cwd=work)
     check_output(["objcopy", "-O", "binary", "-j", ".text", "runtime", "image"], cwd=work)
     image = (Path(work) / "image").read_bytes()

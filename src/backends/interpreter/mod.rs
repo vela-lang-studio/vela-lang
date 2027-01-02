@@ -1,4 +1,4 @@
-use super::{Diagnostic, Program, ir::*};
+use crate::{Diagnostic, ir::*};
 #[cfg(target_os = "linux")]
 mod files;
 use std::io::{Read, Write};

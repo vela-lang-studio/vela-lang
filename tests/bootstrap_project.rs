@@ -645,7 +645,7 @@ fn both_second_generation_compilers_load_the_graph_and_name_a_bad_vendor_pin() {
                 let file = dir.join("generated.c");
                 fs::write(&file, generated.stdout).unwrap();
                 let out = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-                    .args(["-std=c11", "-Isrc/native"])
+                    .args(["-std=c11", "-Isrc/backends/c"])
                     .arg(file)
                     .arg("-o")
                     .arg(&binary)

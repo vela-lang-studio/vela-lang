@@ -1,5 +1,4 @@
 mod builtins;
-mod jit;
 mod locals;
 mod module;
 mod records;

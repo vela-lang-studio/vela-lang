@@ -231,7 +231,7 @@ impl<'s> Parser<'s, '_> {
             return Err(Diagnostic::new(pos, "C ABI requires a public struct"));
         }
         for name in std::iter::once(&record.name).chain(record.fields.iter().map(|f| &f.name)) {
-            if reserved_c_symbol(name) {
+            if declarations::reserved_c_symbol(name) {
                 return Err(Diagnostic::new(
                     pos,
                     format!("reserved C symbol '{name}' in struct"),

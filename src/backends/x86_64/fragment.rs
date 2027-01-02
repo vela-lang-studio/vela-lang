@@ -1,5 +1,5 @@
 use super::{Diagnostic, Emitter, Function};
-use crate::parse::Group;
+use crate::ir::Group;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 

@@ -70,7 +70,7 @@ impl Session {
             .args([
                 "-std=c11",
                 "-I",
-                "src/native",
+                "src/backends/c",
                 "-O3",
                 "-Werror=sign-compare",
             ])

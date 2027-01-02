@@ -1,5 +1,7 @@
 //! Bind dependency-ordered modules and decide which bodies must be checked.
-use super::{Diagnostic, Function, HashMap, HashSet, Program, Record, definitions, lex};
+use super::{
+    Diagnostic, Function, Group, HashMap, HashSet, Program, Record, declarations::definitions, lex,
+};
 
 pub(crate) struct Module<'s> {
     pub package: Option<(&'s str, &'s str)>,
@@ -15,11 +17,6 @@ pub(crate) fn program<'s>(
     bind::<()>(modules, None).map(|plan| plan.program)
 }
 
-pub(crate) struct Group {
-    pub range: std::ops::Range<usize>,
-    pub imports: Vec<usize>,
-}
-
 type Reuse<'a, T> = dyn FnMut(&Module<'_>, &[Record], &[Function], &[usize]) -> (bool, T) + 'a;
 
 pub(crate) struct LinkPlan<T> {
@@ -27,33 +24,10 @@ pub(crate) struct LinkPlan<T> {
     groups: Vec<(Group, T)>,
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-impl LinkPlan<crate::fast::Fragment> {
-    pub(crate) fn emit(
-        self,
-        allow_ffi: bool,
-    ) -> Result<crate::project::DevelopmentElf, Diagnostic> {
-        crate::check(&self.program)?;
-        if self.program.has_c_imports() && !allow_ffi {
-            return Err(Diagnostic::tool(
-                "C imports and link inputs require --allow-ffi",
-            ));
-        }
-        let mut checked_functions = 0;
-        let mut reused_packages = 0;
-        for (group, fragment) in &self.groups {
-            if fragment.reused() {
-                reused_packages += 1;
-            } else {
-                checked_functions += group.range.len();
-            }
-        }
-        let bytes = self.program.link(self.groups)?;
-        Ok(crate::project::DevelopmentElf {
-            bytes,
-            reused_packages,
-            checked_functions,
-        })
+impl<T> LinkPlan<T> {
+    // Never expose a partial program as an owned, fully checked Program.
+    pub(crate) fn link_to<R>(self, link: impl FnOnce(&Program, Vec<(Group, T)>) -> R) -> R {
+        link(&self.program, self.groups)
     }
 }
 
@@ -179,5 +153,6 @@ pub(crate) fn bind<'s, T>(
                 .flat_map(|ns| ns.functions.values().copied()),
         );
     }
+    super::check(&program)?;
     Ok(LinkPlan { program, groups })
 }

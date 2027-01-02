@@ -1,29 +1,8 @@
-use crate::{Diagnostic, Program, ir::*};
+use crate::{Diagnostic, NativeTarget, Program, ir::*};
 use std::fmt::Write;
 
 mod buffers;
-mod build;
 mod records;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NativeTarget {
-    Executable,
-    ApplicationObject,
-    Shared,
-    Static,
-    Object,
-    Freestanding,
-}
-
-impl NativeTarget {
-    fn has_main(self) -> bool {
-        matches!(self, Self::Executable | Self::ApplicationObject)
-    }
-
-    pub fn links(self) -> bool {
-        matches!(self, Self::Executable | Self::Shared)
-    }
-}
 
 fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
     match ty {
@@ -161,14 +140,14 @@ impl Program {
             }
             out.push_str("#define xeno_rt_freestanding 1\n");
         }
-        out.push_str(include_str!("native/runtime.h"));
+        out.push_str(include_str!("runtime.h"));
         if self.c_buffers() {
-            out.push_str(include_str!("native/buffers.h"));
+            out.push_str(include_str!("buffers.h"));
         }
         if target == NativeTarget::Freestanding
             && (!self.records.is_empty() || !self.arrays.is_empty())
         {
-            out.push_str(include_str!("native/record_copy.h"));
+            out.push_str(include_str!("record_copy.h"));
         }
         self.declare_records(&mut out, false);
         for (id, function) in self.functions.iter().enumerate() {

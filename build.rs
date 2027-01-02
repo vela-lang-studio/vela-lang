@@ -13,7 +13,7 @@ fn run(command: &mut Command) -> String {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/fast/runtime.S");
+    println!("cargo:rerun-if-changed=src/backends/x86_64/runtime.S");
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64")
         || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
     {
@@ -24,7 +24,7 @@ fn main() {
     let object = out.join("runtime.o");
     let image = out.join("runtime.elf");
     run(Command::new("as")
-        .args(["--64", "src/fast/runtime.S", "-o"])
+        .args(["--64", "src/backends/x86_64/runtime.S", "-o"])
         .arg(&object));
     run(Command::new("ld")
         .args(["-nostdlib", "-Ttext=0", "--entry=0", "-o"])
