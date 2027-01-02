@@ -1,4 +1,6 @@
 entry.xeno
+cache/storage.xeno
+cache/project.xeno
 verify.xeno
 jit.xeno
 linux_tools.xeno

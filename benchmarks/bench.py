@@ -229,12 +229,15 @@ def project_case(opts):
     return finish(rows)
 
 
-def project_trial(root, lang, size):
+def project_trial(root, lang, size, *, use_cache=True):
     rust = lang == "rust"
     env = os.environ.copy()
     env.update(XENO_CACHE_DIR=str(root / "cache"), CARGO_TARGET_DIR=str(root / "target"),
                RUSTC=RUSTC, RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="", RUSTFLAGS="",
                CARGO_INCREMENTAL="1")
+    if not use_cache:
+        env.pop("XENO_CACHE_DIR")
+        env.update(HOME=str(root), XDG_CACHE_HOME=str(root / "other-cache"))
     graph = {"app": ["alpha", "beta"], "alpha": ["shared"], "beta": ["shared"], "shared": []}
     manifest = "Cargo.toml" if rust else "Xeno.toml"
     extension = ".rs" if rust else ".xeno"
@@ -287,7 +290,7 @@ pub fn base(x: i64) -> i64 {{ return private(x); }}
         if change is not None:
             edit(change)
         elapsed, _, stderr = run(command, cwd=app, env=env)
-        if not rust and (b"cached " in stderr) != (stage in ("unchanged", "restore")):
+        if not rust and (b"cached " in stderr) != (use_cache and stage in ("unchanged", "restore")):
             raise RuntimeError(f"unexpected Xeno cache result: {stage}, {stderr!r}")
         times[stage] = elapsed
         execute(exe, 21, answer)

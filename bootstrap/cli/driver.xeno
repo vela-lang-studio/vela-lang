@@ -15,16 +15,19 @@ fn driver_native(input: Vec<i64>, options: driver_options, links: &Vec<i64>, pat
 
 fn driver_source(options: driver_options, graph: bool, entry: &mut Vec<i64>) -> Vec<i64> {
     let mut name = vec::new();
-    return driver_read_source(options, graph, entry, &mut name);
+    let mut lock = vec::new();
+    return driver_read_source(options, graph, entry, &mut name, &mut lock);
 }
 
-fn driver_build_source(options: driver_options, entry: &mut Vec<i64>, name: &mut Vec<i64>) -> Vec<i64> {
-    return driver_read_source(options, false, entry, name);
+fn driver_build_source(options: driver_options, entry: &mut Vec<i64>, name: &mut Vec<i64>,
+                       lock: &mut Vec<i64>) -> Vec<i64> {
+    return driver_read_source(options, false, entry, name, lock);
 }
 
 // File inputs are unframed. Only the project loader may supply an
 // assembled frame. Release the project lock before any program runs.
-fn driver_read_source(options: driver_options, graph: bool, entry: &mut Vec<i64>, name: &mut Vec<i64>) -> Vec<i64> {
+fn driver_read_source(options: driver_options, graph: bool, entry: &mut Vec<i64>, name: &mut Vec<i64>,
+                      lock: &mut Vec<i64>) -> Vec<i64> {
     let path = driver_arg(options.input);
     let source = project_read(&path);
     let file = !host_missing(&source);
@@ -44,9 +47,13 @@ fn driver_read_source(options: driver_options, graph: bool, entry: &mut Vec<i64>
     driver_ensure_lock(&root, options.locked != 0, options.library != 0);
     let mut input = vec::new();
     if graph { input = project_tree(&root); }
-    else { input = project_named_snapshot(&root, options.library != 0, entry, name); }
+    else { input = project_named_snapshot(&root, options.library != 0, entry, name, lock); }
     host_unlock();
     return input;
+}
+
+fn driver_version() -> str {
+    return "0.1.0";
 }
 
 fn driver_main() {
@@ -55,7 +62,14 @@ fn driver_main() {
         return;
     }
     let command = driver_arg(0);
+    if driver_is(&command, "--version") || driver_is(&command, "-V") {
+        pkg_check(env::count() == 1, "version does not accept arguments");
+        io::print("xeno ");
+        io::println(driver_version());
+        return;
+    }
     if driver_is(&command, "--help") || driver_is(&command, "-h") {
+        io::println("xeno --version | -V");
         io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header|static|shared] [--allow-ffi] [--link FILE] [-o FILE]");
         io::println("xeno link --emit exe|shared|static -o FILE [--] INPUTS...");
         io::println("xeno link --emit exe --keep-symbols -o FILE [--] OBJECTS_OR_ARCHIVES...");
@@ -102,10 +116,11 @@ fn driver_main() {
     let mut entry = vec::new();
     if build {
         let mut name = vec::new();
-        let source = driver_build_source(options, &mut entry, &mut name);
+        let mut snapshot = vec::new();
+        let source = driver_build_source(options, &mut entry, &mut name, &mut snapshot);
         let path = driver_build_path(&name, options, &entry, &links);
-        driver_build(source, options, &links, &entry, &path);
-        if options.output < 0 { driver_report_build(&path); }
+        let hit = driver_build(source, options, &links, &entry, &path, &snapshot);
+        if options.output < 0 || hit { driver_report_build(&path, hit); }
         return;
     }
     let input = driver_source(options, tree || lock, &mut entry);
