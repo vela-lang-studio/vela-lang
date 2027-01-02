@@ -24,8 +24,10 @@ fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i6
         wasm_i32(out, 0);
         wasm_vector_len(out, slot);
     } else {
-        if is_exclusive(type_of(id)) { wasm_split_array(out, slot, ty); }
+        let root = vec::get(state, binding + 1);
+        if is_exclusive(type_of(id)) { wasm_split_array(out, slot, root, fields, ty); }
         wasm_get(out, slot);
+        wasm_project(out, root, fields);
         wasm_i32(out, 0);
         wasm_i32(out, array_count(ty));
     }

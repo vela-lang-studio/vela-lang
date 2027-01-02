@@ -1,18 +1,9 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn packed() -> String {
-    let out = Command::new("scripts/bootstrap-native-source.py")
-        .arg("--wasm")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
+#[path = "bootstrap_wasm/pack.rs"]
+mod pack;
+use pack::packed;
 
 fn compiler() -> xeno::Program {
     let source = packed();
@@ -266,6 +257,9 @@ fn fixed_width_operations_use_declared_signedness_and_checked_conversions() {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "bootstrap_project/fixture.rs"]
+mod fixture;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[path = "bootstrap_project/stages.rs"]
 mod stages;
 
@@ -273,13 +267,29 @@ mod stages;
 #[test]
 fn second_generations_emit_identical_modules_with_no_external_tools() {
     let generator = compiler();
-    let programs = [
-        include_str!("../examples/count.xeno"),
-        include_str!("../examples/integers.xeno"),
-        include_str!("../examples/verified/clamp.xeno"),
-        include_str!("../examples/verified/alignment.xeno"),
-        include_str!("../examples/verified/bitfield.xeno"),
+    let loader = format!(
+        "{}\n{}{}",
+        fixture::project_source(),
+        include_str!("bootstrap_project/files.xeno"),
+        include_str!("bootstrap_project/bundle.xeno")
+    );
+    let (input, expected) = fixture::offline();
+    let bundle = fixture::run(&loader, &input).unwrap();
+    assert_eq!(bundle, expected);
+    let mut programs = vec![
+        include_str!("../examples/count.xeno").to_owned(),
+        include_str!("../examples/integers.xeno").to_owned(),
+        String::from_utf8(bundle).unwrap(),
     ];
+    let mut examples: Vec<_> = std::fs::read_dir("examples/verified")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "xeno"))
+        .collect();
+    examples.sort();
+    for path in examples {
+        programs.push(std::fs::read_to_string(path).unwrap());
+    }
     let images: Vec<_> = programs
         .iter()
         .map(|s| {
@@ -288,11 +298,14 @@ fn second_generations_emit_identical_modules_with_no_external_tools() {
             image
         })
         .collect();
-    let cases: Vec<_> = programs
+    let mut cases: Vec<_> = programs
         .iter()
         .zip(&images)
         .map(|(s, image)| (s.as_bytes(), 0, image.as_slice()))
         .collect();
+    let invalid = "fn main()->i64{return env::count();}";
+    let rejection = compile(&generator, invalid).unwrap_err();
+    cases.push((invalid.as_bytes(), 1, rejection.as_bytes()));
     stages::generations(&packed(), &cases);
 }
 
@@ -500,4 +513,34 @@ fn slice_windows_share_reborrows_and_isolate_existing_array_copies() {
     }
     compare_fault(&generator,"fn len(v:&[i64],x:i64)->i64{return v.len();}
         fn main()->i64{let mut a=vec::new();while vec::len(&a)<8193{vec::push(&mut a,0);}return len(&a[..],1/0);}");
+}
+
+#[test]
+fn record_fields_follow_evaluation_order_and_updates_rebuild_only_the_selected_path() {
+    let generator = compiler();
+    for source in [
+        include_str!("../examples/verified/inline_frame.xeno"),
+        include_str!("../examples/verified/packet.xeno"),
+        "struct Pair {low:i64,high:i64}
+         fn take(p:Pair)->i64{return p.high;}
+         fn main()->i64 {let p=Pair{high:2,low:take(Pair{low:0,high:40})};return p.high+p.low;}",
+        "struct Inner{x:[u8;3],tag: u32} struct Outer{n:i64,inner:Inner}
+         fn set(a:&mut [u8]){a[0]=u8(42);return;}
+         fn main()->i64 {
+            let inner=Inner{tag:u32(7),x:[u8(1);3]};
+            let mut a=Outer{inner:inner,n:4};let b=a;
+            a.inner.x=[u8(2);3];a.inner.x[0]=u8(3);
+            set(&mut a.inner.x[1..]);
+            assert b.inner.x[1]==u8(1) && a.inner.x[0]==u8(3);
+            assert a.inner.tag==inner.tag && a.n==4;
+            return i64(a.inner.x[1]);
+         }",
+    ] {
+        compare_number(&generator, source);
+    }
+    let bytes = compile(&generator, include_str!("../examples/record_io.xeno")).unwrap();
+    node(
+        &bytes,
+        "input.push(2,39);assert.equal(api.main(),42n);assert.deepEqual(Object.keys(api).sort(),['main','xeno.fault']);",
+    );
 }

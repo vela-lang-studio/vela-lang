@@ -1,4 +1,5 @@
-fn wasm_type(section: &mut Vec<i64>, ty: i64, pos: i64) {
+fn wasm_type(section: &mut Vec<i64>, code: &Vec<i64>, ty: i64, pos: i64) {
+    if is_record(ty) { wasm_ref(section, vec::get(code, ty)); return; }
     if is_array(ty) { wasm_ref(section, 0); return; }
     if is_vector(ty) { wasm_ref(section, 1); return; }
     if is_slice(ty) { wasm_ref(section, 2); return; }
@@ -19,7 +20,7 @@ fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64
         if op == -1 {
             count = count + 1;
             vec::push(&mut locals, 1);
-            wasm_type(&mut locals, vec::get(code, i), pos);
+            wasm_type(&mut locals, code, vec::get(code, i), pos);
             i = i + 1;
         }
         if op == -2 {
@@ -36,6 +37,7 @@ fn wasm_body(bodies: &mut Vec<i64>, data: &mut Vec<i64>, code: &Vec<i64>, f: i64
             wasm_bytes(data, code, i + 1, stop);
             i = stop;
         }
+        if op == -6 { i = i + 3; }
         if op >= 0 { vec::push(&mut body, op); }
     }
     let mut header = vec::new();
@@ -80,6 +82,7 @@ fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
     let gc = vec::get(code, 14);
     wasm_u(&mut sigs, count + first + gc);
     wasm_gc_types(&mut sigs, gc);
+    if gc > 3 { wasm_records(&mut sigs, types, code); }
     wasm_imports(&mut sigs, &mut imports, vec::get(code, 10), vec::get(code, 11), gc);
     wasm_u(&mut funcs, count);
     wasm_u(&mut bodies, count);
@@ -96,14 +99,14 @@ fn wasm_module(s: &Vec<i64>, types: &Vec<i64>, code: &Vec<i64>) -> Vec<i64> {
         wasm_u(&mut sigs, vec::get(types, f + 3));
         let mut param = first_parameter(f);
         while param < next_function(types, f) {
-            wasm_type(&mut sigs, vec::get(types, param + 1), vec::get(types, param));
+            wasm_type(&mut sigs, code, vec::get(types, param + 1), vec::get(types, param));
             param = param + 2;
         }
         if vec::get(types, f + 1) == 0 {
             vec::push(&mut sigs, 0);
         } else {
             vec::push(&mut sigs, 1);
-            wasm_type(&mut sigs, vec::get(types, f + 1), vec::get(types, f));
+            wasm_type(&mut sigs, code, vec::get(types, f + 1), vec::get(types, f));
         }
         wasm_u(&mut funcs, gc + first + vec::get(code, f));
         if wasm_exported(types, code, f) {

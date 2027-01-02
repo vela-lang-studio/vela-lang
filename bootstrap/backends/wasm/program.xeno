@@ -15,6 +15,7 @@ fn c_linkage() -> bool { return false; }
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     while vec::len(out) < vec::len(functions) + vec::len(s) { vec::push(out, 0); }
     vec::set(out, 5, vec::len(functions));
+    wasm_record_table(out, functions);
     vec::set(out, 1, entry);
     let mut f = vec::get(functions, 0);
     let mut count = 0;

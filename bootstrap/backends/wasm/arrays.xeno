@@ -48,6 +48,7 @@ fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: 
     wasm_set(out, slot);
     let local_slot = wasm_binding(out, state, binding);
     wasm_get(out, local_slot);
+    wasm_project(out, vec::get(state, binding + 1), fields);
     wasm_get(out, slot);
     vec::push(out, 0xa7);
     wasm_gc(out, 11, 0);
@@ -55,7 +56,7 @@ fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: 
 }
 
 // Split the mutable array from any earlier copies of the same value.
-fn wasm_split_array(out: &mut Vec<i64>, local_slot: i64, ty: i64) {
+fn wasm_split_array(out: &mut Vec<i64>, local_slot: i64, root: i64, fields: &Vec<i64>, ty: i64) {
     let key = vec::get(out, 0) + 3;
     if vec::get(out, key) == 0 {
         let fresh_buffer = wasm_local(out, ty);
@@ -67,12 +68,12 @@ fn wasm_split_array(out: &mut Vec<i64>, local_slot: i64, ty: i64) {
     wasm_index(out, 0x22, buffer);
     wasm_i32(out, 0);
     wasm_get(out, local_slot);
+    wasm_project(out, root, fields);
     wasm_i32(out, 0);
     wasm_i32(out, array_count(ty));
     wasm_gc(out, 17, 0);
     vec::push(out, 0);
-    wasm_get(out, buffer);
-    wasm_set(out, local_slot);
+    wasm_replace(out, local_slot, root, fields, buffer);
     wasm_clear(out, buffer, 0);
     return;
 }
@@ -84,12 +85,20 @@ fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, f
         wasm_gc(out, 14, 0);
         return;
     }
-    check(is_array(ty), vec::get(state, i), "unsupported Wasm assignment");
+    if index == 0 {
+        let item = wasm_local(out, type_of(id));
+        wasm_set(out, item);
+        wasm_replace(out, local_slot, ty, fields, item);
+        return;
+    }
+    let mut array = ty;
+    if vec::len(fields) > 0 { array = vec::get(fields, 1); }
     let slot = wasm_scratch(out);
     wasm_set(out, slot + 1);
     wasm_set(out, slot);
-    wasm_split_array(out, local_slot, ty);
+    wasm_split_array(out, local_slot, ty, fields, array);
     wasm_get(out, local_slot);
+    wasm_project(out, ty, fields);
     wasm_get(out, slot);
     vec::push(out, 0xa7);
     wasm_get(out, slot + 1);

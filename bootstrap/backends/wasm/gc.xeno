@@ -1,7 +1,8 @@
 // Type 0 is a mutable array of i64 cells. A vector at type 1 owns
 // a non-null array and an i32 length. Only checked code creates them.
 fn wasm_gc_use(out: &mut Vec<i64>, ty: i64) {
-    if is_slice(ty) { vec::set(out, 14, 3); }
+    if is_record(ty) { wasm_record_type(out, ty); }
+    if is_slice(ty) && vec::get(out, 14) < 3 { vec::set(out, 14, 3); }
     if is_vector(ty) && vec::get(out, 14) < 2 { vec::set(out, 14, 2); }
     if is_array(ty) && vec::get(out, 14) == 0 { vec::set(out, 14, 1); }
     return;
