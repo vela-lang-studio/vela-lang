@@ -327,21 +327,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "xeno"
-version = "0.1.0"
-dependencies = [
- "rustix",
- "semver",
- "serde",
- "sha2",
- "tempfile",
- "toml",
- "toml_edit",
- "toml_parser",
- "wasm-encoder",
-]
-
-[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -393,4 +378,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "xeno"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "semver",
+ "serde",
+ "sha2",
+ "tempfile",
+ "toml",
+ "toml_edit",
+ "toml_parser",
+ "wasm-encoder",
 ]
