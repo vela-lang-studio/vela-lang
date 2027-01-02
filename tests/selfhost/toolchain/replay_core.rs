@@ -218,6 +218,20 @@ fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
         evidence == independent,
         "linked caller, adapter or callee input differs"
     );
+    let base = fs::read(root.join("LoanSpec.lean")).unwrap();
+    let adapter = [
+        &base[..],
+        include_bytes!("../../../proof/PrivateABI.lean"),
+        include_bytes!("../../../proof/LoanAdapter.lean"),
+        include_bytes!("../../../proof/LoanSites.lean"),
+        &independent,
+        include_bytes!("../../../proof/LoanAdapterSpec.lean"),
+    ]
+    .concat();
+    assert!(
+        adapter == fs::read(root.join("LoanAdapterSpec.lean")).unwrap(),
+        "the standalone proof must contain the same private ABI and observations"
+    );
     let tool = root.join("xeno");
     let cmd = [
         "link",

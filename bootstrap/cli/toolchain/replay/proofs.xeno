@@ -55,6 +55,7 @@ fn replay_loan_proof(base: &Vec<i64>, fragment: &Vec<i64>, chain: bool, lean: i6
             i = i + 1;
         }
     } else {
+        replay_add_model(&mut proof, "PrivateABI.lean");
         replay_add_model(&mut proof, "LoanAdapter.lean");
         replay_add_model(&mut proof, "LoanSites.lean");
         pkg_append(&mut proof, fragment, pkg_all(fragment));
