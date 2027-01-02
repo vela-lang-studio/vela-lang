@@ -259,7 +259,9 @@ fn bounded_i64_operands_need_no_overflow_branch() {
         fn diff(x:i64)->i64 {return 4611686018427387903-x/2;}
         fn rem(x:i64)->i64 {return x%4611686018427387904 + -4611686018427387904;}
         fn masked(x:i64)->i64 {return (x&4611686018427387903) - -4611686018427387904;}
+        fn halves(x:i64,y:i64)->i64 {return x/2 + y/2;}
         fn main()->i64 {
+            assert halves(-9223372036854775808,-9223372036854775808)==-9223372036854775808;
             assert masked(-1)==9223372036854775807;
             assert rem(-9223372036854775807)==-9223372036854775807;
             assert diff(-9223372036854775808)==9223372036854775807;
@@ -287,6 +289,7 @@ fn unbounded_operands_and_reused_temporary_numbers_still_trap_at_the_operation()
     // The two constants and the next function's two arguments share numbers.
     let dep = r#"pub fn seed()->i64 {return 40+2;}
         pub fn sum(x:i64,y:i64)->i64 decreases 8/2+1; {return x+y;}
+        fn post(v:&mut [i64],x:i64)->i64 modifies v[0..1]; ensures result==old(x)+1; {return x;}
         pub fn fail(op:i64)->i64 {
             if op==0 {return sum(9223372036854775807,1);}
             if op==1 {return -9223372036854775808/1 - 1;}
@@ -295,7 +298,10 @@ fn unbounded_operands_and_reused_temporary_numbers_still_trap_at_the_operation()
             if op==4 {return (-1&-9223372036854775808) - 1;}
             if op==5 {return -4611686018427387905 + -4611686018427387904;}
             if op==6 {return 4611686018427387904 - -4611686018427387904;}
-            return (-9223372036854775808/2) * -2;
+            if op==7 {return (-9223372036854775808/2) * -2;}
+            if op==8 {return (4611686018427387903+4611686018427387903) + 2;}
+            let mut v=[0];
+            return post(&mut v[..],9223372036854775807);
         }"#;
     let root = "fn main()->i64 {assert dep::seed()==42;return dep::fail(io::read());}";
     let input = format!(
@@ -321,6 +327,8 @@ fn unbounded_operands_and_reused_temporary_numbers_still_trap_at_the_operation()
         "return -4611686018427387905 ",
         "return 4611686018427387904 ",
         "/2) ",
+        "+4611686018427387903) ",
+        "old(x)",
     ]
     .iter()
     .enumerate()
