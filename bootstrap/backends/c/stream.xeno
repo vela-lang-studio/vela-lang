@@ -1,0 +1,19 @@
+fn c_byte(out: &mut Vec<i64>, b: i64) {
+    io::write(b);
+    return;
+}
+
+fn c_text(out: &mut Vec<i64>, word: str) {
+    io::print(word);
+    return;
+}
+
+fn c_number(out: &mut Vec<i64>, n: i64) {
+    io::print(n);
+    return;
+}
+
+fn main() {
+    compile_source(read_source());
+    return;
+}

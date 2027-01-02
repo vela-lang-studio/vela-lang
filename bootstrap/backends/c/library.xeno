@@ -1,0 +1,35 @@
+fn c_byte(out: &mut Vec<i64>, b: i64) {
+    vec::push(out, b);
+    return;
+}
+
+fn c_text(out: &mut Vec<i64>, word: str) {
+    let mut i = 0;
+    while i < text::len(word) {
+        vec::push(out, text::byte(word, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn c_number(out: &mut Vec<i64>, n: i64) {
+    if n < 0 {
+        vec::push(out, 45);
+        c_number(out, -n);
+        return;
+    }
+    if n >= 10 { c_number(out, n / 10); }
+    vec::push(out, 48 + n % 10);
+    return;
+}
+
+pub fn build(input: Vec<i64>) -> Vec<u8> {
+    let out = compile_image(input);
+    let mut bytes = vec::new(u8);
+    let mut i = vec::get(&out, 1);
+    while i < vec::len(&out) {
+        vec::push(&mut bytes, u8(vec::get(&out, i)));
+        i = i + 1;
+    }
+    return bytes;
+}

@@ -1,9 +1,13 @@
-// C11 backend
-
-fn publish_image(out: &Vec<i64>) {
-    // This emitter streams C declarations and statements as it compiles.
+fn c_name(out: &mut Vec<i64>, s: &Vec<i64>, name: i64) {
+    let mut i = name;
+    let stop = end(s, name);
+    while i < stop {
+        c_byte(out, byte(s, i));
+        i = i + 1;
+    }
     return;
 }
+
 fn c_type(ty: i64) -> str {
     if is_owner(ty) {
         return "xeno_rt_vec";
@@ -34,168 +38,171 @@ fn c_type(ty: i64) -> str {
     return "uint64_t";
 }
 
-fn write_type(ty: i64) {
+fn write_type(out: &mut Vec<i64>, ty: i64) {
     if is_aggregate(ty) {
-        io::print("struct xeno_rt_r");
-        io::print(ty);
+        c_text(out, "struct xeno_rt_r");
+        c_number(out, ty);
     } else {
-        io::print(c_type(ty));
+        c_text(out, c_type(ty));
     }
     return;
 }
 
-fn check_layout(types: &Vec<i64>, ty: i64) {
-    io::print("_Static_assert(sizeof(");
-    write_type(ty);
-    io::print(")==");
-    io::print(layout_size(types, ty));
-    io::print(" && _Alignof(");
-    write_type(ty);
-    io::print(")==");
-    io::print(alignment(types, ty));
-    io::println(",\"struct layout\");");
+fn check_layout(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
+    c_text(out, "_Static_assert(sizeof(");
+    write_type(out, ty);
+    c_text(out, ")==");
+    c_number(out, layout_size(types, ty));
+    c_text(out, " && _Alignof(");
+    write_type(out, ty);
+    c_text(out, ")==");
+    c_number(out, alignment(types, ty));
+    c_text(out, ",\"struct layout\");\n");
     return;
 }
 
 // Pass arrays by value and slice descriptors by value with a borrowed pointer.
-fn sequence_body(ty: i64) {
+fn sequence_body(out: &mut Vec<i64>, ty: i64) {
     if is_slice(ty) {
-        io::print("{");
-        if !is_exclusive(ty) { io::print("const "); }
-        io::print(c_type(element_type(ty)));
-        io::print(" *items;int64_t len;}");
+        c_text(out, "{");
+        if !is_exclusive(ty) { c_text(out, "const "); }
+        c_text(out, c_type(element_type(ty)));
+        c_text(out, " *items;int64_t len;}");
         return;
     }
-    io::print("{");
-    io::print(c_type(element_type(ty)));
-    io::print(" items[");
-    io::print(array_count(ty));
-    io::print("];}");
+    c_text(out, "{");
+    c_text(out, c_type(element_type(ty)));
+    c_text(out, " items[");
+    c_number(out, array_count(ty));
+    c_text(out, "];}");
     return;
 }
 
 fn declared_sequence(out: &Vec<i64>, ty: i64) -> bool {
-    let mut i = 1;
-    while i < vec::len(out) {
+    let mut i = 2;
+    while i < vec::get(out, 1) {
         if vec::get(out, i) == ty { return true; }
         i = i + 1;
     }
     return false;
 }
 
-fn declare_sequence(out: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
-    if is_indexed(ty) && !declared_sequence(out, ty) {
-        vec::push(out, ty);
-        write_type(ty);
-        sequence_body(ty);
-        io::println(";");
-        if is_array(ty) { check_layout(types, ty); }
+fn declare_sequence(out: &mut Vec<i64>, declared: &mut Vec<i64>, types: &Vec<i64>, ty: i64) {
+    if is_indexed(ty) && !declared_sequence(declared, ty) {
+        vec::push(declared, ty);
+        let stop = vec::len(declared);
+        vec::set(declared, 1, stop);
+        write_type(out, ty);
+        sequence_body(out, ty);
+        c_text(out, ";\n");
+        if is_array(ty) { check_layout(out, types, ty); }
     }
     return;
 }
 
-fn c_member(field: i64) {
-    io::print("xeno_rt_m");
-    io::print(field);
+fn c_member(out: &mut Vec<i64>, field: i64) {
+    c_text(out, "xeno_rt_m");
+    c_number(out, field);
     return;
 }
 
 // All uses of one record share the same tag and field numbers. Bind them
 // to public spellings only at the declaration, including nested records.
-fn c_record_names(s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
+fn c_record_names(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
     let tag = vec::get(types, ty + 4);
-    io::print("#define xeno_rt_r");
-    io::print(ty);
-    io::print(" ");
-    write_name(s, tag);
-    io::println("");
+    c_text(out, "#define xeno_rt_r");
+    c_number(out, ty);
+    c_text(out, " ");
+    c_name(out, s, tag);
+    c_byte(out, 10);
     let mut i = first_field(types, ty);
     while i < next_record(types, ty) {
-        io::print("#define ");
-        c_member(i);
-        io::print(" ");
-        write_name(s, vec::get(types, i));
-        io::println("");
+        c_text(out, "#define ");
+        c_member(out, i);
+        c_text(out, " ");
+        c_name(out, s, vec::get(types, i));
+        c_byte(out, 10);
         i = i + 4;
     }
-    io::print("#ifndef xeno_rt_decl_");
-    write_name(s, tag);
-    io::println("");
-    io::print("#define xeno_rt_decl_");
-    write_name(s, tag);
-    io::print(" ");
-    io::println(vec::get(types, ty + 5));
+    c_text(out, "#ifndef xeno_rt_decl_");
+    c_name(out, s, tag);
+    c_byte(out, 10);
+    c_text(out, "#define xeno_rt_decl_");
+    c_name(out, s, tag);
+    c_text(out, " ");
+    c_number(out, vec::get(types, ty + 5));
+    c_byte(out, 10);
     return;
 }
 
-fn c_field_type(ty: i64) {
-    if is_array(ty) { write_type(element_type(ty)); } else { write_type(ty); }
+fn c_field_type(out: &mut Vec<i64>, ty: i64) {
+    if is_array(ty) { write_type(out, element_type(ty)); } else { write_type(out, ty); }
     return;
 }
 
-fn c_extent(ty: i64) {
+fn c_extent(out: &mut Vec<i64>, ty: i64) {
     if is_array(ty) {
-        io::print("[");
-        io::print(array_count(ty));
-        io::print("]");
+        c_text(out, "[");
+        c_number(out, array_count(ty));
+        c_text(out, "]");
     }
     return;
 }
 
 // Taking the address retains an array's extent in a C11 generic selection.
-fn check_c_field(ty: i64, field: i64, item: i64) {
-    io::print("_Static_assert(_Generic(&((");
-    write_type(ty);
-    io::print(" *)0)->");
-    c_member(field);
-    io::print(",");
-    c_field_type(item);
-    if is_array(item) { io::print(" (*)"); } else { io::print(" *"); }
-    c_extent(item);
-    io::println(":1,default:0),\"field type\");");
+fn check_c_field(out: &mut Vec<i64>, ty: i64, field: i64, item: i64) {
+    c_text(out, "_Static_assert(_Generic(&((");
+    write_type(out, ty);
+    c_text(out, " *)0)->");
+    c_member(out, field);
+    c_text(out, ",");
+    c_field_type(out, item);
+    if is_array(item) { c_text(out, " (*)"); } else { c_text(out, " *"); }
+    c_extent(out, item);
+    c_text(out, ":1,default:0),\"field type\");\n");
     return;
 }
 
-fn write_record(out: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
+fn write_record(out: &mut Vec<i64>, declared: &mut Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, ty: i64) {
     let mut i = first_field(types, ty);
     while i < next_record(types, ty) {
-        declare_sequence(out, types, vec::get(types, i + 1));
+        declare_sequence(out, declared, types, vec::get(types, i + 1));
         i = i + 4;
     }
     let exposed = vec::get(types, ty + 3) == 2;
-    if exposed { c_record_names(s, types, ty); }
-    write_type(ty);
-    io::println("{");
+    if exposed { c_record_names(out, s, types, ty); }
+    write_type(out, ty);
+    c_text(out, "{\n");
     i = first_field(types, ty);
     while i < next_record(types, ty) {
         let item = vec::get(types, i + 1);
-        c_field_type(item);
-        io::print(" ");
-        c_member(i);
-        c_extent(item);
-        io::println(";");
+        c_field_type(out, item);
+        c_text(out, " ");
+        c_member(out, i);
+        c_extent(out, item);
+        c_text(out, ";\n");
         i = i + 4;
     }
-    io::println("};");
+    c_text(out, "};\n");
     if exposed {
-        io::println("#endif");
-        io::print("_Static_assert(xeno_rt_decl_");
-        write_name(s, vec::get(types, ty + 4));
-        io::print("==");
-        io::print(vec::get(types, ty + 5));
-        io::println(",\"field count\");");
+        c_text(out, "#endif\n");
+        c_text(out, "_Static_assert(xeno_rt_decl_");
+        c_name(out, s, vec::get(types, ty + 4));
+        c_text(out, "==");
+        c_number(out, vec::get(types, ty + 5));
+        c_text(out, ",\"field count\");\n");
     }
-    check_layout(types, ty);
+    check_layout(out, types, ty);
     i = first_field(types, ty);
     while i < next_record(types, ty) {
-        if exposed { check_c_field(ty, i, vec::get(types, i + 1)); }
-        io::print("_Static_assert(offsetof(");
-        write_type(ty);
-        io::print(",");
-        c_member(i);
-        io::print(")==");
-        io::print(vec::get(types, i + 2));
-        io::println(",\"field offset\");");
+        if exposed { check_c_field(out, ty, i, vec::get(types, i + 1)); }
+        c_text(out, "_Static_assert(offsetof(");
+        write_type(out, ty);
+        c_text(out, ",");
+        c_member(out, i);
+        c_text(out, ")==");
+        c_number(out, vec::get(types, i + 2));
+        c_text(out, ",\"field offset\");\n");
         i = i + 4;
     }
     return;

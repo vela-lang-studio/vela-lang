@@ -1,0 +1,103 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+#[path = "support/child.rs"]
+mod child;
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn success(output: Output) -> Vec<u8> {
+    assert!(output.status.success(), "{output:?}");
+    output.stdout
+}
+
+fn compiler(dir: &Path, target: &str) {
+    let packed = success(
+        Command::new("scripts/bootstrap-native-source.py")
+            .arg(format!("--{target}"))
+            .output()
+            .unwrap(),
+    );
+    let source = String::from_utf8(packed).unwrap();
+    let program =
+        xeno::compile(&source).unwrap_or_else(|d| panic!("{}", d.render(target, &source)));
+    let path = dir.join(target);
+    fs::write(&path, program.emit_elf().unwrap()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn consumer(dir: &Path) {
+    compiler(dir, "driver");
+    let project = dir.join("tools");
+    let mut driver = Command::new(dir.join("driver"));
+    driver.env_clear().args(["bootstrap", "-o"]).arg(&project);
+    success(child::output(&mut driver));
+    fs::write(
+        project.join("src/main.xeno"),
+        r#"fn main() {
+            let mut input = vec::new();
+            let mut b = io::read();
+            while b >= 0 { vec::push(&mut input, b); b = io::read(); }
+            let image = c::build(input);
+            let path = env::arg(0);
+            assert fs::create(&path, &image, false);
+            return;
+        }"#,
+    )
+    .unwrap();
+    success(child::output(
+        Command::new(dir.join("driver"))
+            .env_clear()
+            .current_dir(dir)
+            .args(["build", "tools", "--locked", "--offline", "-o", "consumer"]),
+    ));
+}
+
+fn emit(dir: &Path, command: &mut Command, source: &str) -> Output {
+    let input = dir.join("source");
+    fs::write(&input, source).unwrap();
+    child::output(command.env_clear().stdin(fs::File::open(input).unwrap()))
+}
+
+#[test]
+fn a_locked_consumer_receives_the_streaming_compilers_exact_c_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer(dir);
+    compiler(dir, "c");
+    let dep = "pub fn read(xs:&[u8])->i64 {return i64(xs[0]);}";
+    let root = r#"fn main()->i64 {
+        let xs=[u8(42),u8(1)];
+        io::println("汉字\0\"");
+        return dep::read(&xs[..]);
+    }"#;
+    let input = format!(
+        "#!xeno-project-v1\n2\ndep {} 0\n{dep}\napp {} 1 0\n{root}\n",
+        dep.len(),
+        root.len()
+    );
+    let expected = success(emit(dir, &mut Command::new(dir.join("c")), &input));
+    let file = dir.join("out.c");
+    let output = emit(dir, Command::new(dir.join("consumer")).arg(&file), &input);
+    assert!(success(output).is_empty());
+    assert_eq!(fs::read(&file).unwrap(), expected);
+}
+
+#[test]
+fn a_late_type_error_reports_the_position_without_publishing_partial_c() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer(dir);
+    let input = "fn main()->i64 {return 42;}\nfn bad()->i64 {return true;}\n";
+    let file = dir.join("out.c");
+    let output = emit(dir, Command::new(dir.join("consumer")).arg(&file), input);
+    assert!(!file.exists());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"\n#error byte 50 return type mismatch (expected i64, found bool)\n"
+    );
+}
