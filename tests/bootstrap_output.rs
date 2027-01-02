@@ -32,6 +32,9 @@ fn probe() -> &'static Path {
             if env::count() > 3 {
                 let flag = driver_arg(3);
                 if driver_is(&flag, "--lib") { options.library = 1; }
+                if driver_is(&flag, "-o") { options.output = 4; }
+                if driver_is(&flag, "--link") { vec::push(&mut links, 4); }
+                if driver_is(&flag, "--proof") { options.evidence.proof = 4; }
             }
             let mut entry = vec::new();
             let mut name = vec::new();
@@ -168,4 +171,93 @@ fn project_names_and_header_suffixes_follow_the_selected_snapshot() {
         b"./.xeno/stdint.o"
     );
     assert!(!dir.join("with space/.xeno").exists());
+}
+
+fn refused(result: Output, expected: &str) {
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains(expected),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn explicit_names_are_preserved_and_sensitive_destinations_rejected() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    fs::write(dir.join("code.xeno"), "fn main() { return; }").unwrap();
+    let file = "nested/explicit name";
+    assert_eq!(
+        ok(run(dir, &["code.xeno", "4", "-o", file])),
+        file.as_bytes()
+    );
+    for name in [
+        "Xeno.toml",
+        "Xeno.lock",
+        "Vela.toml",
+        "Vela.lock",
+        ".xeno",
+        "src.xeno",
+        "alias.vela",
+        "term.lean",
+        ".",
+        "..",
+        "trailing/",
+    ] {
+        refused(
+            run(dir, &["code.xeno", "1", "-o", name]),
+            "protected output path",
+        );
+    }
+    for name in [
+        "Xeno.toml.xeno",
+        "Vela.lock.xeno",
+        "..xeno",
+        "...xeno",
+        "evidence.lean.xeno",
+        ".xeno",
+    ] {
+        fs::write(dir.join(name), "fn main() { return; }").unwrap();
+        refused(run(dir, &[name, "0"]), "protected output path");
+    }
+    let invalid = std::ffi::OsStr::from_bytes(b"invalid\xff");
+    let result = Command::new(probe())
+        .current_dir(dir)
+        .arg("check")
+        .arg(invalid)
+        .arg("0")
+        .output()
+        .unwrap();
+    refused(result, "UTF-8 argument");
+}
+
+#[test]
+fn normalized_input_aliases_cannot_become_default_outputs() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    fs::create_dir_all(dir.join(".xeno/sub")).unwrap();
+    let existing = dir.join(".xeno/answer");
+    fs::write(&existing, "fn main() { return; }").unwrap();
+    fs::write(dir.join("answer.xeno"), "fn main() { return; }").unwrap();
+    let collision = "output would replace an input";
+    refused(run(dir, &[".xeno/sub/../answer", "0"]), collision);
+    refused(
+        run(
+            dir,
+            &["answer.xeno", "0", "--link", existing.to_str().unwrap()],
+        ),
+        collision,
+    );
+    refused(
+        run(
+            dir,
+            &["answer.xeno", "6", "--proof", "./.xeno//sub/../answer.o"],
+        ),
+        collision,
+    );
+    assert_eq!(
+        ok(run(dir, &["answer.xeno", "0", "--link", "./answer"])),
+        b"./.xeno/answer"
+    );
 }

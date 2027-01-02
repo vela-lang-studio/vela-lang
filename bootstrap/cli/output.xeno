@@ -8,12 +8,35 @@ fn driver_file_stem(path: &Vec<i64>) -> pkg_span {
     return name;
 }
 
+fn driver_artifact_path(path: &Vec<i64>) -> Vec<u8> {
+    driver_output(path);
+    let base = host_filename(path);
+    pkg_check(base.start < base.end && !pkg_is(path, base, ".") && !pkg_is(path, base, ".."),
+        "protected output path");
+    return host_bytes(path, 0);
+}
+
+// Resolve only for comparison. File operations keep the original spelling
+// so no rejected component can disappear before the host checks it.
+fn driver_preserve_input(cwd: &Vec<u8>, output: &Vec<u8>, index: i64) {
+    if index < 0 { return; }
+    let path = env::arg(index);
+    let input = link_absolute(cwd, &path);
+    pkg_check(!link_same_bytes(output, link_span { start: 0, end: vec::len(output) },
+        &input, link_span { start: 0, end: vec::len(&input) }), "output would replace an input");
+    return;
+}
+
 fn driver_build_path(name: &Vec<i64>, options: driver_options, entry: &Vec<i64>, links: &Vec<i64>) -> Vec<u8> {
     let mut out = vec::new();
     let project = vec::len(entry) != 0;
     let library = project && host_suffix(entry, pkg_entry_source(true));
     let suffix = artifact_suffix(options.emit, library);
     pkg_check(text::len(suffix) > 0 || artifact_executable(options.emit), "unknown output format");
+    if options.output >= 0 {
+        let path = driver_arg(options.output);
+        return driver_artifact_path(&path);
+    }
     if project {
         let end = vec::len(entry) - text::len(pkg_entry_source(library));
         pkg_append(&mut out, entry, pkg_span { start: 0, end: end });
@@ -27,5 +50,18 @@ fn driver_build_path(name: &Vec<i64>, options: driver_options, entry: &Vec<i64>,
         pkg_append(&mut out, &path, driver_file_stem(&path));
     }
     pkg_text(&mut out, suffix);
-    return host_bytes(&out, 0);
+    let path = driver_artifact_path(&out);
+    let mut cwd = vec::new(u8);
+    pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
+    let absolute = link_absolute(&cwd, &path);
+    if !project { driver_preserve_input(&cwd, &absolute, options.input); }
+    driver_preserve_input(&cwd, &absolute, options.evidence.proof);
+    driver_preserve_input(&cwd, &absolute, options.evidence.lean);
+    driver_preserve_input(&cwd, &absolute, options.solver);
+    let mut i = 0;
+    while i < vec::len(links) {
+        driver_preserve_input(&cwd, &absolute, vec::get(links, i));
+        i = i + 1;
+    }
+    return path;
 }
