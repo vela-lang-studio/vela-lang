@@ -1,10 +1,23 @@
+// A source build puts its generated object first. Only its own public
+// definitions belong to the shared library interface.
+fn link_build(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
+    let first = link_input(inputs, 0);
+    link_check(link_suffix(inputs, first.name, ".o"), "expected a generated object first");
+    return link_output(inputs, output, shared, true);
+}
+
 fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
+    return link_output(inputs, output, shared, false);
+}
+
+fn link_output(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool, source: bool) -> Vec<u8> {
     let mut out = vec::new(u8);
     let mut placements = vec::new();
     vec::push(&mut placements, 0);
     let mut globals = link_names();
     let mut units = vec::new();
     let mut providers = link_names();
+    let mut exports = link_names();
     let mut libraries = vec::new();
     link_fill(&mut out, 512);
     let entry = vec::len(&out);
@@ -25,11 +38,13 @@ fn link_image(inputs: &Vec<u8>, output: &Vec<u8>, shared: bool) -> Vec<u8> {
                 link_unit(&mut out, inputs, file.data, &mut units, &mut placements, &mut globals);
             }
         }
+        if source && shared && at == 0 { link_exports(&mut exports, inputs, &globals); }
         at = file.data.end;
     }
     let target = link_main(inputs, &globals);
     if shared {
         link_check(target == 0, "a shared library cannot contain main");
+        if source { link_hide_helpers(&mut globals, inputs, &exports); }
     } else {
         link_check(target > 0, "missing main");
         link_bind_entry(&mut out, site, target);

@@ -56,6 +56,11 @@ fn main() {
         link_add(&mut files,&path,&data);
         i=i+1;
     }
+    if vec::get(&mode,0)==u8(98) {
+        let built=link_build(&files,&output,true);
+        assert fs::create(&output,&built,true);
+        return;
+    }
     let image=link_image(&files,&output,vec::get(&mode,0)==u8(115));
     assert fs::create(&output,&image,true);
     return;

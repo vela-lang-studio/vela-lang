@@ -303,3 +303,60 @@ fn position_independent_applications_are_not_shared_libraries() {
         "expected a shared library",
     );
 }
+
+#[test]
+fn source_build_exports_only_the_programs_own_public_definitions() {
+    let s = Session::bootstrap();
+    s.xeno_object(
+        "program.o",
+        r#"
+        extern "C" fn adjust(n:i64)->i64;
+        pub extern "C" fn compute(n:i64)->i64{return adjust(n);}
+    "#,
+    );
+    s.c_object(
+        "helper.o",
+        r#"
+        long helper(long n) { return n + 1; }
+        long adjust(long n) { return helper(n); }
+    "#,
+    );
+    let archive = s.run(&["helper.o"]);
+    assert!(archive.status.success(), "{archive:?}");
+    fs::write(s.path("lib.a"), archive.stdout).unwrap();
+    let exports = |mode: &str, dest: &str, helper: &str| {
+        let result = s.link_image(mode, dest, &["program.o", helper]);
+        assert!(result.status.success(), "{result:?}");
+        let names = String::from_utf8(ok(Command::new("nm")
+            .args(["-D", "--defined-only", "--format=just-symbols"])
+            .arg(s.path(dest))))
+        .unwrap();
+        names
+            .lines()
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let one = std::collections::BTreeSet::from(["compute".to_owned()]);
+    assert_eq!(exports("build", "libbuild.so", "helper.o"), one);
+    assert_eq!(exports("build", "libarchive.so", "lib.a"), one);
+    assert_eq!(exports("shared", "libwhole.so", "helper.o").len(), 3);
+    fs::write(
+        s.path("client.c"),
+        r#"
+        long compute(long);
+        long adjust(long n) { return n - 1; }
+        long helper(long n) { return n - 1; }
+        int main(void) { return compute(41)!=42; }
+    "#,
+    )
+    .unwrap();
+    ok(cc().current_dir(s.0.path()).args([
+        "-rdynamic",
+        "client.c",
+        "libbuild.so",
+        "-Wl,-rpath,$ORIGIN",
+        "-o",
+        "client",
+    ]));
+    ok(Command::new(s.path("client")).env_clear());
+}

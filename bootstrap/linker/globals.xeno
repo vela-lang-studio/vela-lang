@@ -46,3 +46,28 @@ fn link_main(data: &Vec<u8>, globals: &Vec<i64>) -> i64 {
     }
     return 0;
 }
+
+// Capture definitions before subsequent inputs resolve the imports of
+// the first object. An imported name is not a source-level export.
+fn link_exports(exports: &mut Vec<i64>, data: &Vec<u8>, globals: &Vec<i64>) {
+    let mut i = link_first_name();
+    while i < vec::len(globals) {
+        let global = link_global_at(globals, i);
+        if global.address != 0 { link_insert(exports, data, global.name); }
+        i = global.next;
+    }
+    return;
+}
+
+fn link_hide_helpers(globals: &mut Vec<i64>, data: &Vec<u8>, exports: &Vec<i64>) {
+    let mut i = link_first_name();
+    while i < vec::len(globals) {
+        let global = link_global_at(globals, i);
+        if global.address != 0 && link_find(exports, data, global.name) == 0 {
+            let hidden = (global.info & 0xfcff) | 0x200; // STV_HIDDEN
+            link_resolve(globals, i, global.address, global.size, hidden);
+        }
+        i = global.next;
+    }
+    return;
+}
