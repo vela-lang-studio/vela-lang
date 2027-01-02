@@ -317,3 +317,69 @@ fn a_conflicting_sibling_field_is_rejected_at_the_same_source_byte_on_every_path
         assert!(!dir.join("bad").exists());
     }
 }
+
+#[test]
+fn entry_observations_and_postconditions_have_separate_call_borrows() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let solver = executable("z3");
+    let verify = [
+        "verify",
+        "capture.xeno",
+        "--total",
+        "--solver",
+        solver.to_str().unwrap(),
+    ];
+    let source = "
+        fn change(v:&mut Vec<i64>)->i64
+            requires vec::len(v)==2;
+            requires vec::get(&v,0)==1;
+            requires vec::get(&v,vec::len(&v)-1)==20;
+            modifies v[vec::get(&v,vec::len(&v)-2)..vec::len(v)];
+            ensures vec::len(v)==old(vec::len(v));
+            ensures vec::get(v,old(vec::len(v))-1)==result;
+            ensures result==old(vec::get(&v,vec::len(&v)-1))+22;
+            decreases vec::get(&v,vec::len(&v)-1);
+        {
+            let x=vec::get(&v,vec::len(&v)-1);
+            vec::set(v,1,x+22);
+            return x+22;
+        }
+        fn main()->i64 ensures result==42; {
+            let mut v=vec::new();
+            vec::push(&mut v,1);
+            vec::push(&mut v,20);
+            return change(&mut v);
+        }";
+    fs::write(dir.join("capture.xeno"), source).unwrap();
+    xeno::compile(source).unwrap().verify_total().unwrap();
+    let report = success(run(dir, &compiler, &verify));
+    assert!(String::from_utf8_lossy(&report).contains("total correctness"));
+    assert_eq!(
+        success(run(dir, &compiler, &["run", "capture.xeno"])),
+        b"42\n"
+    );
+    for (from, to) in [
+        (
+            "requires vec::get(&v,vec::len",
+            "requires vec::get(v,vec::len",
+        ),
+        ("modifies v[vec::get(&v", "modifies v[vec::get(v"),
+        ("old(vec::len(v))-1", "vec::len(v)-1"),
+        ("old(vec::get(&v", "old(vec::get(v"),
+        ("decreases vec::get(&v", "decreases vec::get(v"),
+    ] {
+        let bad = source.replace(from, to);
+        let err = xeno::compile(&bad).unwrap_err();
+        assert!(err.message.contains("conflicting borrow"), "{bad} {err:?}");
+        fs::write(dir.join("capture.xeno"), &bad).unwrap();
+        let out = run(dir, &compiler, &verify);
+        assert_eq!(out.status.code(), Some(1), "{bad} {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!("#error byte {} conflicting borrow", err.offset.unwrap()),
+            "{bad}"
+        );
+    }
+}
