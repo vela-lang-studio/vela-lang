@@ -68,6 +68,18 @@ theorem conflictsAgree (q : Loan) (stack : List Loan) (ok : Compatible stack) :
       simpa [eq] using sameRoot q a _ okSlot
     · simp [eq]
 
+-- The counter advances by one word of type bits. The guard is checked
+-- before incrementing and earlier type bits cannot reach the next base.
+theorem temporaryOrder (n oldTy ty : Nat)
+    (guard : n * 0x100000000 < 0x7fffffff00000000)
+    (oldFits : oldTy < 0x100000000) (fits : ty < 0x100000000) :
+    let first := (n + 1) * 0x100000000
+    let fresh := first + ty
+    n * 0x100000000 + oldTy < first ∧ first ≤ fresh ∧
+      0 < fresh ∧ fresh ≤ 0x7fffffffffffffff := by
+  dsimp
+  omega
+
 -- Stop at the first older entry in the chain of occupied slots.
 def release (first : Int) : List Loan → List Loan
   | [] => []
