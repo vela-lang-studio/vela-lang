@@ -38,14 +38,19 @@ fn pkg_store_node(nodes: &mut Vec<i64>, node: pkg_node) {
     return;
 }
 
-// Locate the exact name or its first vacant slot. Hashes never decide identity.
-fn pkg_slot(lock: &Vec<i64>, nodes: &Vec<i64>, names: &Vec<i64>, name: pkg_span) -> i64 {
+fn pkg_name_hash(bytes: &Vec<i64>, name: pkg_span, size: i64) -> i64 {
     let mut slot = 0;
     let mut i = name.start;
     while i < name.end {
-        slot = (slot * 31 + vec::get(lock, i)) % vec::len(names);
+        slot = (slot * 31 + vec::get(bytes, i)) % size;
         i = i + 1;
     }
+    return slot;
+}
+
+// Locate the exact name or its first vacant slot. Hashes never decide identity.
+fn pkg_slot(lock: &Vec<i64>, nodes: &Vec<i64>, names: &Vec<i64>, name: pkg_span) -> i64 {
+    let mut slot = pkg_name_hash(lock, name, vec::len(names));
     while vec::get(names, slot) >= 0 {
         let id = vec::get(names, slot);
         if pkg_same(lock, pkg_at(nodes, id).name, lock, name) { return slot; }

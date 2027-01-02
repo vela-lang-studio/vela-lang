@@ -7,6 +7,136 @@ fn tracked(root: &Path) -> [Vec<u8>; 2] {
 }
 
 #[test]
+fn edits_of_dotted_and_inline_dependencies_share_seed_locks() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let driver = compile_driver(base);
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    for (id, deps) in [
+        "dependencies.scale.path='scale'\ndependencies.units='1'\ndependencies.scale.version='1'",
+        "dependencies={ scale={\n path='scale', version='1',\n}, units.version='1', }",
+        "[dependencies]\nscale.path='scale'\nunits={version='1'}\nscale.version='1'",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let app = base.join(format!("app{id}"));
+        let reference = base.join(format!("seed{id}"));
+        for root in [&app, &reference] {
+            copy_project(Path::new("examples/offline"), root);
+            fs::write(
+                root.join("Xeno.toml"),
+                format!("package={{name='answer',version='0.1.0'}}\n{deps}\n"),
+            )
+            .unwrap();
+            fs::remove_file(root.join("Xeno.lock")).unwrap();
+        }
+        for args in [
+            &["lock", "--offline"][..],
+            &["remove", "scale"],
+            &["add", "scale", "--path", "scale", "--version", "1"],
+            &["remove", "units"],
+            &["add", "units@1"],
+        ] {
+            success(run(&reference, seed, args));
+            success(run(&app, &driver, args));
+            let [expected, lock] = tracked(&reference);
+            let [actual, generated] = tracked(&app);
+            assert_eq!(generated, lock, "{deps} {args:?}");
+            let parse = |text| {
+                String::from_utf8(text)
+                    .unwrap()
+                    .parse::<toml::Table>()
+                    .unwrap()
+            };
+            assert_eq!(parse(actual), parse(expected), "{deps} {args:?}");
+            let tree = ["tree", "--locked", "--offline"];
+            assert_eq!(
+                success(run(&app, seed, &tree)),
+                success(run(&reference, &driver, &tree))
+            );
+        }
+        success(run(&app, &driver, &["build", "--locked", "-o", "answer"]));
+        assert_eq!(success(run(&app, &app.join("answer"), &[])), b"42\n");
+    }
+}
+
+#[test]
+fn invalid_table_forms_cannot_change_a_manifest_or_its_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = compile_driver(temp.path());
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    let app = temp.path().join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    let package = "package={name='answer',version='0.1.0'}\n";
+    for (invalid, reason) in [
+        ("package.name='answer'", "duplicate package"),
+        ("[package]\nname='answer'", "duplicate package"),
+        (
+            "dependencies={}\n[dependencies.scale]\npath='scale'",
+            "duplicate dependencies",
+        ),
+        (
+            "dependencies.units='1'\n[dependencies]",
+            "duplicate dependencies",
+        ),
+        (
+            "dependencies.units='1'\ndependencies.units.version='1'",
+            "duplicate dependency",
+        ),
+        (
+            "dependencies={units.version='1', 'units'.version='1'}",
+            "duplicate dependency",
+        ),
+        (
+            "dependencies.scale.path='scale'\n[dependencies.scale]\nversion='1'",
+            "duplicate dependency",
+        ),
+        (
+            "[dependencies.scale]\npath='scale'\n[dependencies]\nscale.version='1'",
+            "duplicate dependency",
+        ),
+        (
+            "dependencies={units={version='1'}, units.path='other'}",
+            "duplicate dependency",
+        ),
+        (
+            "dependencies={units={version='1', extra='typo'}}",
+            "unknown dependency",
+        ),
+        ("dependencies.units.unknown='1'", "unknown dependency"),
+        ("dependencies={units={}}", "missing dependency"),
+        (
+            "dependencies={units='1' scale.path='scale'}",
+            "unsupported TOML",
+        ),
+        ("dependencies={units='1',,}", "expected a key"),
+        ("dependencies.units.version=1", "expected quoted string"),
+        ("dependencies.units.version='1..2'", "version"),
+    ] {
+        fs::write(app.join("Xeno.toml"), format!("{package}{invalid}\n")).unwrap();
+        let original = tracked(&app);
+        for args in [
+            ["check", "--locked"],
+            ["remove", "units"],
+            ["update", "--offline"],
+        ] {
+            let reference = run(&app, seed, &args);
+            assert_eq!(reference.status.code(), Some(1), "{invalid} {reference:?}");
+            assert!(!reference.stderr.is_empty(), "{reference:?}");
+            let error = run(&app, &driver, &args);
+            assert_eq!(error.status.code(), Some(1), "{invalid} {error:?}");
+            let diagnostic = String::from_utf8(error.stdout).unwrap();
+            assert!(
+                diagnostic.starts_with("#error project ") && diagnostic.contains(reason),
+                "{invalid} {args:?} {diagnostic}"
+            );
+            assert_eq!(tracked(&app), original);
+        }
+    }
+}
+
+#[test]
 fn edits_and_updates_preserve_pins_and_round_trip_a_real_project() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
