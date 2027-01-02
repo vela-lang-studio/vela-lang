@@ -12,6 +12,7 @@ pub(super) fn check(session: &Session) {
     exclusive_conflicts(session);
     exclusive_diagnostics(session);
     slice_writes(session);
+    capture_before_writing(session);
     slice_ranges(session);
     slice_snapshots(session);
     slice_limits(session);
@@ -448,6 +449,30 @@ fn slice_writes(session: &Session) {
             ),
             reason,
         );
+    }
+}
+
+fn capture_before_writing(session: &Session) {
+    for (clause, prefix) in [("ensures s[i]==old(s[i])+1;", "AB"), ("", "ABC")] {
+        let src = format!(
+            "fn mark(c:i64,v:i64)->i64 {{io::write(c);return v;}}
+             fn store(s:&mut [i64], i:i64) {clause} {{
+                 s[mark(67,i)]=mark(68,s[i]+1);
+                 return;
+             }}
+             fn main()->i64 {{
+                 let mut a=[0,41,0];
+                 store(&mut a[mark(65,1)..mark(66,2)],io::read());
+                 return a[1];
+             }}"
+        );
+        let program = session.compile_program(&src);
+        let ok = session.compare(&src, &program, &[0]);
+        assert!(ok.status.success());
+        assert_eq!(ok.stdout, b"ABCD42\n");
+        let err = session.compare(&src, &program, &[1]);
+        assert!(!err.status.success());
+        assert_eq!(err.stdout, prefix.as_bytes());
     }
 }
 
