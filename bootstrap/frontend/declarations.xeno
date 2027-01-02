@@ -1,5 +1,6 @@
 // Preserve signature offsets and declaration order in every emitter. During
 // body checking this index stays in the parser state across all functions.
+// The 12 state slots precede a bucket count, heads and (module, name, f, link) chains.
 fn function_names(s: &Vec<i64>) -> Vec<i64> {
     let mut names = vec::new();
     let mut buckets = 8;
@@ -12,8 +13,8 @@ fn function_names(s: &Vec<i64>) -> Vec<i64> {
 
 fn function_bucket(s: &Vec<i64>, names: &Vec<i64>, module: i64, name: i64) -> i64 {
     let count = vec::get(names, 12);
-    // Fold the next group of bits into the slot for names with a common prefix.
-    let hash = name_bucket(s, name, 0, 0x1_0000_0000);
+    // Keep distinct ASCII pairs apart before folding into the available buckets.
+    let hash = name_hash(s, name, 131, 0xffff_ffff);
     return 13 + (((hash ^ (hash / count)) + module) & (count - 1));
 }
 

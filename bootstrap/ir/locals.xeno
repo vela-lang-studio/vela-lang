@@ -35,14 +35,17 @@ fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
 }
 
 fn name_bucket(s: &Vec<i64>, name: i64, start: i64, stop: i64) -> i64 {
-    let mask = stop - start - 1;
+    return start + name_hash(s, name, 31, stop - start - 1);
+}
+
+fn name_hash(s: &Vec<i64>, name: i64, factor: i64, mask: i64) -> i64 {
     let mut hash = 0;
     let mut i = name;
     while letter(byte(s, i)) || digit(byte(s, i)) {
-        hash = (hash * 31 + byte(s, i)) & mask;
+        hash = (hash * factor + byte(s, i)) & mask;
         i = i + 1;
     }
-    return start + hash;
+    return hash;
 }
 
 // Local slots: name, type, mutability, moved, loan, previous bucket and loan,
