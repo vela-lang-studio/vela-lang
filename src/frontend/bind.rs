@@ -25,9 +25,8 @@ pub(crate) struct LinkPlan<T> {
 }
 
 impl<T> LinkPlan<T> {
-    // Never expose a partial program as an owned, fully checked Program.
-    pub(crate) fn link_to<R>(self, link: impl FnOnce(&Program, Vec<(Group, T)>) -> R) -> R {
-        link(&self.program, self.groups)
+    pub(crate) fn parts(&self) -> (super::LinkInput<'_>, &[(Group, T)]) {
+        (self.program.link_input(), &self.groups)
     }
 }
 

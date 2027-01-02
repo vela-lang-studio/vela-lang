@@ -7,6 +7,10 @@ use std::{
 use xeno::compile;
 
 fn run(dir: &Path, source: &str, args: &[&str]) -> Vec<Output> {
+    run_os(dir, source, args)
+}
+
+fn run_os(dir: &Path, source: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Vec<Output> {
     let input = dir.join("program.xeno");
     fs::write(&input, source).unwrap();
     let xeno = env!("CARGO_BIN_EXE_xeno");
@@ -382,4 +386,29 @@ fn an_application_object_keeps_process_arguments_when_linked_later() {
         .unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"3\n");
+}
+
+#[test]
+fn run_preserves_raw_program_arguments_but_validates_compiler_flags() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let d = tempfile::tempdir().unwrap();
+    let raw = OsStr::from_bytes(b"\xff");
+    let source = "fn main()->i64 {let bytes = env::arg(0);return i64(vec::get(&bytes,0));}";
+    for r in run_os(d.path(), source, &[raw]) {
+        assert!(r.status.success(), "{r:?}");
+        assert_eq!(r.stdout, b"255\n");
+    }
+    for command in ["run", "build", "check", "link"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .current_dir(d.path())
+            .arg(command)
+            .arg(raw)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("expected UTF-8 arguments"),
+            "{out:?}"
+        );
+    }
 }

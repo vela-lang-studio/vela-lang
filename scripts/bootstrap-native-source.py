@@ -35,8 +35,10 @@ print(package(bootstrap / "backends" / backend))
 if args.driver:
     print(package(bootstrap / "project"))
     print((bootstrap / "project/checksum.xeno").read_text(encoding="utf-8"))
-entry = "driver" if args.driver else "stream"
-print((bootstrap / f"cli/{entry}.xeno").read_text(encoding="utf-8"))
+    print((bootstrap / "project/lock.xeno").read_text(encoding="utf-8"))
+    print(package(bootstrap / "cli"))
+else:
+    print((bootstrap / "cli/stream.xeno").read_text(encoding="utf-8"))
 
 # The order defines the logical source ranges after the user's input file.
 libraries = ("math", "mem", "bytes")

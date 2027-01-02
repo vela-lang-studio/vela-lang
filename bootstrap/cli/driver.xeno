@@ -1,113 +1,28 @@
-// Input and output refer to argument indices. A negative input selects the
-// current project and a negative output checks the program without publishing.
-struct driver_options { input: i64, output: i64 }
-
-fn driver_bytes(data: &Vec<i64>, start: i64) -> Vec<u8> {
-    let mut bytes = vec::new(u8);
-    let mut i = start;
-    while i < vec::len(data) {
-        vec::push(&mut bytes, u8(vec::get(data, i)));
-        i = i + 1;
+fn driver_compile(input: Vec<i64>, options: driver_options) {
+    let image = compile_image(input);
+    if options.output >= 0 {
+        let path = env::arg(options.output);
+        let data = driver_bytes(&image, image_start(&image));
+        pkg_check(fs::create(&path, &data, true), "cannot create output");
     }
-    return bytes;
-}
-
-fn driver_values(bytes: &Vec<u8>) -> Vec<i64> {
-    let mut data = vec::new();
-    let mut i = 0;
-    while i < vec::len(bytes) {
-        vec::push(&mut data, i64(vec::get(bytes, i)));
-        i = i + 1;
-    }
-    return data;
-}
-
-fn project_read(path: &Vec<i64>) -> Vec<i64> {
-    let name = driver_bytes(path, 0);
-    let mut data = vec::new(u8);
-    if fs::read(&name, &mut data) { return driver_values(&data); }
-    let mut missing = vec::new();
-    vec::push(&mut missing, -1);
-    return missing;
-}
-
-fn driver_arg(index: i64) -> Vec<i64> {
-    if index < 0 {
-        let mut current = vec::new();
-        vec::push(&mut current, 46);
-        return current;
-    }
-    let bytes = env::arg(index);
-    let arg = driver_values(&bytes);
-    pkg_check(vec::len(&arg) > 0 && pkg_utf8(&arg), "expected a nonempty UTF-8 argument");
-    return arg;
-}
-
-fn driver_is(value: &Vec<i64>, word: str) -> bool {
-    return pkg_is(value, pkg_all(value), word);
-}
-
-fn driver_suffix(path: &Vec<i64>, suffix: str) -> bool {
-    let start = vec::len(path) - text::len(suffix);
-    return start >= 0 && pkg_prefix(path, start, suffix);
-}
-
-fn driver_filename(path: &Vec<i64>) -> pkg_span {
-    let n = vec::len(path);
-    let mut first = n;
-    while first > 0 && vec::get(path, first - 1) != 47 { first = first - 1; }
-    return pkg_span { start: first, end: n };
-}
-
-fn driver_output(path: &Vec<i64>) {
-    let name = driver_filename(path);
-    let project = pkg_is(path, name, "Xeno.toml") || pkg_is(path, name, "Xeno.lock")
-               || pkg_is(path, name, "Vela.toml") || pkg_is(path, name, "Vela.lock");
-    pkg_check(!project && !driver_suffix(path, ".xeno") && !driver_suffix(path, ".vela")
-        && !driver_suffix(path, ".lean"), "protected output path");
     return;
 }
 
-fn driver_options_for(build: bool) -> driver_options {
-    let mut input = -1;
-    let mut output = -1;
-    let mut i = 1;
-    while i < env::count() {
-        let arg = driver_arg(i);
-        if driver_is(&arg, "-o") {
-            i = i + 1;
-            pkg_check(build && output < 0 && i < env::count(), "expected a single build output");
-            let path = driver_arg(i);
-            driver_output(&path);
-            output = i;
-        } else {
-            if !driver_is(&arg, "--locked") && !driver_is(&arg, "--offline") {
-                pkg_check(pkg_byte(&arg, 0) != 45, "unsupported option");
-                pkg_check(input < 0, "expected a single input");
-                input = i;
+fn driver_project(root: &Vec<i64>, options: driver_options, tree: bool, lock: bool) {
+    driver_ensure_lock(root, options.locked != 0);
+    if tree || lock {
+        let graph = project_tree(root);
+        if tree {
+            let mut i = 0;
+            while i < vec::len(&graph) {
+                io::write(vec::get(&graph, i));
+                i = i + 1;
             }
         }
-        i = i + 1;
+    } else {
+        driver_compile(project_bundle(root), options);
     }
-    pkg_check(!build || output >= 0, "build requires -o FILE");
-    return driver_options { input: input, output: output };
-}
-
-fn driver_input(index: i64) -> Vec<i64> {
-    let mut path = driver_arg(index);
-    if driver_suffix(&path, ".xeno") {
-        let data = project_read(&path);
-        if pkg_byte(&data, 0) == -1 && vec::len(&data) == 1 {
-            pkg_fail_at("cannot read ", &path, pkg_all(&path));
-        }
-        return data;
-    }
-    let name = driver_filename(&path);
-    if pkg_is(&path, name, "Xeno.toml") {
-        while vec::len(&path) > name.start { let ignored = vec::pop(&mut path); }
-        if name.start == 0 { vec::push(&mut path, 46); }
-    }
-    return project_bundle(&path);
+    return;
 }
 
 fn main() {
@@ -119,16 +34,29 @@ fn main() {
     if driver_is(&command, "--help") || driver_is(&command, "-h") {
         io::println("xeno build [file.xeno | project] [--locked] [--offline] -o FILE");
         io::println("xeno check [file.xeno | project] [--locked] [--offline]");
+        io::println("xeno lock|tree [project] [--locked] [--offline]");
         return;
     }
     let build = driver_is(&command, "build");
-    pkg_check(build || driver_is(&command, "check"), "expected build or check");
+    let tree = driver_is(&command, "tree");
+    let lock = driver_is(&command, "lock");
+    pkg_check(build || driver_is(&command, "check") || tree || lock, "expected build, check, lock or tree");
     let options = driver_options_for(build);
-    let image = compile_image(driver_input(options.input));
-    if build {
-        let path = env::arg(options.output);
-        let data = driver_bytes(&image, image_start(&image));
-        pkg_check(fs::create(&path, &data, true), "cannot create output");
+    let path = driver_arg(options.input);
+    let source = project_read(&path);
+    let file = !driver_missing(&source);
+    let manifest = file && pkg_is(&path, driver_filename(&path), "Xeno.toml");
+    if file && !manifest {
+        pkg_check(!tree && !lock && options.locked == 0, "expected a project directory or Xeno.toml");
+        pkg_check(!pkg_prefix(&source, 0, "#!"), "expected a source file");
+        driver_compile(source, options);
+    } else {
+        if !manifest {
+            let listing = project_list(&path);
+            if driver_missing(&listing) { pkg_fail_at("cannot read ", &path, pkg_all(&path)); }
+        }
+        let root = driver_root(&path, manifest);
+        driver_project(&root, options, tree, lock);
     }
     return;
 }

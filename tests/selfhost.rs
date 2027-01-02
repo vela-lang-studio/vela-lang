@@ -143,3 +143,83 @@ fn an_independent_driver_rebuilds_itself_and_a_locked_offline_project() {
     assert!(!run(&root, &driver, &["check", "--locked"]).status.success());
     assert!(!root.join("Xeno.lock").exists());
 }
+
+#[test]
+fn driver_distinguishes_source_files_directories_and_the_stdin_protocol() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = compile_driver(dir);
+    let source = "fn main()->i64 {return 42;}";
+    fs::write(dir.join("input.xeno"), source).unwrap();
+    fs::write(dir.join("input"), source).unwrap();
+    fs::write(
+        dir.join("records.xeno"),
+        format!("#!xeno-project-v1\n1\napp {} 0\n{source}\n", source.len()),
+    )
+    .unwrap();
+    for args in [
+        &["build", "input.xeno", "-o", "--verified"][..],
+        &["build", "input.xeno", "-o", "--locked"],
+        &["check", "input.xeno", "--locked"],
+        &["check", "input.xeno", "--locked", "--locked"],
+        &["build", "records.xeno", "-o", "records"],
+        &["check", "records.xeno"],
+        &["lock", "input.xeno"],
+        &["tree", "input.xeno"],
+    ] {
+        assert!(!run(dir, &driver, args).status.success(), "{args:?}");
+    }
+    for name in ["--verified", "--locked", "records", "Xeno.lock"] {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
+    success(run(dir, &driver, &["check", "input", "--offline"]));
+    for name in ["includes.xeno", "Xeno.toml"] {
+        copy_project(Path::new("examples/offline"), &dir.join(name));
+        success(run(dir, &driver, &["check", name, "--locked"]));
+        assert!(
+            !run(dir, &driver, &["check", name, "--locked", "--locked"])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn a_second_generation_driver_resolves_then_reopens_an_offline_graph() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = compile_driver(dir);
+    let root = dir.join("offline");
+    copy_project(Path::new("examples/offline"), &root);
+    let path = root.join("Xeno.lock");
+    let expected = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    for command in ["check", "lock", "tree"] {
+        assert!(!run(&root, &driver, &[command, "--locked"]).status.success());
+        assert!(!path.exists());
+    }
+    success(run(
+        dir,
+        &driver,
+        &["lock", "offline/Xeno.toml", "--offline"],
+    ));
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    success(run(&root, &driver, &["lock"]));
+    let graph = success(run(dir, &driver, &["tree", "offline", "--locked"]));
+    assert_eq!(
+        graph,
+        b"units 1.2.0\nscale 1.0.0 -> units\nanswer 0.1.0 -> scale, units\n"
+    );
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), stamp);
+    success(run(&root, &driver, &["build", "--locked", "-o", "app"]));
+    assert_eq!(success(run(&root, &root.join("app"), &[])), b"42\n");
+    fs::write(&path, b"invalid lock").unwrap();
+    for command in ["tree", "lock", "check"] {
+        assert!(!run(&root, &driver, &[command]).status.success());
+        assert_eq!(fs::read(&path).unwrap(), b"invalid lock");
+    }
+    fs::remove_file(&path).unwrap();
+    success(run(&root, &driver, &["check"]));
+    assert_eq!(fs::read(&path).unwrap(), expected);
+}

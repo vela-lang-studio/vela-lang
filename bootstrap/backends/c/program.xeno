@@ -29,6 +29,8 @@ fn c_linkage() -> bool {
 }
 
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    // Slot zero keeps the executable entry. Sequence declarations follow.
+    vec::push(out, entry);
     if vec::get(functions, 5) != 0 { io::println("#define xeno_rt_files 1"); }
     io::println("#include <runtime.h>");
     let mut ty = vec::get(functions, 2);

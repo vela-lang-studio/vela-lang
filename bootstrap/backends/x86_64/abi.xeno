@@ -1,0 +1,49 @@
+// System V integer registers in order are rdi, rsi, rdx, rcx, r8, r9.
+// Spill them once. Stack parameters start just beyond the saved frame.
+fn system_offset(index: i64) -> i64 {
+    if index < 6 { return -8 * (index + 1); }
+    return 16 + (index - 6) * 8;
+}
+
+fn scalar_signature(functions: &Vec<i64>, f: i64) {
+    let name = vec::get(functions, f);
+    let ret = vec::get(functions, f + 1);
+    check(ret == 0 || is_integer(ret), name, "object ABI requires scalar results");
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        check(is_integer(vec::get(functions, i + 1)), name, "object ABI requires scalar parameters");
+        i = i + 2;
+    }
+    return;
+}
+
+fn export_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
+    scalar_signature(functions, f);
+    machine(out, "554889e55756525141504151"); // frame and six argument registers
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        machine(out, "488b85"); // mov rax, [rbp+offset]
+        dword(out, system_offset((i - first_parameter(f)) / 2));
+        extend(out, vec::get(functions, i + 1));
+        save_operand(out);
+        i = i + 2;
+    }
+    reference(out, 0xe8, 3 + f);
+    machine(out, "c9c3"); // leave / ret
+    return;
+}
+
+fn export_main(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    // main receives argc and argv separately. Rebuild the runtime's process
+    // argument block without assuming anything about the word before argv.
+    machine(out, "554889e54154"); // push rbp / mov rbp, rsp / push r12
+    machine(out, "89f9488d04cd08000000"); // mov ecx, edi / lea rax, [rcx*8+8]
+    machine(out, "4829c44989e449890c24"); // sub rsp, rax / mov r12, rsp / mov [r12], rcx
+    machine(out, "488d7c2408f348a5"); // lea rdi, [rsp+8] / rep movsq
+    reference(out, 0xe8, 3 + entry);
+    if vec::get(functions, entry + 1) == 14 {
+        print_number(out, true, vec::get(functions, entry));
+    }
+    machine(out, "4c8b65f8c931c0c3"); // mov r12, [rbp-8] / leave / xor eax, eax / ret
+    return;
+}

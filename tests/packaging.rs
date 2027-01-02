@@ -60,3 +60,59 @@ fn self_hosted_compilers_share_the_frontend_and_select_one_backend() {
         assert!(root.join(path).is_file(), "missing shared source {path}");
     }
 }
+
+#[test]
+fn the_frontend_compiles_in_isolation_and_only_full_bodies_produce_a_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut code = String::from("#![allow(dead_code, unused_imports)]\n");
+    for module in ["diagnostic", "frontend", "ir", "stdlib"] {
+        let path = if module == "diagnostic" {
+            src.join("diagnostic.rs")
+        } else {
+            src.join(module).join("mod.rs")
+        };
+        code.push_str(&format!("#[path={path:?}] mod {module};\n"));
+    }
+    code.push_str(r#"
+pub use diagnostic::Diagnostic;
+pub use ir::Program;
+
+fn compile(input: &str) -> Result<Program, Diagnostic> {
+    frontend::compile(input)
+}
+
+fn link_only(source: &str) {
+    let modules=[frontend::Module{package:Some(("app","1.0.0")),library:false,dependencies:&[],base:0,source}];
+    let plan = frontend::bind(modules, Some(&mut |_,_,_,_|(true, ()))).unwrap();
+    let (input, groups) = plan.parts();
+    assert_eq!(input.functions.len(), 1);
+    assert_eq!(groups.len(), 1);
+}
+"#);
+    let check = |code: &str| {
+        std::fs::write(dir.path().join("probe.rs"), code).unwrap();
+        std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .current_dir(dir.path())
+            .args([
+                "--edition=2024",
+                "--crate-type=lib",
+                "--emit=metadata",
+                "probe.rs",
+            ])
+            .output()
+            .unwrap()
+    };
+    let ok = check(&code);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let invalid = check(&code.replace("assert_eq!(groups.len(), 1);", "let _: &Program = &input;"));
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("E0308"),
+        "{invalid:?}"
+    );
+}

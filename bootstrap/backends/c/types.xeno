@@ -75,7 +75,7 @@ fn sequence_body(ty: i64) {
 }
 
 fn declared_sequence(out: &Vec<i64>, ty: i64) -> bool {
-    let mut i = 0;
+    let mut i = 1;
     while i < vec::len(out) {
         if vec::get(out, i) == ty { return true; }
         i = i + 1;

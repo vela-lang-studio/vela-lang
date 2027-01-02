@@ -15,7 +15,44 @@ pub struct Program {
     pub(crate) exported: std::ops::Range<usize>,
 }
 
+/// A linker may see declarations whose checked bodies are cached outside the IR.
+/// It cannot use execution or proof APIs, which require a complete Program.
+#[derive(Clone, Copy)]
+pub(crate) struct LinkInput<'a> {
+    pub functions: &'a [Function],
+    records: &'a [Record],
+    root_base: usize,
+    main: Option<usize>,
+}
+
 impl Program {
+    pub(crate) fn link_input(&self) -> LinkInput<'_> {
+        LinkInput {
+            functions: &self.functions,
+            records: &self.records,
+            root_base: self.root_base,
+            main: self.main,
+        }
+    }
+
+    pub(crate) fn entry(&self) -> Result<usize, Diagnostic> {
+        self.link_input().entry()
+    }
+
+    pub(crate) fn record(&self, ty: Ty) -> &Record {
+        self.link_input().record(ty)
+    }
+
+    pub(crate) fn first_c_import(&self) -> Option<&Function> {
+        self.link_input().first_c_import()
+    }
+
+    pub fn has_c_imports(&self) -> bool {
+        self.first_c_import().is_some()
+    }
+}
+
+impl LinkInput<'_> {
     pub(crate) fn entry(&self) -> Result<usize, Diagnostic> {
         self.main
             .ok_or_else(|| Diagnostic::new(self.root_base, "missing main function"))
@@ -343,7 +380,7 @@ pub enum Abi {
     ExportC,
 }
 
-impl Program {
+impl<'a> LinkInput<'a> {
     pub(crate) fn aggregate_size(&self, ty: Ty) -> Option<u32> {
         match ty {
             Ty::Record(id) => Some(self.records[id].size),
@@ -352,19 +389,15 @@ impl Program {
         }
     }
 
-    pub(crate) fn record(&self, ty: Ty) -> &Record {
+    pub(crate) fn record(self, ty: Ty) -> &'a Record {
         let Ty::Record(id) = ty else {
             unreachable!("expected a type-checked struct")
         };
         &self.records[id]
     }
 
-    pub(crate) fn first_c_import(&self) -> Option<&Function> {
+    pub(crate) fn first_c_import(self) -> Option<&'a Function> {
         self.functions.iter().find(|f| f.abi == Abi::ImportC)
-    }
-
-    pub fn has_c_imports(&self) -> bool {
-        self.first_c_import().is_some()
     }
 }
 

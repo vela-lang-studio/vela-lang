@@ -47,7 +47,16 @@ fn compile_source(input: Vec<i64>) {
 }
 
 fn compile_image(input: Vec<i64>) -> Vec<i64> {
+    return compile_artifact(input, false);
+}
+
+fn compile_object(input: Vec<i64>) -> Vec<i64> {
+    return compile_artifact(input, true);
+}
+
+fn compile_artifact(input: Vec<i64>, object: bool) -> Vec<i64> {
     let mut functions = type_table();
+    if object { vec::set(&mut functions, 6, 1); }
     return compile_with_table(input, functions);
 }
 

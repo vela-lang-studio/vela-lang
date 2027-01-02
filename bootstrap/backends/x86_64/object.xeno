@@ -1,0 +1,129 @@
+// ELF64 relocatable files use offsets from the file start. Symbol values
+// in .text are relative to that section, which also contains the runtime.
+fn zero_until(out: &mut Vec<i64>, end_pos: i64) {
+    while vec::len(out) < end_pos { vec::push(out, 0); }
+    return;
+}
+
+fn align_file(out: &mut Vec<i64>, align: i64) {
+    let start = image_start(out);
+    let stop = round_up(vec::len(out) - start, align);
+    zero_until(out, start + stop);
+    return;
+}
+
+fn table_name(out: &mut Vec<i64>, base: i64, name: str) -> i64 {
+    let pos = vec::len(out) - base;
+    let mut i = 0;
+    while i < text::len(name) {
+        vec::push(out, text::byte(name, i));
+        i = i + 1;
+    }
+    vec::push(out, 0);
+    return pos;
+}
+
+fn object_section(out: &mut Vec<i64>, name: i64, kind: i64, flags: i64, start: i64, size: i64, link: i64, info: i64, align: i64, stride: i64) {
+    dword(out, name);
+    dword(out, kind);
+    qword(out, flags);
+    qword(out, 0);
+    let offset = start - image_start(out);
+    qword(out, offset);
+    qword(out, size);
+    dword(out, link);
+    dword(out, info);
+    qword(out, align);
+    qword(out, stride);
+    return;
+}
+
+fn begin_object(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = image_start(out);
+    if entry < 0 { vec::set(out, 4, 1); }
+    set_dword(out, h, 0x464c457f);
+    set_dword(out, h + 4, 0x010102);
+    set_dword(out, h + 16, 0x003e0001); // ET_REL, EM_X86_64
+    set_dword(out, h + 20, 1);
+    set_dword(out, h + 52, 64);
+    set_dword(out, h + 56, 64 << 16); // no program headers, 64-byte section headers
+
+    vec::push(out, 0);
+    // A function's label at 3+f is followed by its external symbol's
+    // value, size and string table offset. Ordinary functions stay local.
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if f == entry || abi(functions, f) != 0 {
+            let name = vec::len(out) - h - 64;
+            vec::set(out, 6 + f, name);
+            let mut i = vec::get(functions, f);
+            let stop = end(s, i);
+            while i < stop {
+                vec::push(out, byte(s, i));
+                i = i + 1;
+            }
+            vec::push(out, 0);
+        }
+        f = next_function(functions, f);
+    }
+    align_file(out, 16);
+    let text_start = vec::len(out);
+    vec::set(out, 3, text_start);
+    machine(out, runtime_image());
+    return;
+}
+
+fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = image_start(out);
+    let code = vec::get(out, 3);
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        check(abi(functions, f) != 1, vec::get(functions, f), "object imports are unsupported");
+        if f == entry || abi(functions, f) == 2 {
+            let start = vec::len(out);
+            if f == entry { export_main(out, functions, f); } else { export_function(out, functions, f); }
+            let size = vec::len(out) - start;
+            vec::set(out, 4 + f, start - code);
+            vec::set(out, 5 + f, size);
+        }
+        f = next_function(functions, f);
+    }
+    let code_size = vec::len(out) - code;
+    align_file(out, 8);
+    let symbols = vec::len(out);
+    zero_until(out, symbols + 24);
+    f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if f == entry || abi(functions, f) == 2 {
+            let name = vec::get(out, 6 + f);
+            let value = vec::get(out, 4 + f);
+            let size = vec::get(out, 5 + f);
+            dword(out, name);
+            dword(out, 0x00010012); // global function defined in section 1
+            qword(out, value);
+            qword(out, size);
+        }
+        f = next_function(functions, f);
+    }
+
+    let strings = vec::len(out);
+    vec::push(out, 0);
+    let code_name = table_name(out, strings, ".text");
+    let sym_name = table_name(out, strings, ".symtab");
+    let str_name = table_name(out, strings, ".strtab");
+    let sh_name = table_name(out, strings, ".shstrtab");
+    let stack_name = table_name(out, strings, ".note.GNU-stack");
+    let string_size = vec::len(out) - strings;
+    align_file(out, 8);
+    let headers = vec::len(out);
+    set_dword(out, h + 40, headers - h);
+    set_dword(out, h + 60, 6 + (4 << 16));
+    zero_until(out, headers + 64);
+    object_section(out, code_name, 1, 6, code, code_size, 0, 0, 16, 0);
+    object_section(out, sym_name, 2, 0, symbols, strings - symbols, 3, 1, 8, 24);
+    object_section(out, str_name, 3, 0, h + 64, code - h - 64, 0, 0, 1, 0);
+    object_section(out, sh_name, 3, 0, strings, string_size, 0, 0, 1, 0);
+    object_section(out, stack_name, 1, 0, headers, 0, 0, 0, 1, 0);
+    check(vec::len(out) - h <= 0x7fffffff, 0, "object exceeds the 2 GiB relative-address range");
+    return;
+}
