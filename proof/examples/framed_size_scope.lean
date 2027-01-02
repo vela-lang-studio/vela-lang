@@ -38,7 +38,7 @@ theorem cannotPassStaleValue : ¬Calls.Meets
   exact Bool.false_ne_true (Option.some.inj (bad.symm.trans post))
 
 theorem cannotForgetLocal : ¬Calls.Meets subject
-    (some ⟨3, .ret (.bin (.arith .add) (.var 3) (.arg .rsi))⟩) prologue := by
+    (some ⟨3, .ret (.bin (.arith .add) (.var 3) (.arg .rsi)), none⟩) prologue := by
   intro cert
   obtain ⟨vs, ev, _, compose⟩ := ((cert.2.2 (fun _ => 0) 0).2 rfl).2
   have same : [0, 4] = vs := Option.some.inj ev

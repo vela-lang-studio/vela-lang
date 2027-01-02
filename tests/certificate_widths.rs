@@ -503,3 +503,49 @@ fn a_counted_loop_keeps_signed_state_and_an_unsigned_remaining_count() {
         "#,
     );
 }
+
+const ECHO: &str = include_str!("../proof/examples/wide_echo.vela");
+const ECHO_PROOF: &str = include_str!("../proof/examples/wide_echo.lean");
+
+#[test]
+fn narrow_abi_return_is_extended_when_received_by_a_continuation() {
+    for ty in ["u8", "i8"] {
+        let source = ECHO.replace("u8", ty);
+        let hand = certify(&source, Some(ECHO_PROOF)).unwrap();
+        if ty == "u8" {
+            replay(
+                &hand.lean,
+                include_str!("../proof/examples/wide_echo_scope.lean"),
+                &[
+                    "Vela.object_correct",
+                    "Vela.receiveAnyByte",
+                    "Vela.cannotOmitExtension",
+                    "Vela.cannotReceiveExtraByte",
+                ],
+            );
+        }
+        let auto = certify(&source, None).unwrap();
+        assert_eq!(hand.object, auto.object);
+        let prefix = if ty == "u8" { "u" } else { "" };
+        run_c(
+            &hand.object,
+            &format!(
+                r#"
+                #include <stdint.h>
+                typedef {prefix}int8_t byte;
+                int64_t wide_echo(byte);
+                int64_t dirty(uint64_t);
+                __asm__(".text\n dirty: jmp wide_echo\n");
+                int main(void) {{
+                    for (int n = 0; n <= 255; n++) {{
+                        byte x = (byte)n;
+                        if (wide_echo(x) != x) return 1;
+                        if (dirty(UINT64_C(0x8100700fff00ff00) | n) != x) return 2;
+                    }}
+                    return 0;
+                }}
+                "#,
+            ),
+        );
+    }
+}

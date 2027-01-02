@@ -66,7 +66,15 @@ impl Call<'_> {
             return Ok((String::new(), "", "translation"));
         };
         let suffix = if let Some((slot, rest)) = self.binding {
-            format!("some ⟨{slot}, {}⟩", reflect_block(rest, remaining, f)?)
+            let width = if narrow(self.helper.ret) {
+                format!("some .{}", self.helper.ret.name())
+            } else {
+                "none".into()
+            };
+            format!(
+                "some ⟨{slot}, {}, {width}⟩",
+                reflect_block(rest, remaining, f)?
+            )
         } else {
             "none".into()
         };

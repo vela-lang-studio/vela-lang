@@ -11,6 +11,19 @@ structure Function where
 structure Binding where
   id : Nat
   body : Block
+  width : Option Narrow
+
+-- A leaf postcondition may constrain only the low bits of a returned word.
+-- Reestablish the source integer representation before storing it in a slot.
+@[simp] def Binding.input (b : Binding) : Expr :=
+  match b.width with
+  | none => .result
+  | some k => .unary (.low k) .result
+
+def Binding.receive (b : Binding) : List Inst :=
+  match b.width with
+  | none => []
+  | some k => [.extend k]
 
 abbrev Suffix := Option Binding
 
@@ -18,7 +31,7 @@ abbrev Suffix := Option Binding
     Option Word :=
   match k with
   | none => some v
-  | some b => (executeBlock a v (.bind b.id .result b.body) env).value
+  | some b => (executeBlock a v (.bind b.id b.input b.body) env).value
 
 def nextCode (k : Suffix) (slots : Slots := fun _ => none) : List Inst :=
   match k with
@@ -26,7 +39,8 @@ def nextCode (k : Suffix) (slots : Slots := fun _ => none) : List Inst :=
   | some b =>
     .saveResult :: match slots b.id with
       | some _ => [.ud2]
-      | none => .push :: (lowerBlock b.body false (update (raised slots) b.id 0) ++ [.popRight])
+      | none => b.receive ++
+          (.push :: (lowerBlock b.body false (update (raised slots) b.id 0) ++ [.popRight]))
 
 -- MOV R10,RAX makes the value independent of arbitrary helper scratch registers.
 -- Binding .result would start by moving R10 back into RAX, which already holds it.
@@ -40,15 +54,16 @@ theorem nextCorrect (k : Suffix) (s : CPU) (ready : s.skip = 0) (env : Env) (slo
     obtain ⟨tmp, done⟩ := Stack.releaseCorrect s cells tail ready frame
     exact ⟨tmp, s.flags, by simp only [nextCode, List.nil_append, done]; rw [← ready]; rfl⟩
   | some b =>
-    have h := releaseAfterBlock (blocks (.bind b.id .result b.body)
+    have h := releaseAfterBlock (blocks (.bind b.id b.input b.body)
       {s with r10 := s.rax} ready false env slots cells tail frame loc unique)
-    cases atId : slots b.id <;>
-      simp only [nextValue, nextCode, lowerBlock, lower, atId, List.cons_append, List.nil_append,
-        run, step, ready, if_true, perform] at h ⊢ <;> exact h
+    cases atId : slots b.id <;> cases k : b.width <;>
+      simp only [nextValue, nextCode, Binding.input, Binding.receive, k, lowerBlock, lower,
+        Unary.code, atId, List.cons_append, List.nil_append, run, step, ready, if_true,
+        perform] at h ⊢ <;> exact h
 
 def nextBytes : Suffix → Nat
   | none => 0
-  | some b => 6 + 28 * b.body.nodes
+  | some b => 6 + span b.receive + 28 * b.body.nodes
 
 theorem spanNext (k : Suffix) (slots : Slots) : span (nextCode k slots) ≤ nextBytes k := by
   cases k with

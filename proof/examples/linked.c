@@ -11,6 +11,7 @@ extern int64_t tail_room(int64_t, int64_t);
 extern int64_t remaining(int64_t, int64_t);
 extern int64_t framed_size(int64_t, int64_t);
 extern int64_t field_sum(int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t);
+extern int64_t wide_echo(uint8_t);
 extern uint8_t checked_octet(uint16_t);
 extern uint16_t be16(uint8_t, uint8_t);
 extern uint64_t cap_size(uint64_t, uint64_t);
@@ -92,5 +93,7 @@ int main(void) {
         int64_t expected = (int64_t)a[i] + b[j] + c[k] + d[l] + e[m] + f[p];
         if (field_sum(a[i], b[j], c[k], d[l], e[m], f[p]) != expected) return 27;
     }
+    for (uint16_t n = 0; n <= UINT8_MAX; ++n)
+        if (wide_echo(n) != n) return 28;
     return 0;
 }

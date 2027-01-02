@@ -15,6 +15,7 @@ pub(super) fn encode(f: &Function, call: Option<Call<'_>>) -> Result<Vec<u8>, Di
         let resume = emitter.call(call.args)?;
         if let Some((slot, rest)) = call.binding {
             emitter.bytes.extend([0x49, 0x89, 0xc2]); // mov r10, rax
+            emitter.extend(call.helper.ret);
             emitter.bind(slot, rest, false)?;
         }
         for _ in emitter.stack.drain(..) {
