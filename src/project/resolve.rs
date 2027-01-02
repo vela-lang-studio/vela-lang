@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::lock::{Lock, LockedPackage};
-use super::{LockMode, Package, Project, digest, read_text, reject_link, validate_name};
+use super::{Entry, LockMode, Package, Project, digest, read_text, reject_link, validate_name};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,15 +82,12 @@ struct Node {
 
 fn load(root: &Path, dir: PathBuf, source: String, choices: &Choices) -> Result<Node, String> {
     let manifest_path = dir.join("Vela.toml");
-    let raw = if dir == root {
-        choices.root_manifest.to_owned()
+    let (raw, entry) = if dir == root {
+        (choices.root_manifest.to_owned(), choices.entry)
     } else {
-        read_text(&manifest_path)?
+        (read_text(&manifest_path)?, Entry::Library)
     };
-    let src = dir.join("src");
-    reject_link(&src)?;
-    let file = if dir == root { "main.vela" } else { "lib.vela" };
-    let path = src.join(file);
+    let path = entry.path(&dir)?;
     let text = read_text(&path)?;
     let content = digest([raw.as_bytes(), text.as_bytes()]);
     if choices.mode != LockMode::Update
@@ -163,6 +160,7 @@ struct Choice {
 
 struct Choices<'a> {
     root_manifest: &'a str,
+    entry: Entry,
     previous: Option<&'a Lock>,
     mode: LockMode,
     keep_pins: bool,
@@ -269,11 +267,13 @@ impl Choices<'_> {
 fn select(
     root: &Path,
     root_manifest: &str,
+    entry: Entry,
     previous: Option<&Lock>,
     mode: LockMode,
 ) -> Result<Vec<Node>, String> {
     let mut choices = Choices {
         root_manifest,
+        entry,
         previous,
         mode,
         keep_pins: mode == LockMode::Default
@@ -413,22 +413,35 @@ pub(super) fn project_root(manifest: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn resolve(manifest: &Path, mode: LockMode) -> Result<Project, String> {
-    let root = project_root(manifest)?;
-    #[cfg(unix)]
-    let _guard = super::lock_directory(&root, mode)?;
-    let lock_path = root.join("Vela.lock");
-    let previous = Lock::read(&lock_path, mode)?;
-    let text = read_text(&root.join("Vela.toml"))?;
-    let (project, lock) = plan(&root, &text, previous.as_ref().map(|old| &old.lock), mode)?;
-    if let Some(change) = lock.prepare(&lock_path, previous.as_ref(), mode)? {
-        change.publish()?;
+    Entry::Auto.resolve(manifest, mode)
+}
+
+impl Entry {
+    pub fn resolve(self, manifest: &Path, mode: LockMode) -> Result<Project, String> {
+        let root = project_root(manifest)?;
+        #[cfg(unix)]
+        let _guard = super::lock_directory(&root, mode)?;
+        let lock_path = root.join("Vela.lock");
+        let previous = Lock::read(&lock_path, mode)?;
+        let text = read_text(&root.join("Vela.toml"))?;
+        let (project, lock) = plan(
+            &root,
+            &text,
+            self,
+            previous.as_ref().map(|old| &old.lock),
+            mode,
+        )?;
+        if let Some(change) = lock.prepare(&lock_path, previous.as_ref(), mode)? {
+            change.publish()?;
+        }
+        Ok(project)
     }
-    Ok(project)
 }
 
 pub(super) fn plan(
     root: &Path,
     text: &str,
+    entry: Entry,
     previous: Option<&Lock>,
     mode: LockMode,
 ) -> Result<(Project, Lock), String> {
@@ -445,13 +458,15 @@ pub(super) fn plan(
         text,
         content,
         ..
-    } in select(root, text, previous, mode)?
+    } in select(root, text, entry, previous, mode)?
     {
         let Identity { name, version } = manifest.package;
         let dependencies: Vec<_> = manifest.dependencies.into_keys().collect();
         let children = dependencies.iter().map(|dep| fingerprints[dep].as_bytes());
+        // Renaming unchanged source between main.vela and lib.vela changes entry rules.
+        let entry = path.file_name().unwrap().as_encoded_bytes();
         let fingerprint = digest(
-            [content.as_bytes(), source.as_bytes()]
+            [content.as_bytes(), source.as_bytes(), entry]
                 .into_iter()
                 .chain(children),
         );

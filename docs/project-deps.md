@@ -1,6 +1,6 @@
 # 添加和移除离线依赖
 
-`vela add` 和 `vela remove` 编辑根应用的 `Vela.toml`，解析完整依赖图并同步 `Vela.lock`。命令成功时安静退出。用 `vela tree --locked` 查看结果，用 `vela check --locked` 检查源码。所有依赖都来自本机，`--offline` 可省略。
+`vela add` 和 `vela remove` 编辑根包的 `Vela.toml`，解析完整依赖图并同步 `Vela.lock`。命令成功时安静退出。用 `vela tree --locked` 查看结果，用 `vela check --locked` 检查源码。所有依赖都来自本机，`--offline` 可省略。
 
 ```text
 vela add NAME --path DIR [--version REQ] [--project PATH] [--offline]
@@ -9,11 +9,11 @@ vela add NAME --version REQ [--project PATH] [--offline]
 vela remove NAME [--project PATH] [--offline]
 ```
 
-- `--project` 接受应用目录或该目录中的 `Vela.toml`，省略时使用当前目录。每次处理一个直接依赖。`--locked` 用于读取已锁定的项目，不能和增删操作同时使用。
-- `--path` 接受绝对路径，或相对于**应用清单所在目录**的路径。保存时换算为同一卷上的相对路径。路径库可以另设版本约束。以 `-` 开头的目录名可写成 `./-lib`。
-- 版本依赖从应用的 `vendor/NAME/VERSION/` 查找。`'units@1.2'` 按 semver 选择兼容版本，`'units@=1.2.0'` 精确指定版本。含比较符或空格时给整个要求加引号，如 `vela add units --version '>=1.1, <2'`。
+- `--project` 接受应用目录、[库目录](project-libraries.md)或该目录中的 `Vela.toml`，省略时使用当前目录。每次处理一个直接依赖。`--locked` 用于读取已锁定的项目，不能和增删操作同时使用。
+- `--path` 接受绝对路径，或相对于**根清单所在目录**的路径。保存时换算为同一卷上的相对路径。路径库可以另设版本约束。以 `-` 开头的目录名可写成 `./-lib`。
+- 版本依赖从根包的 `vendor/NAME/VERSION/` 查找。`'units@1.2'` 按 semver 选择兼容版本，`'units@=1.2.0'` 精确指定版本。含比较符或空格时给整个要求加引号，如 `vela add units --version '>=1.1, <2'`。
 - 两类库都要事先备好 `Vela.toml` 和 `src/lib.vela`，清单中的包名必须等于 `NAME`。添加已有的直接依赖会失败。需要调整已有约束时可直接编辑清单，再运行 `vela lock`。
-- `remove` 仅删除根应用的直接依赖声明。其他包仍需使用的库保留在锁中，不可达的包移出锁。库目录和用户源码都保留。其他包仍依赖某个库时，根应用若也要调用它，就得保留自己的直接声明。
+- `remove` 仅删除根包的直接依赖声明。其他包仍需使用的库保留在锁中，不可达的包移出锁。库目录和用户源码都保留。其他包仍依赖某个库时，根包若也要调用它，就得保留自己的直接声明。
 
 ## 复验真实项目
 
