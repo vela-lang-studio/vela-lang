@@ -32,6 +32,12 @@ fn project_read(path: &Vec<i64>) -> Vec<i64> {
     return fixture_bytes();
 }
 
+fn project_checksum(manifest: &Vec<i64>, source: &Vec<i64>) -> Vec<i64> {
+    fixture_expect(manifest);
+    fixture_expect(source);
+    return fixture_bytes();
+}
+
 fn main() {
     let root = fixture_bytes();
     let bytes = project_bundle(&root);
@@ -58,6 +64,17 @@ fn send(input: &mut Vec<u8>, bytes: &[u8]) {
 fn read(input: &mut Vec<u8>, path: &str, bytes: &[u8]) {
     send(input, path.as_bytes());
     send(input, bytes);
+}
+
+fn checksum(input: &mut Vec<u8>, manifest: &[u8], source: &[u8]) {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for bytes in [manifest, source] {
+        send(input, bytes);
+        digest.update((bytes.len() as u64).to_le_bytes());
+        digest.update(bytes);
+    }
+    send(input, format!("{:x}", digest.finalize()).as_bytes());
 }
 
 fn bundle(input: &[u8]) -> Result<Vec<u8>, String> {
@@ -242,4 +259,58 @@ fn shared_sibling_library_paths_resolve_from_the_declaring_package() {
     let lib = fs::read_to_string(tmp.path().join("units/src/lib.vela")).unwrap();
     let main = fs::read_to_string(root.join("src/main.vela")).unwrap();
     assert_eq!(output, format!("#!vela-project-v1\n3\nunits {} 0\n{lib}\nmaths {} 1 0\n{lib}\nanswer {} 2 1 0\n{main}\n",lib.len(),lib.len(),main.len()).as_bytes());
+}
+
+#[test]
+fn pinned_vendor_contents_are_checked_before_any_bundle_bytes_are_emitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "demo").unwrap();
+    let vendor = "vendor/units/1.2.0";
+    let units = root.join(vendor);
+    fs::create_dir_all(units.join("src")).unwrap();
+    for file in ["Vela.toml", "src/lib.vela"] {
+        fs::copy(
+            std::path::Path::new("examples/offline")
+                .join(vendor)
+                .join(file),
+            units.join(file),
+        )
+        .unwrap();
+    }
+    project::edit_dependency(
+        &root.join("Vela.toml"),
+        "units",
+        project::DependencyEdit::Vendor("=1.2.0"),
+    )
+    .unwrap();
+    for changed in [false, true] {
+        if changed {
+            fs::write(
+                units.join("src/lib.vela"),
+                "pub fn base() -> i64 { return 15; }",
+            )
+            .unwrap();
+        }
+        let mut input = file_sequence(
+            root,
+            &[
+                "Vela.lock",
+                "Vela.toml",
+                "src/main.vela",
+                "vendor/units/1.2.0/Vela.toml",
+                "vendor/units/1.2.0/src/lib.vela",
+            ],
+        );
+        let manifest = fs::read(units.join("Vela.toml")).unwrap();
+        let source = fs::read(units.join("src/lib.vela")).unwrap();
+        checksum(&mut input, &manifest, &source);
+        if changed {
+            assert!(bundle(&input).unwrap_err().contains("checksum mismatch"));
+        } else {
+            let output = String::from_utf8(bundle(&input).unwrap()).unwrap();
+            assert!(output.starts_with("#!vela-project-v1\n2\nunits "));
+            assert!(output.contains(" 1 0\nfn main()"));
+        }
+    }
 }
