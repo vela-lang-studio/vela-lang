@@ -1,4 +1,4 @@
-use crate::target::linux_x86_64::{ELF_HEADER, accepts_object};
+use crate::target::linux_x86_64::{ELF_HEADER, ElfKind, elf_kind};
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ fn check_members(objects: &[PathBuf]) -> io::Result<()> {
         let mut header = [0u8; ELF_HEADER];
         if path.extension().is_none_or(|s| s != "o")
             || fs::File::open(path)?.read_exact(&mut header).is_err()
-            || !accepts_object(&header)
+            || elf_kind(&header) != Some(ElfKind::Relocatable)
         {
             return Err(io::Error::other(format!(
                 "expected a relocatable x86-64 ELF .o file: {}",
