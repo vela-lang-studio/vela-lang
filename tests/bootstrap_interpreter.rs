@@ -704,6 +704,43 @@ fn guest_standard_error_preserves_bytes_and_leaves_stdout_separate() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+fn image_reads_obey_the_guest_heap_budget_and_keep_the_old_bytes_on_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("interpreter");
+    let source = dir.path().join("input");
+    std::fs::write(
+        &source,
+        b"fn main()->i64{
+        let mut bytes=vec::new(u8);
+        vec::push(&mut bytes,u8(42));
+        if process::image(&mut bytes){
+            assert vec::get(&bytes,0)==u8(127);
+            return vec::len(&bytes);
+        }
+        assert vec::len(&bytes)==1;
+        return i64(vec::get(&bytes,0));
+    }",
+    )
+    .unwrap();
+    let mut image = interpreter().emit_elf().unwrap();
+    let len = image.len();
+    for (wanted, result) in [(len, len), (524288, 42)] {
+        image.resize(wanted, 0);
+        std::fs::write(&exe, &image).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let out = Command::new(&exe)
+            .stdin(std::fs::File::open(&source).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, format!("{result}\n").as_bytes());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failure() {
     let vm = interpreter();
     let root = tempfile::tempdir().unwrap();

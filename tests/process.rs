@@ -33,6 +33,12 @@ fn hosted(dir: &Path, source: &str) -> Vec<Command> {
 }
 
 #[test]
+fn image_is_the_complete_executing_host_artifact() {
+    process::check_self_image(hosted);
+    check_host_only("let mut a=vec::new(u8);if process::image(&mut a){return 1;}return 0;");
+}
+
+#[test]
 fn environment_values_are_owned_bytes_and_failed_lookups_preserve_the_output() {
     process::check_variable(hosted);
     check_host_only(

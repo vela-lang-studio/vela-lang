@@ -705,6 +705,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.runtime(match op {
                     HostOp::WriteStderr => rt::PROCESS_WRITE_STDERR,
+                    HostOp::ProcessImage => rt::PROCESS_IMAGE,
                     HostOp::ProcessRun(ProcessMode::Path) => rt::PROCESS_RUN,
                     HostOp::ProcessRun(ProcessMode::Quiet) => rt::PROCESS_RUN_QUIET,
                     HostOp::ProcessRun(ProcessMode::Image) => rt::PROCESS_RUN_IMAGE,
