@@ -259,6 +259,14 @@ fn rejection_before_output(dir: &Path) {
             "unsupported builtin in verification",
         ),
         (
+            "fn main(){return;} fn unused()->i64{let i=vec::new(u8);let mut o=vec::new(u8);return process::run_image(&i,&i,&mut o);}",
+            "unsupported builtin in verification",
+        ),
+        (
+            "fn main(){return;} fn unused(){let i=vec::new(u8);assert process::write_stderr(&i);return;}",
+            "unsupported builtin in verification",
+        ),
+        (
             "fn main(){return;} fn bad() -> i64 {return true;}",
             "return type mismatch",
         ),

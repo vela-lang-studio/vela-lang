@@ -1,13 +1,32 @@
-use super::Value;
+use super::{ProcessMode, Value};
 use rustix::fs::{MemfdFlags, memfd_create};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
-use std::os::unix::{ffi::OsStrExt, process::ExitStatusExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::{
+    ffi::OsStrExt,
+    process::{CommandExt, ExitStatusExt},
+};
 use std::process::Command;
 
-pub(super) fn run(args: &[Value], quiet: bool) -> i64 {
-    execute(&args[0].elements(), &args[1].elements(), &args[2], quiet)
+pub(super) fn write_stderr(arg: &Value) -> bool {
+    let bytes = arg.elements().iter().map(|&n| n as u8).collect::<Vec<_>>();
+    let mut pending = bytes.as_slice();
+    // std::io::Stderr reports success on EBADF.
+    let stderr = io::stderr();
+    while !pending.is_empty() {
+        match rustix::io::write(&stderr, pending) {
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) | Ok(0) => return false,
+            Ok(written) => pending = &pending[written..],
+        }
+    }
+    true
+}
+
+pub(super) fn run(args: &[Value], mode: ProcessMode) -> i64 {
+    execute(&args[0].elements(), &args[1].elements(), &args[2], mode)
         .unwrap_or_else(|error| -i64::from(error.raw_os_error().unwrap_or(5)))
 }
 
@@ -15,10 +34,8 @@ fn anonymous_file() -> io::Result<File> {
     Ok(memfd_create(c"xeno", MemfdFlags::CLOEXEC)?.into())
 }
 
-// Files let the child produce any amount of output before consuming its input.
-fn execute(argv: &[i64], input: &[i64], output: &Value, quiet: bool) -> io::Result<i64> {
+fn path_command(encoded: &[u8]) -> io::Result<Command> {
     let invalid = || io::Error::from_raw_os_error(22);
-    let encoded = argv.iter().map(|&n| n as u8).collect::<Vec<_>>();
     let mut args = encoded
         .strip_suffix(&[0])
         .ok_or_else(invalid)?
@@ -27,16 +44,40 @@ fn execute(argv: &[i64], input: &[i64], output: &Value, quiet: bool) -> io::Resu
         .next()
         .filter(|path| path.contains(&b'/'))
         .ok_or_else(invalid)?;
+    let mut command = Command::new(OsStr::from_bytes(program));
+    command.args(args.map(OsStr::from_bytes));
+    Ok(command)
+}
+
+// Files let the child produce any amount of output before consuming its input.
+fn execute(source: &[i64], input: &[i64], output: &Value, mode: ProcessMode) -> io::Result<i64> {
+    let encoded = source.iter().map(|&n| n as u8).collect::<Vec<_>>();
+    let mut image;
+    let mut command = if mode == ProcessMode::Image {
+        if encoded.len() < 64 || !encoded.starts_with(b"\x7fELF\x02\x01\x01") {
+            return Err(io::Error::from_raw_os_error(8));
+        }
+        image = anonymous_file()?;
+        // An embedding host may have closed standard descriptors after startup.
+        // Child stream redirection must not replace the file used for exec.
+        if image.as_raw_fd() < 3 {
+            image = rustix::io::fcntl_dupfd_cloexec(&image, 3)?.into();
+        }
+        image.write_all(&encoded)?;
+        let mut command = Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
+        command.arg0("xeno-test");
+        command
+    } else {
+        path_command(&encoded)?
+    };
     let mut stdin = anonymous_file()?;
     stdin.write_all(&input.iter().map(|&n| n as u8).collect::<Vec<_>>())?;
     stdin.rewind()?;
     let mut stdout = anonymous_file()?;
-    let mut command = Command::new(OsStr::from_bytes(program));
-    command
-        .args(args.map(OsStr::from_bytes))
-        .stdin(stdin)
-        .stdout(stdout.try_clone()?);
-    let stderr = quiet.then(anonymous_file).transpose()?;
+    command.stdin(stdin).stdout(stdout.try_clone()?);
+    let stderr = (mode == ProcessMode::Quiet)
+        .then(anonymous_file)
+        .transpose()?;
     if let Some(file) = &stderr {
         command.stderr(file.try_clone()?);
     }

@@ -1,10 +1,11 @@
-# Linux x86-64 宿主子进程
+# Linux x86-64 宿主进程
 
-`process::run` 和 `process::run_quiet` 接收程序路径、参数和二进制输入，等待一个直接子进程结束。种子解释器、[自举解释器](bootstrap-interpreter.md)、直接 ELF、C 应用及两条二代编译路径支持这两个调用。带 `main` 的应用对象可以稍后链接。
+`process::run` 和 `process::run_quiet` 接收程序路径、参数和二进制输入。[`process::run_image`](process-images.md) 接收刚链接好的受信任原生映像和二进制输入。三个调用都等待一个直接子进程结束。种子解释器、[自举解释器](bootstrap-interpreter.md)、直接 ELF、C 应用及两条二代编译路径支持这三个调用。带 `main` 的应用对象可以稍后链接。
 
 ```rust
 process::run(argv: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i64
 process::run_quiet(argv: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i64
+process::run_image(image: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i64
 ```
 
 `argv` 是一串原始参数字节，每项后面都有 NUL。第一项同时是可执行文件路径和 `argv[0]`，必须含 `/`，例如 `/opt/bin/z3` 或 `./tool`。其余参数可以为空、含空格或非 UTF-8 字节。没有命令行拆词、变量展开或 `PATH` 查找。直接指定受信任的工具及参数，避免将不可信输入拼成解释器命令。工具读标准输入，标准输出交给 `output`。
@@ -16,9 +17,31 @@ process::run_quiet(argv: &Vec<u8>, input: &Vec<u8>, output: &mut Vec<u8>) -> i64
 | `-4095..-1` | 负 errno，例如参数编码无效 `-22`、路径不存在 `-2`、无执行权限 `-13`、格式错误 `-8`、描述符耗尽 `-24` | 保留旧值 |
 | `-4096` | `run_quiet` 在等待结束后发现标准错误文件非空 | 保留旧值 |
 
-`run` 继承当前进程的标准错误。`run_quiet` 另行捕获标准错误并检查长度，即使只有一个零字节也会失败。启动错误优先保留原始 errno。验证工具调用者应同时检查返回值恰为 `0` 和标准输出的完整内容。正常退出不证明求解成功。
+`run` 与 `run_image` 继承当前进程的标准错误。`run_quiet` 另行捕获标准错误并检查长度，即使只有一个零字节也会失败。启动错误优先保留原始 errno。验证工具调用者应同时检查返回值恰为 `0` 和标准输出的完整内容。正常退出不证明求解成功。
 
-## 示例
+## 写入标准错误
+
+```rust
+process::write_stderr(bytes: &Vec<u8>) -> bool
+```
+
+当前进程可以把工具报告写入标准错误，保留标准输出供程序使用。调用共享借用输入向量，按原样写出每个字节，包括零字节和非 UTF-8 数据。调用者自行添加换行。空向量直接成功。该操作不启动子进程。
+
+返回 `true` 表示写入全部完成。写入中断会重试，短写会继续。写入报告错误或无法继续时返回 `false`，先前已经送出的字节仍可能可见。关闭的描述符、只读文件和 `/dev/full` 可以触发失败。宿主在程序启动时可能把缺失的标准描述符重新打开到 `/dev/null`，写入该设备会成功。
+
+调用保持进程的信号处置。管道读端关闭后，默认的 `SIGPIPE` 可能直接终止程序，调用来不及返回。忽略该信号时写入方可以收到错误并返回 `false`。实测种子命令的 Rust 启动代码忽略此信号，直接 ELF 和 C 应用继承启动方的设置。
+
+种子和自举的解释器、直接 ELF、C 应用支持该调用。契约、静态验证、Wasm、JIT、无宿主目标和不含应用入口的库均不支持。标准错误独立于 JIT 的引擎通信协议。
+
+[跨后端测试](../tests/support/process.rs)对照空缓冲、65,538 字节原始输出、只读和写满的通道、关闭的描述符、管道读端关闭与两种信号设置。[自举解释器测试](../tests/bootstrap_interpreter.rs)另行核对两个流的实际字节。Rust 的标准错误封装会把无效描述符视作成功，种子解释器因此直接检查宿主写入结果。直接 ELF 和 C 路径复用原有的完整写入循环。
+
+```sh
+cargo test --release --locked --offline --test process standard_error
+cargo test --release --locked --offline --test bootstrap both_compilers_run_explicit
+cargo test --release --locked --offline --test bootstrap_interpreter guest_standard_error
+```
+
+## 按路径启动工具的示例
 
 按原始参数执行显式路径的受信任工具。将下面程序保存为 `probe.xeno`。
 
@@ -75,9 +98,9 @@ printf 'example (x : Nat) : x = x := by rfl\n#eval (6 * 7 : Nat)\n' | ./probe "$
 
 ## 实现与复查
 
-[种子前端](../src/frontend/builtins.rs) 使用 `HostOp::ProcessRun` 记录普通和严格模式，调用者只见向量类型与状态值。[自举前端](../bootstrap/frontend/modules.xeno) 集中判断宿主模块，两种自举发射器共用入口资格与[参数检查](../bootstrap/frontend/calls.xeno)。从命令行启动宿主工具与为程序生成目标平台代码属于不同职责。系统调用号和平台 ABI 均留在 Linux x86-64 适配层内，未增加交叉编译选项。
+[种子前端](../src/frontend/builtins.rs) 使用 `HostOp::ProcessRun` 记录路径、严格路径或映像模式，调用者只见向量类型与状态值。[自举前端](../bootstrap/frontend/modules.xeno) 集中判断宿主模块，两种自举发射器共用入口资格与[参数检查](../bootstrap/frontend/calls.xeno)。从命令行启动宿主工具与为程序生成目标平台代码属于不同职责。系统调用号和平台 ABI 均留在 Linux x86-64 适配层内，未增加交叉编译选项。
 
-[解释器](../src/backends/interpreter/process.rs) 使用安全 Rust 文件和进程接口。[C 适配](../src/backends/c/process.h) 只在调用进程操作时引入，使用已有 `xeno_rt_` 内部命名空间，自举 C 文件仍用 `-I src/backends/c` 编译。[直接运行时](../src/backends/x86_64/runtime.S) 共用文件和终端的短写重试与向量读取循环。C 与直接运行时把启动错误写入设置了 close-on-exec 的独立管道。子程序启动后管道写端关闭，父进程可区分启动失败与退出码 127。重新绑定到同一编号时会显式清除关闭标记，避开 [dup2](https://man7.org/linux/man-pages/man2/dup.2.html) 在相同编号上保留标记的行为。两种模式均在采集成功后才替换旧向量。
+[解释器](../src/backends/interpreter/process.rs) 使用安全 Rust 文件和进程接口。[C 适配](../src/backends/c/process.h) 只在调用进程操作时引入，使用已有 `xeno_rt_` 内部命名空间，自举 C 文件仍用 `-I src/backends/c` 编译。[直接运行时](../src/backends/x86_64/runtime.S) 共用文件和终端的短写重试与向量读取循环。C 与直接运行时把启动错误写入设置了 close-on-exec 的独立管道。子程序启动后管道写端关闭，父进程可区分启动失败与退出码 127。重新绑定到同一编号时会显式清除关闭标记，避开 [dup2](https://man7.org/linux/man-pages/man2/dup.2.html) 在相同编号上保留标记的行为。三种模式均在采集成功后才替换旧向量。
 
 ## 复验证据
 
