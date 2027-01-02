@@ -28,11 +28,15 @@ fn pkg_trivia(s: &Vec<i64>, at: i64) -> i64 {
     return i;
 }
 
-fn pkg_start(s: &Vec<i64>) -> i64 {
+fn pkg_after_bom(s: &Vec<i64>) -> i64 {
     if pkg_byte(s, 0) == 239 && pkg_byte(s, 1) == 187 && pkg_byte(s, 2) == 191 {
-        return pkg_trivia(s, 3);
+        return 3;
     }
-    return pkg_trivia(s, 0);
+    return 0;
+}
+
+fn pkg_start(s: &Vec<i64>) -> i64 {
+    return pkg_trivia(s, pkg_after_bom(s));
 }
 
 fn pkg_line(s: &Vec<i64>, at: i64) -> i64 {

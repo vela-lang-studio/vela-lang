@@ -105,6 +105,19 @@ fn a_matching_but_invalid_locked_version_is_rejected() {
 }
 
 #[test]
+fn invalid_path_sources_are_rejected_before_any_manifest_is_opened() {
+    let original = fs::read_to_string("examples/offline/Xeno.lock").unwrap();
+    for path in ["path:", "path:/tmp/scale"] {
+        let mut input = Vec::new();
+        send(&mut input, b".");
+        let lock = original.replace("path:scale", path);
+        read(&mut input, "./Xeno.lock", lock.as_bytes());
+        let err = bundle(&input).unwrap_err();
+        assert!(err.contains("invalid path source in lock"), "{err}");
+    }
+}
+
+#[test]
 fn a_path_library_precedes_its_consumer_and_preserves_non_ascii_source_without_a_final_lf() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
