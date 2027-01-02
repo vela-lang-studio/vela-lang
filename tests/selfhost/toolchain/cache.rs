@@ -130,3 +130,68 @@ fn a_cache_collision_cannot_rewrite_the_verifier_or_suppress_a_new_proof() {
     }
     assert_eq!(fs::read(dir.join("runs")).unwrap(), b"xxx");
 }
+
+#[test]
+fn cached_elf_and_wasm_are_distinct_and_proofs_are_always_fresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    let cache = dir.join("storage");
+    let solver = super::executable("z3");
+    let solver = solver.to_str().unwrap();
+    for (emit, name) in [
+        (&[][..], "answer"),
+        (&["--emit", "wasm"][..], "answer.wasm"),
+    ] {
+        built(build(dir, &tool, &cache, emit), false);
+        let destination = project.join(".xeno").join(name);
+        let artifact = fs::read(&destination).unwrap();
+        fs::remove_file(&destination).unwrap();
+        for flag in ["--verified", "--total"] {
+            let args = [emit, &[flag, "--solver", solver]].concat();
+            let result = build(dir, &tool, &cache, &args);
+            assert!(
+                String::from_utf8_lossy(&result.stdout).contains("checked "),
+                "{result:?}"
+            );
+            built(result, true);
+            assert!(fs::read(&destination).unwrap() == artifact);
+            fs::write(&destination, b"last known good").unwrap();
+            let denied = build(
+                dir,
+                &tool,
+                &cache,
+                &[emit, &[flag, "--solver", "/bin/false"]].concat(),
+            );
+            assert!(!denied.status.success(), "{denied:?}");
+            assert_eq!(fs::read(&destination).unwrap(), b"last known good");
+        }
+        built(build(dir, &tool, &cache, emit), true);
+        let output = if emit.is_empty() {
+            run(dir, &destination, &[])
+        } else {
+            Command::new("node")
+                .args(["--liftoff-only", "scripts/wasm.cjs"])
+                .arg(&destination)
+                .output()
+                .unwrap()
+        };
+        assert_eq!(success(output), b"42\n");
+    }
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
+    let dep = project.join("scale/src/lib.xeno");
+    fs::write(&dep, "pub fn twice()->i64 ensures result == 28;{return 3;}").unwrap();
+    let result = build(dir, &tool, &cache, &["--total", "--solver", solver]);
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stdout).contains("counterexample"),
+        "{result:?}"
+    );
+    assert_eq!(
+        success(run(dir, &project.join(".xeno/answer"), &[])),
+        b"42\n"
+    );
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
+}

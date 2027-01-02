@@ -34,7 +34,8 @@ fn cache_separate(root: &Vec<i64>, lock: &Vec<i64>, dir: &Vec<u8>, cwd: &Vec<u8>
 }
 
 fn cache_lookup(input: &Vec<i64>, lock: &Vec<i64>, entry: &Vec<i64>, options: driver_options) -> Vec<u8> {
-    if options.emit != emit_exe() || options.ffi != 0 || vec::len(lock) == 0 ||
+    let platform = artifact_cache_platform(options.emit);
+    if text::len(platform) == 0 || options.ffi != 0 || vec::len(lock) == 0 ||
         !host_suffix(entry, pkg_entry_source(false)) { return vec::new(u8); }
     let mut cwd = vec::new(u8);
     pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
@@ -52,7 +53,8 @@ fn cache_lookup(input: &Vec<i64>, lock: &Vec<i64>, entry: &Vec<i64>, options: dr
     let compiler = checksum_hex(image);
     let mut data = vec::new(u8);
     link_text(&mut data, "xeno-build-v1\0");
-    link_text(&mut data, native_cache_platform());
+    link_text(&mut data, platform);
+    vec::push(&mut data, u8(0));
     checksum_part(&mut data, &compiler);
     let location = host_bytes(&project, 0);
     let absolute = link_absolute(&cwd, &location);
