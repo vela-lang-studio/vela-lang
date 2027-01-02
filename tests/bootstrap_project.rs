@@ -152,3 +152,94 @@ fn a_matching_but_invalid_locked_version_is_rejected() {
         }
     }
 }
+
+fn file_sequence(root: &std::path::Path, files: &[&str]) -> Vec<u8> {
+    let mut input = Vec::new();
+    send(&mut input, b".");
+    for file in files {
+        read(
+            &mut input,
+            &format!("./{file}"),
+            &fs::read(root.join(file)).unwrap(),
+        );
+    }
+    input
+}
+
+#[test]
+fn a_path_library_precedes_its_consumer_and_preserves_non_ascii_source_without_a_final_lf() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    project::init_library(&root.join("units"), "units").unwrap();
+    let lib = "// 数值\r\npub fn value() -> i64 { return 42; }";
+    let main = "fn main() -> i64 { return units::value(); }\n";
+    fs::write(root.join("units/src/lib.vela"), lib).unwrap();
+    fs::write(root.join("src/main.vela"), main).unwrap();
+    project::edit_dependency(
+        &root.join("Vela.toml"),
+        "units",
+        project::DependencyEdit::Path {
+            dir: std::path::Path::new("units"),
+            version: None,
+        },
+    )
+    .unwrap();
+    let input = file_sequence(
+        root,
+        &[
+            "Vela.lock",
+            "Vela.toml",
+            "src/main.vela",
+            "units/Vela.toml",
+            "units/src/lib.vela",
+        ],
+    );
+    let output = bundle(&input).unwrap();
+    assert_eq!(
+        output,
+        format!(
+            "#!vela-project-v1\n2\nunits {} 0\n{lib}\nanswer {} 1 0\n{main}\n",
+            lib.len(),
+            main.len()
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn shared_sibling_library_paths_resolve_from_the_declaring_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    project::init(&root, "answer").unwrap();
+    for name in ["units", "maths"] {
+        project::init_library(&tmp.path().join(name), name).unwrap();
+    }
+    for (dir, child) in [("maths", "units"), ("app", "units"), ("app", "maths")] {
+        project::edit_dependency(
+            &tmp.path().join(dir).join("Vela.toml"),
+            child,
+            project::DependencyEdit::Path {
+                dir: std::path::Path::new(&format!("../{child}")),
+                version: None,
+            },
+        )
+        .unwrap();
+    }
+    let input = file_sequence(
+        &root,
+        &[
+            "Vela.lock",
+            "Vela.toml",
+            "src/main.vela",
+            "../maths/Vela.toml",
+            "../maths/src/lib.vela",
+            "../units/Vela.toml",
+            "../units/src/lib.vela",
+        ],
+    );
+    let output = bundle(&input).unwrap();
+    let lib = fs::read_to_string(tmp.path().join("units/src/lib.vela")).unwrap();
+    let main = fs::read_to_string(root.join("src/main.vela")).unwrap();
+    assert_eq!(output, format!("#!vela-project-v1\n3\nunits {} 0\n{lib}\nmaths {} 1 0\n{lib}\nanswer {} 2 1 0\n{main}\n",lib.len(),lib.len(),main.len()).as_bytes());
+}
