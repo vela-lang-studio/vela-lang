@@ -40,6 +40,21 @@ fn set_dword(out: &mut Vec<i64>, at: i64, n: i64) {
     return;
 }
 
+// Only for a bounded forward jump over fixed instruction sequences.
+fn short_branch(out: &mut Vec<i64>, op: i64) -> i64 {
+    vec::push(out, op);
+    let site = vec::len(out);
+    vec::push(out, 0);
+    return site;
+}
+
+fn patch_short(out: &mut Vec<i64>, site: i64) {
+    let distance = vec::len(out) - site - 1;
+    assert distance >= 0 && distance <= 127;
+    vec::set(out, site, distance);
+    return;
+}
+
 fn branch(out: &mut Vec<i64>, op: i64) -> i64 {
     if op >= 0x80 && op <= 0x8f { vec::push(out, 0x0f); }
     vec::push(out, op);

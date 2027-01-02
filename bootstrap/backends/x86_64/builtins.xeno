@@ -2,17 +2,17 @@
 // it, so only the owner slot in rdi and the value in rsi survive growth.
 fn packed_push(out: &mut Vec<i64>, item: i64, pos: i64) {
     machine(out, "488b074885c0"); // mov rax, [rdi] / test rax, rax
-    let unmapped = branch(out, 0x84);
+    let unmapped = short_branch(out, 0x74);
     machine(out, "488b08488d14"); // mov rcx, [rax] / lea rdx, [rcx*width+16]
     vec::push(out, 0x0d + 64 * ((item - 8) / 2));
     dword(out, 16);
     machine(out, "483b5008"); // cmp rdx, [rax+8]
-    let room = branch(out, 0x82);
-    patch_here(out, unmapped);
+    let room = short_branch(out, 0x72);
+    patch_short(out, unmapped);
     vec::push(out, 0xb9); // mov ecx, pos
     source_position(out, pos);
     runtime_branch(out, 0xe8, rt_vec_grow());
-    patch_here(out, room);
+    patch_short(out, room);
     let bits = width(item);
     if bits == 8 { machine(out, "4088740810"); } // mov [rax+rcx+16], sil
     if bits == 16 { machine(out, "6689744810"); }
@@ -35,23 +35,23 @@ fn vector_access(out: &mut Vec<i64>, s: &Vec<i64>, member: i64, item: i64, pos: 
     }
     let pop = matches(s, member, "pop");
     machine(out, "488b074885c0"); // mov rax, [rdi] / test rax, rax
-    let unmapped = branch(out, 0x84);
+    let unmapped = short_branch(out, 0x74);
     let mut ready = 0;
     let mut slow = rt_vec_index();
     if pop {
         machine(out, "488b304883ee01"); // mov rsi, [rax] / sub rsi, 1
-        ready = branch(out, 0x83);
+        ready = short_branch(out, 0x73);
         slow = rt_vec_pop();
     } else {
         // Compare the unscaled index as unsigned before forming a byte address.
         machine(out, "483b30"); // cmp rsi, [rax]
-        ready = branch(out, 0x82);
+        ready = short_branch(out, 0x72);
     }
-    patch_here(out, unmapped);
+    patch_short(out, unmapped);
     vec::push(out, 0xb9); // mov ecx, pos
     source_position(out, pos);
     runtime_branch(out, 0xe8, slow); // only the trap is reachable
-    patch_here(out, ready);
+    patch_short(out, ready);
     if matches(s, member, "set") {
         if bits == 8 { machine(out, "88543010"); } // mov [rax+rsi+16], dl
         if bits == 16 { machine(out, "6689547010"); }

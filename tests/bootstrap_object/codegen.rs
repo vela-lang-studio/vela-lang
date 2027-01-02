@@ -88,6 +88,39 @@ fn vector_reads_from_a_local_or_borrow_need_no_argument_stack_slots() {
 }
 
 #[test]
+fn vector_growth_access_and_removal_use_short_branches_around_their_slow_paths() {
+    fn short_bounds(object: &Path) -> usize {
+        let bytes = success(Command::new("objdump").arg("-dw").arg(object));
+        String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                let mut words = line.split_whitespace().skip(1);
+                matches!(words.next(), Some("72" | "73"))
+                    && matches!(words.nth(1), Some("jb" | "jae"))
+            })
+            .count()
+    }
+
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn access(index:i64)->i64 {
+            let mut data=vec::new();
+            vec::push(&mut data,41);
+            let n=vec::get(&data,index);
+            vec::set(&mut data,index,n+1);
+            return vec::pop(&mut data);
+        }
+    "#;
+    let object = run(&session, source, "int main(void) { return access(0)!=42; }");
+    let basic = session.object(
+        r#"pub extern "C" fn access(index:i64)->i64 {return index;}"#,
+        "control.o",
+    );
+    assert_eq!(short_bounds(&object), short_bounds(&basic) + 4);
+}
+
+#[test]
 fn word_and_byte_access_check_the_unscaled_index_in_the_caller() {
     let session = Session::bootstrap();
     let source = r#"
