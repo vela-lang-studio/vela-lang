@@ -55,11 +55,16 @@ fn each_compiler_source_is_selected_by_a_target_and_only_once_per_build() {
             packages.insert(*target),
             "duplicate compiler package {target}"
         );
-        let mut selected = targets[&root.join("targets").join(target)].clone();
-        assert!(
-            selected.remove(&root.join(standalone)),
-            "missing entry in {target}"
-        );
+        let mut selected = if *standalone == "-" {
+            BTreeSet::new()
+        } else {
+            let mut files = targets[&root.join("targets").join(target)].clone();
+            assert!(
+                files.remove(&root.join(standalone)),
+                "missing entry in {target}"
+            );
+            files
+        };
         for replacement in expand(root.join(library)) {
             assert!(
                 replacement.is_file() && selected.insert(replacement.clone()),

@@ -32,8 +32,10 @@ fn pack_path(base: &Vec<i64>, entries: &Vec<i64>, entry: pkg_span) -> Vec<i64> {
             first = i + 1;
         } else {
             if b == 46 {
-                pkg_check(i > first && i + 5 == entry.end && (pkg_prefix(entries, i, ".xeno")
-                    || pkg_prefix(entries, i, ".lean") || pkg_prefix(entries, i, ".smt2")),
+                let source = i + 5 == entry.end && (pkg_prefix(entries, i, ".xeno")
+                    || pkg_prefix(entries, i, ".lean") || pkg_prefix(entries, i, ".smt2"));
+                let script = i + 4 == entry.end && pkg_prefix(entries, i, ".cjs");
+                pkg_check(i > first && (source || script),
                     "invalid compiler source file");
             } else {
                 pkg_check(pkg_digit(b) || pkg_letter(b), "invalid compiler source path");
@@ -47,7 +49,16 @@ fn pack_path(base: &Vec<i64>, entries: &Vec<i64>, entry: pkg_span) -> Vec<i64> {
     return path;
 }
 
-fn pack_files(out: &mut Vec<i64>, base: &Vec<i64>, entries: &Vec<i64>, target: bool) {
+fn pack_source_file(path: &Vec<i64>) -> Vec<i64> {
+    let mut file = vec::new();
+    pkg_text(&mut file, "bootstrap/");
+    pkg_append(&mut file, path, pkg_all(path));
+    return pack_read(&file);
+}
+
+// Work with repository-relative names until selection is complete. Changing
+// whether an entry is listed directly or in a group preserves its identity.
+fn pack_expand(out: &mut Vec<i64>, base: &Vec<i64>, entries: &Vec<i64>, target: bool) {
     let mut i = 0;
     pkg_check(vec::len(entries) > 0, "empty compiler source list");
     while i < vec::len(entries) {
@@ -57,14 +68,42 @@ fn pack_files(out: &mut Vec<i64>, base: &Vec<i64>, entries: &Vec<i64>, target: b
         if target && pkg_is(&path, name, "sources") {
             let mut parent = vec::new();
             pkg_append(&mut parent, &path, pkg_span {start: 0, end: name.start});
-            let files = pack_read(&path);
-            pack_files(out, &parent, &files, false);
+            let files = pack_source_file(&path);
+            pack_expand(out, &parent, &files, false);
         } else {
             pkg_check(host_suffix(&path, ".xeno"), "expected a Xeno source file");
-            let source = pack_read(&path);
-            pkg_append(out, &source, pkg_all(&source));
+            let mut j = 0;
+            while j < vec::len(out) {
+                let prior = pack_line(out, j);
+                if pkg_same(out, prior, &path, pkg_all(&path)) {
+                    pkg_fail_at("repeated compiler entry ", &path, pkg_all(&path));
+                }
+                j = pack_next(out, prior);
+            }
+            pkg_append(out, &path, pkg_all(&path));
             vec::push(out, 10);
         }
+        i = pack_next(entries, entry);
+    }
+    return;
+}
+
+fn pack_plan(entries: &Vec<i64>) -> Vec<i64> {
+    let mut files = vec::new();
+    let base = vec::new();
+    pack_expand(&mut files, &base, entries, true);
+    return files;
+}
+
+fn pack_files(out: &mut Vec<i64>, entries: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(entries) {
+        let entry = pack_line(entries, i);
+        let mut path = vec::new();
+        pkg_append(&mut path, entries, entry);
+        let source = pack_source_file(&path);
+        pkg_append(out, &source, pkg_all(&source));
+        vec::push(out, 10);
         i = pack_next(entries, entry);
     }
     return;
@@ -80,14 +119,15 @@ fn pack_list(target: &Vec<i64>) -> Vec<i64> {
     pkg_text(&mut root, "bootstrap/");
     let mut list = pkg_join(&root, "targets/");
     pkg_append(&mut list, target, pkg_all(target));
-    return pack_read(&list);
+    let entries = pack_read(&list);
+    return pack_plan(&entries);
 }
 
 fn pack_selected(target: &Vec<i64>, entries: &Vec<i64>) -> Vec<i64> {
     let mut root = vec::new();
     pkg_text(&mut root, "bootstrap/");
     let mut out = vec::new();
-    pack_files(&mut out, &root, entries, true);
+    pack_files(&mut out, entries);
     let library_list = pkg_join(&root, "libraries");
     let libraries = pack_read(&library_list);
     pack_libraries(&mut out, &libraries);

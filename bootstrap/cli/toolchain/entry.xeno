@@ -33,7 +33,12 @@ fn driver_interpret(stop: i64, skip: i64) {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, stop);
     let input = driver_source(options, false);
-    interpreter::run(input, skip);
+    if options.jit != 0 {
+        pkg_check(skip == env::count(), "JIT does not support program arguments");
+        driver_jit(input, options);
+    } else {
+        interpreter::run(input, skip);
+    }
     return;
 }
 
@@ -52,7 +57,7 @@ fn main() {
             io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm -o FILE");
             io::println("xeno verify [file.xeno | project] [--lib] [--locked] [--total] [--solver PATH] [--emit-smt FILE]");
             io::println("xeno build [input] [--verified | --total] [--solver PATH] -o FILE");
-            io::println("xeno run [file.xeno | project] [--locked] [--offline] [-- ARGS...]");
+            io::println("xeno run [file.xeno | project] [--locked] [--offline] [--jit [--node PATH] | -- ARGS...]");
         }
     }
     driver_main();

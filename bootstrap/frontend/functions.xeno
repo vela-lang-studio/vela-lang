@@ -88,6 +88,15 @@ fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> Vec
 
 // A proof target can supply its mode before the frontend visits contracts.
 fn compile_functions_with(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool, initial: Vec<i64>) -> Vec<i64> {
+    let mut out = initial;
+    let entry = checked_bodies(&mut out, s, functions, allow_ffi);
+    end_program(&mut out, functions, entry);
+    return out;
+}
+
+// Keep the checked entry and the emitted bodies together until the target
+// finalizes them. Some callers also need the program's import information.
+fn checked_bodies(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> i64 {
     let root = application(functions);
     let library = vec::get(functions, 7) != 0;
     let mut f = vec::get(functions, 0);
@@ -125,13 +134,11 @@ fn compile_functions_with(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool, i
             check(exported, base, "missing main");
         }
     }
-    let mut out = initial;
-    begin_program(&mut out, s, functions, entry);
+    begin_program(out, s, functions, entry);
     f = vec::get(functions, 0);
     while f < vec::len(functions) {
-        if abi(functions, f) != 1 { function(&mut out, s, functions, f); }
+        if abi(functions, f) != 1 { function(out, s, functions, f); }
         f = next_function(functions, f);
     }
-    end_program(&mut out, functions, entry);
-    return out;
+    return entry;
 }

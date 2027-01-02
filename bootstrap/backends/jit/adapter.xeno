@@ -1,5 +1,5 @@
 // kind is 0 for success, 1 for a guest trap and 2 for a host failure.
-struct jit_status {
+pub struct jit_status {
     kind: i64,
     position: i64,
 }
@@ -86,15 +86,22 @@ fn jit_reply(status: i64, reply: &Vec<u8>, output: &mut Vec<u8>, message: &mut V
 
 fn jit_run(node: &Vec<u8>, runner: str, module: &Vec<i64>, entry: i64,
            input: &Vec<u8>, output: &mut Vec<u8>, message: &mut Vec<u8>) -> jit_status {
+    if vec::len(node) == 0 { return jit_error(message, "invalid Node.js executable path"); }
+    return jit_invoke(node, runner, module, entry, input, output, message);
+}
+
+fn jit_invoke(node: &Vec<u8>, runner: str, module: &Vec<i64>, entry: i64,
+              input: &Vec<u8>, output: &mut Vec<u8>, message: &mut Vec<u8>) -> jit_status {
     if entry < 0 { return jit_error(message, "missing main function"); }
     if entry > 0xffff_ffff || vec::len(module) > 0xffff_ffff {
         return jit_error(message, "JIT request exceeds 32-bit protocol limit");
     }
     let mut args = vec::new(u8);
-    if vec::len(node) == 0 || vec::get(node, 0) != u8(47) {
+    if vec::len(node) != 0 && vec::get(node, 0) != u8(47) {
         return jit_error(message, "invalid Node.js executable path");
     }
     jit_text(&mut args, "/usr/bin/env\0-u\0NODE_OPTIONS\0--\0");
+    if vec::len(node) == 0 { jit_text(&mut args, "node"); }
     let mut i = 0;
     while i < vec::len(node) {
         let b = vec::get(node, i);

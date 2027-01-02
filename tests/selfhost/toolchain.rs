@@ -38,7 +38,7 @@ fn a_locked_multi_package_toolchain_rebuilds_its_sources_and_itself() {
         tree,
         success(run(dir, seed, &["tree", "tools", "--locked"]))
     );
-    for name in ["interpreter", "wasm", "verify"] {
+    for name in ["interpreter", "wasm", "verify", "jit"] {
         assert!(String::from_utf8_lossy(&tree).contains(name));
     }
     success(run(dir, seed, &["check", "tools", "--locked"]));
@@ -53,6 +53,8 @@ fn a_locked_multi_package_toolchain_rebuilds_its_sources_and_itself() {
         "wasm/src/lib.xeno",
         "verify/Xeno.toml",
         "verify/src/lib.xeno",
+        "jit/Xeno.toml",
+        "jit/src/lib.xeno",
     ] {
         assert!(
             fs::read(first.join(file)).unwrap() == fs::read(second.join(file)).unwrap(),
@@ -384,5 +386,132 @@ fn solver_checks_a_complete_snapshot_before_any_verified_output_is_published() {
     ] {
         assert!(!run(root, &compiler, args).status.success(), "{args:?}");
         assert!(!root.join("bad").exists());
+    }
+}
+
+#[test]
+fn package_entries_can_move_inside_a_group_and_cannot_repeat_after_expansion() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let driver = compile_driver(dir);
+    for folder in ["bootstrap", "std", "proof"] {
+        copy_project(Path::new(folder), &dir.join(folder));
+    }
+    for name in [
+        "src/backends/x86_64/runtime.S",
+        "src/verification/utf8.smt2",
+        "scripts/wasm.cjs",
+    ] {
+        let file = dir.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::copy(name, file).unwrap();
+    }
+    let target = dir.join("bootstrap/targets/driver");
+    let original = fs::read_to_string(&target).unwrap();
+    fs::write(&target, original.replace("cli/native.xeno\n", "")).unwrap();
+    let list = dir.join("bootstrap/cli/sources");
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&list)
+        .unwrap()
+        .write_all(b"native.xeno\n")
+        .unwrap();
+    success(run(dir, &driver, &["bootstrap", "-o", "dist/"]));
+    success(run(dir, &driver, &["check", "dist", "--locked"]));
+    fs::write(&target, &original).unwrap();
+    for args in [
+        &["bootstrap", "-o", "bad"][..],
+        &["pack", "--driver", "-o", "bad.xeno"],
+    ] {
+        let result = run(dir, &driver, args);
+        assert!(!result.status.success(), "{args:?}");
+        assert!(!dir.join("bad").exists() && !dir.join("bad.xeno").exists());
+    }
+    fs::write(&target, original.replace("cli/native.xeno\n", "")).unwrap();
+    fs::write(
+        dir.join("bootstrap/toolchain"),
+        "driver cli/native.xeno cli/driver.xeno\n",
+    )
+    .unwrap();
+    assert!(
+        !run(dir, &driver, &["bootstrap", "-o", "duplicate"])
+            .status
+            .success()
+    );
+    assert!(!dir.join("duplicate").exists());
+}
+
+#[test]
+fn the_embedded_jit_is_relocatable_keeps_raw_output_and_does_not_fall_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let compiler = tools(root);
+    fs::remove_dir_all(root.join("tools")).unwrap();
+    let node = executable("node");
+    let engine = node.to_str().unwrap();
+    copy_project(Path::new("examples/offline"), &root.join("demo"));
+    let default = success(
+        Command::new(&compiler)
+            .current_dir(root)
+            .env("NODE_OPTIONS", "--require ./unavailable.cjs")
+            .args(["run", "demo", "--locked", "--jit"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(default, b"42\n");
+    let mut child = Command::new(&compiler)
+        .current_dir(root)
+        .env_clear()
+        .args(["run", "demo", "--locked", "--jit", "--node", engine])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open = child.stdin.take().unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(5) {
+            drop(open);
+            let _ = child.wait();
+            panic!("a module without input waited for EOF");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(success(child.wait_with_output().unwrap()), b"42\n");
+    fs::copy("examples/bytes.xeno", root.join("bytes.xeno")).unwrap();
+    let mut reverse = Command::new(&compiler)
+        .current_dir(root)
+        .env_clear()
+        .args(["run", "bytes.xeno", "--jit", "--node", engine])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    reverse.stdin.take().unwrap().write_all(b"\0*\xff").unwrap();
+    assert_eq!(success(reverse.wait_with_output().unwrap()), b"\xff*\0");
+    let source = "fn main()->i64{io::write(42);return 22/0;}";
+    fs::write(root.join("bad.xeno"), source).unwrap();
+    let trap = run(
+        root,
+        &compiler,
+        &["run", "bad.xeno", "--jit", "--node", engine],
+    );
+    assert!(!trap.status.success());
+    assert!(trap.stdout.starts_with(b"*"));
+    let message = String::from_utf8(trap.stdout).unwrap();
+    assert!(
+        message.contains(&format!("byte {}", source.find('/').unwrap())),
+        "{message}"
+    );
+    for args in [
+        &["run", "demo", "--jit", "--node", "/nonexistent"][..],
+        &["run", "demo", "--jit", "--node", "node"],
+        &["run", "demo", "--jit", "--node", engine, "--", "stray"],
+        &["run", "demo", "--node", engine],
+        &["build", "demo", "--jit", "-o", "bad"],
+    ] {
+        let result = run(root, &compiler, args);
+        assert!(!result.status.success(), "{args:?}");
+        assert_ne!(result.stdout, b"42\n");
     }
 }

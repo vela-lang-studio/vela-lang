@@ -2,3 +2,4 @@ driver cli/native.xeno cli/toolchain/sources
 interpreter backends/interpreter/stream.xeno backends/interpreter/library.xeno
 wasm backends/wasm/stream.xeno backends/wasm/library.xeno
 verify verification/stream.xeno verification/library.xeno
+jit - backends/jit/sources
