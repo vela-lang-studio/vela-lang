@@ -2,7 +2,7 @@
 
 [链接模块](../bootstrap/linker/sources)用 Xeno 编写，接受已经读入内存的文件，返回完整的归档或 ELF 字节。初始测试用种子构建第一代 Xeno 编译器，再由它编译整个链接模块与[独立入口](../tests/bootstrap_linker.rs)。链接器本身不启动编译器、汇编器、宿主链接器或归档工具，也不通过宿主命令探查依赖。范围是 Linux x86-64 小端 ELF64。
 
-[二代项目驱动](bootstrap-driver.md#目标文件边界)用同一份代码支持 `build` 与 `link`。默认原生应用构建先生成可重定位对象，再链接内存中的字节。用 `--emit obj` 保留对象并显式执行 `link --emit exe` 可以复现该输出。
+[二代项目驱动](bootstrap-driver.md#目标文件边界)用同一份代码支持 `build` 与 `link`。默认原生应用构建先生成可重定位对象，再链接内存中的字节。用 `--emit obj` 保留对象并显式执行 `link --emit exe` 可以复现该输出。另用 [`link --emit exe --keep-symbols`](bootstrap-retained.md) 可保留静态应用中的定义以便复验受证函数。
 
 ## 输入和发布
 
