@@ -136,10 +136,7 @@ fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
     while i < vec::len(bytes) {
         let ch = vec::get(bytes, i);
         // Fixed-width octal keeps quotes and UTF-8 independent of C source encoding.
-        c_byte(out, 92);
-        c_byte(out, 48 + ch / 64);
-        c_byte(out, 48 + ch / 8 % 8);
-        c_byte(out, 48 + ch % 8);
+        c_four_bytes(out, 92, 48 + ch / 64, 48 + ch / 8 % 8, 48 + ch % 8);
         i = i + 1;
     }
     c_text(out, "\",");

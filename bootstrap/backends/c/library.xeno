@@ -5,6 +5,11 @@ fn c_byte(out: &mut Vec<i64>, b: i64) {
     return;
 }
 
+fn c_four_bytes(out: &mut Vec<i64>, a: i64, b: i64, c: i64, d: i64) {
+    vec::push(out, (1 << 32) | d << 24 | c << 16 | b << 8 | a);
+    return;
+}
+
 fn c_text(out: &mut Vec<i64>, text: str) {
     let mut start = 0;
     let n = text::len(text);

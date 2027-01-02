@@ -133,7 +133,7 @@ fn a_late_type_error_reports_the_position_without_publishing_partial_c() {
 }
 
 #[test]
-fn a_megabyte_of_checked_c_fits_in_a_twelve_mib_compiler_process() {
+fn checked_arithmetic_and_escaped_text_fit_in_a_twelve_mib_compiler_process() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     consumer(dir);
@@ -142,17 +142,26 @@ fn a_megabyte_of_checked_c_fits_in_a_twelve_mib_compiler_process() {
         "fn main()->i64 {{let mut i=0;{}return i;}}",
         "i=i+1;".repeat(8000)
     );
-    let expected = success(emit(dir, &mut Command::new(dir.join("c")), &input));
-    assert!(expected.len() > 1 << 20);
-    let file = dir.join("out.c");
-    let output = emit(
-        dir,
-        Command::new("prlimit")
-            .args(["--as=12582912", "--"])
-            .arg(dir.join("consumer"))
-            .arg(&file),
-        &input,
+    let literal = format!(
+        r#"fn main(){{io::println("{}");return;}}"#,
+        "A".repeat(131072)
     );
-    assert!(success(output).is_empty());
-    assert!(fs::read(file).unwrap() == expected);
+    for (name, input, min) in [
+        ("arithmetic.c", input, 1 << 20),
+        ("literal.c", literal, 1 << 19),
+    ] {
+        let expected = success(emit(dir, &mut Command::new(dir.join("c")), &input));
+        assert!(expected.len() > min);
+        let file = dir.join(name);
+        let output = emit(
+            dir,
+            Command::new("prlimit")
+                .args(["--as=12582912", "--"])
+                .arg(dir.join("consumer"))
+                .arg(&file),
+            &input,
+        );
+        assert!(success(output).is_empty());
+        assert!(fs::read(file).unwrap() == expected);
+    }
 }
