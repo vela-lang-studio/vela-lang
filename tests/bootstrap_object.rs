@@ -176,6 +176,37 @@ fn linked_entry_preserves_arguments_and_returns_to_the_host() {
 }
 
 #[test]
+fn process_alone_keeps_the_entry_environment_in_an_application_object() {
+    let session = Session::bootstrap();
+    let object = session.object(
+        r#"fn main()->i64 {
+            let command="/usr/bin/printenv\0XENO_TEST\0";
+            let mut args=vec::new(u8);
+            let mut i=0;
+            while i<text::len(command) {
+                vec::push(&mut args,u8(text::byte(command,i)));
+                i=i+1;
+            }
+            let input=vec::new(u8);
+            let mut output=vec::new(u8);
+            assert process::run_quiet(&args,&input,&mut output)==0;
+            assert vec::len(&output)==2;
+            return i64(vec::get(&output,0));
+        }"#,
+        "process.o",
+    );
+    for flag in ["-pie", "-no-pie", "-static"] {
+        session.link(&object, &[flag]);
+        let run = success(
+            Command::new(session.path("program"))
+                .env_clear()
+                .env("XENO_TEST", "*"),
+        );
+        assert_eq!(run, b"42\n");
+    }
+}
+
+#[test]
 fn linked_object_compiler_reproduces_its_own_object_without_tools() {
     let session = Session::bootstrap();
     let source = fs::read_to_string(session.path("objects.xeno")).unwrap();

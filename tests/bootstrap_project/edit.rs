@@ -26,7 +26,7 @@ fn the_initial_manifest_matches_the_seed_and_rejects_reserved_package_names() {
     let text = call(body, &[b"_app42"]).unwrap();
     assert_eq!(text, fs::read(tmp.path().join("Xeno.toml")).unwrap());
     for name in [
-        "", "fn", "u64", "math", "env", "fs", "0app", "a/b", "bad\"\n",
+        "", "fn", "u64", "math", "env", "fs", "process", "0app", "a/b", "bad\"\n",
     ] {
         let err = call(body, &[name.as_bytes()]).unwrap_err();
         assert!(err.contains("invalid package name"), "{err}");

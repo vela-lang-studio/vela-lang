@@ -5,6 +5,12 @@ fn observation(s: &Vec<i64>, name: i64, member: i64) -> bool {
         matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte"));
 }
 
+fn shared_bytes(actual: i64, pos: i64) {
+    let bytes = vector_type(9, 1);
+    if !accepts(actual, bytes) { require_kind(actual, bytes, pos); }
+    return;
+}
+
 fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
     first_pos: i64, second_pos: i64, last_pos: i64) -> i64 {
     let n = vec::len(args);
@@ -42,8 +48,15 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
         return 0;
     }
+    if matches(s, name, "process") {
+        check(matches(s, member, "run") || matches(s, member, "run_quiet"), name, "unknown builtin");
+        check(n == 3, name, "invalid arguments");
+        shared_bytes(type_of(vec::get(args, 0)), first_pos);
+        shared_bytes(type_of(vec::get(args, 1)), second_pos);
+        require_kind(type_of(vec::get(args, 2)), vector_type(9, 2), last_pos);
+        return 14;
+    }
     if matches(s, name, "fs") {
-        let bytes = vector_type(9, 1);
         if matches(s, member, "unlock") {
             check(n == 0, name, "invalid arguments");
             return 2;
@@ -63,15 +76,14 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         if mkdir { count = 1; }
         if create || replace { count = 3; }
         check(n == count, name, "invalid arguments");
-        let path = type_of(vec::get(args, 0));
-        if !accepts(path, bytes) { require_kind(path, bytes, first_pos); }
+        shared_bytes(type_of(vec::get(args, 0)), first_pos);
         if mkdir { return 2; }
         let data = type_of(vec::get(args, 1));
         if create || replace {
-            if !accepts(data, bytes) { require_kind(data, bytes, second_pos); }
+            shared_bytes(data, second_pos);
             let last = type_of(vec::get(args, 2));
             if create { require_kind(last, 2, last_pos); }
-            if replace && !accepts(last, bytes) { require_kind(last, bytes, last_pos); }
+            if replace { shared_bytes(last, last_pos); }
         } else {
             if lock { require_kind(data, 2, second_pos); }
             else { require_kind(data, vector_type(9, 2), second_pos); }

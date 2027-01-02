@@ -66,7 +66,7 @@ fn single_with_source(name: &str, version: &str, source: &[u8]) -> Vec<u8> {
 #[test]
 fn lock_names_cannot_change_frames_or_shadow_builtins() {
     for name in [
-        "x 0 1", "", "a/b", "0abc", "λ", "foo-bar", "fn", "u32", "bytes", "fs", "env",
+        "x 0 1", "", "a/b", "0abc", "λ", "foo-bar", "fn", "u32", "bytes", "fs", "env", "process",
     ] {
         assert!(
             bundle(&single(name, "0.1.0"))

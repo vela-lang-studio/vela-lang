@@ -310,10 +310,12 @@ impl Frame<'_, '_, '_> {
     ) -> Result<Value, Diagnostic> {
         let io_error = |e: std::io::Error| Diagnostic::new(pos, e.to_string());
         match builtin {
-            Builtin::Host(HostOp::ProcessRun) => {
-                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                return Ok(Value::Number(process::run(args)));
-                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Builtin::Host(HostOp::ProcessRun { quiet }) => {
+                return Ok(Value::Number(process::run(args, quiet)));
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            Builtin::Host(HostOp::ProcessRun { .. }) => {
                 return Err(Diagnostic::new(
                     pos,
                     "process operations require Linux x86-64",
