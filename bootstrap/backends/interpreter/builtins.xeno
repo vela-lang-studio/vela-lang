@@ -39,7 +39,10 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "unlock") { return 21; }
         if matches(s, member, "replace") { return 22; }
     }
-    if matches(s, name, "process") && matches(s, member, "run") { return 23; }
+    if matches(s, name, "process") {
+        if matches(s, member, "run") { return 23; }
+        if matches(s, member, "run_quiet") { return 24; }
+    }
     error(name, "unsupported builtin in interpreter", "");
     return 0;
 }
