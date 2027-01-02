@@ -23,6 +23,8 @@ fn run(cwd: &Path, exe: &Path, args: &[&str]) -> Output {
         .current_dir(cwd)
         .env_clear()
         .env("PATH", "/nonexistent")
+        .env("TMPDIR", std::env::temp_dir())
+        .env("LEAN_NUM_THREADS", "1")
         .output()
         .unwrap()
 }
