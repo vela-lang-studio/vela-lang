@@ -40,16 +40,23 @@ fn link_sections(out: &mut Vec<u8>, tables: link_dynamic_tables) {
         link_shdr(&mut sections, &mut names, ".bss", 8, 3, tables.bss, 0, 0, 8, 0);
     }
     let offset = vec::len(out);
+    let tail = link_section_tail(out, offset, sections, names);
+    link_copy(out, &tail, link_span { start: 0, end: vec::len(&tail) });
+    return;
+}
+
+fn link_section_tail(header: &mut Vec<u8>, offset: i64, table: Vec<u8>, strings_table: Vec<u8>) -> Vec<u8> {
+    let mut names = strings_table;
+    let mut sections = table;
     let strings = vec::len(&sections);
     link_shdr(&mut sections, &mut names, ".shstrtab", 3, 0, link_span { start: offset, end: offset }, 0, 0, 1, 0);
     link_set(&mut sections, strings + 32, vec::len(&names), 8);
-    link_copy(out, &names, link_span { start: 0, end: vec::len(&names) });
-    let start = link_align(vec::len(out), 8);
-    link_fill(out, start);
-    link_copy(out, &sections, link_span { start: 0, end: vec::len(&sections) });
-    link_set(out, 40, start, 8);
-    link_set(out, 58, 64, 2);
-    link_set(out, 60, vec::len(&sections) / 64, 2);
-    link_set(out, 62, strings / 64, 2);
-    return;
+    let start = link_align(offset + vec::len(&names), 8);
+    link_fill(&mut names, start - offset);
+    link_copy(&mut names, &sections, link_span { start: 0, end: vec::len(&sections) });
+    link_set(header, 40, start, 8);
+    link_set(header, 58, 64, 2);
+    link_set(header, 60, vec::len(&sections) / 64, 2);
+    link_set(header, 62, strings / 64, 2);
+    return names;
 }

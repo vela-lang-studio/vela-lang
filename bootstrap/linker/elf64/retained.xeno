@@ -1,0 +1,73 @@
+fn link_retained_sections(header: &mut Vec<u8>, text: link_span, bss: link_span,
+                          symbols: link_span, strings: link_span) -> Vec<u8> {
+    let mut names = vec::new(u8);
+    vec::push(&mut names, u8(0));
+    let mut sections = vec::new(u8);
+    link_fill(&mut sections, 64);
+    link_shdr(&mut sections, &mut names, ".text", 1, 6, text, 0, 0, 16, 0);
+    link_shdr(&mut sections, &mut names, ".symtab", 2, 0, symbols, 3, 1, 8, 24);
+    link_shdr(&mut sections, &mut names, ".strtab", 3, 0, strings, 0, 0, 1, 0);
+    if bss.start != bss.end {
+        link_shdr(&mut sections, &mut names, ".bss", 8, 3, bss, 0, 0, 8, 0);
+    }
+    return link_section_tail(header, strings.end, sections, names);
+}
+
+// Emit only resolved globals, after all file-backed load segments.
+fn link_retain(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, text: link_span, bss: link_span) {
+    let mut names = vec::new(u8);
+    vec::push(&mut names, u8(0));
+    let first = link_align(vec::len(out), 8);
+    link_fill(out, first + 24);
+    let mut i = link_first_name();
+    while i < vec::len(globals) {
+        let global = link_global_at(globals, i);
+        let mut section = 1;
+        if global.address < 0 { section = 4; }
+        link_put(out, link_string_add(&mut names, data, global.name), 4);
+        link_put(out, global.info, 2);
+        link_put(out, section, 2);
+        link_put(out, link_address(global.address, bss.start), 8);
+        link_put(out, global.size, 8);
+        i = global.next;
+    }
+    let symbols = link_span { start: first, end: vec::len(out) };
+    link_copy(out, &names, link_span { start: 0, end: vec::len(&names) });
+    let strings = link_span { start: symbols.end, end: vec::len(out) };
+    let tail = link_retained_sections(out, text, bss, symbols, strings);
+    link_copy(out, &tail, link_span { start: 0, end: vec::len(&tail) });
+    return;
+}
+
+// Recognize only the static image emitted here. A missing dynamic table
+// in an ordinary PIE must never relax the loader checks.
+fn link_check_retained(image: &Vec<u8>, elf: link_elf) {
+    let message = "invalid retained ELF layout";
+    let entry = link_text_start();
+    let table = link_program_headers(image, elf.image);
+    let count = (table.end - table.start) / 56;
+    link_check((count == 2 || count == 3) && vec::len(image) >= entry, message);
+    let size = link_read(image, table.start + 32, 8);
+    link_check(size > entry && size <= vec::len(image), message);
+    let base = link_align(size, link_page_size());
+    let mut first = link_align(size, 8);
+    let mut memory = 0;
+    if count == 3 {
+        memory = link_read(image, table.start + 56 + 40, 8);
+        link_check(memory > 0, message);
+        first = base;
+    }
+    link_check(memory <= 0x7fff_ffff - base && elf.symbol_table != 0 &&
+               elf.symbols.start == first && elf.strings.start == elf.symbols.end, message);
+    let text = link_span { start: entry, end: size };
+    let bss = link_span { start: base, end: base + memory };
+    let mut header = vec::new(u8);
+    link_fill(&mut header, entry);
+    link_static_headers(&mut header, text, bss);
+    let tail = link_retained_sections(&mut header, text, bss, elf.symbols, elf.strings);
+    let prefix = link_span { start: 0, end: entry };
+    link_check(link_same_bytes(image, prefix, &header, prefix) &&
+               link_same_bytes(image, link_span { start: elf.strings.end, end: vec::len(image) },
+                               &tail, link_span { start: 0, end: vec::len(&tail) }), message);
+    return;
+}

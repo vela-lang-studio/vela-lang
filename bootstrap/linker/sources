@@ -16,6 +16,7 @@ elf64/dependencies.xeno
 elf64/hosted.xeno
 elf64/dynamic.xeno
 elf64/sections.xeno
+elf64/retained.xeno
 linux_x86_64/entry.xeno
 linux_x86_64/loader.xeno
 linux_x86_64/relocations.xeno
