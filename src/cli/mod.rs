@@ -2,6 +2,7 @@ mod build;
 mod evidence;
 mod input;
 mod output;
+mod test;
 use input::Input;
 use std::{io, io::Write, path::Path};
 use vela::project::{Entry, LockMode};
@@ -15,6 +16,7 @@ const USAGE: &str = "usage: vela init [dir] [--name NAME] [--lib]
        vela build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
        vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
        vela run [input] [--jit]
+       vela test [project] [--locked] [--offline]
        vela verify [input] [--lib] [--total] [--emit-smt FILE]
        vela verify FILE --object OBJ [--proof PROOF]
 input: file.vela, project directory, or Vela.toml (default: current directory)
@@ -35,7 +37,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     match command {
         "init" => return input::init(&args[1..]),
         "add" | "remove" => return input::dependency(command, &args[1..]),
-        "build" | "check" | "run" | "verify" | "lock" | "update" | "tree" => {}
+        "build" | "check" | "run" | "test" | "verify" | "lock" | "update" | "tree" => {}
         _ => return Err(USAGE.into()),
     }
     let (mut path, mut smt) = (None, None);
@@ -44,7 +46,11 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let mut evidence = evidence::Evidence::default();
     let mut build = build::Options::default();
     let mut jit = false;
-    let mut entry = Entry::Auto;
+    let mut entry = if command == "test" {
+        Entry::PreferLibrary
+    } else {
+        Entry::Auto
+    };
     let mut mode = if command == "update" {
         LockMode::Update
     } else {
@@ -81,10 +87,13 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         return Err("--object cannot be combined with --emit-smt or --total".into());
     }
     let input = Input::open(path, mode, entry)?;
-    if matches!(command, "lock" | "tree" | "update") {
+    if matches!(command, "lock" | "tree" | "update" | "test") {
         let Input::Project(p) = &input else {
             return Err("expected a project directory or Vela.toml".into());
         };
+        if command == "test" {
+            return test::run(p);
+        }
         if command == "tree" {
             for package in p.packages() {
                 let deps = if package.dependencies.is_empty() {
