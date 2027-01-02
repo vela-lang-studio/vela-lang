@@ -1,0 +1,32 @@
+fn word_bytes(word: u16) -> Vec<u8>
+    ensures vec::len(&result) == 2;
+    ensures vec::get(&result, 0) == u8(word >> 8);
+    ensures vec::get(&result, 1) == u8(word & u16(0xff));
+{
+    let mut data = vec::new(u8);
+    vec::push(&mut data, u8(word >> 8));
+    vec::push(&mut data, u8(word & u16(0xff)));
+    return data;
+}
+
+fn exchange(data: &mut Vec<u8>, at: i64, next: u8) -> u8
+    requires 0 <= at && at < vec::len(data);
+    modifies data[at..at + 1];
+    ensures vec::len(data) == old(vec::len(data));
+    ensures result == old(vec::get(data, at));
+    ensures vec::get(data, at) == next;
+{
+    let previous = vec::get(data, at);
+    vec::set(data, at, next);
+    return previous;
+}
+
+fn main() -> i64
+    ensures result == 42;
+{
+    let mut data = word_bytes(u16(0xfe2a));
+    let previous = exchange(&mut data, 0, u8(0));
+    assert previous == u8(0xfe);
+    let mut packet = data;
+    return i64(vec::pop(&mut packet));
+}

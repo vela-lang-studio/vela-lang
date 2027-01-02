@@ -398,7 +398,7 @@ impl Frame<'_, '_, '_> {
             Kind::Result => return Ok(self.result.clone()),
             Kind::Str(s) => return Ok(Value::Text(s.clone())),
             Kind::Unit => Some(0),
-            Kind::Local(id) if expr.ty == Ty::Vector => {
+            Kind::Local(id) if expr.ty.is_owner() => {
                 return Ok(std::mem::replace(&mut self.locals[*id], Value::Number(0)));
             }
             Kind::Local(id) | Kind::Borrow(id) => return Ok(self.locals[*id].clone()),

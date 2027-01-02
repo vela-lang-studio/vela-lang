@@ -33,10 +33,6 @@ impl Proof<'_> {
 
     // A definition describes any read of this version, including an index
     // chosen by a caller after a function returns. No quantifier is required.
-    pub(super) fn vector(&mut self, len: &str, element: String) -> String {
-        self.sequence(len, Ty::I64, element)
-    }
-
     pub(super) fn sequence(&mut self, len: &str, ty: Ty, element: String) -> String {
         self.uses_sequences = true;
         let name = self.name();
@@ -94,11 +90,19 @@ impl Proof<'_> {
         state: &mut State,
         op: Builtin,
         args: &[Expr],
-        pos: usize,
+        expr: &Expr,
     ) -> Result<String, Diagnostic> {
         use Builtin::*;
+        let pos = expr.pos;
         match op {
-            VecNew => Ok(self.vector("#x0000000000000000", "#x0000000000000000".into())),
+            VecNew => {
+                let element = expr.ty.sequence_element();
+                Ok(self.sequence(
+                    "#x0000000000000000",
+                    element,
+                    super::scalar::literal(element, 0),
+                ))
+            }
             VecLen | TextLen => {
                 let data = self.expr(state, &args[0])?;
                 Ok(length(&data, args[0].ty))
@@ -113,7 +117,7 @@ impl Proof<'_> {
                     ("text index out of bounds", "text_byte ")
                 };
                 self.index(state, pos, label, &index, &len);
-                Ok(self.bind(Ty::I64, format!("({read}{data} {index})")))
+                Ok(self.bind(expr.ty, format!("({read}{data} {index})")))
             }
             VecSet => {
                 let (id, data, len) = Self::receiver(state, &args[0])?;
@@ -121,8 +125,11 @@ impl Proof<'_> {
                 let value = self.expr(state, &args[2])?;
                 self.index(state, pos, "vector index out of bounds", &index, &len);
                 self.check_write(state, id, pos, Some(&index));
-                state.locals[id] =
-                    self.vector(&len, format!("(ite (= i {index}) {value} ({data} i))"));
+                state.locals[id] = self.sequence(
+                    &len,
+                    args[0].ty.sequence_element(),
+                    format!("(ite (= i {index}) {value} ({data} i))"),
+                );
                 Ok(String::new())
             }
             VecPush => {
@@ -136,8 +143,11 @@ impl Proof<'_> {
                     &format!("(bvult {len} #x7fffffffffffffff)"),
                 );
                 let next = format!("(bvadd {len} #x0000000000000001)");
-                state.locals[id] =
-                    self.vector(&next, format!("(ite (= i {len}) {value} ({data} i))"));
+                state.locals[id] = self.sequence(
+                    &next,
+                    args[0].ty.sequence_element(),
+                    format!("(ite (= i {len}) {value} ({data} i))"),
+                );
                 Ok(String::new())
             }
             VecPop => {
@@ -150,8 +160,8 @@ impl Proof<'_> {
                     &format!("(bvsgt {len} #x0000000000000000)"),
                 );
                 let last = self.bind(Ty::I64, format!("(bvsub {len} #x0000000000000001)"));
-                state.locals[id] = self.vector(&last, format!("({data} i)"));
-                Ok(self.bind(Ty::I64, format!("({data} {last})")))
+                state.locals[id] = self.sequence(&last, expr.ty, format!("({data} i)"));
+                Ok(self.bind(expr.ty, format!("({data} {last})")))
             }
             _ => Err(Diagnostic::new(
                 pos,

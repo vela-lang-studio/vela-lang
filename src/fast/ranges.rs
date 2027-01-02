@@ -145,6 +145,12 @@ impl Ranges {
         self.loops > 0 && self.bounds(value, 2).is_some()
     }
 
+    pub fn fits(&self, value: &Expr, target: Ty) -> bool {
+        self.bounds(value, 0).is_some_and(|(lo, hi)| {
+            i128::from(lo) >= target.min() && i128::from(hi) <= target.max()
+        })
+    }
+
     fn bounds(&self, value: &Expr, depth: u8) -> Option<Bounds> {
         if value.ty != Ty::I64 {
             return None;
@@ -153,6 +159,12 @@ impl Ranges {
             Kind::Local(id) => *self.locals.get(*id)?,
             Kind::Int(n) => Some((*n, *n)),
             Kind::Builtin(Builtin::Read, _) => Some((-1, 255)),
+            // A nonnegative mask clears the sign bit and can only lose bits.
+            // Its other operand still runs, including any checks of its own.
+            Kind::Binary(Op::BitAnd, left, right) => match (&left.kind, &right.kind) {
+                (Kind::Int(n), _) | (_, Kind::Int(n)) if *n >= 0 => Some((0, *n)),
+                _ => None,
+            },
             Kind::Binary(op, left, right) if depth > 0 => {
                 let (a, b) = self.bounds(left, depth - 1)?;
                 let (c, d) = self.bounds(right, depth - 1)?;

@@ -69,19 +69,31 @@ impl Emitter<'_> {
     }
 
     pub(super) fn load_at(&mut self, ty: Ty, offset: u32) {
-        let load: &[u8] = match ty {
-            Ty::I8 => &[0x48, 0x0f, 0xbe, 0x80],
-            Ty::U8 => &[0x0f, 0xb6, 0x80],
-            Ty::I16 => &[0x48, 0x0f, 0xbf, 0x80],
-            Ty::U16 => &[0x0f, 0xb7, 0x80],
-            Ty::I32 => &[0x48, 0x63, 0x80],
-            Ty::U32 => &[0x8b, 0x80],
-            Ty::I64 | Ty::U64 => &[0x48, 0x8b, 0x80],
-            Ty::Record(_) | Ty::Array(_) => &[0x48, 0x8d, 0x80],
-            _ => unreachable!("expected integer or struct field"),
-        };
-        self.bytes.extend(load);
+        if ty.is_aggregate() {
+            self.bytes.extend([0x48, 0x8d]); // lea rax
+        } else {
+            self.load_integer(ty, false);
+        }
+        self.bytes.push(0x80); // rax, [rax + disp32]
         self.bytes.extend(offset.to_le_bytes());
+    }
+
+    // Load into rax. A 32-bit destination already zero-extends to 64 bits.
+    pub(super) fn load_integer(&mut self, ty: Ty, high_address_regs: bool) {
+        let wide = ty.signed() || ty.bits() == 64;
+        if wide || high_address_regs {
+            let rex = 0x40 | (u8::from(wide) << 3) | if high_address_regs { 3 } else { 0 };
+            self.bytes.push(rex);
+        }
+        self.bytes.extend_from_slice(match ty {
+            Ty::I8 => &[0x0f, 0xbe],
+            Ty::U8 => &[0x0f, 0xb6],
+            Ty::I16 => &[0x0f, 0xbf],
+            Ty::U16 => &[0x0f, 0xb7],
+            Ty::I32 => &[0x63],
+            Ty::U32 | Ty::I64 | Ty::U64 => &[0x8b],
+            _ => unreachable!("expected an integer"),
+        });
     }
 
     fn set_field(&mut self, target: i32, ty: Ty) {

@@ -148,7 +148,7 @@ print_text:
     mov edi, 1
     jmp .Lwrite
 
-# The owner slot contains null or a mapping holding length, mapping size, then i64 data.
+# The owner slot contains null or a mapping holding length, mapping size, then packed elements.
 # A borrow addresses the slot, so growing a mapping cannot invalidate that borrow.
 .global vec_len
 vec_len:
@@ -174,24 +174,25 @@ vec_pop:
 
 .global vec_get
 vec_get:
-    call .Lelement
-    mov rax, [rax]
+    call vec_index
+    mov rax, [rax + 8*rsi + 16]
     ret
 
 .global vec_set
 vec_set:
-    call .Lelement
-    mov [rax], rdx
+    call vec_index
+    mov [rax + 8*rsi + 16], rdx
     ret
 
-.Lelement:
+# Check the logical index before forming any byte address. rsi and rdx are preserved.
+.global vec_index
+vec_index:
     mov rax, [rdi]
     mov rdi, rcx
     test rax, rax
     jz _vec_bounds
     cmp rsi, [rax]
     jae _vec_bounds
-    lea rax, [rax + 8*rsi + 16]
     ret
 
 .global vec_push
@@ -199,12 +200,27 @@ vec_push:
     mov r12, rcx
     mov rax, [rdi]
     test rax, rax
-    jz .Lallocate
+    jz .Lneed_space
     mov rcx, [rax]
     lea rdx, [8*rcx + 16]
     cmp rdx, [rax + 8]
     jb .Lappend
+.Lneed_space:
+    call .Lgrow
+.Lappend:
+    mov [rax + 8*rcx + 16], rsi
+    inc qword ptr [rax]
+    ret
 
+# Grow a null or full mapping for any element width. rsi retains the incoming value.
+# Return the mapping in rax and the current logical length in rcx.
+.global vec_grow
+vec_grow:
+    mov r12, rcx
+    mov rax, [rdi]
+.Lgrow:
+    test rax, rax
+    jz .Lallocate
     push rdi
     push rsi
     mov rdi, rax
@@ -239,9 +255,6 @@ vec_push:
     pop rdi
     mov [rdi], rax
     mov rcx, [rax]
-.Lappend:
-    mov [rax + 8*rcx + 16], rsi
-    inc qword ptr [rax]
     ret
 .Lallocation_error:
     mov rdi, r12
