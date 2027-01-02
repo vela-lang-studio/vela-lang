@@ -8,5 +8,6 @@ pack.xeno
 init.xeno
 edit.xeno
 bootstrap.xeno
+rebuild.xeno
 session.xeno
 driver.xeno

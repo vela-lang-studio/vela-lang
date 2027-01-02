@@ -133,11 +133,26 @@ fn runtime_checks(session: &Session) {
             if op==1 {vec::set(&mut v,at,mark());}
             return i64(vec::get(&v,at));
         }";
-    let program = session.compile_program(SOURCE);
+    check_vector_inputs(session, SOURCE);
+    check_vector_inputs(session, &SOURCE.replace("i16", "i64"));
+    let source = include_str!("../../examples/verified/owned_bytes.xeno");
+    session.expect_erased(source, "modifies data[at..at + 1];");
+    session.trap(
+        &source.replace("== next;", "!= next;"),
+        "postcondition failed",
+    );
+    session.trap(
+        &source.replace("data, 0, u8(0)", "data, 2, u8(0)"),
+        "precondition failed",
+    );
+}
+
+fn check_vector_inputs(session: &Session, source: &str) {
+    let program = session.compile_program(source);
     for state in 0..3 {
         for op in 0..3 {
             for index in 0..6 {
-                let out = session.compare(SOURCE, &program, &[state, op, index]);
+                let out = session.compare(source, &program, &[state, op, index]);
                 let ok = state == 1 && (op == 0 || index == 1);
                 assert_eq!(out.status.success(), ok);
                 let mut expected = if op == 1 {
@@ -152,16 +167,6 @@ fn runtime_checks(session: &Session) {
             }
         }
     }
-    let source = include_str!("../../examples/verified/owned_bytes.xeno");
-    session.expect_erased(source, "modifies data[at..at + 1];");
-    session.trap(
-        &source.replace("== next;", "!= next;"),
-        "postcondition failed",
-    );
-    session.trap(
-        &source.replace("data, 0, u8(0)", "data, 2, u8(0)"),
-        "precondition failed",
-    );
 }
 
 fn reject_invalid_uses(session: &Session) {

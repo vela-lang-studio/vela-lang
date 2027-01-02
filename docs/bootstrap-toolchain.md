@@ -4,6 +4,8 @@
 
 [日用验收](bootstrap-readiness.md)将编译器单独移出源码目录后，验证建包、升级、交付和拒绝路径。[解释七包工具](bootstrap-compact-vm.md)在没有外部工具搜索路径的环境下，用解释运行的编译器再构建一个程序。
 
+安装完成后可用 [`bootstrap --rebuild -o 新目录`](bootstrap-rebuild.md) 从当前检出的源码执行三代重建。以下脚本还负责首次冷启动和跨执行后端复验。
+
 ## 构建和复验
 
 在 Linux x86-64 仓库根目录运行。首次启动使用 Rust 种子、Python 3 和 GNU binutils。复验使用 Node.js 24.20.0、Z3、Lean 4.19.0、GNU `env` 与 `timeout`、util-linux `prlimit` 和支持[独占新建](host.md)的临时目录。已有种子可用 `XENO` 指定，否则脚本从锁定的 Cargo 依赖构建。`-o` 可省略，指定时须使用不存在的文件名。
@@ -51,7 +53,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 
 两条命令均要求单文件，并遵守[受证 AMD64 子集](bootstrap-certificates.md)。`--proof` 指定手写证明项，检查源契约与指令的组合定理 `Certified`，不启动 Z3。省略时，先用 Z3 验证总正确性，再由 Lean 检查指令精化定理 `Preserves`。单独重放自动生成的 Lean 文件不能替代源契约证明。`verify --object` 检查读入的对象，`build --emit certified-obj` 检查内存中将要发布的同一份字节。两者均不接受普通 `--verified`、`--total`、`--lib`、`--allow-ffi`、`--link` 或 `--emit-smt` 选项。
 
-`verify --object` 另可指定 [`--linked IMAGE`](bootstrap-linked-function.md)。驱动从同一份对象和最终映像中比对函数，报告匹配长度与整个映像的 SHA-256。单独重放 Lean 文件仍只覆盖对象上的定理。
+`verify --object` 另可指定 [`--linked IMAGE`](bootstrap-linked-function.md)。驱动从同一份对象和最终映像中比对函数，报告匹配长度与整个映像的 SHA-256。单独重放 Lean 文件仍只覆盖对象上的定理。[链接器复验构建](bootstrap-verified-core.md)把受证范围函数与实际七包调用方链接，另查调用目标并重建两代。
 
 [宿主适配](../bootstrap/cli/toolchain/linux_tools.xeno)从 `/` 运行受信任的 Lean，清除 `LEAN_PATH` 和 `LEAN_SRC_PATH`，标准输入只传入生成的完整证明文件。默认查找 `lean`，也可指定 `--lean` 绝对路径。限制为 30 秒、超时后 1 秒强制结束，单个输出文件上限为 65,536 字节。非零退出、标准错误非空、定理数不符、未知公理和额外输出均失败。检查器、工具搜索路径和宿主运行环境属于可信基。详细限制见[证书模型](certificates.md)。
 

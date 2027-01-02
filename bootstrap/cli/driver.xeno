@@ -92,6 +92,7 @@ fn driver_main() {
         io::println("xeno remove NAME [--project PATH] [--offline]");
         io::println("xeno update [project] [--offline]");
         io::println("xeno bootstrap -o NEW_DIRECTORY");
+        io::println("xeno bootstrap --rebuild -o NEW_DIRECTORY");
         io::println("xeno pack [--TARGET] -o FILE.xeno");
         io::println("xeno lock|tree [project] [--locked] [--offline]");
         return;
