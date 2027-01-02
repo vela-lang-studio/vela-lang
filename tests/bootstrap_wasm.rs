@@ -134,3 +134,159 @@ fn contract_faults_and_invalid_external_bools_keep_source_positions() {
         ),
     );
 }
+
+fn compare_fault(generator: &xeno::Program, source: &str) {
+    let expected = xeno::compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut Vec::new())
+        .unwrap_err();
+    let bytes = compile(generator, source).unwrap();
+    let js = format!(
+        r#"assert.throws(()=>api.main(),WebAssembly.RuntimeError);
+        const fault=api["xeno.fault"].value;
+        const messages=Buffer.from(WebAssembly.Module.customSections(module,"xeno.errors")[0]).toString().split("\0");
+        assert.equal(fault>>8n,{}n);
+        assert.equal(messages[Number(fault&255n)-1],{:?});"#,
+        expected.offset.unwrap(),
+        expected.message
+    );
+    node(&bytes, &js);
+}
+
+fn compare_number(generator: &xeno::Program, source: &str) {
+    let mut expected = Vec::new();
+    xeno::compile(source)
+        .unwrap()
+        .run(&mut &b""[..], &mut expected)
+        .unwrap();
+    let bytes = compile(generator, source).unwrap();
+    let actual = node(&bytes, "console.log(api.main().toString());");
+    assert_eq!(actual, expected, "{source}");
+}
+
+#[test]
+fn integer_math_checks_the_full_i64_range_before_a_wrapping_result_can_escape() {
+    let generator = compiler();
+    compare_number(&generator, include_str!("../examples/count.xeno"));
+    compare_number(
+        &generator,
+        "fn fib(n:i64)->i64 {if n<2{return n;}return fib(n-1)+fib(n-2);}
+        fn main()->i64 {assert true || 1/0==1;assert !(false && 1/0==1);return fib(9)+-(-8);}",
+    );
+    for expression in [
+        "1/0",
+        "-1%0",
+        "9223372036854775807+1",
+        "-9223372036854775808-1",
+        "-9223372036854775808 * -1",
+        "4611686018427387904 * 2",
+        "-9223372036854775808 % -1",
+        "-9223372036854775808 / -1",
+        "-(-9223372036854775808)",
+    ] {
+        compare_fault(
+            &generator,
+            &format!("fn main()->i64{{return {expression};}}"),
+        );
+    }
+}
+
+#[test]
+fn fixed_width_operations_use_declared_signedness_and_checked_conversions() {
+    let generator = compiler();
+    compare_number(&generator, include_str!("../examples/integers.xeno"));
+    compare_number(
+        &generator,
+        include_str!("../examples/verified/bitfield.xeno"),
+    );
+    for (ty, bits, high) in [
+        ("u8", 8, 255),
+        ("i8", 8, 127),
+        ("u16", 16, 65535),
+        ("i16", 16, 32767),
+        ("u32", 32, 4294967295i64),
+        ("i32", 32, 2147483647),
+    ] {
+        compare_number(
+            &generator,
+            &format!(
+                "fn main()->i64 {{
+            let high={ty}(1)<<{};assert (high<<1)=={ty}(0);assert ((high|{ty}(7))^{ty}(7))==high;
+            let x={ty}(7);return i64((x*{ty}(6))+{ty}(2)-x/{ty}(3));
+        }}",
+                bits - 1
+            ),
+        );
+        for expr in [
+            format!("{ty}({high})+{ty}(1)"),
+            format!("{ty}({high})*{ty}({high})"),
+            format!("{ty}(1)>>{bits}"),
+            format!("{ty}(1)<<-1"),
+            format!("{ty}({})", high + 1),
+        ] {
+            compare_fault(
+                &generator,
+                &format!("fn main()->i64{{return i64({expr});}}"),
+            );
+        }
+    }
+    let source = "fn pass(x:u8)->u8 {return x;}fn main()->i64 {
+        let top=u64(0xffffffffffffffff);let high=u64(0x8000000000000000);
+        assert top>high && high>u64(0) && (high>>63)==u64(1);
+        assert top-high==u64(0x7fffffffffffffff);
+        assert top/u64(3)==u64(0x5555555555555555);
+        assert high+u64(0x7fffffffffffffff)==top;
+        return i64(pass(u8(42)));
+    }";
+    compare_number(&generator, source);
+    let bytes = compile(&generator, source).unwrap();
+    node(
+        &bytes,
+        "assert.throws(()=>api.pass(256n),WebAssembly.RuntimeError);assert.equal(api.pass(42n),42n);",
+    );
+    for expr in [
+        "u64(-1)",
+        "u64(0xffffffffffffffff)+u64(1)",
+        "u64(0)-u64(1)",
+        "u64(0x8000000000000000)*u64(2)",
+        "u64(0x8000000000000000)",
+        "i8(-128)%i8(-1)",
+        "-u8(1)",
+    ] {
+        compare_fault(
+            &generator,
+            &format!("fn main()->i64{{return i64({expr});}}"),
+        );
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "bootstrap_project/stages.rs"]
+mod stages;
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn second_generations_emit_identical_modules_with_no_external_tools() {
+    let generator = compiler();
+    let programs = [
+        include_str!("../examples/count.xeno"),
+        include_str!("../examples/integers.xeno"),
+        include_str!("../examples/verified/clamp.xeno"),
+        include_str!("../examples/verified/alignment.xeno"),
+        include_str!("../examples/verified/bitfield.xeno"),
+    ];
+    let images: Vec<_> = programs
+        .iter()
+        .map(|s| {
+            let image = compile(&generator, s).unwrap();
+            node(&image, "assert.equal(api.main(),42n);");
+            image
+        })
+        .collect();
+    let cases: Vec<_> = programs
+        .iter()
+        .zip(&images)
+        .map(|(s, image)| (s.as_bytes(), 0, image.as_slice()))
+        .collect();
+    stages::generations(&packed(), &cases);
+}

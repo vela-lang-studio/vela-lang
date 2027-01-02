@@ -1,5 +1,5 @@
 fn wasm_type(section: &mut Vec<i64>, ty: i64, pos: i64) {
-    check(ty == 2 || ty == 14, pos, "unsupported Wasm type");
+    check(ty == 2 || is_integer(ty), pos, "unsupported Wasm type");
     if ty == 2 { vec::push(section, 0x7f); }
     else { vec::push(section, 0x7e); }
     return;

@@ -17,4 +17,3 @@ fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, f
 fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }
 fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }
 fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }
-fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) { error(vec::get(out, 3), "unsupported Wasm operation", ""); return; }

@@ -46,3 +46,31 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
     vec::push(out, index);
     return;
 }
+
+fn wasm_get(out: &mut Vec<i64>, slot: i64) {
+    wasm_index(out, 0x20, slot);
+    return;
+}
+
+fn wasm_set(out: &mut Vec<i64>, slot: i64) {
+    wasm_index(out, 0x21, slot);
+    return;
+}
+
+fn wasm_i64(out: &mut Vec<i64>, n: i64) {
+    vec::push(out, 0x42);
+    wasm_i(out, n);
+    return;
+}
+
+// A complete arithmetic operation needs at most two inputs and one
+// intermediate result. Other expressions remain on the operand stack.
+fn wasm_scratch(out: &mut Vec<i64>) -> i64 {
+    if vec::get(out, 9) == 0 {
+        let start = wasm_local(out, 14);
+        let second = wasm_local(out, 14);
+        let third = wasm_local(out, 14);
+        vec::set(out, 9, start + 1);
+    }
+    return vec::get(out, 9) - 1;
+}

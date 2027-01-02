@@ -1,11 +1,25 @@
 fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
-    check(type_of(id) == 2, vec::get(out, 3), "unsupported Wasm operator");
-    vec::push(out, 0x45);
+    if type_of(id) == 2 { vec::push(out, 0x45); }
+    else {
+        wasm_i64(out, -1);
+        vec::push(out, 0x85);
+        wasm_extend(out, type_of(id));
+    }
     return;
 }
 
 fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
-    check(type_of(id) == 2, pos, "unsupported Wasm operator");
+    if type_of(id) != 2 {
+        if matches(s, pos, "&") { vec::push(out, 0x83); return; }
+        if matches(s, pos, "|") { vec::push(out, 0x84); return; }
+        if matches(s, pos, "^") { vec::push(out, 0x85); return; }
+        if matches(s, pos, "<<") || matches(s, pos, ">>") {
+            wasm_shift(out, type_of(id), pos, matches(s, pos, "<<"));
+            return;
+        }
+        wasm_arithmetic(out, byte(s, pos), a == -1, type_of(id), pos);
+        return;
+    }
     let mut op = 0x51;
     if type_of(a) == 2 { op = 0x46; }
     if matches(s, pos, "!=") { op = op + 1; }
@@ -13,6 +27,111 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
     if matches(s, pos, ">") { op = 0x55; }
     if matches(s, pos, "<=") { op = 0x57; }
     if matches(s, pos, ">=") { op = 0x59; }
+    if op >= 0x53 && !is_signed(type_of(a)) { op = op + 1; }
     vec::push(out, op);
+    return;
+}
+
+fn wasm_division_guard(out: &mut Vec<i64>, a: i64, b: i64, ty: i64, pos: i64) {
+    if is_signed(ty) {
+        wasm_get(out, a);
+        wasm_i64(out, -9223372036854775808 >> (64 - width(ty)));
+        vec::push(out, 0x51);
+        wasm_get(out, b);
+        wasm_i64(out, -1);
+        vec::push(out, 0x51);
+        vec::push(out, 0x71);
+        wasm_trap(out, pos, 6);
+    }
+    return;
+}
+
+fn wasm_sum(out: &mut Vec<i64>, a: i64, b: i64, dest: i64, add: bool, ty: i64, pos: i64) {
+    wasm_get(out, a);
+    wasm_get(out, b);
+    if add { vec::push(out, 0x7c); } else { vec::push(out, 0x7d); }
+    wasm_set(out, dest);
+    if is_signed(ty) {
+        // Addition overflows if both operands differ in sign from the
+        // sum. Subtraction needs opposite signs and a change from a.
+        wasm_get(out, a);
+        if add { wasm_get(out, dest); } else { wasm_get(out, b); }
+        vec::push(out, 0x85);
+        if add { wasm_get(out, b); } else { wasm_get(out, a); }
+        wasm_get(out, dest);
+        vec::push(out, 0x85);
+        vec::push(out, 0x83);
+        wasm_i64(out, 0);
+        vec::push(out, 0x53);
+    } else {
+        if add { wasm_get(out, dest); wasm_get(out, a); }
+        else { wasm_get(out, a); wasm_get(out, b); }
+        vec::push(out, 0x54);
+    }
+    wasm_trap(out, pos, 6);
+    wasm_get(out, dest);
+    return;
+}
+
+fn wasm_product(out: &mut Vec<i64>, a: i64, b: i64, dest: i64, ty: i64, pos: i64) {
+    wasm_get(out, a);
+    wasm_get(out, b);
+    vec::push(out, 0x7e);
+    wasm_set(out, dest);
+    wasm_get(out, b);
+    wasm_i64(out, 0);
+    vec::push(out, 0x52);
+    vec::push(out, 0x04);
+    vec::push(out, 0x40);
+    wasm_division_guard(out, dest, b, ty, pos);
+    wasm_get(out, dest);
+    wasm_get(out, b);
+    if is_signed(ty) { vec::push(out, 0x7f); } else { vec::push(out, 0x80); }
+    wasm_get(out, a);
+    vec::push(out, 0x52);
+    wasm_trap(out, pos, 6);
+    vec::push(out, 0x0b);
+    wasm_get(out, dest);
+    return;
+}
+
+fn wasm_arithmetic(out: &mut Vec<i64>, op: i64, unary: bool, ty: i64, pos: i64) {
+    if width(ty) < 64 && (op == 43 || op == 45 || op == 42) {
+        if unary {
+            let slot = wasm_scratch(out);
+            wasm_set(out, slot);
+            wasm_i64(out, 0);
+            wasm_get(out, slot);
+        }
+        if op == 43 { vec::push(out, 0x7c); }
+        if op == 45 { vec::push(out, 0x7d); }
+        if op == 42 { vec::push(out, 0x7e); }
+        wasm_width(out, ty, pos);
+        return;
+    }
+    let a = wasm_scratch(out);
+    let b = a + 1;
+    wasm_set(out, b);
+    if unary { wasm_i64(out, 0); }
+    wasm_set(out, a);
+    if op == 43 || op == 45 {
+        wasm_sum(out, a, b, a + 2, op == 43, ty, pos);
+        return;
+    }
+    if op == 42 {
+        wasm_product(out, a, b, a + 2, ty, pos);
+        return;
+    }
+    check(op == 47 || op == 37, pos, "unsupported Wasm operator");
+    wasm_get(out, b);
+    vec::push(out, 0x50);
+    wasm_trap(out, pos, 7);
+    wasm_division_guard(out, a, b, ty, pos);
+    wasm_get(out, a);
+    wasm_get(out, b);
+    let mut code = 0x7f;
+    if !is_signed(ty) { code = code + 1; }
+    if op == 37 { code = code + 2; }
+    vec::push(out, code);
     return;
 }
