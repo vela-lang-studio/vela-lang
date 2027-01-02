@@ -4,14 +4,18 @@ fn compile_wasm(input: Vec<i64>) -> Vec<i64> {
     let mut functions = type_table();
     vec::set(&mut functions, 6, 2);
     let s = declared_source(input, &mut functions);
-    let code = compile_functions(&s, &functions, true);
-    return wasm_module(&s, &functions, &code);
+    return compile_functions(&s, &functions, true);
 }
 
 fn c_linkage() -> bool { return false; }
 
-// A signature reserves five words. Reuse its index for each function's
-// ordinal and the range of its body in the emission buffer.
+// The first sixteen words are private to the emitter:
+// 0..3 current function, entry, function count, current source position
+// 4..7 local count, binding map base, branch depth, result slot
+// 8..11 fault global, arithmetic scratch base + 1, read and write imports
+// 12..15 decimal helper, text size + 1, GC type count, vector scratch + 1.
+// Each signature reserves five words for its ordinal, body range, array
+// and slice scratch slots. end_program replaces this buffer with bytes.
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     while vec::len(out) < vec::len(functions) + vec::len(s) { vec::push(out, 0); }
     vec::set(out, 5, vec::len(functions));
@@ -22,8 +26,18 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
     while f < vec::len(functions) {
         let pos = vec::get(functions, f);
         check(abi(functions, f) == 0, pos, "Wasm does not support C ABI");
-        check(vec::get(functions, f + 3) <= 1000, pos, "too many Wasm parameters");
+        check(vec::get(functions, f + 3) <= 1000, pos, "Wasm function exceeds 1000 parameters");
         vec::set(out, f, count);
+        // A function name and a local declaration occupy distinct source
+        // positions. Save names here for assembly after all bodies pass.
+        if wasm_exported(functions, out, f) {
+            let name_slot = wasm_slot(out, pos);
+            let start = vec::len(out);
+            let stop = end(s, pos);
+            vec::set(out, name_slot, start);
+            vec::push(out, stop - pos);
+            wasm_bytes(out, s, pos, stop);
+        }
         count = count + 1;
         f = next_function(functions, f);
     }
@@ -83,7 +97,12 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
     return;
 }
 
-fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) { return; }
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let image = wasm_module(functions, out);
+    while vec::len(out) != 0 { let discarded = vec::pop(out); }
+    wasm_bytes(out, &image, 0, vec::len(&image));
+    return;
+}
 
 fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
     if type_of(id) == 2 { vec::push(out, 0x41); }
