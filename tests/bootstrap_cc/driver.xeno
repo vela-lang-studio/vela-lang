@@ -11,6 +11,31 @@ fn main() {
         assert fs::create(&output, &host, false);
         return;
     }
+    if link_byte(&mode, 0) == 100 || link_byte(&mode, 0) == 105 {
+        let mut libraries = vec::new(u8);
+        let mut i = 4;
+        while i < env::count() {
+            let arg = env::arg(i);
+            let mut data = vec::new(u8);
+            assert fs::read(&arg, &mut data);
+            link_add(&mut libraries, &arg, &data);
+            i = i + 1;
+        }
+        let mut cwd = vec::new(u8);
+        assert fs::cwd(&mut cwd);
+        let absolute = link_absolute(&cwd, &output);
+        if link_byte(&mode, 0) == 105 {
+            link_check_executable(&input);
+            link_finish_libraries(&mut input, &libraries, &absolute);
+            assert fs::create(&output, &input, true);
+            return;
+        }
+        let flags = driver_cc_libraries(&libraries, &absolute);
+        let mut app = driver_cc_link(&cc, &input, &flags);
+        link_finish_libraries(&mut app, &libraries, &absolute);
+        assert fs::create(&output, &app, true);
+        return;
+    }
     if link_byte(&mode, 0) == 108 {
         let mut args = vec::new(u8);
         let mut i = 4;

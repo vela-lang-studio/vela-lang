@@ -71,10 +71,11 @@ static inline size_t xeno_rt_vec_index(const xeno_rt_vec *v, int64_t index, size
     return (size_t)index;
 }
 
+// Called only at len == cap. Tie the allocation bound to the next write index.
 static inline void xeno_rt_vec_grow(xeno_rt_vec *v, size_t width, size_t offset) {
-    if (v->cap > SIZE_MAX / width / 2 || v->cap > INT64_MAX / 2)
+    if (v->len > SIZE_MAX / width / 2 || v->len > INT64_MAX / 2)
         xeno_rt_fail(offset, "vector capacity overflow");
-    size_t cap = v->cap ? v->cap * 2 : 4;
+    size_t cap = v->len ? v->len * 2 : 4;
     void *data = realloc(v->data, cap * width);
     if (!data) xeno_rt_fail(offset, "vector allocation failed");
     v->data = data;

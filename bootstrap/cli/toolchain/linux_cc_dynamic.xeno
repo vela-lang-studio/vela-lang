@@ -1,0 +1,19 @@
+// Pass only the selected files. A user directory on -L would also affect
+// the compiler's implicit runtime libraries.
+fn driver_cc_libraries(inputs: &Vec<u8>, output: &Vec<u8>) -> Vec<u8> {
+    let mut args = vec::new(u8);
+    if vec::len(inputs) == 0 { return args; }
+    let paths = link_hosted_runpath(inputs, output);
+    link_text(&mut args, "-Wl,--enable-new-dtags\0-Xlinker\0--rpath=");
+    link_copy(&mut args, &paths, link_span { start: 0, end: vec::len(&paths) });
+    link_text(&mut args, "\0-Wl,--push-state,--no-as-needed\0");
+    let mut p = 0;
+    while p < vec::len(inputs) {
+        let file = link_input(inputs, p);
+        link_copy(&mut args, inputs, file.path);
+        vec::push(&mut args, u8(0));
+        p = file.data.end;
+    }
+    link_text(&mut args, "-Wl,--pop-state\0");
+    return args;
+}

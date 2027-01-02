@@ -38,6 +38,15 @@ fn driver_shadows(inputs: &Vec<u8>) {
     return;
 }
 
+fn driver_read_link(path: &Vec<u8>) -> Vec<u8> {
+    let mut data = vec::new(u8);
+    if !fs::read(path, &mut data) {
+        let text = host_values(path);
+        pkg_fail_at("cannot read link input ", &text, pkg_all(&text));
+    }
+    return data;
+}
+
 fn driver_link_bytes(initial: Vec<u8>, links: &Vec<i64>, output: &Vec<u8>, format: i64, source: bool) -> Vec<u8> {
     let mut inputs = initial;
     let mut cwd = vec::new(u8);
@@ -45,11 +54,7 @@ fn driver_link_bytes(initial: Vec<u8>, links: &Vec<i64>, output: &Vec<u8>, forma
     let mut i = 0;
     while i < vec::len(links) {
         let path = env::arg(vec::get(links, i));
-        let mut data = vec::new(u8);
-        if !fs::read(&path, &mut data) {
-            let text = host_values(&path);
-            pkg_fail_at("cannot read link input ", &text, pkg_all(&text));
-        }
+        let data = driver_read_link(&path);
         let absolute = link_absolute(&cwd, &path);
         link_add(&mut inputs, &absolute, &data);
         i = i + 1;
