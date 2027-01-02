@@ -119,6 +119,10 @@ fn a_seed_locked_application_preserves_exact_source_bytes() {
 }
 
 fn single(name: &str, version: &str) -> Vec<u8> {
+    single_with_source(name, version, b"fn main() { return; }")
+}
+
+fn single_with_source(name: &str, version: &str, source: &[u8]) -> Vec<u8> {
     let identity = format!("name = \"{name}\"\nversion = \"{version}\"\n");
     let lock = format!("format = 1\n[[package]]\n{identity}source = \".\"\ndependencies = []\n");
     let manifest = format!("[package]\n{identity}");
@@ -126,7 +130,7 @@ fn single(name: &str, version: &str) -> Vec<u8> {
     send(&mut input, b".");
     read(&mut input, "./Xeno.lock", lock.as_bytes());
     read(&mut input, "./Xeno.toml", manifest.as_bytes());
-    read(&mut input, "./src/main.xeno", b"fn main() { return; }");
+    read(&mut input, "./src/main.xeno", source);
     input
 }
 
@@ -222,6 +226,52 @@ fn a_path_library_precedes_its_consumer_and_preserves_non_ascii_source_without_a
             main.len()
         )
         .as_bytes()
+    );
+}
+
+#[test]
+fn distinct_names_with_the_same_hash_keep_their_edges_and_versions() {
+    let mut input = Vec::new();
+    send(&mut input, b".");
+    let lock = r#"format = 1
+[[package]]
+name = 'Aa'
+version = '1.0.0'
+source = 'path:a'
+dependencies = []
+[[package]]
+name = 'BB'
+version = '2.0.0'
+source = 'path:b'
+dependencies = []
+[[package]]
+name = 'answer'
+version = '0.1.0'
+source = '.'
+dependencies = ['Aa', 'BB']
+"#;
+    read(&mut input, "./Xeno.lock", lock.as_bytes());
+    read(
+        &mut input,
+        "./Xeno.toml",
+        b"[package]\nname='answer'\nversion='0.1.0'\n[dependencies]\nBB={path='b',version='2'}\nAa={path='a',version='1'}",
+    );
+    read(&mut input, "./src/main.xeno", b"app");
+    for (dir, name, version) in [("b", "BB", 2), ("a", "Aa", 1)] {
+        read(
+            &mut input,
+            &format!("./{dir}/Xeno.toml"),
+            format!("[package]\nname='{name}'\nversion='{version}.0.0'").as_bytes(),
+        );
+        read(
+            &mut input,
+            &format!("./{dir}/src/lib.xeno"),
+            name.as_bytes(),
+        );
+    }
+    assert_eq!(
+        bundle(&input).unwrap(),
+        b"#!xeno-project-v1\n3\nAa 2 0\nAa\nBB 2 0\nBB\nanswer 3 2 0 1\napp\n"
     );
 }
 
@@ -463,7 +513,6 @@ fn file_reads_distinguish_missing_empty_and_invalid_utf8() {
     send(&mut missing, b".");
     send(&mut missing, b"./Xeno.lock");
     missing.extend(u16::MAX.to_le_bytes());
-    let valid = single("answer", "1.0.0");
     for source in [
         &[0xff][..],
         &[0xe2, 0x82],
@@ -471,12 +520,10 @@ fn file_reads_distinguish_missing_empty_and_invalid_utf8() {
         &[0xc0, 0x80],
         &[0xf4, 0x90, 0x80, 0x80],
     ] {
-        let mut input = valid[..valid.len() - b"fn main() { return; }".len() - 2].to_vec();
-        send(&mut input, source);
+        let input = single_with_source("answer", "1.0.0", source);
         assert!(bundle(&input).unwrap_err().contains("UTF-8"));
     }
-    let mut empty = valid[..valid.len() - b"fn main() { return; }".len() - 2].to_vec();
-    send(&mut empty, b"");
+    let empty = single_with_source("answer", "1.0.0", b"");
     assert_eq!(
         bundle(&empty).unwrap(),
         b"#!xeno-project-v1\n1\nanswer 0 0\n\n"
