@@ -24,7 +24,7 @@ fn main() -> i64 {
 | 里程碑 | 进度 | 主线已通过的验收 |
 | --- | --- | --- |
 | 系统语言内核与标准库 | 已可用 | [显式 `return` 和分号](docs/language.md)、定宽整数、结构体、数组、切片、向量及[核心库](docs/standard-library.md)。[三份标准库](docs/bootstrap-parity.md#已修复的入口问题)可直接验证 |
-| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。[局部规则的五条定理](docs/bootstrap-borrow-safety.md)已重放，[借用冲突判定](docs/bootstrap-verified-loan.md)已验证到机器码，整体安全性仍待验证 |
+| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。[局部规则的五条定理](docs/bootstrap-borrow-safety.md)已重放，[借用冲突判定](docs/bootstrap-verified-loan.md)已验证到机器码。[编号与槽链表模型](docs/bootstrap-loan-chain.md)能核对嵌套调用的首个冲突，整体安全性仍待验证 |
 | 原生构建与 C ABI | 已可用 | [双向调用](docs/bootstrap-cabi.md)、独立编译与[链接](docs/bootstrap-linker.md)、静态库、共享库和[无宿主对象](docs/bootstrap-cc.md#无宿主目标文件) |
 | 解释执行、JIT 与 Wasm | 已可用 | [非 JIT 解释器](docs/bootstrap-interpreter.md)、[V8 JIT](docs/bootstrap-jit.md) 和 [Wasm 输出](docs/bootstrap-wasm.md)已通过跨实现对照。已优化[指令分派](docs/interpreter-dispatch.md)和[文件复制](docs/interpreter-bytes.md)。三引擎均可测试含 C 导出的库，宿主接口覆盖范围不同 |
 | 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、[转义与多行值](docs/bootstrap-strings.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)、[会话内按包复用](docs/bootstrap-session.md)和[源文件定位](docs/bootstrap-diagnostics.md) |
@@ -35,10 +35,10 @@ fn main() -> i64 {
 
 **近期进展与下一步**
 
-- [x] [解释运行、验证与 JIT](docs/bootstrap-diagnostics.md#运行和验证共用原快照)能从原文件快照定位失败的断言，保留字节诊断协议。
 - [x] [自举复验命令](docs/bootstrap-replay-core.md)核对三个受证函数和八条定理报告，按包名和函数名检查每个调用方。
 - [x] [600 万次向量索引读写](docs/bootstrap-native-loads.md)从 13.34 降到 11.57 毫秒，仍需同轮优化 Rust 的 2.78 倍时间。
-- [ ] 把槽链表的登记与释放接到借用证明，核对嵌套调用的首次冲突。
+- [x] [借用槽的登记与释放](docs/bootstrap-loan-chain.md)已接到判定证明。两次实跑记录的 117 项与 94 项观察值均与 Lean 模型一致。
+- [ ] 证明借用调用中三参数转发与适配器的传参、返回和栈恢复。
 - [ ] 扩展解释器运行时错误定位，补齐验证和 Wasm 前端的源文件位置。
 - [ ] 在不授予文件或进程权限的情况下，让两套编译器支持可移植的标准错误输出。
 
