@@ -2,18 +2,151 @@ fn project_tree(root: &Vec<i64>) -> Vec<i64> {
     return pkg_load(root, true);
 }
 
+// Keep the spans needed for traversal, releasing each file after its first read.
+fn lock_copy(data: &mut Vec<i64>, bytes: &Vec<i64>, span: pkg_span) -> pkg_span {
+    let start = vec::len(data);
+    pkg_append(data, bytes, span);
+    return pkg_span { start: start, end: vec::len(data) };
+}
+
+fn lock_order(manifest: &Vec<i64>, requests: &Vec<i64>) -> Vec<i64> {
+    let mut order = vec::new();
+    let mut i = 0;
+    while i < pkg_requests(requests) {
+        let name = pkg_request_at(requests, i).name;
+        let mut j = i;
+        vec::push(&mut order, i);
+        let mut moving = true;
+        while j > 0 && moving {
+            let prev = vec::get(&order, j - 1);
+            let cmp = pkg_lex(manifest, name, manifest, pkg_request_at(requests, prev).name);
+            pkg_check(cmp != 0, "duplicate dependency in manifest");
+            if cmp > 0 {
+                moving = false;
+            } else {
+                vec::set(&mut order, j, prev);
+                j = j - 1;
+            }
+        }
+        vec::set(&mut order, j, i);
+        i = i + 1;
+    }
+    return order;
+}
+
+fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>) -> pkg_node {
+    let dir = pkg_dir(root, origin, pkg_all(origin));
+    let manifest = pkg_file(&dir, "Xeno.toml");
+    let mut entry = "src/lib.xeno";
+    if pkg_is(origin, pkg_all(origin), ".") { entry = "src/main.xeno"; }
+    let source = pkg_file(&dir, entry);
+    let mut raw = vec::new();
+    let identity = pkg_parse_manifest(&manifest, &mut raw);
+    let name = lock_copy(data, &manifest, identity.name);
+    let version = lock_copy(data, &manifest, identity.version);
+    let path = lock_copy(data, origin, pkg_all(origin));
+    let start = pkg_requests(requests);
+    let order = lock_order(&manifest, &raw);
+    let mut i = 0;
+    while i < vec::len(&order) {
+        let request = pkg_request_at(&raw, vec::get(&order, i));
+        pkg_save_span(requests, lock_copy(data, &manifest, request.name));
+        let mut location = request.path;
+        let mut constraint = request.req;
+        if location.start != 0 { location = lock_copy(data, &manifest, location); }
+        if constraint.start != 0 { constraint = lock_copy(data, &manifest, constraint); }
+        pkg_save_span(requests, location);
+        pkg_save_span(requests, constraint);
+        i = i + 1;
+    }
+    return pkg_node {
+        name: name, version: version, origin: path, checksum: pkg_span { start: 0, end: 0 },
+        edges: pkg_span { start: start, end: pkg_requests(requests) }
+    };
+}
+
+fn lock_emit(out: &mut Vec<i64>, data: &Vec<i64>, requests: &Vec<i64>, node: pkg_node) {
+    pkg_text(out, "\n[[package]]\nname = \"");
+    pkg_append(out, data, node.name);
+    pkg_text(out, "\"\nversion = \"");
+    pkg_append(out, data, node.version);
+    pkg_text(out, "\"\nsource = \"");
+    let mut pos = node.origin.start;
+    while pos < node.origin.end {
+        let c = vec::get(data, pos);
+        pkg_check(c != 34 && c != 92, "unsupported quote or backslash in dependency path");
+        vec::push(out, c);
+        pos = pos + 1;
+    }
+    pkg_text(out, "\"\ndependencies = [");
+    let mut i = node.edges.start;
+    while i < node.edges.end {
+        if i > node.edges.start { pkg_text(out, ", "); }
+        vec::push(out, 34);
+        pkg_append(out, data, pkg_request_at(requests, i).name);
+        vec::push(out, 34);
+        i = i + 1;
+    }
+    pkg_text(out, "]\n");
+    return;
+}
+
+fn lock_find(data: &Vec<i64>, nodes: &Vec<i64>, name: pkg_span) -> i64 {
+    let mut i = 0;
+    while i < pkg_count(nodes) {
+        if pkg_same(data, pkg_at(nodes, i).name, data, name) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
 fn project_lock(root: &Vec<i64>) -> Vec<i64> {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
-    let manifest = pkg_file(root, "Xeno.toml");
-    let source = pkg_file(root, "src/main.xeno");
+    let mut data = vec::new();
+    let mut nodes = vec::new();
     let mut requests = vec::new();
-    let identity = pkg_parse_manifest(&manifest, &mut requests);
-    pkg_check(vec::len(&requests) == 0, "dependencies are not supported yet");
+    let mut origin = vec::new();
+    pkg_text(&mut origin, ".");
+    let app = lock_open(root, &origin, &mut data, &mut requests);
+    pkg_store_node(&mut nodes, app);
+
+    // Each frame holds a package number and its next sorted request.
+    let mut stack = vec::new();
+    let mut finished = vec::new();
+    vec::push(&mut stack, 0);
+    vec::push(&mut stack, app.edges.start);
+    vec::push(&mut finished, 0);
     let mut out = vec::new();
-    pkg_text(&mut out, "format = 1\n\n[[package]]\nname = \"");
-    pkg_append(&mut out, &manifest, identity.name);
-    pkg_text(&mut out, "\"\nversion = \"");
-    pkg_append(&mut out, &manifest, identity.version);
-    pkg_text(&mut out, "\"\nsource = \".\"\ndependencies = []\n");
+    pkg_text(&mut out, "format = 1\n");
+    while vec::len(&stack) > 0 {
+        let edge = vec::pop(&mut stack);
+        let id = vec::pop(&mut stack);
+        let node = pkg_at(&nodes, id);
+        if edge == node.edges.end {
+            lock_emit(&mut out, &data, &requests, node);
+            vec::set(&mut finished, id, 1);
+        } else {
+            vec::push(&mut stack, id);
+            vec::push(&mut stack, edge + 1);
+            let request = pkg_request_at(&requests, edge);
+            pkg_check(request.path.start != 0, "version dependencies require a local vendor directory");
+            let target = pkg_path(&data, node.origin, &data, request.path);
+            let old = lock_find(&data, &nodes, request.name);
+            let mut child = node;
+            if old >= 0 {
+                child = pkg_at(&nodes, old);
+                pkg_check(vec::get(&finished, old) == 1, "dependency cycle");
+                pkg_check(pkg_same(&data, child.origin, &target, pkg_all(&target)), "conflicting package sources");
+            } else {
+                child = lock_open(root, &target, &mut data, &mut requests);
+                pkg_check(pkg_same(&data, request.name, &data, child.name), "dependency package name mismatch");
+                vec::push(&mut stack, pkg_count(&nodes));
+                vec::push(&mut stack, child.edges.start);
+                vec::push(&mut finished, 0);
+                pkg_store_node(&mut nodes, child);
+            }
+            if request.req.start != 0 { pkg_requirement(&data, request.req, &data, child.version); }
+        }
+    }
     return out;
 }

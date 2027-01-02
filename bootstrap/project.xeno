@@ -459,6 +459,15 @@ fn pkg_at(nodes: &Vec<i64>, id: i64) -> pkg_node {
     };
 }
 
+fn pkg_store_node(nodes: &mut Vec<i64>, node: pkg_node) {
+    pkg_save_span(nodes, node.name);
+    pkg_save_span(nodes, node.version);
+    pkg_save_span(nodes, node.origin);
+    pkg_save_span(nodes, node.checksum);
+    pkg_save_span(nodes, node.edges);
+    return;
+}
+
 // Locate the exact name or its first vacant slot. Hashes never decide identity.
 fn pkg_slot(lock: &Vec<i64>, nodes: &Vec<i64>, names: &Vec<i64>, name: pkg_span) -> i64 {
     let mut slot = 0;
@@ -621,11 +630,10 @@ fn pkg_lock(lock: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) {
             pkg_check(pkg_vendor(lock, origin) || pkg_prefix(lock, origin.start, "path:"),
                 "unsupported dependency source");
         }
-        pkg_save_span(nodes, name);
-        pkg_save_span(nodes, version);
-        pkg_save_span(nodes, origin);
-        pkg_save_span(nodes, sum);
-        pkg_save_span(nodes, pkg_span { start: start, end: vec::len(edges) });
+        pkg_store_node(nodes, pkg_node {
+            name: name, version: version, origin: origin, checksum: sum,
+            edges: pkg_span { start: start, end: vec::len(edges) }
+        });
     }
     pkg_check(pkg_count(nodes) > 0, "empty lock");
     pkg_order(nodes, edges);
@@ -670,8 +678,7 @@ fn pkg_up(dir: &mut Vec<i64>) {
     return;
 }
 
-fn pkg_path(lock: &Vec<i64>, parent: pkg_span, manifest: &Vec<i64>, path: pkg_span, child: pkg_span) {
-    pkg_check(pkg_prefix(lock, child.start, "path:"), "expected a path dependency in lock");
+fn pkg_path(lock: &Vec<i64>, parent: pkg_span, manifest: &Vec<i64>, path: pkg_span) -> Vec<i64> {
     pkg_check(path.start < path.end && vec::get(manifest, path.start) != 47, "expected relative path");
     let mut resolved = vec::new();
     pkg_relative(&mut resolved, lock, parent);
@@ -698,10 +705,10 @@ fn pkg_path(lock: &Vec<i64>, parent: pkg_span, manifest: &Vec<i64>, path: pkg_sp
     }
     pkg_check(vec::len(&resolved) > 0, "dependency path is the project root");
     if pkg_ancestor(&resolved) { vec::push(&mut resolved, 47); }
-    let target = pkg_span { start: child.start + text::len("path:"), end: child.end };
-    pkg_check(pkg_same(&resolved, pkg_all(&resolved), lock, target),
-        "dependency path differs from lock");
-    return;
+    let mut out = vec::new();
+    pkg_text(&mut out, "path:");
+    pkg_append(&mut out, &resolved, pkg_all(&resolved));
+    return out;
 }
 
 fn pkg_direct(manifest: &Vec<i64>, key: pkg_span, lock: &Vec<i64>, nodes: &Vec<i64>,
@@ -725,6 +732,10 @@ fn pkg_direct(manifest: &Vec<i64>, key: pkg_span, lock: &Vec<i64>, nodes: &Vec<i
 }
 
 struct pkg_request { name: pkg_span, path: pkg_span, req: pkg_span }
+
+fn pkg_requests(requests: &Vec<i64>) -> i64 {
+    return vec::len(requests) / 6;
+}
 
 fn pkg_request_at(requests: &Vec<i64>, index: i64) -> pkg_request {
     let i = index * 6;
@@ -840,11 +851,12 @@ fn pkg_manifest(s: &Vec<i64>, lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64
     let mut seen = vec::new();
     while vec::len(&seen) < count { vec::push(&mut seen, 0); }
     let mut found = 0;
-    while found < vec::len(&requests) / 6 {
+    while found < pkg_requests(&requests) {
         let request = pkg_request_at(&requests, found);
         let dep = pkg_direct(s, request.name, lock, nodes, edges, node.edges, &mut seen);
         if request.path.start != 0 {
-            pkg_path(lock, node.origin, s, request.path, dep.origin);
+            let origin = pkg_path(lock, node.origin, s, request.path);
+            pkg_check(pkg_same(&origin, pkg_all(&origin), lock, dep.origin), "dependency path differs from lock");
         } else {
             pkg_check(pkg_vendor(lock, dep.origin), "expected a vendor dependency in lock");
         }

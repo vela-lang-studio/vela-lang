@@ -33,3 +33,28 @@ fn creating_a_lock_for_a_single_application_matches_the_seed_byte_for_byte() {
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
 }
+
+#[test]
+fn a_shared_path_library_is_locked_once_before_both_requesters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    project::init(&root, "answer").unwrap();
+    project::init_library(&root.join("scale"), "scale").unwrap();
+    project::init_library(&tmp.path().join("units"), "units").unwrap();
+    fs::write(root.join("Xeno.toml"), "[dependencies]\nunits={path='../units'}\nscale={path='./scale/'}\n[package]\nname='answer'\nversion='0.1.0'").unwrap();
+    fs::write(root.join("scale/Xeno.toml"), "[package]\nname='scale'\nversion='1.0.0'\n[dependencies.units]\npath='../../units'\nversion='^0.1'").unwrap();
+    let input = fixture::file_sequence(
+        &root,
+        &[
+            "Xeno.toml",
+            "src/main.xeno",
+            "scale/Xeno.toml",
+            "scale/src/lib.xeno",
+            "../units/Xeno.toml",
+            "../units/src/lib.xeno",
+        ],
+    );
+    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
+}
