@@ -348,3 +348,110 @@ fn offline_example_satisfies_all_incoming_requirements_in_seed_order() {
     let (input, expected) = offline();
     assert_eq!(bundle(&input).unwrap(), expected);
 }
+
+fn constrained(version: &str, requirement: &str) -> Vec<u8> {
+    let lib = format!("name = \"units\"\nversion = \"{version}\"\n");
+    let root = "name = \"app\"\nversion = \"1.0.0\"\n";
+    let lock = format!(
+        "format = 1\n[[package]]\n{lib}source = \"path:units\"\ndependencies = []\n[[package]]\n{root}source = \".\"\ndependencies = [\"units\"]\n"
+    );
+    let manifest = format!(
+        "[package]\n{root}[dependencies]\nunits = {{version = \"{requirement}\", path = \"units\"}}"
+    );
+    let mut input = Vec::new();
+    send(&mut input, b".");
+    read(&mut input, "./Vela.lock", lock.as_bytes());
+    read(&mut input, "./Vela.toml", manifest.as_bytes());
+    read(&mut input, "./src/main.vela", b"fn main() { return; }");
+    read(
+        &mut input,
+        "./units/Vela.toml",
+        format!("[package]\n{lib}").as_bytes(),
+    );
+    read(
+        &mut input,
+        "./units/src/lib.vela",
+        b"pub fn nop() { return; }",
+    );
+    input
+}
+
+fn compare_requirements(versions: &[&str], requirements: &[&str]) {
+    for version in versions {
+        let pinned = semver::Version::parse(version).unwrap();
+        for req in requirements {
+            let expected = semver::VersionReq::parse(req).is_ok_and(|r| r.matches(&pinned));
+            let actual = bundle(&constrained(version, req));
+            assert_eq!(actual.is_ok(), expected, "{version} {req:?}: {actual:?}");
+        }
+    }
+}
+
+#[test]
+fn wildcard_and_partial_requirements_match_the_seed() {
+    compare_requirements(
+        &["0.0.1", "0.2.3", "1.0.0", "1.2.3", "1.3.0+meta", "2.0.0"],
+        &[
+            "*",
+            "x",
+            "X",
+            "1.*",
+            "1.*.*",
+            "=1.2.x",
+            ">=1.2.*, <2",
+            "~1.2",
+            "^0",
+            "^0.2",
+            "^0.0.1",
+            "1.2",
+            "1.2.*",
+            "^1.2.*",
+            "<=1.2",
+            " > 1.0, < 2 ",
+            "=1.2.3+foo",
+            "",
+            ">=1,",
+            "1.*.2",
+            "01",
+            "1.2.3.4",
+            "1 || 2",
+            ">=*",
+            "*, >=1",
+            "1.2.*-beta",
+        ],
+    );
+}
+
+#[test]
+fn prerelease_identifiers_follow_semantic_order_and_require_an_opted_in_core() {
+    compare_requirements(
+        &[
+            "1.2.3-alpha",
+            "1.2.3-alpha.1",
+            "1.2.3-beta.2",
+            "1.2.3-beta.10+dev",
+            "1.2.3-beta.a",
+            "1.2.3-rc",
+            "1.2.3",
+            "1.2.4-alpha.1",
+            "1.3.0",
+            "2.0.0",
+        ],
+        &[
+            "*",
+            "1",
+            "=1.2.3-beta.10",
+            "~1.2.3-alpha.1",
+            "^1.2.3-beta.2",
+            ">1.2.3-beta.9, <2",
+            ">=1.2.3-alpha, <1.2.3",
+            "<=1.2.3-rc+z",
+            "<1.2.3-beta.3",
+            ">=1.2.3-alpha, <=1.2",
+            ">=1.2.3-alpha, =1.2",
+            ">=1.2.3-alpha, >=1.2",
+            ">=1.2.3-alpha, ^1.2",
+            "1.2-alpha",
+        ],
+    );
+}

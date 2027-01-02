@@ -123,7 +123,11 @@ fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
 }
 
 struct pkg_component { value: u64, end: i64 }
-struct pkg_version { major: u64, minor: u64, patch: u64, parts: i64, pre: pkg_span }
+struct pkg_version { major: u64, minor: u64, patch: u64, parts: i64, wildcard: i64, pre: pkg_span }
+
+fn pkg_wildcard(c: i64) -> bool {
+    return c == 42 || c == 120 || c == 88;
+}
 
 fn pkg_digits(s: &Vec<i64>, at: i64, limit: i64) -> pkg_component {
     let mut i = at;
@@ -165,12 +169,19 @@ fn pkg_parse_version(s: &Vec<i64>, value: pkg_span, partial: bool) -> pkg_versio
     let mut minor = u64(0);
     let mut patch = u64(0);
     let mut parts = 1;
+    let mut wild = 0;
     let mut i = major.end;
-    while parts < 3 && i < value.end && vec::get(s, i) == 46 {
-        let number = pkg_digits(s, i + 1, value.end);
-        if parts == 1 { minor = number.value; } else { patch = number.value; }
-        i = number.end;
-        parts = parts + 1;
+    while parts + wild < 3 && i < value.end && vec::get(s, i) == 46 {
+        if partial && i + 1 < value.end && pkg_wildcard(vec::get(s, i + 1)) {
+            i = i + 2;
+            wild = wild + 1;
+        } else {
+            pkg_check(wild == 0, "invalid version wildcard");
+            let number = pkg_digits(s, i + 1, value.end);
+            if parts == 1 { minor = number.value; } else { patch = number.value; }
+            i = number.end;
+            parts = parts + 1;
+        }
     }
     pkg_check(parts == 3 || partial && i == value.end, "incomplete version");
     let mut pre = pkg_span { start: i, end: i };
@@ -183,7 +194,7 @@ fn pkg_parse_version(s: &Vec<i64>, value: pkg_span, partial: bool) -> pkg_versio
         i = pkg_identifiers(s, i + 1, value.end, false);
     }
     pkg_check(i == value.end, "invalid version");
-    return pkg_version { major: major.value, minor: minor, patch: patch, parts: parts, pre: pre };
+    return pkg_version { major: major.value, minor: minor, patch: patch, parts: parts, wildcard: wild, pre: pre };
 }
 
 fn pkg_compare(a: pkg_version, b: pkg_version) -> i64 {
@@ -198,8 +209,55 @@ fn pkg_compare(a: pkg_version, b: pkg_version) -> i64 {
     return 0;
 }
 
-fn pkg_satisfies(a: pkg_version, b: pkg_version, op: i64, inclusive: bool) -> bool {
-    let cmp = pkg_compare(a, b);
+fn pkg_segment(s: &Vec<i64>, i: i64, pre: pkg_span) -> pkg_span {
+    let mut j = i;
+    while j < pre.end && vec::get(s, j) != 46 { j = j + 1; }
+    return pkg_span { start: i, end: j };
+}
+
+fn pkg_numeric(s: &Vec<i64>, part: pkg_span) -> bool {
+    let mut i = part.start;
+    while i < part.end {
+        if !pkg_digit(vec::get(s, i)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Numeric prerelease identifiers may be longer than a machine integer.
+fn pkg_precedence(lock: &Vec<i64>, a: pkg_span, s: &Vec<i64>, b: pkg_span) -> i64 {
+    if a.start == a.end {
+        if b.start == b.end { return 0; }
+        return 1;
+    }
+    if b.start == b.end { return -1; }
+    let mut i = a.start;
+    let mut j = b.start;
+    while i < a.end && j < b.end {
+        let x = pkg_segment(lock, i, a);
+        let y = pkg_segment(s, j, b);
+        let xn = pkg_numeric(lock, x);
+        let yn = pkg_numeric(s, y);
+        if xn && !yn { return -1; }
+        if !xn && yn { return 1; }
+        if xn && x.end - i != y.end - j {
+            if x.end - i < y.end - j { return -1; }
+            return 1;
+        }
+        let cmp = pkg_lex(lock, x, s, y);
+        if cmp != 0 { return cmp; }
+        i = x.end + 1;
+        j = y.end + 1;
+    }
+    if i < a.end { return 1; }
+    if j < b.end { return -1; }
+    return 0;
+}
+
+fn pkg_satisfies(a: pkg_version, b: pkg_version, op: i64, inclusive: bool, cmp: i64) -> bool {
+    if cmp == 0 && b.parts < 3 && a.pre.start != a.pre.end {
+        return op == 0 || op == 94;
+    }
     if op == 61 { return cmp == 0; }
     if op == 60 { return cmp < 0 || inclusive && cmp == 0; }
     if op == 62 { return cmp > 0 || inclusive && cmp == 0; }
@@ -214,8 +272,14 @@ fn pkg_satisfies(a: pkg_version, b: pkg_version, op: i64, inclusive: bool) -> bo
 
 fn pkg_requirement(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, version: pkg_span) {
     let actual = pkg_parse_version(lock, version, false);
-    let mut i = req.start;
+    let mut i = pkg_space(s, req.start);
+    if pkg_wildcard(pkg_byte(s, i)) {
+        pkg_check(pkg_space(s, i + 1) == req.end && actual.pre.start == actual.pre.end,
+            "invalid or unsatisfied version wildcard");
+        return;
+    }
     let mut count = 0;
+    let mut allowed = actual.pre.start == actual.pre.end;
     while i <= req.end {
         i = pkg_space(s, i);
         let mut op = pkg_byte(s, i);
@@ -228,17 +292,24 @@ fn pkg_requirement(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, version: pkg_sp
             }
             i = pkg_space(s, i);
         } else {
-            op = 94;
+            op = 0;
         }
         let start = i;
         while i < req.end && vec::get(s, i) != 44 && vec::get(s, i) != 32 { i = i + 1; }
         let bound = pkg_parse_version(s, pkg_span { start: start, end: i }, true);
-        pkg_check(bound.pre.start == bound.pre.end && actual.pre.start == actual.pre.end,
-            "unsupported prerelease version requirement");
-        pkg_check(pkg_satisfies(actual, bound, op, inclusive), "locked version does not satisfy requirement");
+        if op == 0 && bound.wildcard > 0 { op = 61; }
+        let mut cmp = pkg_compare(actual, bound);
+        if cmp == 0 && bound.parts == 3 {
+            if bound.pre.start != bound.pre.end { allowed = true; }
+            cmp = pkg_precedence(lock, actual.pre, s, bound.pre);
+        }
+        pkg_check(pkg_satisfies(actual, bound, op, inclusive, cmp), "locked version does not satisfy requirement");
         count = count + 1;
         i = pkg_space(s, i);
-        if i == req.end { return; }
+        if i == req.end {
+            pkg_check(allowed, "version requirement excludes this prerelease");
+            return;
+        }
         pkg_check(count < 32 && vec::get(s, i) == 44, "invalid version requirement");
         i = i + 1;
     }
@@ -323,15 +394,18 @@ fn pkg_find(lock: &Vec<i64>, nodes: &Vec<i64>, name: pkg_span) -> i64 {
     return -1;
 }
 
-fn pkg_before(s: &Vec<i64>, a: pkg_span, b: pkg_span) -> bool {
+fn pkg_lex(s: &Vec<i64>, a: pkg_span, t: &Vec<i64>, b: pkg_span) -> i64 {
     let mut i = 0;
     while a.start + i < a.end && b.start + i < b.end {
         let x = vec::get(s, a.start + i);
-        let y = vec::get(s, b.start + i);
-        if x != y { return x < y; }
+        let y = vec::get(t, b.start + i);
+        if x < y { return -1; }
+        if x > y { return 1; }
         i = i + 1;
     }
-    return a.end - a.start < b.end - b.start;
+    if a.end - a.start < b.end - b.start { return -1; }
+    if a.end - a.start > b.end - b.start { return 1; }
+    return 0;
 }
 
 fn pkg_edges(lock: &Vec<i64>, at: i64, nodes: &Vec<i64>, edges: &mut Vec<i64>) -> i64 {
@@ -341,7 +415,7 @@ fn pkg_edges(lock: &Vec<i64>, at: i64, nodes: &Vec<i64>, edges: &mut Vec<i64>) -
         let dep = pkg_string(lock, p);
         let id = pkg_find(lock, nodes, dep);
         pkg_check(id >= 0, "dependency must precede its consumer in lock");
-        pkg_check(pkg_before(lock, previous, dep), "duplicate or unordered dependency");
+        pkg_check(pkg_lex(lock, previous, lock, dep) < 0, "duplicate or unordered dependency");
         vec::push(edges, id);
         previous = dep;
         p = pkg_space(lock, dep.end + 1);
