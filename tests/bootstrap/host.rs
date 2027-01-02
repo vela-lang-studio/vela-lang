@@ -168,6 +168,10 @@ fn a_c_library_cannot_depend_on_the_process_entry_point() {
     for body in [
         "return env::count();",
         "let a=env::arg(0); return 1;",
+        "let p=vec::new(u8); let mut d=vec::new(u8); assert env::var(&p,&mut d);return 1;",
+        "let mut d=vec::new(u8); assert process::image(&mut d);return 1;",
+        "let p=vec::new(u8); assert fs::private_dir(&p);return 1;",
+        "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::read_private(&p,&mut d);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run(&p,&p,&mut d);",
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_quiet(&p,&p,&mut d);",
         "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_image(&p,&p,&mut d);",
@@ -221,6 +225,8 @@ fn both_compilers_create_only_the_requested_directory() {
     }
 }
 
+#[path = "../support/host_inputs.rs"]
+mod host_inputs;
 #[path = "../support/process.rs"]
 mod process;
 
@@ -234,10 +240,10 @@ fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
             cmd.current_dir(dir);
             vec![cmd]
         };
-        process::check_variable(compile);
-        process::check_self_image(compile);
-        process::check_private_dir(compile);
-        process::check_private_file(compile);
+        host_inputs::check_variable(compile);
+        host_inputs::check_self_image(compile);
+        host_inputs::check_private_dir(compile);
+        host_inputs::check_private_file(compile);
         process::check_stderr(compile);
         process::check_image(compile);
         process::check_status(compile);

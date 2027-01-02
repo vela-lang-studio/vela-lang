@@ -1,11 +1,13 @@
 # 进程参数和本地文件
 
-Linux x86-64 的解释器、直接 ELF 和 C11 应用可用这些标准操作。[项目驱动](bootstrap-driver.md)通过它们脱离种子读取多包源码并创建锁文件和可执行文件。启动外部工具使用单独的[子进程接口](process.md)。
+Linux x86-64 的解释器、直接 ELF 和 C11 应用可用这些标准操作。[项目驱动](bootstrap-driver.md)通过它们脱离种子读取多包源码并创建锁文件和可执行文件。另见[环境变量、可执行映像和私有文件](host-inputs.md)与[子进程接口](process.md)。
 
 | 调用 | 结果 |
 | --- | --- |
 | `env::count() -> i64` | 程序参数个数，排除程序名 |
 | `env::arg(i: i64) -> Vec<u8>` | 从 0 开始，返回拥有所有权的原始字节副本，不含 NUL。空参数长度为零，越界会在调用处陷阱退出 |
+| `env::var(name: &Vec<u8>, out: &mut Vec<u8>) -> bool` | 读取原始环境值。名称非空且不得含 NUL 或等号。空值读取成功，缺失或无效时返回假且保留旧值 |
+| `fs::same_file(left: &Vec<u8>, right: &Vec<u8>) -> bool` | 跟随符号链接比较两个现有条目的设备号和文件编号。任一路径无效、不可查询或不存在均返回假 |
 | `fs::read(path: &Vec<u8>, data: &mut Vec<u8>) -> bool` | 读取普通文件，成功时替换 `data`，失败时保留旧内容 |
 | `fs::list(path: &Vec<u8>, data: &mut Vec<u8>) -> bool` | 枚举不含 `.` 和 `..` 的原始文件名，每个名字以 NUL 结束。顺序由文件系统决定，失败时保留旧内容 |
 | `fs::create(path: &Vec<u8>, data: &Vec<u8>, executable: bool) -> bool` | 完整写入后独占发布新文件。目标已存在或文件系统不支持所需操作时返回 `false` |
@@ -14,6 +16,7 @@ Linux x86-64 的解释器、直接 ELF 和 C11 应用可用这些标准操作。
 | `fs::lock(path: &Vec<u8>, shared: bool) -> bool` | 阻塞取得目录的共享或独占建议锁。一个程序同时只能持有一个这样的锁，再次获取返回假 |
 | `fs::unlock() -> bool` | 释放当前目录锁，无锁时返回假。进程结束也释放 |
 | `fs::replace(path: &Vec<u8>, expected: &Vec<u8>, data: &Vec<u8>) -> bool` | 比较旧字节并以新文件替换已有名称。缺失或发现冲突返回假 |
+| `fs::publish(path: &Vec<u8>, data: &Vec<u8>, executable: bool) -> bool` | 在同一目录新建或替换[可发布的普通文件](bootstrap-output.md#宿主操作)。使用新产物的权限，调用者负责选择允许替换的名称 |
 
 ## 复制二进制文件
 
@@ -43,11 +46,11 @@ if "$d/copy" "$d/out" "$d/input" 2>/dev/null; then exit 1; fi
 cmp "$d/input" "$d/out2"
 ```
 
-两次成功都输出 `3`。`run` 的第一个 `--` 之后保留原始参数，之前的编译器选项和路径需要 UTF-8。程序可以接收非 UTF-8 数据。`run --jit` 不接收程序参数。
+两次成功都输出 `3`。`run` 的第一个 `--` 之后保留原始参数，之前的编译器选项和路径需要 UTF-8。程序可以接收非 UTF-8 数据。`run --jit` 不接收程序参数。`env::var` 适用于启动时提供且保持不变的环境。若外部 C 代码修改环境，各后端未必观察到相同的值。
 
 ## 路径和发布
 
-文件接口接受非空、少于 4096 字节且不含 NUL 的路径。使用 [openat2](https://man7.org/linux/man-pages/man2/openat2.2.html) 禁止解析过程中的符号链接。调用者可以传绝对路径或 `..`，程序拥有当前进程的文件权限。普通文件检查和非阻塞打开避免把管道当作常规源码。目录枚举包含隐藏文件名，也不会把名称解读为 Unicode。
+文件接口接受非空、少于 4096 字节且不含 NUL 的路径。`fs::same_file` 只做身份比较，可识别中间目录和末级名称的链接。比较结果不授予读写权限，目录项也可能随后改变。其余路径操作使用 [openat2](https://man7.org/linux/man-pages/man2/openat2.2.html) 禁止解析过程中的符号链接。调用者可以传绝对路径或 `..`，程序拥有当前进程的文件权限。普通文件检查和非阻塞打开避免把管道当作常规源码。目录枚举包含隐藏文件名，也不会把名称解读为 Unicode。
 
 创建时先打开父目录，再在该目录中创建[匿名临时文件](https://man7.org/linux/man-pages/man2/open.2.html)，写入完整字节并同步，然后用 [linkat](https://man7.org/linux/man-pages/man2/linkat.2.html) 添加指定名称。默认权限为 `0600` 或 `0700`，受 `umask` 限制。只在实际创建成功后返回真。不创建缺失的父目录，不修改已有文件。断电后的目录项持久性不在保证范围内。
 
