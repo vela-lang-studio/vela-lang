@@ -1,6 +1,17 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use std::{fs, process::Command};
+use std::{fs, process::Command, sync::OnceLock};
+
+fn executable() -> (Vec<u8>, Vec<u8>) {
+    static PAIR: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+    PAIR.get_or_init(|| linked(&["-nostdlib", "-no-pie", "-Wl,-e,answer"]))
+        .clone()
+}
+
+fn library() -> (Vec<u8>, Vec<u8>) {
+    static PAIR: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+    PAIR.get_or_init(|| linked(&["-shared"])).clone()
+}
 
 fn linked(flags: &[&str]) -> (Vec<u8>, Vec<u8>) {
     let temp = tempfile::tempdir().unwrap();
@@ -24,7 +35,9 @@ fn linked(flags: &[&str]) -> (Vec<u8>, Vec<u8>) {
     "#,
     )
     .unwrap();
-    for args in [&["-c", "answer.s", "-o", "answer.o"][..], flags] {
+    let mut link = flags.to_vec();
+    link.extend(["answer.o", "-o", "image"]);
+    for args in [&["-c", "answer.s", "-o", "answer.o"][..], &link] {
         let result = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
             .current_dir(temp.path())
             .args(args)
@@ -37,14 +50,7 @@ fn linked(flags: &[&str]) -> (Vec<u8>, Vec<u8>) {
 
 #[test]
 fn counts_the_instruction_bytes_of_a_linked_definition() {
-    let (obj, image) = linked(&[
-        "-nostdlib",
-        "-no-pie",
-        "-Wl,-e,answer",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (obj, image) = executable();
     assert_eq!(xeno::check_linked_function(&obj, &image).unwrap(), 6);
 }
 
@@ -70,14 +76,7 @@ fn load(image: &[u8]) -> usize {
 
 #[test]
 fn requires_the_function_to_be_mapped_read_only_and_executable() {
-    let (obj, mut image) = linked(&[
-        "-nostdlib",
-        "-no-pie",
-        "-Wl,-e,answer",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (obj, mut image) = executable();
     let segment = load(&image);
     for flags in [7, 4] {
         image[segment + 4] = flags;
@@ -91,14 +90,7 @@ fn put(bytes: &mut [u8], at: usize, value: usize) {
 
 #[test]
 fn no_other_load_can_alias_the_file_bytes_or_the_code_page() {
-    let (obj, mut image) = linked(&[
-        "-nostdlib",
-        "-no-pie",
-        "-Wl,-e,answer",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (obj, mut image) = executable();
     let code = load(&image);
     let entry = word(&image, 24);
     let spare = word(&image, 32);
@@ -114,14 +106,7 @@ fn no_other_load_can_alias_the_file_bytes_or_the_code_page() {
 
 #[test]
 fn validates_load_alignment_and_the_executable_entry() {
-    let (obj, image) = linked(&[
-        "-nostdlib",
-        "-no-pie",
-        "-Wl,-e,answer",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (obj, image) = executable();
     let segment = load(&image);
     for (offset, value, reason) in [
         (segment + 48, 3, "alignment"),
@@ -136,7 +121,7 @@ fn validates_load_alignment_and_the_executable_entry() {
 
 fn section(data: &[u8], kind: u32) -> usize {
     let start = word(data, 40);
-    (start..start + 64 * (word(data, 60 - 4) >> 32 & 0xffff))
+    (start..start + 64 * (word(data, 56) >> 32 & 0xffff))
         .step_by(64)
         .find(|&at| word(data, at) >> 32 == kind as usize)
         .unwrap()
@@ -144,14 +129,7 @@ fn section(data: &[u8], kind: u32) -> usize {
 
 #[test]
 fn refuses_object_relocations_even_if_the_linked_bytes_match() {
-    let (mut obj, image) = linked(&[
-        "-nostdlib",
-        "-no-pie",
-        "-Wl,-e,answer",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (mut obj, image) = executable();
     let last = word(&obj, 40) + 64 * ((word(&obj, 56) >> 32 & 0xffff) - 1);
     for kind in [4, 9, 19] {
         obj[last + 4] = kind;
@@ -161,14 +139,7 @@ fn refuses_object_relocations_even_if_the_linked_bytes_match() {
 
 #[test]
 fn rejects_populated_null_symbols_and_weak_or_hidden_definitions() {
-    let (obj, image) = linked(&[
-        "-nostdlib",
-        "-no-pie",
-        "-Wl,-e,answer",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (obj, image) = executable();
     let start = word(&obj, section(&obj, 2) + 24);
     for (at, value, reason) in [
         (0, 1, "null"),
@@ -185,7 +156,7 @@ fn rejects_populated_null_symbols_and_weak_or_hidden_definitions() {
 
 #[test]
 fn compares_a_pie_function_without_a_dynamic_export() {
-    let (obj, mut image) = linked(&["-fPIE", "-pie", "caller.c", "answer.o", "-o", "image"]);
+    let (obj, mut image) = linked(&["-fPIE", "-pie", "caller.c"]);
     assert_eq!(xeno::check_linked_function(&obj, &image).unwrap(), 6);
     let code = image
         .windows(6)
@@ -197,15 +168,11 @@ fn compares_a_pie_function_without_a_dynamic_export() {
 
 #[test]
 fn allows_stripped_shared_libraries_and_requires_matching_exported_metadata() {
-    let (obj, image) = linked(&["-shared", "-s", "answer.o", "-o", "image"]);
+    let (obj, image) = linked(&["-shared", "-s"]);
     assert_eq!(xeno::check_linked_function(&obj, &image).unwrap(), 6);
-    let (obj, mut image) = linked(&["-shared", "answer.o", "-o", "image"]);
+    let (obj, mut image) = library();
     assert_eq!(xeno::check_linked_function(&obj, &image).unwrap(), 6);
-    let table = section(&image, 11);
-    let start = word(&image, table + 24);
-    let end = start + word(&image, table + 32);
-    let exported = (start..end)
-        .step_by(24)
+    let exported = symbols(&image, 11)
         .find(|&at| image[at + 4] == 0x12)
         .unwrap();
     image[exported + 16] += 1;
@@ -214,7 +181,7 @@ fn allows_stripped_shared_libraries_and_requires_matching_exported_metadata() {
 
 #[test]
 fn matches_dynamic_tables_to_their_load_segments() {
-    let (obj, image) = linked(&["-shared", "answer.o", "-o", "image"]);
+    let (obj, image) = library();
     for kind in [6, 11] {
         let mut copy = image.clone();
         let at = section(&image, kind);
@@ -236,7 +203,7 @@ fn dynamic_slot(image: &[u8], tag: usize) -> usize {
 
 #[test]
 fn rejects_declared_text_relocations_and_unsupported_packed_tables() {
-    let (obj, mut image) = linked(&["-shared", "answer.o", "-o", "image"]);
+    let (obj, mut image) = library();
     let slot = dynamic_slot(&image, 6);
     put(&mut image, slot + 8, 4);
     for (tag, reason) in [
@@ -253,7 +220,7 @@ fn rejects_declared_text_relocations_and_unsupported_packed_tables() {
 
 #[test]
 fn binds_the_dynamic_string_and_symbol_tables_to_the_loader_pointers() {
-    let (obj, image) = linked(&["-shared", "answer.o", "-o", "image"]);
+    let (obj, image) = library();
     for tag in [5, 6, 10, 11] {
         let at = dynamic_slot(&image, tag);
         let mut copy = image.clone();
@@ -266,7 +233,7 @@ fn binds_the_dynamic_string_and_symbol_tables_to_the_loader_pointers() {
 
 #[test]
 fn rejects_a_declared_relocation_on_the_verified_page() {
-    let (obj, mut image) = linked(&["-shared", "answer.o", "-o", "image"]);
+    let (obj, mut image) = library();
     let relocation = section(&image, 4);
     let slot = word(&image, relocation + 24);
     let address = word(&image, load(&image) + 16);
@@ -278,14 +245,7 @@ fn rejects_a_declared_relocation_on_the_verified_page() {
 
 #[test]
 fn a_named_global_requires_a_nonlocal_slot_and_bounded_string_table() {
-    let (obj, image) = linked(&[
-        "-nostdlib",
-        "-no-pie",
-        "-Wl,-e,answer",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (obj, image) = executable();
     let table = section(&obj, 2);
     let names = word(&obj, 40) + 64 * (word(&obj, table + 40) & 0xffff_ffff);
     let start = word(&obj, names + 24);
@@ -305,24 +265,18 @@ fn a_named_global_requires_a_nonlocal_slot_and_bounded_string_table() {
 
 #[test]
 fn a_dynamic_table_cannot_be_part_of_another_section() {
-    let (obj, mut image) = linked(&["-shared", "answer.o", "-o", "image"]);
-    let note = section(&image, 1);
+    let (obj, mut image) = library();
+    let other = section(&image, 1);
     let dynamic = section(&image, 6);
     let offset = word(&image, dynamic + 24);
-    put(&mut image, note + 24, offset);
-    put(&mut image, note + 32, 1);
+    put(&mut image, other + 24, offset);
+    put(&mut image, other + 32, 1);
     reject(&obj, &image, "overlapping");
 }
 
 #[test]
 fn a_shared_library_cannot_advertise_itself_as_a_pie_or_name_an_invalid_dependency() {
-    let (obj, mut image) = linked(&[
-        "-shared",
-        "-Wl,-soname,libanswer.so",
-        "answer.o",
-        "-o",
-        "image",
-    ]);
+    let (obj, mut image) = linked(&["-shared", "-Wl,-soname,libanswer.so"]);
     let slot = dynamic_slot(&image, 14);
     put(&mut image, slot, 0x6fff_fffb);
     put(&mut image, slot + 8, 0x0800_0000);
@@ -332,16 +286,23 @@ fn a_shared_library_cannot_advertise_itself_as_a_pie_or_name_an_invalid_dependen
     reject(&obj, &image, "dependency");
 }
 
+fn symbols(image: &[u8], kind: u32) -> impl Iterator<Item = usize> {
+    let table = section(image, kind);
+    let start = word(image, table + 24);
+    let end = start + word(image, table + 32);
+    (start + 24..end).step_by(24)
+}
+
+fn other_function(image: &[u8]) -> usize {
+    symbols(image, 2)
+        .find(|&p| image[p + 4] & 15 == 2 && image[p + 6] != 0 && word(image, p + 16) != 6)
+        .unwrap()
+}
+
 #[test]
 fn all_visited_symbols_need_valid_section_references() {
-    let (obj, mut image) = linked(&["-fPIE", "-pie", "caller.c", "answer.o", "-o", "image"]);
-    let table = section(&image, 2);
-    let start = word(&image, table + 24);
-    let end = start + word(&image, table + 32);
-    let other = (start + 24..end)
-        .step_by(24)
-        .find(|&p| image[p + 4] & 15 == 2 && image[p + 6] != 0 && word(&image, p + 16) != 6)
-        .unwrap();
+    let (obj, mut image) = linked(&["-fPIE", "-pie", "caller.c"]);
+    let other = other_function(&image);
     image[other + 7] = 0xfe;
     reject(&obj, &image, "section index");
     image[other + 7] = 0;
@@ -351,7 +312,7 @@ fn all_visited_symbols_need_valid_section_references() {
 
 #[test]
 fn checks_dynamic_executable_input_even_without_pie() {
-    let (obj, image) = linked(&["-no-pie", "caller.c", "answer.o", "-o", "image"]);
+    let (obj, image) = linked(&["-no-pie", "caller.c"]);
     assert_eq!(xeno::check_linked_function(&obj, &image).unwrap(), 6);
     let start = word(&image, 32);
     let end = start + 56 * (word(&image, 56) & 0xffff);
@@ -366,4 +327,24 @@ fn checks_dynamic_executable_input_even_without_pie() {
     let mut copy = image;
     copy[table + 4] = 1;
     reject(&obj, &copy, "dynamic");
+}
+
+#[test]
+fn an_undefined_import_cannot_stand_in_for_the_linked_definition() {
+    let (obj, mut image) = executable();
+    let entry = symbols(&image, 2).find(|&p| image[p + 4] == 0x12).unwrap();
+    image[entry + 6..entry + 24].fill(0);
+    reject(&obj, &image, "defined strong");
+}
+
+#[test]
+fn even_unrelated_functions_must_fit_the_supported_address_range() {
+    let (obj, mut image) = linked(&["-fPIE", "-pie", "caller.c"]);
+    let other = other_function(&image);
+    let bss = section(&image, 8);
+    image[other + 6] = ((bss - word(&image, 40)) / 64) as u8;
+    put(&mut image, bss + 8, 6);
+    put(&mut image, bss + 16, 0);
+    put(&mut image, bss + 32, usize::MAX);
+    reject(&obj, &image, "function section");
 }

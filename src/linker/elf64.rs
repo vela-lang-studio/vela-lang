@@ -49,6 +49,7 @@ struct Elf<'a> {
     data: &'a [u8],
     kind: ElfKind,
     sections: &'a [Section],
+    programs: &'a [Segment],
 }
 
 impl<'a> Elf<'a> {
@@ -67,10 +68,22 @@ impl<'a> Elf<'a> {
         if word(&sections[0], 4) != 0 {
             return Err("invalid ELF null section");
         }
+        let programs = if kind == ElfKind::Relocatable {
+            &[][..]
+        } else {
+            let count = half(header, 56);
+            if count == 0 || half(header, 54) != 56 {
+                return Err("invalid ELF program headers");
+            }
+            region(data, wide(header, 32), count as u64 * 56)?
+                .as_chunks::<56>()
+                .0
+        };
         let elf = Self {
             data,
             kind,
             sections,
+            programs,
         };
         for section in &sections[1..] {
             if word(section, 4) != 8 {
@@ -132,6 +145,7 @@ impl<'a> Elf<'a> {
                 if symbol[4] & 15 == 2 {
                     let base = wide(section, 16);
                     if wide(section, 8) & 6 != 6
+                        || wide(section, 32) > i64::MAX as u64
                         || base > i64::MAX as u64
                         || wide(symbol, 8) > i64::MAX as u64
                         || wide(symbol, 8)
@@ -142,11 +156,15 @@ impl<'a> Elf<'a> {
                     }
                 }
             }
-            let key = string(names, word(symbol, 0))?;
-            if key.is_empty() && symbol[4] >> 4 != 0 {
+            // The last byte is already known to be NUL. Compare only the needed prefix.
+            let key = names
+                .get(word(symbol, 0) as usize..)
+                .filter(|key| !key.is_empty())
+                .ok_or("invalid ELF string offset")?;
+            if key[0] == 0 && symbol[4] >> 4 != 0 {
                 return Err("empty ELF symbol name");
             }
-            if key == name {
+            if key.starts_with(name) && key.get(name.len()) == Some(&0) {
                 if index < word(table, 44) as usize {
                     return Err("linked function in local symbol range");
                 }
@@ -179,29 +197,14 @@ impl<'a> Elf<'a> {
         symbol.or(exported).ok_or("missing linked function")
     }
 
-    fn programs(&self) -> Check<&'a [Segment]> {
-        let count = half(self.data, 56);
-        if count == 0 || half(self.data, 54) != 56 {
-            return Err("invalid ELF program headers");
-        }
-        Ok(region(self.data, wide(self.data, 32), count as u64 * 56)?
-            .as_chunks::<56>()
-            .0)
-    }
-
-    fn check_mapping(&self, symbol: &Symbol) -> Check<()> {
-        let address = wide(symbol, 8);
-        let size = wide(symbol, 16);
-        let section = self.section(half(symbol, 6))?;
-        // code() has checked the section extent and the function within it.
-        let file = wide(section, 24) + (address - wide(section, 16));
+    fn check_mapping(&self, file: u64, address: u64, size: u64) -> Check<()> {
         let end = virtual_end(address, size)?;
         self.check_relocations(address / PAGE_SIZE..=(end - 1) / PAGE_SIZE)?;
         let mut mapped = false;
         let entry = wide(self.data, 24);
         let mut executable = false;
         let mut interpreter = false;
-        for segment in self.programs()? {
+        for segment in self.programs {
             if word(segment, 0) == 3 {
                 let path = region(self.data, wide(segment, 8), wide(segment, 32))?;
                 if interpreter || path.first() != Some(&b'/') || path.last() != Some(&0) {
@@ -251,19 +254,17 @@ impl<'a> Elf<'a> {
         if !mapped {
             return Err("unmapped function");
         }
-        if self.shared() && interpreter
-            || !self.shared()
-                && (!executable
-                    || entry == 0
-                    || self.kind == ElfKind::PositionIndependent && !interpreter)
-        {
+        if self.shared() && interpreter || !self.shared() && (!executable || entry == 0) {
             return Err("expected an executable ELF entry");
         }
         Ok(())
     }
 
     fn code(&self, symbol: &Symbol) -> Check<&'a [u8]> {
-        if half(symbol, 4) != 0x12 || wide(symbol, 16) == 0 {
+        if half(symbol, 4) != 0x12
+            || !(1..0xff00).contains(&half(symbol, 6))
+            || wide(symbol, 16) == 0
+        {
             return Err("expected a defined strong ELF function");
         }
         let section = self.section(half(symbol, 6))?;
@@ -273,14 +274,21 @@ impl<'a> Elf<'a> {
         let offset = wide(symbol, 8)
             .checked_sub(wide(section, 16))
             .ok_or("invalid ELF function address")?;
-        region(self.contents(section)?, offset, wide(symbol, 16))
+        let bytes = region(self.contents(section)?, offset, wide(symbol, 16))?;
+        if self.kind != ElfKind::Relocatable {
+            self.check_mapping(
+                wide(section, 24) + offset,
+                wide(symbol, 8),
+                wide(symbol, 16),
+            )?;
+        }
+        Ok(bytes)
     }
 }
 
-fn string(data: &[u8], index: u32) -> Check<&[u8]> {
-    let tail = data
-        .get(index as usize..)
-        .ok_or("invalid ELF string offset")?;
+fn string(data: &[u8], index: u64) -> Check<&[u8]> {
+    let index = usize::try_from(index).map_err(|_| "invalid ELF string offset")?;
+    let tail = data.get(index..).ok_or("invalid ELF string offset")?;
     std::ffi::CStr::from_bytes_until_nul(tail)
         .map(|s| s.to_bytes())
         .map_err(|_| "unterminated ELF string")
@@ -309,7 +317,7 @@ fn compare(object: &[u8], image: &[u8]) -> Check<usize> {
     if word(table, 44) != 1 {
         return Err("input function in local symbol range");
     }
-    let name = string(names, word(function, 0))?;
+    let name = string(names, word(function, 0).into())?;
     if name.is_empty() {
         return Err("empty ELF symbol name");
     }
@@ -319,13 +327,13 @@ fn compare(object: &[u8], image: &[u8]) -> Check<usize> {
         return Err("expected a linked ELF image");
     }
     let symbol = output.linked_symbol(name)?;
-    if wide(symbol, 16) != expected.len() as u64 {
+    let actual = output.code(symbol)?;
+    if actual.len() != expected.len() {
         return Err("function size differs");
     }
-    if output.code(symbol)? != expected {
+    if actual != expected {
         return Err("function bytes differ");
     }
-    output.check_mapping(symbol)?;
     Ok(expected.len())
 }
 
