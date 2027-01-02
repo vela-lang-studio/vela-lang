@@ -1,0 +1,155 @@
+// Resolve every temporary at its use, including short circuits that reuse
+// the left temporary. A reference always names an earlier checked step.
+fn operand_at(index: &Vec<i64>, id: i64) -> i64 {
+    if id < 0 { return -1; }
+    let at = vec::get(index, id >> 32);
+    assert at > 0;
+    return at;
+}
+
+fn index_expressions(out: &mut Vec<i64>, f: ProofFunction) {
+    let mut index = vec::new();
+    let mut i = f.start;
+    while i < f.stop {
+        let op = proof_step(out, i);
+        let kind = op.kind;
+        if kind == 7 || kind >= 32 { vec::set(out, i + 3, operand_at(&index, op.a)); }
+        if kind >= 32 || kind == 9 { vec::set(out, i + 4, operand_at(&index, op.b)); }
+        if kind == 9 {
+            vec::set(out, i + 1, op.a);
+            vec::set(out, i + 3, operand_at(&index, op.id));
+        }
+        if kind <= 3 || kind == 7 || kind == 9 || kind >= 32 {
+            let slot = op.id >> 32;
+            while vec::len(&index) <= slot { vec::push(&mut index, 0); }
+            vec::set(&mut index, slot, i);
+        } else {
+            check(kind != 12, op.pos, "unsupported certified call");
+            if kind != 13 && kind != 11 && kind != 8 { vec::set(out, i + 2, operand_at(&index, op.id)); }
+        }
+        i = after_step(i, op);
+    }
+    return;
+}
+
+fn lean_add(term: &mut Vec<i64>, word: str) {
+    let mut i = 0;
+    while i < text::len(word) {
+        vec::push(term, text::byte(word, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn lean_integer(term: &mut Vec<i64>, value: i64) {
+    if value < 0 && value > -10 { vec::push(term, 45); }
+    if value <= -10 || value >= 10 { lean_integer(term, value / 10); }
+    let digit = value % 10;
+    if digit < 0 { vec::push(term, 48 - digit); } else { vec::push(term, 48 + digit); }
+    return;
+}
+
+fn lean_argument(slot: i64) -> str {
+    if slot == 0 { return ".arg .rdi"; }
+    if slot == 1 { return ".arg .rsi"; }
+    if slot == 2 { return ".arg .rdx"; }
+    if slot == 3 { return ".arg .rcx"; }
+    if slot == 4 { return ".arg .r8"; }
+    assert slot == 5;
+    return ".arg .r9";
+}
+
+fn lean_operator(op: ProofStep) -> str {
+    if op.kind == token_kind("+") { return "arith .add"; }
+    if op.kind == token_kind("-") { return "arith .sub"; }
+    if op.kind == token_kind("%") { return "div .rem"; }
+    if op.kind == token_kind("==") { return "cmp .eq"; }
+    if op.kind == token_kind("<") { return "cmp .lt"; }
+    if op.kind == token_kind(">") { return "cmp .gt"; }
+    if op.kind == token_kind(">=") { return "cmp .ge"; }
+    error(op.pos, "unsupported certified operator", "");
+    return "";
+}
+
+fn lean_expr(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, at: i64) {
+    let op = proof_step(out, at);
+    if op.kind == 1 && type_of(op.id) == 14 {
+        lean_add(term, ".lit (BitVec.ofInt 64 (");
+        lean_integer(term, op.a);
+        lean_add(term, "))");
+        return;
+    }
+    if op.kind == 2 && op.a < f.params && type_of(op.id) == 14 {
+        lean_add(term, lean_argument(op.a));
+        return;
+    }
+    if op.kind == 3 && type_of(op.id) == 14 {
+        lean_add(term, ".result");
+        return;
+    }
+    if op.kind == 2 && op.a >= f.params {
+        lean_add(term, ".var ");
+        lean_integer(term, op.a);
+        return;
+    }
+    check(op.kind >= 32 && op.a >= 0 && type_of(vec::get(out, op.a + 2)) == 14, op.pos, "unsupported certified expression");
+    lean_add(term, ".bin (.");
+    lean_add(term, lean_operator(op));
+    lean_add(term, ") (");
+    lean_expr(out, term, f, op.a);
+    lean_add(term, ") (");
+    lean_expr(out, term, f, op.b);
+    lean_add(term, ")");
+    return;
+}
+
+fn lean_conditions(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, start: i64, stop: i64) {
+    lean_add(term, "[");
+    let mut first = true;
+    let mut i = start;
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind == 4 {
+            if !first { lean_add(term, ", "); }
+            lean_expr(out, term, f, op.id);
+            first = false;
+        }
+        i = after_step(i, op);
+    }
+    lean_add(term, "]");
+    return;
+}
+
+fn action_at(out: &Vec<i64>, start: i64, stop: i64) -> i64 {
+    let mut i = start;
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind >= 4 && op.kind <= 6 || op.kind >= 10 && op.kind < 32 { return i; }
+        i = after_step(i, op);
+    }
+    return stop;
+}
+
+fn final_return(out: &Vec<i64>, f: ProofFunction, start: i64) -> i64 {
+    let at = action_at(out, start, f.post);
+    check(at + 10 == f.post && vec::get(out, at) == 5 && vec::get(out, at + 5) == 11, f.pos, "unsupported certified return");
+    return vec::get(out, at + 2);
+}
+
+fn reflect_subject(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, head: i64) {
+    lean_add(term, "def subject : ");
+    if head >= 0 { lean_add(term, "Loop."); }
+    lean_add(term, "Function := ⟨");
+    lean_conditions(out, term, f, f.start, f.captures);
+    if head >= 0 {
+        reflect_loop(out, term, f, head);
+    } else {
+        lean_add(term, ", .ret (");
+        lean_expr(out, term, f, final_return(out, f, f.body));
+        lean_add(term, ")");
+    }
+    lean_add(term, ", ");
+    lean_conditions(out, term, f, f.post, f.stop);
+    lean_add(term, "⟩\n");
+    return;
+}

@@ -1,0 +1,89 @@
+fn loop_head(out: &Vec<i64>, f: ProofFunction) -> i64 {
+    let mut head = -1;
+    let mut count = 0;
+    let mut i = f.body;
+    while i < f.post {
+        let op = proof_step(out, i);
+        if op.kind == 13 {
+            check(head < 0, f.pos, "unsupported certified loop placement");
+            head = i;
+        }
+        if op.kind == 4 || op.kind == 5 || op.kind == 6 || op.kind == 10 || op.kind == 13 {
+            count = count + 1;
+            check(count <= 256, f.pos, "certificate statement limit exceeded");
+        }
+        i = after_step(i, op);
+    }
+    return head;
+}
+
+fn reflect_loop(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, head: i64) {
+    let mut locals = vec::new();
+    let mut i = action_at(out, f.body, head);
+    while i < head {
+        let op = proof_step(out, i);
+        check(op.kind == 6 && op.b == 1, f.pos, "unsupported certified loop placement");
+        check(is_integer(type_of(vec::get(out, op.id + 2))), op.pos, "certified loop locals must be integers");
+        vec::push(&mut locals, i);
+        i = action_at(out, i + 5, head);
+    }
+    let count = vec::len(&locals);
+    check(count > 0, f.pos, "certified loop requires local state");
+    lean_add(term, ", (");
+    i = 1;
+    while i < count {
+        lean_add(term, ".more (");
+        i = i + 1;
+    }
+    lean_add(term, ".first");
+    i = 0;
+    while i < count {
+        let op = proof_step(out, vec::get(&locals, i));
+        if i > 0 { lean_add(term, ")"); }
+        lean_add(term, " ");
+        lean_integer(term, op.a);
+        lean_add(term, " (");
+        lean_expr(out, term, f, op.id);
+        lean_add(term, ")");
+        i = i + 1;
+    }
+    let loop_info = proof_step(out, head);
+    let measure = proof_step(out, loop_info.id - 5);
+    let test = proof_step(out, loop_info.a - 5);
+    assert measure.kind == 15 && test.kind == 14;
+    check(head + 5 < measure.a, f.pos, "missing certified loop invariant");
+    lean_add(term, "), ");
+    lean_conditions(out, term, f, head + 5, measure.a);
+    lean_add(term, ", (");
+    lean_expr(out, term, f, measure.id);
+    lean_add(term, "), (");
+    lean_expr(out, term, f, test.id);
+    lean_add(term, "), (");
+    reflect_updates(out, term, f, loop_info.a, loop_info.b);
+    lean_add(term, "), (");
+    lean_expr(out, term, f, final_return(out, f, loop_info.b));
+    lean_add(term, ")");
+    return;
+}
+
+fn reflect_updates(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, start: i64, stop: i64) {
+    let mut i = action_at(out, start, stop);
+    let mut count = 0;
+    while i < stop {
+        let op = proof_step(out, i);
+        check(op.kind == 6 && op.b == 0 && op.a >= f.params, f.pos, "unsupported certified loop body");
+        lean_add(term, ".write ");
+        lean_integer(term, op.a);
+        lean_add(term, " (");
+        lean_expr(out, term, f, op.id);
+        lean_add(term, ") (");
+        i = action_at(out, i + 5, stop);
+        count = count + 1;
+    }
+    lean_add(term, ".done");
+    while count > 0 {
+        lean_add(term, ")");
+        count = count - 1;
+    }
+    return;
+}
