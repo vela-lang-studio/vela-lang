@@ -92,7 +92,7 @@ def main():
         "gcc": bench.version("gcc", "--version"), "clang": bench.version("clang", "--version"),
         "warmups": opts.warmups, "samples": opts.samples, "results": {},
     }
-    for case in [chain(n, 6553600) for n in (64, 512, 2048)] + [digits(1000000), mask(10000000)]:
+    for case in [chain(n, 6553600) for n in (64, 512, 2048, 4096)] + [digits(1000000), mask(10000000)]:
         name, count, sources, answers = case
         data["results"][name] = runtime(opts, hosts, count, sources, answers)
     data["load_end"] = os.getloadavg()
