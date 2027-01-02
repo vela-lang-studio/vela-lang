@@ -232,3 +232,47 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
         "{report}"
     );
 }
+
+#[test]
+fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--lib", "calc"]);
+    let calc = root.join("calc");
+    fs::create_dir(calc.join("tests")).unwrap();
+    fs::write(
+        calc.join("src/lib.vela"),
+        "pub fn checked() {\n    assert false;\n    return;\n}",
+    )
+    .unwrap();
+    fs::write(calc.join("tests/a.vela"), "fn main() { io::println(17); checked(); return; } fn checked() { calc::checked(); return; }").unwrap();
+    fs::write(
+        calc.join("tests/b.vela"),
+        "fn main() { io::println(23); return; }",
+    )
+    .unwrap();
+    for args in [&["test"][..], &["test", "--jit", "--locked"]] {
+        let out = rejected(
+            &calc,
+            args,
+            "calc/src/lib.vela:2:12: error: assertion failed",
+        );
+        let report = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            report.contains("tests/a.vela") && !report.contains("tests/b.vela"),
+            "{report}"
+        );
+        assert_eq!(out.stdout, b"17\n");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+        .current_dir(&calc)
+        .env("PATH", "")
+        .args(["test", "--jit"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("Node.js Wasm JIT"),
+        "{out:?}"
+    );
+}

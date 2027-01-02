@@ -16,7 +16,7 @@ const USAGE: &str = "usage: vela init [dir] [--name NAME] [--lib]
        vela build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
        vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
        vela run [input] [--jit]
-       vela test [project] [--verified] [--total] [--locked] [--offline]
+       vela test [project] [--jit] [--verified] [--total] [--locked] [--offline]
        vela verify [input] [--lib] [--total] [--emit-smt FILE]
        vela verify FILE --object OBJ [--proof PROOF]
 input: file.vela, project directory, or Vela.toml (default: current directory)
@@ -134,16 +134,25 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         }
         writeln!(io::stdout().lock(), "{summary}").map_err(|err| err.to_string())?;
     } else if command == "run" {
-        let run = if jit {
-            vela::Program::run_jit
-        } else {
-            vela::Program::run
-        };
-        let mut output = io::stdout().lock();
-        run(&program, &mut io::stdin().lock(), &mut output).map_err(report)?;
-        output.flush().map_err(|err| err.to_string())?;
+        run(&program, jit, &mut io::stdin().lock(), report)?;
     }
     Ok(())
+}
+
+fn run(
+    program: &vela::Program,
+    jit: bool,
+    input: &mut dyn io::Read,
+    report: impl FnOnce(vela::Diagnostic) -> String,
+) -> Result<(), String> {
+    let execute = if jit {
+        vela::Program::run_jit
+    } else {
+        vela::Program::run
+    };
+    let mut output = io::stdout().lock();
+    execute(program, input, &mut output).map_err(report)?;
+    output.flush().map_err(|err| err.to_string())
 }
 
 fn verify_ir(

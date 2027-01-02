@@ -13,6 +13,7 @@ fn failure(test: &ProjectTest<'_>, err: vela::Diagnostic) -> String {
 pub struct Options {
     verified: bool,
     total: bool,
+    jit: bool,
 }
 
 impl Options {
@@ -20,6 +21,7 @@ impl Options {
         match flag {
             "--verified" if !self.verified => self.verified = true,
             "--total" if !self.total => self.total = true,
+            "--jit" if !self.jit => self.jit = true,
             _ => return Err(format!("unexpected test option '{flag}'")),
         }
         Ok(())
@@ -39,7 +41,6 @@ impl Options {
             };
             programs.push((program, summary));
         }
-        let mut output = io::stdout().lock();
         let mut report = io::stderr().lock();
         if project.app().is_library() {
             writeln!(report, "testing with {}", project.app().path.display())
@@ -48,10 +49,7 @@ impl Options {
         }
         .map_err(|e| e.to_string())?;
         for (test, (program, summary)) in tests.iter().zip(programs) {
-            program
-                .run(&mut io::empty(), &mut output)
-                .map_err(|e| failure(test, e))?;
-            output.flush().map_err(|e| e.to_string())?;
+            super::run(&program, self.jit, &mut io::empty(), |e| failure(test, e))?;
             writeln!(report, "ok {}{summary}", test.path().display()).map_err(|e| e.to_string())?;
         }
         writeln!(report, "{} passed", tests.len()).map_err(|e| e.to_string())
