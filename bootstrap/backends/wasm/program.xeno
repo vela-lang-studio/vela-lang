@@ -22,7 +22,7 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
     while f < vec::len(functions) {
         let pos = vec::get(functions, f);
         check(abi(functions, f) == 0, pos, "Wasm does not support C ABI");
-        check(vec::get(functions, f + 3) <= 1000, pos, "too many Wasm parameters");
+        check(vec::get(functions, f + 3) <= 1000, pos, "Wasm function exceeds 1000 parameters");
         vec::set(out, f, count);
         count = count + 1;
         f = next_function(functions, f);

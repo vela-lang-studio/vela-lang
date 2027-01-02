@@ -11,7 +11,7 @@ fn wasm_binding(out: &Vec<i64>, state: &Vec<i64>, i: i64) -> i64 {
 fn wasm_local(out: &mut Vec<i64>, ty: i64) -> i64 {
     wasm_gc_use(out, ty);
     let index = vec::get(out, 4);
-    check(index < 50000, vec::get(out, 3), "too many Wasm locals");
+    check(index < 50000, vec::get(out, 3), "Wasm function exceeds 50000 locals");
     vec::set(out, 4, index + 1);
     vec::push(out, -1);
     vec::push(out, ty);
