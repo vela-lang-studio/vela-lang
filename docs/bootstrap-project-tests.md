@@ -45,9 +45,37 @@ XENO
 
 [原生批处理](../bootstrap/cli/toolchain/test_native.xeno)先将每个测试编译为应用目标文件，再用[自举链接器](bootstrap-linker.md)分别静态链接。驱动在报告当前测试路径后，才向 `driver_stage_binary` 传递该测试的源码帧。映像按顺序拼接并记录各自的偏移。全部链接成功后，用 `driver_test_binary` 取出指定程序，使用[宿主映像接口](process-images.md)逐项执行。驱动不落盘，内存开销包含全部映像。
 
-原生测试复用普通目标文件的声明表。遇到 C ABI 导入先报告外部依赖，只有导出时提示可采用解释器。正常应用和库构建仍按原来的 C ABI 授权执行。[JIT](bootstrap-jit.md)在预检时保留各个 Wasm 模块与入口，逐个启动独立引擎。三个引擎的测试均无参数，标准输入为空。
+[JIT](bootstrap-jit.md)在预检时保留各个 Wasm 模块与入口，逐个启动独立引擎。三个引擎的测试均无参数，标准输入为空。
 
 每项在检查、运行和成功时报告路径。全部预检和请求的证明通过后才执行首项，运行失败后不再启动余下项目。测试的输出按原始字节收集，进度与证明摘要写入标准错误。失败时既有的 `#error` 诊断仍可能出现在标准输出，调用者必须检查退出状态。子程序的文件写入等外部副作用不能回滚。
+
+## 测试库里的 C 导出
+
+接上例，保留 `src/main.xeno`，在同一项目添加库入口。三种引擎都按 Xeno 的切片规则调用 `invoice`，无需加载 C 库。测试在已有锁上打印 `42`，每次检查 19 项证明义务。将 `X` 换成种子编译器的绝对路径可以执行相同命令。
+
+```sh
+cat > "$d/demo/src/lib.xeno" <<'XENO'
+pub extern "C" fn invoice(#[ptr_len] bytes: &[u8]) -> i64
+    requires bytes.len() == 1;
+    ensures result == 28 + i64(bytes[0]);
+{
+    return scale::twice() + i64(bytes[0]);
+}
+XENO
+cat > "$d/demo/tests/sum.xeno" <<'XENO'
+fn main() -> i64
+    ensures result == 42;
+{
+    let bytes = [u8(units::base()); 1];
+    return answer::invoice(&bytes[..]);
+}
+XENO
+"$X" test "$d/demo" --locked --total
+"$X" test "$d/demo" --locked --total --native
+"$X" test "$d/demo" --locked --total --jit
+```
+
+测试遵守直接依赖和公开声明的可见性。所有引擎都拒绝 C 导入，未使用的声明也会阻止启动。原生和 JIT 测试还拒绝在 `tests/*.xeno` 中声明 C 导出。需要真实 C 调用者时，另做[原生互调](bootstrap-libraries.md)测试。这里的证明覆盖受检的 Xeno 函数体和借用，C 入口适配、外部指针、链接及实际机器码仍需分别验证。
 
 ## 复验与范围
 
@@ -56,6 +84,11 @@ XENO
 ```sh
 cargo test --release --locked --offline --test bootstrap_project_tests --test bootstrap_project_native
 CC=clang cargo test --release --locked --offline --test bootstrap_project_tests both_second
+cargo test --locked --offline --test selfhost -- toolchain::project_tests::
 ```
 
 [项目夹具](../tests/bootstrap_project_tests.rs)覆盖 13 项，包括在两条二代路径上加载[离线项目](../examples/offline)，检查依赖源码被修改时的摘要错误。它还复现了后续测试编译失败时首项不得执行，以及首项改写文件后当次执行保持原快照。[原生夹具](../tests/bootstrap_project_native.rs)另有 3 项，检验导入与导出诊断的优先级和源码字节位置，并将两个实际链接结果写到独立临时目录执行，核对输出字节和项目文件。[统一命令回归](../tests/selfhost/toolchain/project_tests.rs)检查三种引擎、失败位置、输出顺序、首次建锁和同一快照的证明与执行。
+
+按 `improve-codebase-architecture` 复查 `694300b`，测试入口沿用同一项目快照。原生复用[目标文件](../bootstrap/backends/x86_64/object.xeno)的声明检查和链接流程，先报告重复的 C 符号，再检查测试文件自身的导出。[Wasm 测试入口](../bootstrap/backends/wasm/library.xeno)只允许库中的 C 定义参与内部调用，模块仍只暴露测试入口和必要的诊断全局。普通 `run --jit` 和 `build --emit wasm` 继续拒绝 C ABI。验证器仍从原快照生成并重放查询，未调用函数的类型错误、错误后置条件及缺失的终止度量都有负例。
+
+在 Linux x86-64 上，种子、直接自举、GCC 和 Clang 优化的工具各运行 55 条命令。三个引擎在双入口三包项目里调用标量、[可写切片](../examples/ffi/wire.xeno)和[按值结构体](../examples/ffi/header.xeno)定义，分别输出 `42`、`1799` 和 `42`。对应测试帧分别检查 10、128 和 157 项义务。四套工具均拒绝未授权导入、重名符号和非法签名，锁保持不变。另有[四包升级后的测试](bootstrap-readiness.md#兼容性与下一步)。
