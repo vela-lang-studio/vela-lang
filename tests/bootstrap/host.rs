@@ -35,3 +35,32 @@ fn both_compilers_forward_owned_arguments_and_reject_wrong_indexes() {
         session.reject_at_seed_offset("fn main(){let a=env::arg(true);return;}", "expected i64");
     }
 }
+
+#[test]
+fn a_bootstrapped_program_can_read_a_binary_file_without_a_host_command() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let file = session.work.path().join("source data");
+        std::fs::write(&file, [0, 255, 42]).unwrap();
+        session.compile_program(
+            "fn main()->i64 {
+            let mut data=vec::new(u8);
+            let name=env::arg(0);
+            assert fs::read(&name,&mut data);
+            assert vec::len(&data)==3;
+            assert vec::get(&data,0)==u8(0);
+            assert vec::get(&data,1)==u8(255);
+            let empty=vec::new(u8);
+            assert !fs::read(&empty,&mut data);
+            return i64(vec::pop(&mut data));
+        }",
+        );
+        let output = Command::new(session.work.path().join("program"))
+            .env("PATH", "/nonexistent")
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"42\n");
+    }
+}

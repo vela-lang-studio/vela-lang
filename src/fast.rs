@@ -693,6 +693,14 @@ impl<'a> Emitter<'a> {
     fn builtin(&mut self, builtin: Builtin, args: &[Expr], pos: usize) -> Result<(), Diagnostic> {
         use Builtin::*;
         match builtin {
+            Host(HostOp::ReadFile) => {
+                self.expr(&args[0])?;
+                self.bytes.push(0x50);
+                self.expr(&args[1])?;
+                self.bytes.extend([0x48, 0x89, 0xc6, 0x5f, 0xb9]); // mov rsi, rax / pop rdi / mov ecx, pos
+                self.source_position(pos);
+                self.runtime(rt::FS_READ);
+            }
             Host(HostOp::ArgCount) => self.runtime(rt::ARG_COUNT),
             Host(HostOp::Arg) => {
                 self.expr(&args[0])?;

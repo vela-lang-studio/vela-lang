@@ -1,4 +1,6 @@
 use super::{Diagnostic, Program, ir::*};
+#[cfg(target_os = "linux")]
+mod files;
 use std::io::{Read, Write};
 use std::{
     cell::{Ref, RefCell},
@@ -302,6 +304,19 @@ impl Frame<'_, '_, '_> {
     ) -> Result<Value, Diagnostic> {
         let io_error = |e: std::io::Error| Diagnostic::new(pos, e.to_string());
         match builtin {
+            Builtin::Host(HostOp::ReadFile) => {
+                #[cfg(target_os = "linux")]
+                {
+                    let path = args[0].elements();
+                    let Some(data) = files::read(&path) else {
+                        return Ok(Value::Number(0));
+                    };
+                    *args[1].vector().borrow_mut() = data;
+                    return Ok(Value::Number(1));
+                }
+                #[cfg(not(target_os = "linux"))]
+                return Err(Diagnostic::new(pos, "file operations require Linux"));
+            }
             Builtin::Host(HostOp::ArgCount) => return Ok(Value::Number(self.io.args.len() as i64)),
             Builtin::Host(HostOp::Arg) => {
                 let index = args[0].number();

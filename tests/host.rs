@@ -119,3 +119,94 @@ fn arguments_survive_multiple_mappings_io_and_further_owner_growth() {
         assert_eq!(result.stdout, b"A42\n");
     }
 }
+
+#[test]
+fn reads_replace_only_on_success_and_do_not_follow_symlinks_or_block_on_fifos() {
+    use std::os::unix::fs::symlink;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("empty"), []).unwrap();
+    let data = (0_u8..=255).cycle().take(131_072).collect::<Vec<_>>();
+    fs::write(root.join("sub/数据"), &data).unwrap();
+    symlink("sub/数据", root.join("link")).unwrap();
+    symlink("sub", root.join("jump")).unwrap();
+    let made = Command::new("mkfifo")
+        .arg(root.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let source = r#"fn load(name:&Vec<u8>, data:&mut Vec<u8>) -> bool {
+        return fs::read(name,data);
+    }
+    fn main()->i64 {
+        let mut data=vec::new(u8);
+        vec::push(&mut data,u8(1));
+        let mut path=env::arg(0);
+        assert load(&path,&mut data);
+        assert vec::len(&data)==131072;
+        assert vec::get(&data,0)==u8(0);
+        assert vec::get(&data,131071)==u8(255);
+        assert vec::get(&data,65537)==u8(1);
+        vec::push(&mut path,u8(0));
+        assert !load(&path,&mut data);
+        let mut i=2;
+        while i<env::count() {
+            let invalid=env::arg(i);
+            assert !load(&invalid,&mut data);
+            assert vec::len(&data)==131072;
+            assert vec::get(&data,131071)==u8(255);
+            i=i+1;
+        }
+        let empty=env::arg(1);
+        assert load(&empty,&mut data);
+        assert vec::len(&data)==0;
+        vec::push(&mut data,u8(42));
+        return i64(vec::pop(&mut data));
+    }"#;
+    for r in run(
+        root,
+        source,
+        &[
+            "sub/../sub/数据",
+            "empty",
+            "missing",
+            "link",
+            "jump/数据",
+            "sub",
+            "pipe",
+            "/dev/null",
+            "",
+            "/",
+            &"x".repeat(4096),
+        ],
+    ) {
+        assert!(r.status.success(), "{r:?}");
+        assert_eq!(r.stdout, b"42\n");
+    }
+    assert_eq!(fs::read(root.join("sub/数据")).unwrap(), data);
+}
+
+#[test]
+fn reads_require_distinct_bytes_and_are_not_proof_observations() {
+    let valid = "fn load(path:&Vec<u8>, data:&mut Vec<u8>)->bool {return fs::read(path,data);}";
+    let p = compile(valid).unwrap();
+    assert!(
+        p.verify_total()
+            .unwrap_err()
+            .message
+            .contains("unsupported")
+    );
+    assert!(p.emit_wasm().unwrap_err().message.contains("host"));
+    for bad in [
+        valid.replace("&Vec<u8>", "&Vec<i8>"),
+        valid.replace("&mut Vec<u8>", "&Vec<u8>"),
+        valid.replace("fs::read(path,data)", "fs::read(&data,data)"),
+        valid.replace(
+            "return fs::read(path,data);",
+            "let x=fs::read(path); return x;",
+        ),
+    ] {
+        assert!(compile(&bad).is_err(), "{bad}");
+    }
+}

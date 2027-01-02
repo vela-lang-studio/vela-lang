@@ -331,3 +331,132 @@ failure _vec_bounds, "vector index out of bounds"
 failure _vec_allocation, "vector allocation failed"
 failure array_bounds, "array index out of bounds"
 failure slice_bounds, "slice out of bounds"
+
+# Copy a borrowed byte vector to a PATH_MAX scratch buffer without mutating it.
+# rdi = vector slot, rsi = buffer. A zero length signals a rejected path.
+.Lpath:
+    mov rdi, [rdi]
+    test rdi, rdi
+    jz .Linvalid_path
+    mov rax, [rdi]
+    test rax, rax
+    jz .Linvalid_path
+    cmp rax, 4096
+    jae .Linvalid_path
+    xor ecx, ecx
+.Lpath_byte:
+    mov dl, [rdi + rcx + 16]
+    test dl, dl
+    jz .Linvalid_path
+    mov [rsi + rcx], dl
+    inc rcx
+    cmp rcx, rax
+    jb .Lpath_byte
+    mov byte ptr [rsi + rcx], 0
+    ret
+.Linvalid_path:
+    xor eax, eax
+    ret
+
+# Open an existing file (rdi = path, esi = flags) without following any symlink.
+.Lopen:
+    or esi, 0x80900         # O_NOCTTY | O_NONBLOCK | O_CLOEXEC
+    push 4                  # RESOLVE_NO_SYMLINKS
+    push 0                  # no create mode
+    push rsi
+    mov rsi, rdi
+    mov rdi, -100           # AT_FDCWD
+    mov rdx, rsp
+    mov r10d, 24            # sizeof(struct open_how)
+    mov eax, 437            # openat2
+    syscall
+    add rsp, 24
+    ret
+
+# Read into a temporary mapping. Only replace the caller's owner on success.
+# rdi = path slot, rsi = output slot, rcx = source position.
+.global fs_read
+fs_read:
+    push r13
+    push r14
+    push r15
+    push 0                  # temporary vector
+    mov r14, rsi
+    mov r15, rcx
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lbad_read_path
+    mov rdi, rsp
+    xor esi, esi
+    call .Lopen
+    add rsp, 4096
+    test rax, rax
+    js .Lread_failed
+    mov r13, rax
+    sub rsp, 144            # x86-64 struct stat
+    mov rdi, r13
+    mov rsi, rsp
+    mov eax, 5              # fstat
+    syscall
+    mov edx, [rsp + 24]     # st_mode
+    add rsp, 144
+    test rax, rax
+    js .Lread_abort
+    and edx, 0xf000
+    cmp edx, 0x8000         # S_IFREG
+    jne .Lread_abort
+.Lread_grow:
+    mov rdi, rsp
+    mov rcx, r15
+    call vec_grow
+.Lread_more:
+    mov rsi, [rsp]
+    mov rdx, [rsi + 8]
+    mov rax, [rsi]
+    sub rdx, 16
+    sub rdx, rax
+    jz .Lread_grow
+    lea rsi, [rsi + rax + 16]
+    mov rdi, r13
+    xor eax, eax            # read
+    syscall
+    cmp rax, -4
+    je .Lread_more
+    test rax, rax
+    js .Lread_abort
+    jz .Lread_done
+    mov rsi, [rsp]
+    add [rsi], rax
+    jmp .Lread_more
+.Lread_done:
+    mov rdi, r13
+    mov eax, 3
+    syscall
+    test rax, rax
+    jnz .Ldiscard_read
+    mov rax, r14
+    call vec_drop
+    mov rax, [rsp]
+    mov [r14], rax
+    mov eax, 1
+    jmp .Lread_return
+.Lbad_read_path:
+    add rsp, 4096
+    jmp .Lread_failed
+.Lread_abort:
+    mov rdi, r13
+    mov eax, 3
+    syscall
+.Ldiscard_read:
+    mov rax, rsp
+    call vec_drop
+.Lread_failed:
+    xor eax, eax
+.Lread_return:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    ret

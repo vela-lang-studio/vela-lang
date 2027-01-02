@@ -584,6 +584,7 @@ pub struct Function {
 pub enum HostOp {
     ArgCount,
     Arg,
+    ReadFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

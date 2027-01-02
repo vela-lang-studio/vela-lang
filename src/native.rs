@@ -131,6 +131,7 @@ impl Program {
             ));
         }
         let mut out = String::new();
+        let mut files = false;
         if target == NativeTarget::Freestanding {
             if let Some(import) = self.first_c_import() {
                 return Err(Diagnostic::new(
@@ -163,6 +164,7 @@ impl Program {
                 function,
                 target,
                 out: &mut out,
+                files: &mut files,
                 next: 0,
                 depth: 1,
             };
@@ -179,6 +181,9 @@ impl Program {
             }
             out.push_str("    if (fflush(stdout) == EOF) xeno_rt_fail(0, \"output error\");\n    return 0;\n}\n");
         }
+        if files {
+            out.insert_str(0, "#define xeno_rt_files 1\n");
+        }
         Ok(out)
     }
 }
@@ -188,6 +193,7 @@ struct Emitter<'a> {
     function: &'a Function,
     target: NativeTarget,
     out: &'a mut String,
+    files: &'a mut bool,
     next: usize,
     depth: usize,
 }
@@ -406,6 +412,10 @@ impl Emitter<'_> {
                     "host operations require an executable",
                 ));
             }
+            Builtin::Host(HostOp::ReadFile) => {
+                *self.files = true;
+                "xeno_rt_fs_read"
+            }
             Builtin::Host(HostOp::ArgCount) => "xeno_rt_arg_count",
             Builtin::Host(HostOp::Arg) => "xeno_rt_arg",
             Builtin::Read => "xeno_rt_read",
@@ -420,8 +430,10 @@ impl Emitter<'_> {
             }
         };
         values.push(expr.pos.to_string());
-        if let Some(arg) = args.first()
-            && arg.ty.is_vector_borrow()
+        if matches!(
+            op,
+            Builtin::VecGet | Builtin::VecSet | Builtin::VecPop | Builtin::VecPush
+        ) && let Some(arg) = args.first()
             && arg.ty.sequence_element() != Ty::I64
         {
             let item = arg.ty.sequence_element();

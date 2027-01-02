@@ -1176,6 +1176,13 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
         return 0;
     }
+    if matches(s, name, "fs") && matches(s, member, "read") {
+        check(n == 2, name, "invalid arguments");
+        let path = type_of(vec::get(args, 0));
+        if !accepts(path, vector_type(9, 1)) { require_kind(path, vector_type(9, 1), first_pos); }
+        require_kind(type_of(vec::get(args, 1)), vector_type(9, 2), second_pos);
+        return 2;
+    }
     if matches(s, name, "env") {
         if matches(s, member, "count") {
             check(n == 0, name, "invalid arguments");
@@ -2609,6 +2616,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
     } else {
         if matches(s, name, "vec") { io::print("vec_"); }
         if matches(s, name, "text") { io::print("text_"); }
+        if matches(s, name, "fs") { io::print("fs_"); }
         if matches(s, name, "env") && matches(s, member, "count") { io::print("arg_"); }
         // Only builtin names checked by the front end reach this branch.
         write_name(s, member);
@@ -3206,6 +3214,7 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 }
 
 fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    io::println("#ifdef __linux__\n#define xeno_rt_files 1\n#endif");
     io::println("#include \"runtime.h\"");
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
