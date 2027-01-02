@@ -1,0 +1,217 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+#[path = "support/child.rs"]
+mod child;
+
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+const START: &str = ".intel_syntax noprefix\n.text\n";
+
+// Only the test harness owns input, output, and process arguments.
+const MAIN: &str = r#"
+fn main() {
+    let mut source = vec::new();
+    let mut b = io::read();
+    while b >= 0 {
+        vec::push(&mut source, b);
+        b = io::read();
+    }
+    let mut symbols = vec::new();
+    let image = asm_runtime(&source, env::count() > 0, &mut symbols);
+    let mut p = 0;
+    while p < vec::len(&symbols) {
+        io::print(vec::get(&symbols, p));
+        io::write(32);
+        let n = vec::get(&symbols, p + 1);
+        p = p + 2;
+        let end = p + n;
+        while p < end {
+            io::write(vec::get(&symbols, p));
+            p = p + 1;
+        }
+        io::write(10);
+    }
+    io::write(10);
+    p = 0;
+    while p < vec::len(&image) {
+        io::write(vec::get(&image, p));
+        p = p + 1;
+    }
+    return;
+}
+"#;
+
+fn success(cmd: &mut Command) -> Vec<u8> {
+    let result = child::output(cmd);
+    assert!(result.status.success(), "{cmd:?}: {result:?}");
+    result.stdout
+}
+
+struct Assembler(tempfile::TempDir);
+
+impl Assembler {
+    fn new() -> Self {
+        let folder = Path::new("bootstrap/assembler/x86_64");
+        let mut code = String::new();
+        for file in fs::read_to_string(folder.join("sources")).unwrap().lines() {
+            code.push_str(&fs::read_to_string(folder.join(file)).unwrap());
+            code.push('\n');
+        }
+        code.push_str(MAIN);
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("test.xeno"), code).unwrap();
+        success(
+            Command::new(env!("CARGO_BIN_EXE_xeno"))
+                .current_dir(tmp.path())
+                .args(["build", "test.xeno", "-o", "test"]),
+        );
+        Self(tmp)
+    }
+
+    fn assemble(&self, code: &str, object: bool) -> Output {
+        let dir = self.0.path();
+        fs::write(dir.join("input"), code).unwrap();
+        let mut tool = Command::new(dir.join("test"));
+        tool.current_dir(dir)
+            .env_clear()
+            .stdin(fs::File::open(dir.join("input")).unwrap());
+        if object {
+            tool.arg("object");
+        }
+        child::output(&mut tool)
+    }
+
+    fn image(&self, code: &str, object: bool) -> (String, Vec<u8>) {
+        let out = self.assemble(code, object);
+        assert!(out.status.success(), "{out:?}");
+        let split = out.stdout.iter().position(|&b| b == 10).unwrap();
+        let mut at = split;
+        if at > 0 {
+            at = out.stdout.windows(2).position(|w| w == b"\n\n").unwrap() + 1;
+        }
+        (
+            String::from_utf8(out.stdout[..at].into()).unwrap(),
+            out.stdout[at + 1..].into(),
+        )
+    }
+}
+
+#[test]
+fn labels_and_code_come_from_the_source() {
+    let code = format!(
+        "{START}# inputs\n.global start\nstart:\n ret\n.global next\nnext:\n syscall\n ud2\n"
+    );
+    assert_eq!(
+        Assembler::new().image(&code, true),
+        ("0 start\n1 next\n".into(), vec![0xc3, 0x0f, 5, 0x0f, 0x0b])
+    );
+}
+
+fn reference(source: &str, object: bool) -> (String, Vec<u8>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("runtime.S"), source).unwrap();
+    let mut assemble = Command::new("as");
+    assemble.current_dir(dir).arg("--64");
+    if object {
+        assemble.args(["--defsym", "XENO_BOOTSTRAP_OBJECT=1"]);
+    }
+    success(assemble.args(["runtime.S", "-o", "unit.o"]));
+    success(Command::new("ld").current_dir(dir).args([
+        "-nostdlib",
+        "-Ttext=0",
+        "--entry=0",
+        "-o",
+        "unit",
+        "unit.o",
+    ]));
+    success(
+        Command::new("objcopy")
+            .current_dir(dir)
+            .args(["-O", "binary", "-j", ".text", "unit", "image"]),
+    );
+    let symbols = String::from_utf8(success(Command::new("nm").current_dir(dir).args([
+        "--defined-only",
+        "-g",
+        "unit",
+    ])))
+    .unwrap();
+    let mut exports = Vec::new();
+    for line in symbols.lines() {
+        let mut fields = line.split_whitespace();
+        let offset = usize::from_str_radix(fields.next().unwrap(), 16).unwrap();
+        let kind = fields.next().unwrap();
+        let name = fields.next().unwrap();
+        if kind == "T" && !name.starts_with('_') {
+            exports.push((offset, name));
+        }
+    }
+    exports.sort_unstable();
+    let table = exports
+        .into_iter()
+        .map(|(n, name)| format!("{n} {name}\n"))
+        .collect();
+    (table, fs::read(dir.join("image")).unwrap())
+}
+
+fn compare(assembler: &Assembler, source: &str, object: bool) {
+    let (symbols, bytes) = assembler.image(source, object);
+    let (names, expected) = reference(source, object);
+    let equal = bytes
+        .iter()
+        .zip(&expected)
+        .take_while(|pair| pair.0 == pair.1)
+        .count();
+    let window = |data: &[u8]| data[equal.saturating_sub(8)..data.len().min(equal + 10)].to_vec();
+    assert!(
+        bytes == expected,
+        "first difference at {equal:#x}, our bytes {:02x?}, expected {:02x?}",
+        window(&bytes),
+        window(&expected)
+    );
+    assert_eq!(symbols, names);
+}
+
+#[test]
+fn register_widths_and_immediates_have_the_same_encoding_as_the_linked_reference() {
+    let code = format!(
+        "{START}
+        .global entry
+        entry:
+            mov rax,-1
+            mov r9d,0x44332211
+            mov r14,r9
+            mov rcx,rax
+            mov r8b,dl
+            mov sil,bl
+            mov al,255
+            push r15
+            push -1
+            push 128
+            pop rcx
+            add dl,48
+            add rdx,rdx
+            sub rsi,128
+            cmp eax,0x8000
+            cmp rax,-4
+            cmp r14,rsi
+            or esi,0x80900
+            and eax,0xf000
+            test r8b,r8b
+            xor r10d,r10d
+            neg esi
+            div rcx
+            dec rsi
+            inc r12
+            shr rdx,4
+            movzx eax,al
+            sete bl
+            jmp rcx
+        "
+    );
+    compare(&Assembler::new(), &code, true);
+}

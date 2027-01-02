@@ -1,0 +1,65 @@
+// Register numbers follow the ModR/M assignment. Widths are bytes.
+fn ra_index(s: &Vec<i64>, token: ra_word, words: str) -> i64 {
+    let mut n = 0;
+    let mut i = 0;
+    while i < text::len(words) {
+        let mut j = token.start;
+        while i < text::len(words) && text::byte(words, i) != 32 {
+            if j < token.end && vec::get(s, j) == text::byte(words, i) {
+                j = j + 1;
+            } else {
+                j = token.end + 1;
+            }
+            i = i + 1;
+        }
+        if j == token.end { return n; }
+        i = i + 1;
+        n = n + 1;
+    }
+    return -1;
+}
+
+fn ra_gpr(s: &Vec<i64>, word: ra_word) -> i64 {
+    return ra_index(s, word, "al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15");
+}
+
+fn ra_number(s: &Vec<i64>, word: ra_word, pos: i64) -> i64 {
+    let mut i = word.start;
+    let mut base = 10;
+    if i + 2 <= word.end && vec::get(s, i) == 48 && vec::get(s, i + 1) == 120 {
+        base = 16;
+        i = i + 2;
+    }
+    ra_check(i < word.end, pos, "expected integer");
+    let mut n = 0;
+    while i < word.end {
+        let b = vec::get(s, i);
+        let mut d = 16;
+        if ra_digit(b) { d = b - 48; }
+        if b >= 97 && b <= 102 { d = b - 87; }
+        if b >= 65 && b <= 70 { d = b - 55; }
+        ra_check(d < base, pos, "invalid integer");
+        n = n * base + d;
+        ra_check(n <= 0xffffffff, pos, "integer outside 32 bits");
+        i = i + 1;
+    }
+    return n;
+}
+
+// kind 0 is absent, 1 register, 2 immediate.
+struct ra_operand { kind: i64, width: i64, reg: i64, value: i64, end: i64 }
+
+fn ra_arg(s: &Vec<i64>, word: ra_word, pos: i64) -> ra_operand {
+    if ra_eol(s, word) {
+        return ra_operand { kind: 0, width: 0, reg: -1, value: 0, end: word.end };
+    }
+    let id = ra_gpr(s, word);
+    if id >= 0 {
+        return ra_operand { kind: 1, width: 1 << (id / 16), reg: id % 16, value: 0, end: word.end };
+    }
+    if ra_is(s, word, "-") {
+        let n = ra_token(s, word.end);
+        return ra_operand { kind: 2, width: 0, reg: -1, value: -ra_number(s, n, pos), end: n.end };
+    }
+    return ra_operand { kind: 2, width: 0, reg: -1, value: ra_number(s, word, pos), end: word.end };
+}

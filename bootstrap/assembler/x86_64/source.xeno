@@ -1,0 +1,161 @@
+// All assembler offsets are byte offsets. The packer owns files and text output.
+struct ra_word { start: i64, end: i64 }
+
+fn ra_check(valid: bool, pos: i64, reason: str) {
+    if !valid {
+        io::print("#error runtime.S byte ");
+        io::print(pos);
+        io::write(32);
+        io::println(reason);
+        assert false;
+    }
+    return;
+}
+
+fn ra_byte(s: &Vec<i64>, p: i64) -> i64 {
+    if p >= vec::len(s) { return -1; }
+    return vec::get(s, p);
+}
+
+fn ra_letter(b: i64) -> bool {
+    return b >= 97 && b <= 122 || b >= 65 && b <= 90 || b == 95;
+}
+
+fn ra_digit(b: i64) -> bool {
+    return b >= 48 && b <= 57;
+}
+
+fn ra_space(b: i64) -> bool {
+    return b == 32 || b == 9 || b == 13;
+}
+
+fn ra_token(s: &Vec<i64>, from: i64) -> ra_word {
+    let mut p = from;
+    while ra_space(ra_byte(s, p)) { p = p + 1; }
+    if ra_byte(s, p) == 35 {
+        while p < vec::len(s) && ra_byte(s, p) != 10 { p = p + 1; }
+    }
+    let first = p;
+    let mut b = ra_byte(s, p);
+    while ra_letter(b) || ra_digit(b) || b == 46 {
+        p = p + 1;
+        b = ra_byte(s, p);
+    }
+    if p == first && b >= 0 { p = p + 1; }
+    return ra_word { start: first, end: p };
+}
+
+fn ra_is(s: &Vec<i64>, token: ra_word, word: str) -> bool {
+    if token.end - token.start != text::len(word) { return false; }
+    let mut i = 0;
+    while i < text::len(word) {
+        if vec::get(s, token.start + i) != text::byte(word, i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn ra_expect(s: &Vec<i64>, token: ra_word, word: str, pos: i64) {
+    ra_check(ra_is(s, token, word), pos, "unexpected token");
+    return;
+}
+
+fn ra_eol(s: &Vec<i64>, token: ra_word) -> bool {
+    return token.start == token.end || vec::get(s, token.start) == 10;
+}
+
+// A symbol occupies its source span, value and visibility.
+fn ra_find(s: &Vec<i64>, symbols: &Vec<i64>, word: ra_word) -> i64 {
+    let mut i = 0;
+    let n = word.end - word.start;
+    while i < vec::len(symbols) {
+        let at = vec::get(symbols, i);
+        if vec::get(symbols, i + 1) - at == n {
+            let mut j = 0;
+            while j < n && vec::get(s, at + j) == vec::get(s, word.start + j) { j = j + 1; }
+            if j == n { return i; }
+        }
+        i = i + 4;
+    }
+    return -1;
+}
+
+fn ra_symbol(s: &Vec<i64>, symbols: &mut Vec<i64>, word: ra_word, value: i64, global: bool, pos: i64) {
+    let b = ra_byte(s, word.start);
+    ra_check(ra_letter(b) || !global && b == 46, pos, "invalid symbol");
+    let at = ra_find(s, symbols, word);
+    if at >= 0 {
+        if global {
+            ra_check(vec::get(symbols, at + 3) == 0, pos, "duplicate global");
+            vec::set(symbols, at + 3, 1);
+        } else {
+            ra_check(vec::get(symbols, at + 2) < 0, pos, "duplicate label");
+            vec::set(symbols, at + 2, value);
+        }
+        return;
+    }
+    vec::push(symbols, word.start);
+    vec::push(symbols, word.end);
+    vec::push(symbols, value);
+    let mut visibility = 0;
+    if global { visibility = 1; }
+    vec::push(symbols, visibility);
+    return;
+}
+
+// The output table contains a text offset, name length and raw name bytes.
+fn ra_exports(s: &Vec<i64>, symbols: &Vec<i64>, out: &mut Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(symbols) {
+        let mut p = vec::get(symbols, i);
+        let end = vec::get(symbols, i + 1);
+        let value = vec::get(symbols, i + 2);
+        ra_check(value >= 0, p, "undefined global");
+        if vec::get(symbols, i + 3) == 1 && vec::get(s, p) != 95 {
+            vec::push(out, value);
+            vec::push(out, end - p);
+            while p < end {
+                vec::push(out, vec::get(s, p));
+                p = p + 1;
+            }
+        }
+        i = i + 4;
+    }
+    return;
+}
+
+fn asm_runtime(s: &Vec<i64>, object: bool, exports: &mut Vec<i64>) -> Vec<i64> {
+    let mut image = vec::new();
+    let mut symbols = vec::new();
+    let mut p = 0;
+    while p < vec::len(s) {
+        let op = ra_token(s, p);
+        p = op.end;
+        if !ra_eol(s, op) {
+            let next = ra_token(s, p);
+            if ra_is(s, next, ":") {
+                ra_symbol(s, &mut symbols, op, vec::len(&image), false, op.start);
+                p = next.end;
+            } else {
+                if ra_is(s, op, ".global") {
+                    ra_symbol(s, &mut symbols, next, -1, true, op.start);
+                    p = next.end;
+                } else {
+                    if ra_is(s, op, ".intel_syntax") {
+                        ra_expect(s, next, "noprefix", op.start);
+                        p = next.end;
+                    } else {
+                        if !ra_is(s, op, ".text") {
+                            p = ra_instruction(&mut image, s, op, next, op.start);
+                        }
+                    }
+                }
+                let last = ra_token(s, p);
+                ra_check(ra_eol(s, last), op.start, "trailing operands");
+                p = last.end;
+            }
+        }
+    }
+    ra_exports(s, &symbols, exports);
+    return image;
+}
