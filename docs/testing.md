@@ -14,3 +14,13 @@
 | 独立进程的对照基准 | 冷启动、编译、执行和编辑成本 | 跨硬件、跨应用的一般结论 |
 
 优先用手算结果、独立引擎和跨实现对照。失败断言同时核对退出状态和诊断，不接受崩溃代替预期拒绝。不得实际执行 Xeno 程序来冒充静态验证或预先求值来冒充通用编译。
+
+## 隔离自举测试的缓存
+
+[自举测试](../tests/selfhost.rs)清空工具的环境，保证编译和链接不靠原来的工具搜索路径。仅移除 `HOME`、`XDG_CACHE_HOME` 和 `XENO_CACHE_DIR` 仍可能经系统账户找到用户主目录。种子在构建 `verify.wasm` 和 `certificate.wasm` 时曾因此把缓存留在用户目录。
+
+测试现在给每条隔离命令分配一个位于 Cargo 目标临时目录的私有 `XDG_CACHE_HOME`，进程结束后回收。自举工具的可选项目缓存只认显式 `XENO_CACHE_DIR`，相应测试另行指定。复验时同时运行环境检查和[实际 Wasm 构建](../tests/selfhost/toolchain/evidence.rs)。
+
+```sh
+cargo test --offline --locked --test selfhost -- isolated_tools_get assembled_verification_packages
+```
