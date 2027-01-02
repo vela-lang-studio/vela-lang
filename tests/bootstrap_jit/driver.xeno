@@ -1,0 +1,42 @@
+fn show(bytes: &Vec<u8>) {
+    let mut i = 0;
+    while i < vec::len(bytes) {
+        io::write(i64(vec::get(bytes, i)));
+        i = i + 1;
+    }
+    return;
+}
+
+fn main() {
+    let mut node = vec::new(u8);
+    let mut byte = io::read();
+    while byte > 0 {
+        vec::push(&mut node, u8(byte));
+        byte = io::read();
+    }
+    assert byte == 0;
+    let mut source = vec::new();
+    byte = io::read();
+    while byte > 0 {
+        vec::push(&mut source, byte);
+        byte = io::read();
+    }
+    assert byte == 0;
+    let mut entry = vec::new();
+    let module = compile_wasm_with_entry(source, &mut entry);
+    let mut input = vec::new(u8);
+    byte = io::read();
+    while byte >= 0 {
+        vec::push(&mut input, u8(byte));
+        byte = io::read();
+    }
+    let mut output = vec::new(u8);
+    let mut message = vec::new(u8);
+    let status = jit_run(&node, runner(), &module, vec::get(&entry, 0), &input, &mut output, &mut message);
+    io::println(status.kind);
+    io::println(status.position);
+    io::println(vec::len(&output));
+    show(&output);
+    show(&message);
+    return;
+}
