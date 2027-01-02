@@ -39,6 +39,70 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
     );
 }
 
+#[test]
+fn host_arguments_are_owned_byte_vectors_without_the_executable_name() {
+    let vm = interpreter();
+    let source = b"fn main()->i64 {
+        let mut a=env::arg(0);
+        vec::set(&mut a,0,u8(42));
+        let b=env::arg(0);
+        assert vec::get(&b,0)==u8(255);
+        assert vec::len(&b)==3;
+        return env::count()+i64(vec::get(&a,0));
+    }";
+    let mut output = Vec::new();
+    vm.run_with_args(&mut &source[..], &mut output, &[b"\xff\0x", b""])
+        .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
+    assert_eq!(output, b"44\n");
+    for index in ["-1", "0"] {
+        seed_failure(
+            &vm,
+            &format!("fn main(){{let v=env::arg({index});return;}}"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn host_paths_and_binary_data_obey_the_same_create_and_read_contract() {
+    let vm = interpreter();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sub");
+    let file = dir.join("bytes");
+    let source = b"fn main()->i64 {
+        let dir=env::arg(0);let file=env::arg(1);let data=env::arg(2);
+        let mut output=vec::new(u8);
+        assert fs::cwd(&mut output);
+        assert vec::get(&output,0)==u8(47);
+        assert fs::mkdir(&dir);
+        assert !fs::mkdir(&dir);
+        assert fs::create(&file,&data,false);
+        assert !fs::create(&file,&data,false);
+        assert fs::list(&dir,&mut output);
+        assert vec::len(&output)==6;
+        assert vec::get(&output,5)==u8(0);
+        assert fs::read(&file,&mut output);
+        assert !fs::read(&dir,&mut output);
+        assert vec::len(&output)==3;
+        io::write(i64(vec::get(&output,1)));
+        return 42;
+    }";
+    let data = b"\0\xffX";
+    let mut output = Vec::new();
+    vm.run_with_args(
+        &mut &source[..],
+        &mut output,
+        &[
+            dir.as_os_str().as_encoded_bytes(),
+            file.as_os_str().as_encoded_bytes(),
+            data,
+        ],
+    )
+    .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
+    assert_eq!(output, b"\xff42\n");
+    assert_eq!(std::fs::read(file).unwrap(), data);
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn heap_reuses_dropped_vectors_and_reports_growth_limits_at_push() {
@@ -172,6 +236,7 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     );
     stages::generations(&packed(), &[
         (include_bytes!("../examples/integers.xeno"),0,b"42\n"),
+        (b"fn main()->i64 {let mut path=vec::new(u8);assert fs::cwd(&mut path);assert vec::len(&path)>0;return env::count();}",0,b"0\n"),
         (b"fn move(v:Vec<u8>)->Vec<u8>{return v;} fn main()->i64 {let mut v=vec::new(u8);vec::push(&mut v,u8(42));v=move(v);return i64(vec::pop(&mut v));}",0,b"42\n"),
         (br#"fn main(){io::print("A\0");io::write(255);io::println(io::read());return;}"#,0,b"A\0\xff-1\n"),
         (b"fn main()->i64 {return math::clamp(46, 0, 42);}",0,b"42\n"),
