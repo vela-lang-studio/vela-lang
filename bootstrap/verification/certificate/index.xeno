@@ -1,0 +1,121 @@
+// A certificate binds one source file, its export name, and the text of
+// an actual relocatable object. The source bytes never become Lean syntax.
+fn total_proof() -> bool { return true; }
+
+fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    proof_program(out, s, functions, entry);
+    let mut f = vec::get(functions, 0);
+    let mut export = -1;
+    let mut helper = -1;
+    let message = "unsupported certified function set";
+    check(application(functions) == 0 && entry < 0, 0, message);
+    while f < vec::len(functions) {
+        check(namespace(functions, f) == 0, vec::get(functions, f), message);
+        if abi(functions, f) == 2 {
+            check(export < 0, vec::get(functions, f), message);
+            export = f;
+        } else {
+            check(helper < 0, vec::get(functions, f), message);
+            helper = f;
+        }
+        f = next_function(functions, f);
+    }
+    check(export >= 0, 0, message);
+    vec::set(out, 3, export);
+    vec::set(out, 1, helper);
+    let name = vec::get(functions, export);
+    let mut source = vec::new(u8);
+    let mut i = 0;
+    while i < vec::get(functions, 1) {
+        vec::push(&mut source, u8(byte(s, i)));
+        i = i + 1;
+    }
+    let digest = checksum_hex(source);
+    i = 0;
+    while i < vec::len(&digest) {
+        let high = digit_value(vec::get(&digest, i));
+        let low = digit_value(vec::get(&digest, i + 1));
+        vec::push(out, 16 * high + low);
+        i = i + 2;
+    }
+    i = name;
+    let stop = end(s, name);
+    while i < stop {
+        vec::push(out, byte(s, i));
+        i = i + 1;
+    }
+    vec::push(out, 0);
+    return;
+}
+
+fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let export = vec::get(&out, vec::get(&out, 3));
+    vec::set(out, 0, export);
+    let helper = vec::get(out, 1);
+    if helper >= 0 {
+        let at = vec::get(out, helper);
+        vec::set(out, 1, at);
+        index_function(out, at, -1);
+    }
+    index_function(out, export, helper);
+    return;
+}
+
+fn index_function(out: &mut Vec<i64>, at: i64, helper: i64) {
+    let f = proof_function(out, at);
+    check(is_integer(f.ret) && f.params <= 6, f.pos, "unsupported certified signature");
+    let mut i = at + 7;
+    while i < f.start {
+        check(is_integer(vec::get(out, i)), f.pos, "certified parameters must be integers");
+        i = i + 1;
+    }
+    check(f.captures == f.measure, f.pos, "unsupported certified old expression");
+    check(f.measure == f.body, f.pos, "unsupported certified function measure");
+    index_expressions(out, f, helper);
+    return;
+}
+
+// Resolve every temporary at its use, including short circuits that reuse
+// the left temporary. A reference always names an earlier checked step.
+fn operand_at(index: &Vec<i64>, id: i64) -> i64 {
+    if id < 0 { return -1; }
+    let at = vec::get(index, id >> 32);
+    assert at > 0;
+    return at;
+}
+
+fn index_expressions(out: &mut Vec<i64>, f: ProofFunction, helper: i64) {
+    let mut index = vec::new();
+    let mut i = f.start;
+    let mut called = false;
+    while i < f.stop {
+        let op = proof_step(out, i);
+        let kind = op.kind;
+        if kind == 7 || kind >= 32 { vec::set(out, i + 3, operand_at(&index, op.a)); }
+        if kind >= 32 || kind == 9 { vec::set(out, i + 4, operand_at(&index, op.b)); }
+        if kind == 9 {
+            vec::set(out, i + 1, op.a);
+            vec::set(out, i + 3, operand_at(&index, op.id));
+        }
+        if kind == 12 {
+            check(!called && op.a == helper, op.pos, "expected one call to the certified helper");
+            called = true;
+            let mut j = i + 5;
+            while j < i + 5 + op.b {
+                let operand = operand_at(&index, vec::get(out, j));
+                vec::set(out, j, operand);
+                j = j + 1;
+            }
+        }
+        if kind <= 3 || kind == 7 || kind == 9 || kind == 12 || kind >= 32 {
+            let slot = op.id >> 32;
+            while vec::len(&index) <= slot { vec::push(&mut index, 0); }
+            vec::set(&mut index, slot, i);
+        } else {
+            if kind != 13 && kind != 11 && kind != 8 { vec::set(out, i + 2, operand_at(&index, op.id)); }
+        }
+        i = after_step(i, op);
+    }
+    check(helper < 0 || called, f.pos, "expected a certified helper call");
+    return;
+}

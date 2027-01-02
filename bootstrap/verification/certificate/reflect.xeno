@@ -1,0 +1,74 @@
+fn lean_add(term: &mut Vec<i64>, word: str) {
+    let mut i = 0;
+    while i < text::len(word) {
+        vec::push(term, text::byte(word, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn lean_integer(term: &mut Vec<i64>, value: i64) {
+    if value < 0 && value > -10 { vec::push(term, 45); }
+    if value <= -10 || value >= 10 { lean_integer(term, value / 10); }
+    let digit = value % 10;
+    if digit < 0 { vec::push(term, 48 - digit); } else { vec::push(term, 48 + digit); }
+    return;
+}
+
+fn lean_argument(slot: i64) -> str {
+    if slot == 0 { return ".arg .rdi"; }
+    if slot == 1 { return ".arg .rsi"; }
+    if slot == 2 { return ".arg .rdx"; }
+    if slot == 3 { return ".arg .rcx"; }
+    if slot == 4 { return ".arg .r8"; }
+    assert slot == 5;
+    return ".arg .r9";
+}
+
+fn lean_conditions(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, start: i64, stop: i64) {
+    lean_add(term, "[");
+    let mut first = true;
+    let mut i = start;
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind == 4 {
+            if !first { lean_add(term, ", "); }
+            lean_expr(out, term, f, op.id);
+            first = false;
+        }
+        i = after_step(i, op);
+    }
+    lean_add(term, "]");
+    return;
+}
+
+fn final_return(out: &Vec<i64>, f: ProofFunction, start: i64) -> i64 {
+    let at = action_at(out, start, f.post);
+    check(at + 10 == f.post && vec::get(out, at) == 5 && vec::get(out, at + 5) == 11, f.pos, "unsupported certified return");
+    return vec::get(out, at + 2);
+}
+
+fn reflect_subject(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, plan: CertificatePlan) {
+    if plan.call >= 0 { reflect_continuation(out, term, f, plan); }
+    lean_add(term, "def subject : ");
+    lean_add(term, model_scope(plan));
+    lean_add(term, "Function := ⟨");
+    lean_conditions(out, term, f, f.start, f.captures);
+    if plan.head >= 0 {
+        reflect_loop(out, term, f, plan.head);
+    } else {
+        lean_add(term, ", ");
+        if plan.call >= 0 { reflect_call(out, term, f, plan); }
+        else { reflect_block(out, term, f, f.body, f.post); }
+    }
+    lean_add(term, ", ");
+    lean_conditions(out, term, f, f.post, f.stop);
+    lean_add(term, "⟩\n");
+    if plan.call >= 0 {
+        lean_add(term, "-- Bound in words for the complete call, including the caller after return.\n");
+        lean_add(term, "def objectStackWords : Nat := subject.stackWords");
+        lean_add(term, model_tail(plan));
+        lean_add(term, "\n");
+    }
+    return;
+}
