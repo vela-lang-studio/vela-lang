@@ -337,6 +337,54 @@ arg:
     mov rdi, rcx
     jmp _arg_bounds
 
+# Compare a complete key up to the first '=' in each environment entry.
+# Neither a NUL nor an '=' inside the requested name can match.
+.global env_var
+env_var:
+    mov rdi, [rdi]
+    test rdi, rdi
+    jz .Lvar_missing
+    cmp qword ptr [rdi], 0
+    je .Lvar_missing
+    mov rax, [r12]
+    mov r8, [r12 + 8]
+    lea r8, [r8 + rax*8 + 8]
+.Lvar_next:
+    mov rdx, [r8]
+    test rdx, rdx
+    jz .Lvar_missing
+    add r8, 8
+    xor eax, eax
+.Lvar_byte:
+    mov r9b, [rdx + rax]
+    cmp rax, [rdi]
+    je .Lvar_end
+    test r9b, r9b
+    jz .Lvar_next
+    cmp r9b, 61
+    je .Lvar_next
+    cmp r9b, [rdi + rax + 16]
+    jne .Lvar_next
+    inc rax
+    jmp .Lvar_byte
+.Lvar_end:
+    cmp r9b, 61
+    jne .Lvar_next
+    push rsi
+    lea rsi, [rdx + rax + 1]
+    call .Largument_copy
+    push rax
+    mov rax, [rsp + 8]
+    call vec_drop
+    pop rax
+    pop rsi
+    mov [rsi], rax
+    mov eax, 1
+    ret
+.Lvar_missing:
+    xor eax, eax
+    ret
+
 .global vec_drop
 vec_drop:
     mov rdi, [rax]
@@ -381,6 +429,48 @@ failure slice_bounds, "slice out of bounds"
     ret
 .Linvalid_path:
     xor eax, eax
+    ret
+
+# Only identity queries follow links. Neither lookup opens the target.
+.global fs_same_file
+fs_same_file:
+    push r12
+    sub rsp, 4384           # path and two x86-64 stat buffers
+    mov r12, rsi
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lsame_no
+    mov rdi, rsp
+    lea rsi, [rsp + 4096]
+    mov eax, 4              # stat
+    syscall
+    test rax, rax
+    jnz .Lsame_no
+    mov rdi, r12
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Lsame_no
+    mov rdi, rsp
+    lea rsi, [rsp + 4240]
+    mov eax, 4
+    syscall
+    test rax, rax
+    jnz .Lsame_no
+    mov rax, [rsp + 4096]   # st_dev
+    cmp rax, [rsp + 4240]
+    jne .Lsame_no
+    mov rax, [rsp + 4104]   # st_ino
+    cmp rax, [rsp + 4248]
+    sete al
+    movzx eax, al
+    jmp .Lsame_done
+.Lsame_no:
+    xor eax, eax
+.Lsame_done:
+    add rsp, 4384
+    pop r12
     ret
 
 # Open an existing file (rdi = path, esi = flags) without following any symlink.

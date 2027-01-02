@@ -134,6 +134,16 @@ static inline _Bool xeno_rt_path(const xeno_rt_vec *path, char name[4096]) {
     return 1;
 }
 
+static inline _Bool xeno_rt_fs_same_file(const xeno_rt_vec *left, const xeno_rt_vec *right,
+                                         size_t pos) {
+    (void)pos;
+    char name[4096];
+    struct stat a, b;
+    return xeno_rt_path(left, name) && stat(name, &a) == 0 &&
+           xeno_rt_path(right, name) && stat(name, &b) == 0 &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
 static inline int xeno_rt_open(const char *path, int flags) {
     struct open_how how = {
         .flags = (unsigned)(flags | O_NOCTTY | O_NONBLOCK | O_CLOEXEC),
@@ -389,6 +399,26 @@ static inline xeno_rt_vec xeno_rt_arg(int64_t i, size_t offset) {
     const unsigned char *p = (const unsigned char *)xeno_rt_argv[i+1];
     while (*p) xeno_rt_vec_push_u8(&result, *p++, offset);
     return result;
+}
+
+static inline _Bool xeno_rt_env_var(const xeno_rt_vec *name, xeno_rt_vec *out, size_t pos) {
+    if (name->len == 0) return 0;
+    const unsigned char *bytes = name->data;
+    for (size_t i = 0; i < name->len; ++i) {
+        if (!bytes[i] || bytes[i] == '=') return 0;
+    }
+    char *key = malloc(name->len + 1);
+    if (!key) return 0;
+    for (size_t i = 0; i < name->len; ++i) key[i] = (char)bytes[i];
+    key[name->len] = 0;
+    const unsigned char *value = (const unsigned char *)getenv(key);
+    free(key);
+    if (!value) return 0;
+    xeno_rt_vec result = {0};
+    while (*value) xeno_rt_vec_push_u8(&result, *value++, pos);
+    xeno_rt_drop(out);
+    *out = result;
+    return 1;
 }
 #endif
 

@@ -433,6 +433,7 @@ pub enum HostOp {
     ProcessRun(ProcessMode),
     ArgCount,
     Arg,
+    EnvVar,
     File(FileOp),
 }
 
@@ -451,6 +452,7 @@ pub enum FileOp {
     ListDir,
     CreateFile,
     PublishFile,
+    SameFile,
     ReplaceFile,
     CreateDir,
     CurrentDir,

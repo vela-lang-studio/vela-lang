@@ -74,9 +74,10 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         }
         let create = matches(s, member, "create") || matches(s, member, "publish");
         let replace = matches(s, member, "replace");
+        let compare = matches(s, member, "same_file");
         let mkdir = matches(s, member, "mkdir");
         let lock = matches(s, member, "lock");
-        check(create || replace || mkdir || lock || matches(s, member, "read") || matches(s, member, "list"),
+        check(create || replace || compare || mkdir || lock || matches(s, member, "read") || matches(s, member, "list"),
             name, "unknown builtin");
         let mut count = 2;
         if mkdir { count = 1; }
@@ -85,6 +86,10 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         shared_bytes(type_of(vec::get(args, 0)), first_pos);
         if mkdir { return 2; }
         let data = type_of(vec::get(args, 1));
+        if compare {
+            shared_bytes(data, second_pos);
+            return 2;
+        }
         if create || replace {
             shared_bytes(data, second_pos);
             let last = type_of(vec::get(args, 2));
@@ -97,6 +102,12 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         return 2;
     }
     if matches(s, name, "env") {
+        if matches(s, member, "var") {
+            check(n == 2, name, "invalid arguments");
+            shared_bytes(type_of(vec::get(args, 0)), first_pos);
+            require_kind(type_of(vec::get(args, 1)), vector_type(9, 2), second_pos);
+            return 2;
+        }
         if matches(s, member, "count") {
             check(n == 0, name, "invalid arguments");
             return 14;

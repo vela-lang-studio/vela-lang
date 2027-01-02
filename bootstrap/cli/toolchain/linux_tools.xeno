@@ -1,5 +1,45 @@
 // Host utilities belong here, independently of the target object format.
 // Neither paths nor proof text are ever interpreted by a shell.
+
+// env runs Z3 from the caller's directory and Lean with / as its cwd.
+// Protect every candidate, including relative and empty PATH entries.
+fn driver_search_input(path: &Vec<u8>, tool: str, root: bool) {
+    let mut key = vec::new(u8);
+    link_text(&mut key, "PATH");
+    let mut paths = vec::new(u8);
+    if !env::var(&key, &mut paths) { link_text(&mut paths, "/bin:/usr/bin"); }
+    let mut start = 0;
+    while start <= vec::len(&paths) {
+        let mut end = start;
+        while end < vec::len(&paths) && link_byte(&paths, end) != 58 { end = end + 1; }
+        let mut candidate = vec::new(u8);
+        if root && (end == start || link_byte(&paths, start) != 47) { vec::push(&mut candidate, u8(47)); }
+        if end > start {
+            link_copy(&mut candidate, &paths, link_span { start: start, end: end });
+            vec::push(&mut candidate, u8(47));
+        }
+        link_text(&mut candidate, tool);
+        pkg_check(!fs::same_file(path, &candidate), "output would replace an input");
+        start = end + 1;
+    }
+    return;
+}
+
+fn driver_preserve_tools(path: &Vec<u8>, options: driver_options) {
+    if options.output >= 0 { return; }
+    let certified = driver_certified(options);
+    if certified && options.evidence.lean < 0 { driver_search_input(path, "lean", true); }
+    if options.solver < 0 && (options.verified != 0 || (certified && options.evidence.proof < 0)) {
+        driver_search_input(path, "z3", false);
+    }
+    if options.cc < 0 && (options.emit == emit_bare() || options.emit == emit_release()) {
+        let mut cc = vec::new(u8);
+        link_text(&mut cc, driver_cc_default());
+        pkg_check(!fs::same_file(path, &cc), "output would replace an input");
+    }
+    return;
+}
+
 fn driver_lean(index: i64, theorem: &Vec<u8>) -> Vec<u8> {
     let mut command = vec::new();
     pkg_text(&mut command, "/usr/bin/env\0-C\0/\0-u\0LEAN_PATH\0-u\0LEAN_SRC_PATH\0--\0");

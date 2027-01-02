@@ -12,6 +12,7 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
 }
 
 fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>, path: &Vec<u8>) {
+    driver_preserve_tools(path, options);
     if driver_certified(options) {
         driver_build_certified(&input, options, path);
         return;

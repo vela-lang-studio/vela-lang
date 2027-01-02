@@ -55,6 +55,17 @@ fn host_filename(path: &Vec<i64>) -> pkg_span {
     return pkg_span { start: first, end: n };
 }
 
+// Check Linux byte limits before starting any multi-output publication.
+fn host_output_name(path: &Vec<i64>) -> pkg_span {
+    let name = host_filename(path);
+    if vec::len(path) >= 4096 || name.end - name.start > 255 {
+        pkg_fail_at("output path too long, cannot publish output ", path, pkg_all(path));
+    }
+    pkg_check(name.start < name.end && !pkg_is(path, name, ".") && !pkg_is(path, name, ".."),
+        "protected output path");
+    return name;
+}
+
 fn host_parent(path: &Vec<i64>) -> Vec<i64> {
     let mut root = vec::new();
     let name = host_filename(path);

@@ -1,3 +1,5 @@
+fn driver_cc_default() -> str { return "/usr/bin/cc"; }
+
 fn driver_cc_path(command: &mut Vec<u8>, path: &Vec<u8>, compiler: bool) {
     let mut message = "expected an absolute C source path";
     if compiler { message = "expected an absolute C compiler path"; }
@@ -21,7 +23,8 @@ fn driver_cc_command(cc: &Vec<u8>, compile: bool) -> Vec<u8> {
     let mut command = vec::new(u8);
     link_text(&mut command, "/usr/bin/env\0-u\0LD_RUN_PATH\0--\0PATH=/usr/bin:/bin\0");
     if vec::len(cc) == 0 {
-        link_text(&mut command, "/usr/bin/cc\0");
+        link_text(&mut command, driver_cc_default());
+        vec::push(&mut command, u8(0));
     } else {
         driver_cc_path(&mut command, cc, true);
     }

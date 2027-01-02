@@ -315,11 +315,15 @@ impl Frame<'_, '_, '_> {
                 return Ok(Value::Number(i64::from(process::write_stderr(&args[0]))));
             }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Builtin::Host(HostOp::EnvVar) => {
+                return Ok(Value::Number(i64::from(process::variable(args))));
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Builtin::Host(HostOp::ProcessRun(mode)) => {
                 return Ok(Value::Number(process::run(args, mode)));
             }
             #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-            Builtin::Host(HostOp::ProcessRun(_) | HostOp::WriteStderr) => {
+            Builtin::Host(HostOp::ProcessRun(_) | HostOp::WriteStderr | HostOp::EnvVar) => {
                 return Err(Diagnostic::new(
                     pos,
                     "process operations require Linux x86-64",

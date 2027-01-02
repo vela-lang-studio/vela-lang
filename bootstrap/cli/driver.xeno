@@ -104,6 +104,7 @@ fn driver_main() {
         let source = driver_build_source(options, &mut entry, &mut name);
         let path = driver_build_path(&name, options, &entry, &links);
         driver_build(source, options, &links, &entry, &path);
+        if options.output < 0 { driver_report_build(&path); }
         return;
     }
     let input = driver_source(options, tree || lock, &mut entry);

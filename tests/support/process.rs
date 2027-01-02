@@ -9,6 +9,54 @@ pub fn ok(cmd: &mut Command) -> Vec<u8> {
     result.stdout
 }
 
+pub fn check_variable(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"
+        fn main()->i64 {
+            let name=env::arg(0);
+            let empty=env::arg(1);
+            let mut value=vec::new(u8);
+            assert env::var(&name,&mut value);
+            assert vec::len(&value)==8193;
+            assert vec::get(&value,0)==u8(255);
+            assert vec::get(&value,8192)==u8(61);
+            vec::set(&mut value,0,u8(42));
+            let mut invalid=vec::new(u8);
+            assert !env::var(&invalid,&mut value);
+            vec::push(&mut invalid,u8(65));
+            assert !env::var(&invalid,&mut value);
+            vec::push(&mut invalid,u8(61));
+            assert !env::var(&invalid,&mut value);
+            vec::push(&mut invalid,u8(0));
+            assert !env::var(&invalid,&mut value);
+            assert vec::len(&value)==8193 && vec::get(&value,0)==u8(42);
+            assert env::var(&name,&mut value);
+            assert vec::get(&value,0)==u8(255);
+            let mut terminated=env::arg(0);
+            vec::push(&mut terminated,u8(0));
+            assert !env::var(&terminated,&mut value);
+            assert env::var(&empty,&mut value);
+            assert vec::len(&value)==0;
+            assert !env::var(&value,&mut terminated);
+            return vec::len(&value);
+        }
+    "#;
+    let key = OsStr::from_bytes(b"A\xfe");
+    let mut raw = vec![b'='; 8193];
+    raw[0] = 255;
+    for mut cmd in hosted(temp.path(), source) {
+        cmd.env_clear()
+            .env("AB", "prefix")
+            .env("C", "")
+            .env(key, OsStr::from_bytes(&raw))
+            .arg(key)
+            .arg("C");
+        assert_eq!(ok(&mut cmd), b"0\n");
+    }
+}
+
 const PROBE: &str = r#"
     fn main() {
         let command_path=env::arg(0);
