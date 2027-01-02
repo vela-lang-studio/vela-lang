@@ -153,6 +153,20 @@ fn a_locked_consumer_receives_the_same_c_bytes_as_the_streaming_compiler() {
     assert_eq!(compile_and_run(dir, None), "汉字\0\"\n42\n".as_bytes());
 }
 
+fn optimized(dir: &Path, file: &Path) -> std::path::PathBuf {
+    let exe = dir.join("app");
+    success(
+        Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(["-std=c11", "-O3", "-Werror", "-Isrc/backends/c"])
+            .arg(file)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap(),
+    );
+    exe
+}
+
 #[test]
 fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() {
     let temp = tempfile::tempdir().unwrap();
@@ -194,16 +208,7 @@ fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() 
     let text = String::from_utf8(streamed).unwrap();
     assert_eq!(text.matches("__builtin_constant_p(").count(), 3);
     assert_eq!(text.matches("\"division by zero\"").count(), 3);
-    let exe = dir.join("app");
-    success(
-        Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-            .args(["-std=c11", "-O3", "-Werror", "-Isrc/backends/c"])
-            .arg(file)
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .unwrap(),
-    );
+    let exe = optimized(dir, &file);
     for input in ["\x07", "\x02"] {
         assert_eq!(success(emit(dir, &mut Command::new(&exe), input)), b"42\n");
     }
@@ -220,6 +225,102 @@ fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() 
         assert_eq!(
             failed.stderr,
             format!("xeno: byte {pos}: {message}\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn bounded_i64_operands_need_no_overflow_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    compiler(dir, "c");
+    let source = r#"fn half(x:i64)->i64 {return x/2+1;}
+        fn diff(x:i64)->i64 {return 4611686018427387903-x/2;}
+        fn rem(x:i64)->i64 {return x%4611686018427387904 + -4611686018427387904;}
+        fn masked(x:i64)->i64 {return (x&4611686018427387903) - -4611686018427387904;}
+        fn halves(x:i64,y:i64)->i64 {return x/2 + y/2;}
+        fn main()->i64 {
+            assert halves(-9223372036854775808,-9223372036854775808)==-9223372036854775808;
+            assert masked(-1)==9223372036854775807;
+            assert rem(-9223372036854775807)==-9223372036854775807;
+            assert diff(-9223372036854775808)==9223372036854775807;
+            assert half(-9223372036854775808)==-4611686018427387903;
+            assert -4611686018427387904 + -4611686018427387904 == -9223372036854775808;
+            return half(io::read()) - (io::read()%17);
+        }"#;
+    let bytes = success(emit(dir, &mut Command::new(dir.join("c")), source));
+    let text = String::from_utf8_lossy(&bytes);
+    // The call to half returns an unrestricted i64.
+    assert!(!text.contains("__builtin_add_overflow("));
+    assert_eq!(text.matches("__builtin_sub_overflow(").count(), 1);
+    let file = dir.join("out.c");
+    fs::write(&file, bytes).unwrap();
+    let exe = optimized(dir, &file);
+    assert_eq!(success(emit(dir, &mut Command::new(exe), "T\x01")), b"42\n");
+}
+
+#[test]
+fn unbounded_operands_and_reused_temporary_numbers_still_trap_at_the_operation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    compiler(dir, "c");
+    consumer(dir);
+    // The two constants and the next function's two arguments share numbers.
+    let dep = r#"pub fn seed()->i64 {return 40+2;}
+        pub fn sum(x:i64,y:i64)->i64 decreases 8/2+1; {return x+y;}
+        fn post(v:&mut [i64],x:i64)->i64 modifies v[0..1]; ensures result==old(x)+1; {return x;}
+        pub fn fail(op:i64)->i64 {
+            if op==0 {return sum(9223372036854775807,1);}
+            if op==1 {return -9223372036854775808/1 - 1;}
+            if op==2 {return 4611686018427387904%4611686018427387905 - -4611686018427387904;}
+            if op==3 {return (-1&4611686018427387904) - -4611686018427387904;}
+            if op==4 {return (-1&-9223372036854775808) - 1;}
+            if op==5 {return -4611686018427387905 + -4611686018427387904;}
+            if op==6 {return 4611686018427387904 - -4611686018427387904;}
+            if op==7 {return (-9223372036854775808/2) * -2;}
+            if op==8 {return (4611686018427387903+4611686018427387903) + 2;}
+            let mut v=[0];
+            return post(&mut v[..],9223372036854775807);
+        }"#;
+    let root = "fn main()->i64 {assert dep::seed()==42;return dep::fail(io::read());}";
+    let input = format!(
+        "#!xeno-project-v1\n2\ndep {} 0\n{dep}\napp {} 1 0\n{root}\n",
+        dep.len(),
+        root.len()
+    );
+    let bytes = success(emit(dir, &mut Command::new(dir.join("c")), &input));
+    let file = dir.join("out.c");
+    success(emit(
+        dir,
+        Command::new(dir.join("consumer")).arg(&file),
+        &input,
+    ));
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    let exe = optimized(dir, &file);
+    for (n, prefix) in [
+        "return x",
+        "/1 ",
+        "%4611686018427387905 ",
+        "&4611686018427387904) ",
+        "&-9223372036854775808) ",
+        "return -4611686018427387905 ",
+        "return 4611686018427387904 ",
+        "/2) ",
+        "+4611686018427387903) ",
+        "old(x)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let pos = dep.find(prefix).unwrap() + prefix.len();
+        let input = (n as u8 as char).to_string();
+        let failed = emit(dir, &mut Command::new(&exe), &input);
+        assert_eq!(failed.status.code(), Some(1), "case {n}: {failed:?}");
+        assert!(failed.stdout.is_empty());
+        assert_eq!(
+            failed.stderr,
+            format!("xeno: byte {pos}: integer overflow\n").as_bytes(),
+            "case {n}"
         );
     }
 }

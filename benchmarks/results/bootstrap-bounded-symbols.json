@@ -1,0 +1,106 @@
+{
+  "64": {
+    "before_gcc": {
+      "sha256": "bcc050df4e8cf337f18d7a799637c7a3d901d53cb25cf562924ab76fc8d7b345",
+      "bytes": 20440,
+      "local_functions": 0,
+      "largest": "0000000000001100 00000000000017b7 T main"
+    },
+    "before_clang": {
+      "sha256": "7e8a3c97252db65c998fc513664180907546ab0fe454d45c3ee2e09b3968942c",
+      "bytes": 20528,
+      "local_functions": 0,
+      "largest": "00000000000011c0 0000000000001084 T main"
+    },
+    "after_gcc": {
+      "sha256": "bebff7c0b84aac8acc20f9f213cadaf1b725adea87411e69cae9eef692ad97f7",
+      "bytes": 20440,
+      "local_functions": 0,
+      "largest": "0000000000001100 00000000000017a4 T main"
+    },
+    "after_clang": {
+      "sha256": "7e8a3c97252db65c998fc513664180907546ab0fe454d45c3ee2e09b3968942c",
+      "bytes": 20528,
+      "local_functions": 0,
+      "largest": "00000000000011c0 0000000000001084 T main"
+    }
+  },
+  "512": {
+    "before_gcc": {
+      "sha256": "043f8c0fdd9afc359689c357a3f4525b34bfd7a9451c833befe2fe604604d8fb",
+      "bytes": 82664,
+      "local_functions": 300,
+      "largest": "00000000000082a0 00000000000051d7 t f3584"
+    },
+    "before_clang": {
+      "sha256": "81428e09b45844a33b86833649d289e7c892df532970eebf2f081274bef6af03",
+      "bytes": 49200,
+      "local_functions": 0,
+      "largest": "00000000000011c0 00000000000082f8 T main"
+    },
+    "after_gcc": {
+      "sha256": "fed2c9fdf966d416ddff6bc2acb4eb1968fdb2836bbfde33ac89f2b9662e3427",
+      "bytes": 65528,
+      "local_functions": 1,
+      "largest": "0000000000001280 000000000000bf1a t f3584"
+    },
+    "after_clang": {
+      "sha256": "81428e09b45844a33b86833649d289e7c892df532970eebf2f081274bef6af03",
+      "bytes": 49200,
+      "local_functions": 0,
+      "largest": "00000000000011c0 00000000000082f8 T main"
+    }
+  },
+  "2048": {
+    "before_gcc": {
+      "sha256": "a0da466f7b7d7a5b1128180498a493a26375f6ccbdaaa3c2975f45dd9ad0aa9b",
+      "bytes": 286104,
+      "local_functions": 1197,
+      "largest": "000000000001d300 0000000000014b2a t f14336"
+    },
+    "before_clang": {
+      "sha256": "6693568993834558529a2f6211e9b0cc7a1c187dec2e84de205e6051a9159041",
+      "bytes": 147536,
+      "local_functions": 1,
+      "largest": "0000000000001210 0000000000020d9e t f14336"
+    },
+    "after_gcc": {
+      "sha256": "e289a36eaddd77034e3680a5ad11f735b0815ede8db1bed207209a4a04f9e0dd",
+      "bytes": 221176,
+      "local_functions": 1,
+      "largest": "0000000000001280 0000000000032bf4 t f14336"
+    },
+    "after_clang": {
+      "sha256": "6693568993834558529a2f6211e9b0cc7a1c187dec2e84de205e6051a9159041",
+      "bytes": 147536,
+      "local_functions": 1,
+      "largest": "0000000000001210 0000000000020d9e t f14336"
+    }
+  },
+  "4096": {
+    "before_gcc": {
+      "sha256": "7dff06727b0a65b50b754d949635f859c874cd997d7801d17ffe087eca42482e",
+      "bytes": 569256,
+      "local_functions": 2391,
+      "largest": "00000000000392c0 000000000002b9f7 t f28672"
+    },
+    "before_clang": {
+      "sha256": "3df0babf0bee0da52806e812d3d0cc0b8d1d41748abff6d1c99eac0acdb80832",
+      "bytes": 282704,
+      "local_functions": 1,
+      "largest": "0000000000001210 0000000000041c2c t f28672"
+    },
+    "after_gcc": {
+      "sha256": "93841ee333f75439abbebe0d029a26b01819b2d87e7c0d11fe2d81a4849dd260",
+      "bytes": 417784,
+      "local_functions": 1,
+      "largest": "0000000000001280 000000000006272a t f28672"
+    },
+    "after_clang": {
+      "sha256": "3df0babf0bee0da52806e812d3d0cc0b8d1d41748abff6d1c99eac0acdb80832",
+      "bytes": 282704,
+      "local_functions": 1,
+      "largest": "0000000000001210 0000000000041c2c t f28672"
+    }
+  }
+}

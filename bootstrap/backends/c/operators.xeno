@@ -7,6 +7,17 @@ fn trap(out: &mut Vec<i64>, pos: i64, reason: str) {
     return;
 }
 
+fn c_bound_limit() -> i64 { return 1 << 62; }
+
+// Each recorded i64 fits in 63 signed bits. Both their sum and difference fit in i64.
+// Replacing a consumed right operand keeps the other fact available.
+fn c_bounded(out: &mut Vec<i64>, id: i64, consumed: i64) {
+    let last = vec::get(out, 6);
+    if last != consumed { vec::set(out, 5, last); }
+    vec::set(out, 6, id);
+    return;
+}
+
 fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
     if type_of(id) == 2 {
         declare(out, id);
@@ -52,12 +63,23 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
         c_text(out, ";\n");
         return;
     }
-    let division = matches(s, pos, "/") || matches(s, pos, "%");
-    if division && vec::get(out, 3) != b {
+    let quotient = matches(s, pos, "/");
+    let remainder = matches(s, pos, "%");
+    let positive = vec::get(out, 3) == b;
+    if (quotient || remainder) && !positive {
         divide(out, a, b, id, pos, byte(s, pos));
         return;
     }
-    if division || matches(s, pos, "&") || matches(s, pos, "^") || matches(s, pos, "|") {
+    let mask = matches(s, pos, "&");
+    let bounded = a == vec::get(out, 5) && b == vec::get(out, 6) &&
+        (matches(s, pos, "+") || matches(s, pos, "-"));
+    if quotient || remainder || mask || bounded || matches(s, pos, "^") || matches(s, pos, "|") {
+        if positive && type_of(id) == 14 {
+            let d = vec::get(out, 4);
+            if quotient && d >= 2 || remainder && d <= c_bound_limit() || mask && d < c_bound_limit() {
+                c_bounded(out, id, b);
+            }
+        }
         declare(out, id);
         temp(out, a);
         c_byte(out, byte(s, pos));
@@ -183,9 +205,13 @@ fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
 
 fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
     // A positive i64 or u64 divisor rules out both zero and signed MIN / -1.
-    let mut divisor = 0;
-    if n > 0 && (type_of(id) == 14 || type_of(id) == 15) { divisor = id; }
-    vec::set(out, 3, divisor);
+    let mut positive = 0;
+    if n > 0 && (type_of(id) == 14 || type_of(id) == 15) { positive = id; }
+    vec::set(out, 3, positive);
+    vec::set(out, 4, n);
+    if type_of(id) == 14 && n >= -c_bound_limit() && n < c_bound_limit() {
+        c_bounded(out, id, 0);
+    }
     declare(out, id);
     if type_of(id) == 15 { c_text(out, "(uint64_t)"); }
     if n == -9223372036854775808 {
