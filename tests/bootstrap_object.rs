@@ -296,3 +296,24 @@ fn host_arguments_survive_nested_calls_with_hidden_results_and_buffers() {
     assert_eq!(err.status.code(), Some(1), "{err:?}");
     assert!(String::from_utf8_lossy(&err.stderr).contains("argument index out of bounds"));
 }
+
+#[test]
+fn linked_locks_need_program_state_even_without_arguments() {
+    let session = Session::bootstrap();
+    let object = session.object(
+        "fn main()->i64 {
+            let mut path=vec::new(u8);
+            vec::push(&mut path,u8(46));
+            assert fs::lock(&path,false);
+            assert !fs::lock(&path,true);
+            assert fs::unlock();
+            return 42;
+        }",
+        "locks.o",
+    );
+    session.link(&object, &["-pie"]);
+    assert_eq!(
+        success(Command::new(session.path("program")).current_dir(session.path("."))),
+        b"42\n"
+    );
+}

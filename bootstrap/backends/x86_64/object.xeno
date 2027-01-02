@@ -39,8 +39,8 @@ fn object_section(out: &mut Vec<i64>, name: i64, kind: i64, flags: i64, start: i
 }
 
 // Slot 4 distinguishes libraries (1) and hosted programs (2) from
-// standalone images (0). Only an env operation marks slot 5 for storage.
-fn object_argv(out: &Vec<i64>) -> bool {
+// standalone images (0). Slot 5 requests argument and directory lock storage.
+fn object_process(out: &Vec<i64>) -> bool {
     return vec::get(out, 5) != 0;
 }
 
@@ -104,7 +104,7 @@ fn object_adapters(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
 fn object_symbols(out: &mut Vec<i64>, functions: &Vec<i64>) -> i64 {
     let symbols = vec::len(out);
     zero_until(out, symbols + 24);
-    if object_argv(out) {
+    if object_process(out) {
         dword(out, 0);
         dword(out, 0x00060003); // local STT_SECTION, .bss at index 6
         zero_until(out, symbols + 48);
@@ -161,7 +161,7 @@ fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let mut sections = 6;
     let mut first_global = 1;
     let mut bss_name = 0;
-    if object_argv(out) {
+    if object_process(out) {
         bss_name = table_name(out, strings, ".bss");
         sections = sections + 1;
         first_global = 2;
@@ -182,8 +182,8 @@ fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     object_section(out, str_name, 3, 0, h + 64, code - h - 64, 0, 0, 1, 0);
     object_section(out, sh_name, 3, 0, strings, string_size, 0, 0, 1, 0);
     object_section(out, stack_name, 1, 0, headers, 0, 0, 0, 1, 0);
-    if object_argv(out) {
-        object_section(out, bss_name, 8, 3, headers, 16, 0, 0, 8, 0);
+    if object_process(out) {
+        object_section(out, bss_name, 8, 3, headers, 24, 0, 0, 8, 0);
     }
     if relocations != strings {
         object_section(out, rel_name, 4, 64, relocations, strings - relocations, 2, 1, 8, 24);

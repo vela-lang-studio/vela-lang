@@ -116,6 +116,7 @@ xeno_rt_vector(uint64_t, _u64)
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/openat2.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -151,6 +152,31 @@ static inline int xeno_rt_parent(const xeno_rt_vec *path, char name[4096], const
         parent = leaf == 1 ? "/" : name;
     }
     return xeno_rt_open(parent, O_DIRECTORY);
+}
+
+// A program owns at most one directory lock. The descriptor never enters Xeno values.
+static int xeno_rt_locked = -1;
+static inline _Bool xeno_rt_fs_lock(const xeno_rt_vec *path, _Bool shared, size_t pos) {
+    (void)pos;
+    char name[4096];
+    if (xeno_rt_locked >= 0 || !xeno_rt_path(path, name)) return 0;
+    int dir = xeno_rt_open(name, O_DIRECTORY);
+    if (dir < 0) return 0;
+    while (flock(dir, shared ? LOCK_SH : LOCK_EX) != 0) {
+        if (errno == EINTR) continue;
+        close(dir);
+        return 0;
+    }
+    xeno_rt_locked = dir;
+    return 1;
+}
+
+static inline _Bool xeno_rt_fs_unlock(size_t pos) {
+    (void)pos;
+    int dir = xeno_rt_locked;
+    if (dir < 0) return 0;
+    xeno_rt_locked = -1;
+    return close(dir) == 0;
 }
 
 static inline _Bool xeno_rt_fs_cwd(xeno_rt_vec *out, size_t pos) {
