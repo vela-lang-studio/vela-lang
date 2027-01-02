@@ -1,0 +1,3 @@
+// The frontend checks both bounds. Only the proof target records them.
+fn record_write_ranges(out: &Vec<i64>) -> bool { return false; }
+fn emit_write_range(out: &mut Vec<i64>, slot: i64, first: i64, stop: i64, pos: i64) { return; }

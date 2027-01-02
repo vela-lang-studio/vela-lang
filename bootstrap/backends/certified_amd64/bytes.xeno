@@ -1,0 +1,81 @@
+fn set_little(data: &mut Vec<u8>, start: i64, n: i64, value: i64) {
+    let mut i = 0;
+    while i < n {
+        vec::set(data, start + i, u8((value >> (8 * i)) & 255));
+        i = i + 1;
+    }
+    return;
+}
+
+// Instruction encodings are written in instruction order. Immediates and
+// displacements instead use the target's explicit little-endian layout.
+fn x64(code: &mut Vec<u8>, bytes: i64) {
+    if bytes >= 256 { x64(code, bytes >> 8); }
+    vec::push(code, u8(bytes & 255));
+    return;
+}
+
+fn append_little(code: &mut Vec<u8>, n: i64, value: i64) {
+    let mut i = 0;
+    while i < n {
+        vec::push(code, u8((value >> (8 * i)) & 255));
+        i = i + 1;
+    }
+    return;
+}
+
+fn immediate(code: &mut Vec<u8>, value: i64) {
+    x64(code, 0x48_b8);
+    append_little(code, 8, value);
+    return;
+}
+
+fn argument_limit() -> i64 { return 6; }
+
+fn argument_register(slot: i64) -> i64 {
+    let registers = [7, 6, 2, 1, 8, 9];
+    return registers[slot];
+}
+
+fn load_argument(code: &mut Vec<u8>, slot: i64) {
+    let reg = argument_register(slot);
+    if reg >= 8 { x64(code, 0x4c_89); } else { x64(code, 0x48_89); }
+    x64(code, 0xc0 | ((reg & 7) << 3));
+    return;
+}
+
+fn machine_push(code: &mut Vec<u8>, slots: &mut Vec<i64>, binding: i64) {
+    x64(code, 0x50);
+    vec::push(slots, binding);
+    return;
+}
+
+fn slot_offset(slots: &Vec<i64>, binding: i64) -> i64 {
+    let n = vec::len(slots);
+    let mut i = n;
+    while i > 0 {
+        i = i - 1;
+        if vec::get(slots, i) == binding { return 8 * (n - i - 1); }
+    }
+    error(0, "missing certified local", "");
+    return 0;
+}
+
+fn relative(code: &mut Vec<u8>, opcode: i64) -> i64 {
+    x64(code, opcode);
+    append_little(code, 4, 0);
+    return vec::len(code);
+}
+
+fn patch_relative(code: &mut Vec<u8>, next: i64) {
+    let distance = vec::len(code) - next;
+    check(distance <= 0x7fff_ffff, 0, "certified branch too large");
+    set_little(code, next - 4, 4, distance);
+    return;
+}
+
+fn skip_else(code: &mut Vec<u8>, first: i64) -> i64 {
+    let second = relative(code, 0xe9);
+    patch_relative(code, first);
+    return second;
+}

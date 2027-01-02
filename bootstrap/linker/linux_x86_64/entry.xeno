@@ -1,0 +1,28 @@
+fn link_page_size() -> i64 {
+    return 4096;
+}
+
+fn link_machine() -> i64 {
+    return 62; // EM_X86_64
+}
+
+fn link_accepts_abi(os: i64, version: i64) -> bool {
+    return (os == 0 || os == 3) && version == 0;
+}
+
+fn link_readonly_section(kind: i64) -> bool {
+    // PROGBITS, NOTE, and Clang's X86_64_UNWIND records.
+    return kind == 1 || kind == 7 || kind == 0x7000_0001;
+}
+
+// Linux enters with argc at rsp and argv at rsp + 8. The C main wrapper
+// expects edi and rsi, then returns the exit code in eax.
+fn link_start(out: &mut Vec<u8>) -> i64 {
+    link_put(out, 0x0824748d48243c8b, 8); // mov edi, [rsp] / lea rsi, [rsp+8]
+    link_put(out, 0xe8, 1); // call main
+    let site = vec::len(out);
+    link_put(out, 0, 4);
+    link_put(out, 0x3cb8c789, 7); // mov edi, eax / mov eax, 60
+    link_put(out, 0x050f, 2); // syscall
+    return site;
+}

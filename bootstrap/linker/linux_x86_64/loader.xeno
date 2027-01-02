@@ -1,0 +1,16 @@
+fn link_loader_name() -> str {
+    return "/lib64/ld-linux-x86-64.so.2";
+}
+
+fn link_import_stub(out: &mut Vec<u8>) {
+    link_put(out, 0x25ff, 6); // jmp [rip+disp32]
+    return;
+}
+
+fn link_bind_import(out: &mut Vec<u8>, stub: i64, address: i64, index: i64) {
+    link_patch(out, 2, address, -4, stub + 2, 4);
+    link_put(out, address, 8);
+    link_put(out, (index << 32) | 6, 8); // R_X86_64_GLOB_DAT
+    link_put(out, 0, 8);
+    return;
+}

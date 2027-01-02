@@ -1,0 +1,44 @@
+fn certificate_file(index: i64) -> Vec<u8> {
+    let path = env::arg(index);
+    let mut data = vec::new(u8);
+    check(fs::read(&path, &mut data), 0, "cannot read certificate input");
+    return data;
+}
+
+fn publish_image(out: &Vec<i64>) {
+    let object = env::count() == 1 && option_is(0, "--object");
+    check(object || env::count() == 2, 0, "expected --object, --translate OBJECT, OBJECT PROOF or --check REPORT");
+    let f = proof_function(out, vec::get(out, 0));
+    let plan = certificate_plan(out, f);
+    let mut subject = vec::new();
+    reflect_subject(out, &mut subject, f, plan);
+    if object {
+        let candidate = encode_object(out, f, plan);
+        let mut j = 0;
+        while j < vec::len(&candidate) {
+            io::write(i64(vec::get(&candidate, j)));
+            j = j + 1;
+        }
+        return;
+    }
+    let automatic = option_is(0, "--translate");
+    let mut proof = vec::new();
+    let mut image = 1;
+    if !automatic {
+        let input = certificate_file(1);
+        let mut i = 0;
+        while i < vec::len(&input) {
+            vec::push(&mut proof, i64(vec::get(&input, i)));
+            i = i + 1;
+        }
+        validate_utf8(&proof, 0);
+        if option_is(0, "--check") {
+            check_axioms(plan.head >= 0, &proof);
+            return;
+        }
+        image = 0;
+    }
+    let code = certified_text(out, certificate_file(image));
+    emit_theorem(plan, &subject, &code, &proof, automatic);
+    return;
+}

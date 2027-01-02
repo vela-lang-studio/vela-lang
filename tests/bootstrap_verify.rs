@@ -6,8 +6,18 @@ use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+#[path = "bootstrap_verify/certificate.rs"]
+mod certificate;
+#[path = "bootstrap_verify/ranges.rs"]
+mod ranges;
+#[path = "bootstrap_verify/sequences.rs"]
+mod sequences;
+
+#[path = "support/child.rs"]
+mod child;
+
 fn run(command: &mut Command) -> Output {
-    let out = command.output().unwrap();
+    let out = child::output(command);
     assert!(
         out.status.success() && out.stderr.is_empty(),
         "{command:?}: {out:?}"
@@ -15,8 +25,8 @@ fn run(command: &mut Command) -> Output {
     out
 }
 
-fn verifier() -> TempDir {
-    let work = tempfile::tempdir().unwrap();
+fn verifier(target: &str) -> TempDir {
+    let work = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let dir = work.path();
     let compiler = run(&mut Command::new("scripts/bootstrap-native-source.py"));
     fs::write(dir.join("compiler.xeno"), compiler.stdout).unwrap();
@@ -26,11 +36,11 @@ fn verifier() -> TempDir {
         .output()
         .unwrap();
     assert!(seed.status.success(), "{seed:?}");
-    let source = run(Command::new("scripts/bootstrap-native-source.py").arg("--verify"));
+    let source = run(Command::new("scripts/bootstrap-native-source.py").arg(format!("--{target}")));
     fs::write(dir.join("verify.xeno"), source.stdout).unwrap();
     for (compiler, input, output) in [
         ("stage1", "compiler.xeno", "stage2"),
-        ("stage2", "verify.xeno", "verify"),
+        ("stage2", "verify.xeno", target),
     ] {
         let image = run(Command::new(dir.join(compiler))
             .env("PATH", "/nonexistent")
@@ -60,8 +70,18 @@ fn replay(dir: &Path, script: &str) -> String {
 
 #[test]
 fn self_hosted_verification_is_replayed_by_z3() {
-    let work = verifier();
+    let work = verifier("verify");
     let dir = work.path();
+    sequences::text(dir);
+    sequences::vectors(dir);
+    sequences::short_circuit(dir);
+    sequences::loop_effects(dir);
+    sequences::exclusive(dir);
+    sequences::vector_lengths(dir);
+    ranges::direct(dir);
+    ranges::forwarding(dir);
+    ranges::inductive_ranges(dir);
+    ranges::all_intervals(dir);
     recursive_termination(dir);
     loop_termination(dir);
     defined_invariants(dir);

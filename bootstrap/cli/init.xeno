@@ -64,6 +64,7 @@ fn driver_init() {
     let source = project_init_source(library);
     let lock = project_init_lock(&root, &manifest, &source);
     host_create_dirs(&root);
+    host_lock(&root, false);
     driver_vacant(&root, "Xeno.toml", "Xeno.lock");
     let src = pkg_join(&root, "src");
     host_create_dirs(&src);
@@ -76,5 +77,6 @@ fn driver_init() {
     host_create(&config, &manifest);
     host_create(&entry, &source);
     host_create(&pins, &lock);
+    host_unlock();
     return;
 }

@@ -1,0 +1,79 @@
+# 自举验证器中的文本、向量和写入范围
+
+这一步覆盖 [V02、V08、V09a、V09b、V09d、V10 和 V16](requirements.md)。验证器用 Xeno 从受检源程序生成 QF_AUFBV 查询，依赖外部 Z3。它支持文本、拥有者向量、共享和独占向量借用及 `modifies`。本页的证据涉及源程序契约，不覆盖分配器、资源耗尽或通用机器码实现。
+
+## 独立重放
+
+按[自举验证器的构建步骤](bootstrap-verification.md#复验)生成 `$work/verify` 后，在项目根目录复验这四个示例。运行前在新建的临时目录中设置 `work`，以下重定向会覆盖同名输出。
+
+```sh
+set -eu
+for example in drain text_bytes returned write_range; do
+    bootstrap/verification/check.sh "$work/verify" --total < "examples/verified/$example.xeno"
+done
+src=examples/verified/write_range.xeno
+"$work/verify" --total < "$src" > "$work/ranges.smt2"
+z3 -t:5000 -T:30 "$work/ranges.smt2" > "$work/ranges.answers"
+sort "$work/ranges.answers" | uniq -c
+"$work/verify" --total --check "$work/ranges.answers" < "$src"
+```
+
+报文示例实测返回 4 条 `sat`，表示四个函数的前置条件都可以满足。另有 88 条 `unsat`，表示各项反例查询无解。仅计数不验证这些响应的顺序和含义。日常验证应使用进程脚本，它以同一份输入快照运行查询、求解和逐项检查。遇到反例、未知、超时、求解器报错或不完整响应都必须失败。
+
+把清空范围扩大到报文尾部，或删去递归前的弹出操作，两项都应失败。
+
+```sh
+sed 's/2, 4);/2, 5);/' "$src" > "$work/expanded.xeno"
+sed '/let last = vec::pop(xs);/d' examples/verified/drain.xeno > "$work/stalled.xeno"
+for example in expanded stalled; do
+    if bootstrap/verification/check.sh "$work/verify" --total < "$work/$example.xeno"; then
+        exit 1
+    fi
+done
+```
+
+在当前示例上，前者报告字节 683 的断言反例，后者报告字节 142 的递归度量反例。字节偏移随源码编辑变化。
+
+## 文本和向量
+
+[序列验证](../bootstrap/verification/sequences.xeno)与种子共享[UTF-8 模型](../src/verification/utf8.smt2)。它对所有合法字符串保留原字节，检查文本访问的负下标和上界。对长度为 1 的任意文本要求首字节等于 255，会在入口得到不一致诊断。只有使用文本的程序才附加这个模型。
+
+[向量](../bootstrap/verification/vectors.xeno)支持八种定宽整数，按元素位宽读取。构造、移动、返回、共享和独占借用都沿用前端的所有权检查。追加要证明长度不溢出，弹出要证明非空，读写要证明下标有效。独占调用先保存 `old` 与度量，再用独立的新向量替代原值，调用者只能使用公开后置。后置表达式还要对任意合法输出按次序检查求值安全。
+
+架构复查定位了两处影响证明的状态更新。短路的右侧可以弹出元素，跳过该表达式的路径必须保留入口状态。循环中的向量可能仅通过条件、内层循环或独占调用写入，归纳入口须同时考虑这些路径。现在独占操作先解析到原绑定，供调用、循环与短路汇合共同使用。修改元素保留长度，追加和弹出可改变长度。机器码证书继续显式拒绝序列，源级验证不覆盖分配器和内存实现。
+
+[回归](../tests/bootstrap_verify/sequences.rs)覆盖嵌套短路、循环后续迭代、八种元素和缺少长度保证的后置。[递归清空](../examples/verified/drain.xeno)、[逐字节读取](../examples/verified/text_bytes.xeno)和[返回向量](../examples/verified/returned.xeno)分别通过 24、27、10 条总正确性查询。删掉清空函数的弹出操作会在递归调用处给出度量未下降的反例。脚本根据 SMT 逻辑核对 `scalar obligations` 或 `sequence obligations` 摘要。
+
+## 受限向量写入
+
+自举验证器检查[写入范围](write-ranges.md)。前端从同一入口处理边界的类型和纯度，[证明层](../bootstrap/verification/ranges.xeno)再检查边界表达式可求值且满足 `0 <= first <= stop <= len`。两端的值在函数入口保存。受限向量只能在可写区间执行 `set`，也不能执行 `push` 或 `pop`。普通生成目标选用[擦除回调](../bootstrap/ir/erase_ranges.xeno)，无需在运行时保存这些值。
+
+调用和循环归纳都保留受限向量的长度以及半开区间之外的元素。区间内取任意值，调用者还可使用已验证的公开后置。向独占参数转交时，证明被调者允许的写入集合是本次获准写入集合的子集。空集合总是满足包含关系。受限向量不能转交给没有范围的独占向量形参。即使显式限制了写入范围，`ensures` 自身的求值安全仍要对任意合法输出检查。
+
+架构复查把[向量长度与一元读函数](../bootstrap/verification/elements.xeno)分开。下标界限只依赖长度，连续改写 40 个元素后查询长度无需穿过全部更新。归纳入口按绑定合并写入效果，每个可能被写入的向量只引入一个新读函数，每次具体写入仍须履行义务。
+
+[独立测试](../tests/bootstrap_verify/ranges.rs)穷举长度为 3 的向量上 10 个合法区间，各试 3 个写入下标和 10 个转交区间。真实 Z3 对 130 种情况的结果都与具体下标集合一致。[报文清空](../examples/verified/write_range.xeno)实测通过 92 条总正确性查询，把清空范围扩大到结束标记会触发断言反例。
+
+另对标准库的六个向量字节序写入函数，使用任意合法偏移和任意范围外下标检查长度与该处元素均保持。实际查询数包含测试入口、包装函数以及库中被调用的函数。16 位小端与大端各 42 条，32 位各 78 条，64 位各 154 条。可用下面的包装重放。
+
+```sh
+for width in 2 4 8; do
+    for order in le be; do
+        ty=u$((width * 8))
+        bootstrap/verification/check.sh "$work/verify" --total <<EOF
+fn main(){return;}
+fn encode(data:&mut Vec<i64>, at:i64, v:$ty, i:i64)
+    requires 0<=at && at<=vec::len(data)-$width;
+    requires 0<=i && i<vec::len(data);
+    requires i<at || i>=at+$width;
+    ensures vec::len(data)==old(vec::len(data));
+    ensures vec::get(data,i)==old(vec::get(data,i));
+{bytes::write_${ty}_$order(data,at,v);return;}
+EOF
+    done
+done
+```
+
+## 证明边界
+
+向量与文本的安全依赖受检前端的借用、移动和类型判定。向量长度采用非负的 64 位有符号数，逻辑容量没有分配器和主机地址空间模型。验证器不检查外部 C 导入和文件或进程操作的行为，此类程序会被拒绝。尚未从 Z3 模型恢复具体反例参数。机器码路径仍按[独立证书](bootstrap-certificates.md)的子集执行。

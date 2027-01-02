@@ -1,0 +1,73 @@
+// The name table is append-only, so an archive scan can follow new
+// undefined references without retaining references into a moving buffer.
+struct link_global { name: link_span, address: i64, size: i64, info: i64, next: i64 }
+
+fn link_global_at(globals: &Vec<i64>, i: i64) -> link_global {
+    return link_global { name: link_part(globals, i + 1), address: vec::get(globals, i + 3),
+                         size: vec::get(globals, i + 4), info: vec::get(globals, i + 5), next: i + 6 };
+}
+
+fn link_resolve(globals: &mut Vec<i64>, i: i64, address: i64, size: i64, info: i64) {
+    vec::set(globals, i + 3, address);
+    vec::set(globals, i + 4, size);
+    vec::set(globals, i + 5, info);
+    return;
+}
+
+// A global entry adds its address, size and ELF info/visibility to the name.
+fn link_define(globals: &mut Vec<i64>, data: &Vec<u8>, name: link_span, address: i64, size: i64, info: i64) {
+    let existing = link_find(globals, data, name);
+    if existing == 0 {
+        link_insert(globals, data, name);
+        vec::push(globals, address);
+        vec::push(globals, size);
+        vec::push(globals, info);
+    } else {
+        if address == 0 { return; }
+        let prior = link_global_at(globals, existing);
+        if prior.address != 0 && (info & 255) >> 4 == 2 { return; }
+        if prior.address != 0 && (prior.info & 255) >> 4 == 1 {
+            link_reject_name(data, name, "duplicate strong definition");
+        }
+        link_resolve(globals, existing, address, size, info);
+    }
+    return;
+}
+
+fn link_main(data: &Vec<u8>, globals: &Vec<i64>) -> i64 {
+    let mut i = link_first_name();
+    while i < vec::len(globals) {
+        let global = link_global_at(globals, i);
+        if global.address != 0 && link_matches(data, global.name, "main") {
+            link_check((global.info & 15) == 2, "main is not a function");
+            return global.address;
+        }
+        i = global.next;
+    }
+    return 0;
+}
+
+// Capture definitions before subsequent inputs resolve the imports of
+// the first object. An imported name is not a source-level export.
+fn link_exports(exports: &mut Vec<i64>, data: &Vec<u8>, globals: &Vec<i64>) {
+    let mut i = link_first_name();
+    while i < vec::len(globals) {
+        let global = link_global_at(globals, i);
+        if global.address != 0 { link_insert(exports, data, global.name); }
+        i = global.next;
+    }
+    return;
+}
+
+fn link_hide_helpers(globals: &mut Vec<i64>, data: &Vec<u8>, exports: &Vec<i64>) {
+    let mut i = link_first_name();
+    while i < vec::len(globals) {
+        let global = link_global_at(globals, i);
+        if global.address != 0 && link_find(exports, data, global.name) == 0 {
+            let hidden = (global.info & 0xfcff) | 0x200; // STV_HIDDEN
+            link_resolve(globals, i, global.address, global.size, hidden);
+        }
+        i = global.next;
+    }
+    return;
+}

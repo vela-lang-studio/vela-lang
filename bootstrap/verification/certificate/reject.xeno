@@ -1,0 +1,9 @@
+// The AMD64 model has no sequence or allocator semantics.
+fn proof_sequence(out: &mut Vec<i64>, ty: i64) -> bool { return false; }
+
+fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    error(name, "unsupported builtin in verification", "");
+    return;
+}
+fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) { unsupported(out); return; }
+fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) { unsupported(out); return; }

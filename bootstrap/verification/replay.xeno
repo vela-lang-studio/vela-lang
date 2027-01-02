@@ -9,17 +9,6 @@ fn total_proof() -> bool {
     return env::count() == 1 || env::count() == 3;
 }
 
-fn option_is(index: i64, name: str) -> bool {
-    let arg = env::arg(index);
-    if vec::len(&arg) != text::len(name) { return false; }
-    let mut i = 0;
-    while i < vec::len(&arg) {
-        if i64(vec::get(&arg, i)) != text::byte(name, i) { return false; }
-        i = i + 1;
-    }
-    return true;
-}
-
 fn solver_input() -> Vec<i64> {
     let mut smt = vec::new();
     vec::push(&mut smt, 0);
@@ -60,12 +49,12 @@ fn check_response(smt: &mut Vec<i64>, pos: i64, reason: str, consistency: bool) 
     return;
 }
 
-fn finish_responses(smt: &Vec<i64>) {
+fn finish_responses(smt: &Vec<i64>, features: i64) {
     if vec::len(smt) > 1 {
         check(vec::get(smt, 1) == vec::len(smt), 0, "unexpected solver response");
         io::print("checked ");
         io::print(vec::get(smt, 2));
-        io::print(" scalar obligations");
+        if features == 0 { io::print(" scalar obligations"); } else { io::print(" sequence obligations"); }
         if total_proof() { io::print(" (total correctness)"); }
         io::write(10);
     }

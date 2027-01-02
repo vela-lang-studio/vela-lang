@@ -112,7 +112,10 @@ fn an_independent_driver_rebuilds_itself_and_a_locked_offline_project() {
             &["build", "--verified", "small.xeno", "-o", "failed"][..],
             "option",
         ),
-        (&["build", "--emit", "shared", "-o", "failed"][..], "option"),
+        (
+            &["build", "--emit", "unknown", "-o", "failed"][..],
+            "option",
+        ),
     ] {
         let result = run(dir, &driver, args);
         assert!(!result.status.success(), "{args:?}");
@@ -362,8 +365,9 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         let model = format!("{name}.lean");
         fs::copy(Path::new("proof").join(&model), models.join(model)).unwrap();
     }
-    // Exercise embedding independently of the optional certificate emitter.
-    fs::write(targets.join("certificate"), "cli/stream.xeno\n").unwrap();
+    let utf8 = Path::new("src/verification/utf8.smt2");
+    fs::create_dir_all(dir.join(utf8).parent().unwrap()).unwrap();
+    fs::copy(utf8, dir.join(utf8)).unwrap();
     let assembly = Path::new("src/backends/x86_64/runtime.S");
     fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
     fs::copy(assembly, dir.join(assembly)).unwrap();
@@ -396,7 +400,34 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     ] {
         packed(mode, name);
     }
+    let verification = fs::read_to_string(dir.join("verification.xeno")).unwrap();
+    assert!(verification.contains("fn utf8_model() -> str"));
+    assert!(verification.contains("(define-sort Text"));
+    assert!(!verification.contains("fn lean_model() -> str"));
     let embedded = fs::read_to_string(dir.join("models.xeno")).unwrap();
+    assert!(!embedded.contains("fn utf8_model() -> str"));
+    success(run(
+        dir,
+        &driver,
+        &["build", "models.xeno", "-o", "certifier"],
+    ));
+    let proof = Path::new("proof/examples/successor.lean");
+    let source = Path::new("proof/examples/successor.xeno");
+    let generated = success(
+        Command::new(dir.join("certifier"))
+            .arg("--object")
+            .stdin(fs::File::open(source).unwrap())
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap(),
+    );
+    let expected = xeno::certify(
+        &fs::read_to_string(source).unwrap(),
+        Some(&fs::read_to_string(proof).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(generated, expected.object);
     for part in ["model", "loop", "steps", "prefix", "calls"] {
         assert!(embedded.contains(&format!("fn lean_{part}() -> str")));
     }
@@ -539,3 +570,9 @@ fn init_refuses_conflicting_entries_before_publishing_any_source() {
     assert!(!run(dir, &driver, &["init", "alias/sub"]).status.success());
     assert!(!dir.join("target_dir/sub").exists());
 }
+
+#[path = "selfhost/edits.rs"]
+mod edits;
+
+#[path = "selfhost/link.rs"]
+mod link;

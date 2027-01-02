@@ -1,0 +1,20 @@
+fn link_call_relocation(kind: i64) -> bool {
+    return kind == 4; // R_X86_64_PLT32
+}
+
+// A locally bound PLT32 reference resolves like PC32. Check S + A - P
+// before narrowing the signed displacement to the instruction width.
+fn link_patch(out: &mut Vec<u8>, kind: i64, target: i64, addend: i64, place: i64, room: i64) {
+    link_check(kind == 2 || kind == 4, "unsupported x86-64 relocation");
+    link_check(room >= 4, "invalid ELF relocation offset");
+    link_check(addend >= -0x8000_0000 && addend <= 0x7fff_ffff, "unsupported relocation addend");
+    let delta = target + addend - place;
+    link_check(delta >= -0x8000_0000 && delta <= 0x7fff_ffff, "relocation out of range");
+    link_set(out, place, delta, 4);
+    return;
+}
+
+fn link_bind_entry(out: &mut Vec<u8>, site: i64, target: i64) {
+    link_patch(out, 2, target, -4, site, 4);
+    return;
+}

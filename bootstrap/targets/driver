@@ -1,11 +1,14 @@
 sources
+ir/erase_ranges.xeno
 backends/x86_64/sources
 backends/header/sources
+linker/sources
 project/sources
 project/checksum.xeno
 project/lock.xeno
 project/edit.xeno
 host/files.xeno
 host/dirs.xeno
+host/publish.xeno
 pack/sources
 cli/sources

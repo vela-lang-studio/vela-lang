@@ -1,0 +1,75 @@
+// An exclusive actual must denote a binding, which cannot be moved or
+// borrowed again while evaluating the remaining arguments. Resolve its
+// slot once, before the loop write analysis and the proof traversal.
+fn index_writes(out: &mut Vec<i64>, f: ProofFunction) {
+    let mut slots = vec::new();
+    let mut i = f.body;
+    while i < f.post {
+        let op = proof_step(out, i);
+        if op.kind == 2 && is_exclusive(type_of(op.id)) {
+            let index = op.id >> 32;
+            while vec::len(&slots) <= index { vec::push(&mut slots, 0); }
+            vec::set(&mut slots, index, proof_slot(op.a));
+        }
+        if op.kind >= 22 && op.kind <= 24 {
+            let slot = vec::get(&slots, op.a >> 32);
+            assert slot >= 2;
+            vec::set(out, i + 3, slot);
+        }
+        if op.kind == 12 {
+            let target = vec::get(out, op.a);
+            let mut j = 0;
+            while j < op.b {
+                if is_exclusive(vec::get(out, target + 7 + j)) {
+                    let argument = i + 5 + j;
+                    let slot = vec::get(&slots, vec::get(out, argument) >> 32);
+                    assert slot >= 2;
+                    // Negative operands identify the caller binding for writeback.
+                    vec::set(out, argument, -slot);
+                }
+                j = j + 1;
+            }
+        }
+        i = after_step(i, op);
+    }
+    return;
+}
+
+fn prove_vector_write(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
+    temps: &mut Vec<i64>, at: i64, op: ProofStep) {
+    if op.kind == 20 {
+        let contents = arbitrary(smt, type_of(op.id));
+        let zero = constant(smt, 14, 0);
+        remember(temps, op.id, with_length(smt, contents, zero));
+        return;
+    }
+    let source = vec::get(state, op.a);
+    let size = sequence_length(smt, source);
+    let path_id = vec::get(state, 0);
+    if op.kind == 24 {
+        let index = temporary(temps, op.b);
+        let value = temporary(temps, vec::get(out, at + 5));
+        let valid = binary(smt, 2, "bvult", index, size);
+        query(smt, path_id, valid, op.pos, "vector index", false);
+        prove_write(smt, state, op.a, index, op.pos);
+        vec::set(state, op.a, store_element(smt, source, index, value, size));
+        return;
+    }
+    prove_write(smt, state, op.a, 0, op.pos);
+    let one = constant(smt, 14, 1);
+    if op.kind == 22 {
+        let limit = constant(smt, 14, 0x7fff_ffff_ffff_ffff);
+        let room = binary(smt, 2, "bvult", size, limit);
+        query(smt, path_id, room, op.pos, "vector length overflow", false);
+        let longer = binary(smt, 14, "bvadd", size, one);
+        vec::set(state, op.a, store_element(smt, source, size, temporary(temps, op.b), longer));
+    } else {
+        assert op.kind == 23;
+        let nonempty = binary(smt, 2, "bvuge", size, one);
+        query(smt, path_id, nonempty, op.pos, "empty vector", false);
+        let last = binary(smt, 14, "bvsub", size, one);
+        remember(temps, op.id, element_at(smt, source, last));
+        vec::set(state, op.a, with_length(smt, source, last));
+    }
+    return;
+}

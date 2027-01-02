@@ -1,0 +1,62 @@
+struct link_elf {
+    image: link_span,
+    sections: link_span,
+    symbol_table: i64,
+    symbols: link_span,
+    strings: link_span
+}
+
+fn link_section(sections: link_span, index: i64) -> i64 {
+    link_check(index >= 0 && index < (sections.end - sections.start) / 64, "invalid ELF section index");
+    return sections.start + index * 64;
+}
+
+fn link_contents(data: &Vec<u8>, image: link_span, section: i64) -> link_span {
+    return link_region(image, link_read(data, section + 24, 8), link_read(data, section + 32, 8));
+}
+
+// Validate table extents before following section and symbol links.
+// The section-name and symbol-name string tables may be the same.
+fn link_object(data: &Vec<u8>, image: link_span) -> link_elf {
+    return link_read_elf(data, image, 1, 2);
+}
+
+fn link_read_elf(data: &Vec<u8>, image: link_span, file_type: i64, table_type: i64) -> link_elf {
+    let h = image.start;
+    let valid = image.end - h >= 64 && link_read(data, h, 4) == 0x464c457f &&
+        link_read(data, h + 4, 3) == 0x010102 && link_read(data, h + 16, 2) == file_type &&
+        link_accepts_abi(link_byte(data, h + 7), link_byte(data, h + 8)) &&
+        link_read(data, h + 18, 2) == link_machine() &&
+        link_read(data, h + 20, 4) == 1 && link_read(data, h + 52, 2) == 64 &&
+        link_read(data, h + 58, 2) == 64;
+    if file_type == 3 { link_check(valid, "expected a compatible ELF shared library"); }
+    link_check(valid, "expected a compatible relocatable ELF .o file");
+    let count = link_read(data, h + 60, 2);
+    let sections = link_region(image, link_read(data, h + 40, 8), count * 64);
+    link_check(count > 0 && count < 0xff00, "unsupported ELF section table");
+    link_check(link_read(data, sections.start + 4, 4) == 0, "invalid ELF null section");
+    let mut symbol_table = 0;
+    let mut symbols = link_span { start: h, end: h };
+    let mut strings = symbols;
+    let mut i = 1;
+    while i < count {
+        let section = link_section(sections, i);
+        let kind = link_read(data, section + 4, 4);
+        if kind != 8 {
+            let bytes = link_contents(data, image, section);
+            if kind == table_type {
+                link_check(symbols.start == symbols.end && link_read(data, section + 56, 8) == 24,
+                           "invalid ELF symbol table");
+                symbol_table = section;
+                symbols = bytes;
+                let n = symbols.end - symbols.start;
+                link_check(n >= 24 && n % 24 == 0, "invalid ELF symbol table");
+                let names = link_section(sections, link_read(data, section + 40, 4));
+                link_check(link_read(data, names + 4, 4) == 3, "invalid ELF string table");
+                strings = link_contents(data, image, names);
+            }
+        }
+        i = i + 1;
+    }
+    return link_elf { image: image, sections: sections, symbol_table: symbol_table, symbols: symbols, strings: strings };
+}
