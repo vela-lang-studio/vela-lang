@@ -4,9 +4,16 @@ fn c_linkage() -> bool {
 
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let h = 3 + vec::len(functions);
-    while vec::len(out) < h + 176 { vec::push(out, 0); }
+    zero_until(out, h + 64);
     vec::set(out, 0, h);
+    if vec::get(functions, 6) == 1 {
+        begin_object(out, s, functions, entry);
+        return;
+    }
+    zero_until(out, h + 176);
+    vec::set(out, 3, h + 176);
     machine(out, runtime_image());
+    if vec::get(functions, 6) == 2 { return; }
     let start = vec::len(out) - h;
 
     // ELF64, little-endian, ET_DYN, EM_X86_64. No interpreter or section table.
@@ -36,6 +43,10 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
 }
 
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    if vec::get(functions, 6) == 1 {
+        end_object(out, functions, entry);
+        return;
+    }
     let h = vec::get(out, 0);
     let size = vec::len(out) - h;
     // This also bounds all relative displacements, including calls and literals.

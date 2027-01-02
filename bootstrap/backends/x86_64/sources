@@ -1,5 +1,6 @@
 assembler.xeno
 elf.xeno
+object.xeno
 calls.xeno
 sequences.xeno
 storage.xeno
