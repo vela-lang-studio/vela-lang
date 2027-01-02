@@ -821,3 +821,46 @@ fn oversized_functions_are_rejected_before_emitting_invalid_modules() {
         assert!(err.message.contains(limit), "{err:?}");
     }
 }
+
+#[test]
+fn jit_accepts_only_a_final_success_frame_at_offset_zero() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("program.xeno");
+    fs::write(&file, "fn main() { io::write(65); return; }").unwrap();
+    let runner = dir.path().join("node");
+    fs::write(
+        &runner,
+        r#"#!/usr/bin/python3
+import os, sys
+data = sys.stdin.buffer
+data.read(int.from_bytes(data.read(4), "little"))
+sys.stdout.buffer.write(bytes.fromhex("410000000000" + os.environ["END_FRAME"]))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
+    let probe = |frame: &str| {
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .arg("run")
+            .arg(&file)
+            .arg("--jit")
+            .env("PATH", dir.path())
+            .env("END_FRAME", frame)
+            .output()
+            .unwrap()
+    };
+    let done = "020100000000";
+    let valid = probe(done);
+    assert!(valid.status.success(), "{valid:?}");
+    assert_eq!(&valid.stdout, b"A");
+    for tail in ["020101000000", "020100000000ff", "020100000000020100000000"] {
+        let bad = probe(tail);
+        assert!(!bad.status.success(), "{tail}");
+        assert_eq!(&bad.stdout, b"A", "{tail}");
+        assert!(
+            String::from_utf8_lossy(&bad.stderr).contains("invalid response from Wasm JIT"),
+            "{bad:?}"
+        );
+    }
+}
