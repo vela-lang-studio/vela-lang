@@ -1,6 +1,6 @@
-// Linux x86-64 static PIE emitter.
-// Before the ELF bytes, out holds the ELF start, return label, argument words,
-// then a label per function indexed by the front end's signature offset.
+// Before the ELF bytes, out holds the image start, return label, argument
+// words and runtime start. Function labels use 3 + the signature offset,
+// leaving the type table's reserved slots available for file metadata.
 
 fn machine(out: &mut Vec<i64>, hex: str) {
     let mut i = 0;
@@ -83,7 +83,7 @@ fn define(out: &mut Vec<i64>, label: i64) {
 }
 
 fn runtime_branch(out: &mut Vec<i64>, op: i64, offset: i64) {
-    let target = vec::get(out, 0) + 176 + offset;
+    let target = vec::get(out, 3) + offset;
     let site = branch(out, op);
     patch(out, site, target);
     return;
