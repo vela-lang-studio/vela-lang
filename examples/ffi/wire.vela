@@ -1,0 +1,12 @@
+pub extern "C" fn v_exchange_be(#[ptr_len] packet: &mut [u8], at: i64, value: u16) -> u16
+    requires 0 <= at && at <= packet.len() - 2;
+    modifies packet[at..at + 2];
+    ensures u8(result >> 8) == old(packet[at]);
+    ensures u8(result & u16(0xff)) == old(packet[at + 1]);
+    ensures packet[at] == u8(value >> 8);
+    ensures packet[at + 1] == u8(value & u16(0xff));
+{
+    let previous = bytes::load_u16_be(&packet[at..]);
+    bytes::store_u16_be(&mut packet[at..], value);
+    return previous;
+}

@@ -1,0 +1,21 @@
+fn packet_size(payload:i64, header:i64) -> i64
+    requires 0 <= payload;
+    requires payload <= 65535;
+    requires 0 <= header;
+    requires header <= 1024;
+    ensures result == payload + header;
+{ return payload + header; }
+
+pub extern "C" fn framed_size(payload:i64, options:i64) -> i64
+    requires 0 <= payload;
+    requires payload <= 65535;
+    requires 0 <= options;
+    requires options <= 1020;
+    ensures result == payload + (options + 4) + (options + 4);
+{
+    let mut header = options;
+    header = header + 4;
+    assert header <= 1024;
+    let size = packet_size(payload, header);
+    return size + header;
+}

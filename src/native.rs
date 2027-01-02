@@ -1,6 +1,7 @@
 use crate::{Diagnostic, Program, ir::*};
 use std::fmt::Write;
 
+mod buffers;
 mod build;
 mod records;
 
@@ -61,17 +62,41 @@ fn signature(program: &Program, id: usize, function: &Function) -> String {
         if index > 0 {
             sig.push_str(", ");
         }
-        write!(sig, "{} vela_rt_v{index}", c_type(program, param.ty)).unwrap();
+        if function.abi != Abi::Vela
+            && let Ty::Slice(slice) = param.ty
+        {
+            let item = c_type(program, Ty::Int(slice.item));
+            let qual = if slice.exclusive { "" } else { "const " };
+            write!(
+                sig,
+                "{qual}{item} *vela_rt_p{index}, size_t vela_rt_n{index}"
+            )
+            .unwrap();
+        } else {
+            write!(sig, "{} vela_rt_v{index}", c_type(program, param.ty)).unwrap();
+        }
     }
     sig.push(')');
     sig
 }
 
 impl Program {
+    fn c_buffers(&self) -> bool {
+        self.functions.iter().any(|f| {
+            f.abi != Abi::Vela
+                && f.locals[..f.params]
+                    .iter()
+                    .any(|p| matches!(p.ty, Ty::Slice(_)))
+        })
+    }
+
     pub fn c_header(&self) -> String {
         let mut header = String::from("#include <stdint.h>\n");
-        if self.records.iter().any(|r| r.c_abi) {
+        let records = self.records.iter().any(|r| r.c_abi);
+        if records || self.c_buffers() {
             header.push_str("#include <stddef.h>\n");
+        }
+        if records {
             self.declare_records(&mut header, true);
         }
         for (id, function) in self.functions.iter().enumerate() {
@@ -101,7 +126,7 @@ impl Program {
             && !self.functions.iter().any(|f| f.abi == Abi::ExportC)
         {
             return Err(Diagnostic::new(
-                0,
+                self.root_base,
                 "an object requires at least one exported C function",
             ));
         }
@@ -116,6 +141,9 @@ impl Program {
             out.push_str("#define vela_rt_freestanding 1\n");
         }
         out.push_str(include_str!("native/runtime.h"));
+        if self.c_buffers() {
+            out.push_str(include_str!("native/buffers.h"));
+        }
         if target == NativeTarget::Freestanding
             && (!self.records.is_empty() || !self.arrays.is_empty())
         {
@@ -185,6 +213,9 @@ impl Emitter<'_> {
 
     fn function(&mut self) -> Result<(), Diagnostic> {
         let function = self.function;
+        if function.abi == Abi::ExportC {
+            self.bind_buffers();
+        }
         // A return can jump past a nested declaration. Start every owner slot empty.
         for (id, local) in function.locals.iter().enumerate().skip(function.params) {
             if local.ty == Ty::Vector {
@@ -470,8 +501,16 @@ impl Emitter<'_> {
             }
             Kind::Local(id) => format!("vela_rt_v{id}"),
             Kind::Call(id, args) => {
-                let name = symbol(*id, &self.program.functions[*id]);
-                let values = self.arguments(args)?;
+                let callee = &self.program.functions[*id];
+                let name = symbol(*id, callee);
+                let mut values = self.arguments(args)?;
+                if callee.abi != Abi::Vela {
+                    for (arg, value) in args.iter().zip(&mut values) {
+                        if matches!(arg.ty, Ty::Slice(_)) {
+                            *value = format!("({value}).data, (size_t)({value}).len");
+                        }
+                    }
+                }
                 self.call(&name, &values, expr.ty)
             }
             Kind::Neg(inner) => {

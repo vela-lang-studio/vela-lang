@@ -2,6 +2,7 @@
 mod division;
 mod elf;
 mod fragment;
+mod ranges;
 mod records;
 mod vector;
 
@@ -35,6 +36,8 @@ impl Program {
             relocations: None,
             literals: Vec::new(),
             returns: Vec::new(),
+            ranges: ranges::Ranges::default(),
+            cursor: None,
         };
         code.bytes.extend_from_slice(rt::CODE);
         let entry = code.bytes.len();
@@ -73,6 +76,8 @@ struct Emitter<'a> {
     calls: Vec<(usize, usize)>,
     literals: Vec<(usize, std::sync::Arc<str>)>,
     returns: Vec<usize>,
+    ranges: ranges::Ranges,
+    cursor: Option<usize>,
     bytes: Vec<u8>,
     relocations: Option<fragment::Relocations>,
 }
@@ -271,6 +276,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_function(&mut self) -> Result<(), Diagnostic> {
+        self.ranges.clear();
         let f = self.function;
         let result = f.locals.len();
         if result > (i32::MAX / 8 - 2) as usize {
@@ -366,18 +372,28 @@ impl<'a> Emitter<'a> {
                 Stmt::Let(id, value) => {
                     self.expr(value)?;
                     self.store(*id, value.ty);
+                    self.ranges.bind(*id, value);
                 }
-                Stmt::Assign(id, value) => self.assign(*id, value)?,
+                Stmt::Assign(id, value) => {
+                    self.assign(*id, value)?;
+                    self.ranges.forget(*id);
+                }
                 Stmt::While(cond, invariants, body) => {
+                    if invariants.is_empty() {
+                        self.vector_loop(cond, body);
+                    }
                     // Enter at the test, then take only one branch per iteration.
                     let enter = self.branch(&[0xe9]);
                     let start = self.bytes.len();
+                    let guard = self.ranges.enter(cond, &body.stmts);
                     self.block(body)?;
+                    self.ranges.exit(guard);
                     self.patch(enter, self.bytes.len());
                     for inv in invariants {
                         self.check(inv, rt::INVARIANT)?;
                     }
                     let repeat = self.false_branch(cond)? ^ 1;
+                    self.cursor = None;
                     let distance = start as i64 - self.bytes.len() as i64 - 2;
                     if let Ok(short) = i8::try_from(distance) {
                         self.bytes.extend([repeat - 0x10, short as u8]);
@@ -409,13 +425,19 @@ impl<'a> Emitter<'a> {
             if let Kind::Int(n) = right.kind
                 && let Ok(n) = i32::try_from(n)
             {
-                self.signed_immediate(0x81, 0xc0 | mode, reg, n);
+                if value.ty == Ty::I64 && n == 1 {
+                    // INC/DEC set signed overflow but leave unsigned carry unchanged.
+                    let step = if *op == Op::Add { 0xc0 } else { 0xc8 };
+                    self.bytes.extend([0x48 | reg >> 3, 0xff, step | (reg & 7)]);
+                } else {
+                    self.signed_immediate(0x81, 0xc0 | mode, reg, n);
+                }
             } else {
                 self.expr(right)?;
                 self.bytes
                     .extend([0x48 | reg >> 3, 0x01 | mode, 0xc0 | (reg & 7)]);
             }
-            self.check_arithmetic(value.ty, value.pos);
+            self.check_arithmetic(value);
             return Ok(());
         }
         self.expr(value)?;
@@ -481,6 +503,9 @@ impl<'a> Emitter<'a> {
                 self.bytes.extend([0x83, 0xf0, 0x01]); // xor eax, 1
             }
             Kind::Binary(op, left, right) => {
+                if *op == Op::Add && self.scaled_add(expr, left, right) {
+                    return Ok(());
+                }
                 if matches!(op, Op::And | Op::Or) {
                     self.expr(left)?;
                     self.bytes.extend([0x48, 0x85, 0xc0]);
@@ -498,18 +523,31 @@ impl<'a> Emitter<'a> {
                     && let Ok(n) = i32::try_from(value)
                     && (matches!(op, Op::Add | Op::Sub) || (*op == Op::Mul && left.ty.signed()))
                 {
+                    if *op == Op::Mul
+                        && let Kind::Local(id) = left.kind
+                        && let Some(reg) = local_register(self.function, id)
+                    {
+                        self.signed_immediate(0x69, 0xc0, reg, n); // imul rax, reg, n
+                    } else {
+                        self.expr(left)?;
+                        self.arithmetic_immediate(*op, n);
+                    }
+                    self.check_arithmetic(expr);
+                } else if matches!(op, Op::Add | Op::Sub)
+                    && let Kind::Local(id) = right.kind
+                {
                     self.expr(left)?;
-                    self.arithmetic_immediate(*op, n);
-                    self.check_arithmetic(left.ty, expr.pos);
+                    self.frame(if *op == Op::Add { 0x03 } else { 0x2b }, id, 0);
+                    self.check_arithmetic(expr);
                 } else {
                     self.operands(left, right)?;
-                    self.binary(*op, left.ty, expr.pos);
+                    self.binary(*op, left.ty, expr);
                 }
             }
             Kind::Neg(value) => {
                 self.expr(value)?;
                 self.bytes.extend([0x48, 0xf7, 0xd8]); // neg rax
-                self.check_arithmetic(expr.ty, expr.pos);
+                self.check_arithmetic(expr);
             }
             Kind::Unit => self.bytes.extend([0x31, 0xc0]),
             Kind::Call(id, args) => self.call(*id, args)?,
@@ -534,6 +572,50 @@ impl<'a> Emitter<'a> {
             self.bytes.extend([0x48, 0xb8 | reg]);
             self.bytes.extend(value.to_le_bytes());
         }
+    }
+
+    fn scaled_add(&mut self, sum: &Expr, a: &Expr, b: &Expr) -> bool {
+        let (base, product) = if matches!(a.kind, Kind::Local(_)) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let Kind::Local(base) = base.kind else {
+            return false;
+        };
+        let Kind::Binary(Op::Mul, left, right) = &product.kind else {
+            return false;
+        };
+        let (id, factor) = match (&left.kind, &right.kind) {
+            (Kind::Local(id), Kind::Int(n)) | (Kind::Int(n), Kind::Local(id)) => (*id, *n),
+            _ => return false,
+        };
+        let Some(base) = local_register(self.function, base) else {
+            return false;
+        };
+        let Some(index) = local_register(self.function, id) else {
+            return false;
+        };
+        // LEA computes modulo 2^64. Prove both source operations before fusing.
+        let Some(shift) = (1..=3).find(|s| factor.abs_diff(1 << s) <= 1) else {
+            return false;
+        };
+        if !self.ranges.safe(sum) {
+            return false;
+        }
+        let rex = 0x48 | ((index >> 3) << 1) | (base >> 3);
+        let sib = shift << 6 | (index & 7) << 3 | (base & 7);
+        if base & 7 == 5 {
+            self.bytes.extend([rex, 0x8d, 0x44, sib, 0]); // r13 needs an explicit displacement
+        } else {
+            self.bytes.extend([rex, 0x8d, 0x04, sib]);
+        }
+        // A coefficient one away from a hardware scale needs one correction.
+        let delta = factor - (1 << shift);
+        if delta != 0 {
+            self.frame(if delta > 0 { 0x03 } else { 0x2b }, id, 0);
+        }
+        true
     }
 
     fn arithmetic_immediate(&mut self, op: Op, n: i32) {
@@ -649,13 +731,18 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn check_arithmetic(&mut self, ty: Ty, pos: usize) {
+    fn check_arithmetic(&mut self, expr: &Expr) {
+        if self.ranges.safe(expr) {
+            return;
+        }
+        let (ty, pos) = (expr.ty, expr.pos);
         // Signed operations set overflow, unsigned operations set carry.
         self.trap(if ty.signed() { 0x80 } else { 0x82 }, pos, rt::OVERFLOW);
         self.check_width(ty, pos);
     }
 
-    fn binary(&mut self, op: Op, ty: Ty, pos: usize) {
+    fn binary(&mut self, op: Op, ty: Ty, expr: &Expr) {
+        let pos = expr.pos;
         use Op::*;
         match op {
             BitAnd => return self.bytes.extend([0x48, 0x21, 0xc8]), // and rax, rcx
@@ -688,6 +775,6 @@ impl<'a> Emitter<'a> {
             }
             And | Or => unreachable!("short circuit"),
         }
-        self.check_arithmetic(ty, pos);
+        self.check_arithmetic(expr);
     }
 }

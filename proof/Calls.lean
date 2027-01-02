@@ -14,42 +14,49 @@ structure Binding where
 
 abbrev Suffix := Option Binding
 
-@[simp] def nextValue (k : Suffix) (a : Inputs) (v : Word) : Option Word :=
+@[simp] def nextValue (k : Suffix) (a : Inputs) (v : Word) (env : Env := fun _ => none) :
+    Option Word :=
   match k with
   | none => some v
-  | some b => resultOf a v (.bind b.id .result b.body)
+  | some b => (executeBlock a v (.bind b.id .result b.body) env).value
 
-def nextCode : Suffix → List Inst
+def nextCode (k : Suffix) (slots : Slots := fun _ => none) : List Inst :=
+  match k with
   | none => []
   | some b =>
-    .saveResult :: .push :: (lowerBlock b.body false
-      (update (raised (fun _ => none)) b.id 0) ++ [.popRight])
+    .saveResult :: match slots b.id with
+      | some _ => [.ud2]
+      | none => .push :: (lowerBlock b.body false (update (raised slots) b.id 0) ++ [.popRight])
 
 -- MOV R10,RAX makes the value independent of arbitrary helper scratch registers.
 -- Binding .result would start by moving R10 back into RAX, which already holds it.
-theorem nextCorrect (k : Suffix) (s : CPU) (ready : s.skip = 0) :
-    Computed {s with r10 := if k.isSome then s.rax else s.r10}
-      (nextValue k s.args s.rax) (run (nextCode k) s) := by
+theorem nextCorrect (k : Suffix) (s : CPU) (ready : s.skip = 0) (env : Env) (slots : Slots)
+    (cells tail : List Word) (frame : s.stack = cells ++ tail) (loc : Located env slots cells 0)
+    (unique : Distinct slots) :
+    Computed {s with r10 := if k.isSome then s.rax else s.r10, stack := tail}
+      (nextValue k s.args s.rax env) (run (nextCode k slots ++ Stack.release cells.length) s) := by
   cases k with
-  | none => exact ⟨s.r11, s.flags, by simp [run, nextCode, ready.symm]⟩
+  | none =>
+    obtain ⟨tmp, done⟩ := Stack.releaseCorrect s cells tail ready frame
+    exact ⟨tmp, s.flags, by simp only [nextCode, List.nil_append, done]; rw [← ready]; rfl⟩
   | some b =>
-    have h := bodyCorrect (.bind b.id .result b.body) {s with r10 := s.rax} ready
-    simp only [bodyCode, lowerBlock, lower, List.cons_append, List.nil_append,
-      run, step, ready, if_true, perform] at h
-    simp only [nextValue, nextCode, run, step, ready, if_true, perform]
-    exact h
+    have h := releaseAfterBlock (blocks (.bind b.id .result b.body)
+      {s with r10 := s.rax} ready false env slots cells tail frame loc unique)
+    cases atId : slots b.id <;>
+      simp only [nextValue, nextCode, lowerBlock, lower, atId, List.cons_append, List.nil_append,
+        run, step, ready, if_true, perform] at h ⊢ <;> exact h
 
 def nextBytes : Suffix → Nat
   | none => 0
   | some b => 6 + 28 * b.body.nodes
 
-theorem spanNext (k : Suffix) : span (nextCode k) ≤ nextBytes k := by
+theorem spanNext (k : Suffix) (slots : Slots) : span (nextCode k slots) ≤ nextBytes k := by
   cases k with
   | none => exact Nat.le_refl 0
   | some b =>
-    have := spanBlock b.body false (update (raised (fun _ => none)) b.id 0)
-    simp only [nextCode, nextBytes, spanAppend, span, Inst.width]
-    omega
+    have := spanBlock b.body false (update (raised slots) b.id 0)
+    cases atId : slots b.id <;>
+      simp only [nextCode, nextBytes, atId, spanAppend, span, Inst.width] <;> omega
 
 def registers : List Arg := [.rdi, .rsi, .rdx, .rcx, .r8, .r9]
 
@@ -63,27 +70,39 @@ def assign (a : Inputs) : List Arg → List Word → Inputs
   | r :: rs, v :: vs => write (assign a rs vs) r v
   | _, _ => a
 
-def evaluate (a : Inputs) (old : Word) : List Expr → Option (List Word)
+def evaluate (a : Inputs) (old : Word) (es : List Expr) (env : Env := fun _ => none) :
+    Option (List Word) :=
+  match es with
   | [] => some []
   | e :: es => do
-    let v ← eval a old e
-    return v :: (← evaluate a old es)
+    let v ← eval a old e env
+    return v :: (← evaluate a old es env)
+
+def frameArgs (f : Function) (a : Inputs) (old : Word) (p : Prefix) :
+    Option (Env × List Word) :=
+  if conditions a old f.pre = some true then do
+    let env ← p.evaluate a old
+    return (env, ← evaluate a old f.actuals env)
+  else none
 
 def arguments (f : Function) (a : Inputs) (old : Word) : Option (List Word) :=
-  if conditions a old f.pre = some true then evaluate a old f.actuals else none
+  (frameArgs f a old []).map Prod.snd
 
-def finalValue (f : Function) (k : Suffix) (a : Inputs) (v : Word) : Option Word :=
-  match nextValue k a v with
+def finalValue (f : Function) (k : Suffix) (a : Inputs) (v : Word)
+    (env : Env := fun _ => none) : Option Word :=
+  match nextValue k a v env with
   | none => none
   | some w => if conditions a w f.post = some true then some w else none
 
 theorem finishNext (f : Function) (k : Suffix) (s : CPU) (ra : Word)
-    (stack : List Word) (ready : s.skip = 0) (frame : s.stack = ra :: stack) :
-    run (nextCode k ++ finish f.post) s =
-      .error (observation (finalValue f k s.args s.rax) ra stack) := by
-  have e := nextCorrect k s ready
+    (stack cells : List Word) (env : Env) (slots : Slots) (ready : s.skip = 0)
+    (frame : s.stack = cells ++ (ra :: stack)) (loc : Located env slots cells 0)
+    (unique : Distinct slots) :
+    run ((nextCode k slots ++ Stack.release cells.length) ++ finish f.post) s =
+      .error (observation (finalValue f k s.args s.rax env) ra stack) := by
+  have e := nextCorrect k s ready env slots cells (ra :: stack) frame loc unique
   rw [sequence, finalValue]
-  cases ev : nextValue k s.args s.rax with
+  cases ev : nextValue k s.args s.rax env with
   | none =>
     simp only [Computed, ev] at e
     simp only [e, observation]
@@ -92,22 +111,24 @@ theorem finishNext (f : Function) (k : Suffix) (s : CPU) (ra : Word)
     obtain ⟨tmp, fl, done⟩ := e
     have exits := finish_correct f.post {s with
       rax := w, r10 := if k.isSome then s.rax else s.r10,
-      r11 := tmp, flags := fl, skip := 0} ra stack rfl frame
+      r11 := tmp, flags := fl, skip := 0, stack := ra :: stack} ra stack rfl rfl
     simp only [done, exits]
     split <;> rfl
 
-def meaning (f : Function) (a : Inputs) (old : Word) (k : Suffix := none) : Option Word :=
-  match arguments f a old with
+def meaning (f : Function) (a : Inputs) (old : Word) (k : Suffix := none)
+    (p : Prefix := []) : Option Word :=
+  match frameArgs f a old p with
   | none => none
-  | some vs =>
+  | some (env, vs) =>
     match Vela.meaning f.helper (assign a registers vs) old with
     | none => none
-    | some v => finalValue f k a v
+    | some v => finalValue f k a v env
 
 -- Actuals are evaluated with the original argument registers still live.
-def prepare : List Expr → List Inst
+def prepare (es : List Expr) (slots : Slots := fun _ => none) : List Inst :=
+  match es with
   | [] => []
-  | e :: es => lower e ++ (.push :: prepare es)
+  | e :: es => lower e slots ++ (.push :: prepare es (raised slots))
 
 def Prepared (s : CPU) (values : Option (List Word)) (out : Except Stop CPU) : Prop :=
   match values with
@@ -115,14 +136,15 @@ def Prepared (s : CPU) (values : Option (List Word)) (out : Except Stop CPU) : P
   | some vs => ∃ x tmp fl, out = .ok {s with rax := x, r11 := tmp, flags := fl,
                                              stack := vs.reverse ++ s.stack, skip := 0}
 
-theorem prepareCorrect (actuals : List Expr) (s : CPU) (ready : s.skip = 0) :
-    Prepared s (evaluate s.args s.r10 actuals) (run (prepare actuals) s) := by
-  induction actuals generalizing s with
+theorem prepareCorrect (actuals : List Expr) (s : CPU) (ready : s.skip = 0)
+    (env : Env) (slots : Slots) (frame : Nat) (layout : Located env slots s.stack frame) :
+    Prepared s (evaluate s.args s.r10 actuals env) (run (prepare actuals slots) s) := by
+  induction actuals generalizing s slots with
   | nil => exact ⟨s.rax, s.r11, s.flags, by simp [prepare, run, ready.symm]⟩
   | cons e es ih =>
-    have first := expression e s ready
+    have first := expressionWith e s ready env slots frame layout
     rw [prepare, sequence]
-    cases ev : eval s.args s.r10 e with
+    cases ev : eval s.args s.r10 e env with
     | none =>
       simp only [Computed, ev] at first
       simp [evaluate, ev, first, Prepared]
@@ -130,8 +152,8 @@ theorem prepareCorrect (actuals : List Expr) (s : CPU) (ready : s.skip = 0) :
       simp only [Computed, ev] at first
       obtain ⟨tmp, fl, done⟩ := first
       let next := {s with rax := v, r11 := tmp, flags := fl, stack := v :: s.stack, skip := 0}
-      specialize ih next rfl
-      cases tail : evaluate s.args s.r10 es with
+      specialize ih next rfl _ (layout.push v)
+      cases tail : evaluate s.args s.r10 es env with
       | none =>
         simp only [Prepared, next, tail] at ih
         simp [evaluate, ev, tail, Prepared, done, run, step, perform, ih]
@@ -139,7 +161,6 @@ theorem prepareCorrect (actuals : List Expr) (s : CPU) (ready : s.skip = 0) :
         simp only [Prepared, next, tail] at ih
         obtain ⟨x, t, fl', rest⟩ := ih
         simp [evaluate, ev, tail, Prepared, done, run, step, perform, rest]
-
 
 -- POP encodings are read in execution order, most recently pushed actual first.
 def decodePops : List Nat → Option (List Arg)
@@ -184,12 +205,12 @@ theorem pass (rs : List Arg) (vs : List Word) (s : CPU) (enough : vs.length ≤ 
         List.append_assoc, List.cons_append, List.nil_append, popAppend, ih]
       rfl
 
-theorem arity {a old es vs} (ok : evaluate a old es = some vs) :
+theorem arity {a old es env vs} (ok : evaluate a old es env = some vs) :
     vs.length = es.length := by
   induction es generalizing vs with
   | nil => cases ok; rfl
   | cons e es ih =>
-    cases h : eval a old e <;> cases k : evaluate a old es <;> simp [evaluate, h, k] at ok
+    cases h : eval a old e env <;> cases k : evaluate a old es env <;> simp [evaluate, h, k] at ok
     subst vs
     simp [ih k]
 
@@ -216,11 +237,30 @@ theorem restoreCorrect (a : Inputs) (pad : Word) (s : CPU) :
                       stack := pad :: s.stack} = _
   rw [same]
 
+-- Six saved registers and one alignment word sit above the live prefix slots.
+def shiftSlots (slots : Slots) : Nat → Slots
+  | 0 => slots
+  | n+1 => raised (shiftSlots slots n)
 
-def Function.before (f : Function) := tests f.pre ++ (save ++ prepare f.actuals)
+theorem shiftLayout {env slots stack frame} (loc : Located env slots stack frame)
+    (values : List Word) :
+    Located env (shiftSlots slots values.length) (values ++ stack) frame := by
+  induction values with
+  | nil => exact loc
+  | cons x _ ih => exact ih.push x
+
+def savedSlots (slots : Slots) := shiftSlots slots (registers.length + 1)
+
+theorem savedLayout {env slots cells} (loc : Located env slots cells 0)
+    (a : Inputs) (pad : Word) (tail : List Word) :
+    Located env (savedSlots slots) (saved a pad (cells ++ tail)) tail.length :=
+  shiftLayout (loc.attach tail) (saved a pad [])
+
+def Function.before (f : Function) (p : Prefix := []) :=
+  tests f.pre ++ (p.enter ++ (save ++ prepare f.actuals (savedSlots p.slots)))
 def Function.passRegs (f : Function) := (registers.take f.actuals.length).reverse
-def Function.after (f : Function) (k : Suffix := none) :=
-  .popRight :: (nextCode k ++ finish f.post)
+def Function.after (f : Function) (k : Suffix := none) (p : Prefix := []) :=
+  .popRight :: ((nextCode k p.slots ++ Stack.release p.depth) ++ finish f.post)
 
 def popWidth : List Arg → Nat
   | [] => 0
@@ -238,8 +278,8 @@ def Layout.resume (l : Layout) := l.entryBytes + l.passBytes + 5
 def Layout.delta (l : Layout) := 8 + l.exitBytes
 def Layout.target (l : Layout) := l.resume + l.delta
 
-def Function.layout (f : Function) (k : Suffix := none) : Layout :=
-  ⟨span f.before, popWidth f.passRegs, span (f.after k)⟩
+def Function.layout (f : Function) (k : Suffix := none) (p : Prefix := []) : Layout :=
+  ⟨span (f.before p), popWidth f.passRegs, span (f.after k p)⟩
 
 def decodeCall : List Nat → Option Nat
   | 0xe8 :: a :: b :: c :: d :: _ =>
@@ -264,13 +304,13 @@ def read (l : Layout) (text : List Nat) : Image :=
    decode ((text.drop (l.resume + 8)).take l.exitBytes),
    decode (text.drop l.target)⟩
 
-def expected (f : Function) (k : Suffix := none) : Image :=
-  ⟨(f.layout k).target + span (compile f.helper),
-   some f.before, some f.passRegs, some (f.layout k).delta,
-   some registers.reverse, some (f.after k), some (compile f.helper)⟩
+def expected (f : Function) (k : Suffix := none) (p : Prefix := []) : Image :=
+  ⟨(f.layout k p).target + span (compile f.helper),
+   some (f.before p), some f.passRegs, some (f.layout k p).delta,
+   some registers.reverse, some (f.after k p), some (compile f.helper)⟩
 
-def Valid (f : Function) (text : List Nat) (k : Suffix := none) : Prop :=
-  (decide (f.actuals.length ≤ 6), read (f.layout k) text) = (true, expected f k)
+def Valid (f : Function) (text : List Nat) (k : Suffix := none) (p : Prefix := []) : Prop :=
+  (decide (f.actuals.length ≤ 6), read (f.layout k p) text) = (true, expected f k p)
 
 -- The scalar RET reports RAX, the popped PC and the remaining stack. Treat
 -- every other caller-saved register and all flags as arbitrary on resumption.
@@ -309,103 +349,122 @@ def execute (l : Layout) (text : List Nat) (base : Word) (s clobber : CPU) : Sto
       resume restore last pc clobber (Vela.execute (text.drop (l.resume + offset)) callee)
   | _, _, _, _, _ => .invalid
 
-
-def Dispatched (s : CPU) (values : Option (List Word)) (out : Except Stop CPU) : Prop :=
+def Dispatched (s : CPU) (p : Prefix) (values : Option (Env × List Word))
+    (out : Except Stop CPU) : Prop :=
   match values with
   | none => out = .error .trap
-  | some vs => ∃ pad x tmp fl, out = .ok {s with
+  | some (env, vs) => ∃ cells : List Word, ∃ pad x tmp fl, cells.length = p.depth ∧
+    Located env p.slots cells 0 ∧ Distinct p.slots ∧ out = .ok {s with
       args := assign s.args registers vs, rax := x, r11 := tmp, flags := fl,
-      stack := saved s.args pad s.stack, skip := 0}
+      stack := saved s.args pad (cells ++ s.stack), skip := 0}
 
-theorem dispatchCorrect (f : Function) (s : CPU) (ready : s.skip = 0)
+theorem dispatchCorrect (f : Function) (p : Prefix) (s : CPU) (ready : s.skip = 0)
     (fits : f.actuals.length ≤ 6) :
-    Dispatched s (arguments f s.args s.r10) (dispatch f.before f.passRegs s) := by
+    Dispatched s p (frameArgs f s.args s.r10 p) (dispatch (f.before p) f.passRegs s) := by
   have checks := predicates f.pre s ready
   simp only [Tested] at checks
-  simp only [dispatch, Function.before, sequence, arguments]
+  simp only [dispatch, Function.before, sequence, frameArgs]
   split at checks
   · rename_i passed
-    obtain ⟨pad, tmp, fl, start⟩ := checks
-    have saveOk := saveCorrect {s with rax := pad, r11 := tmp, flags := fl}
-    let next := {s with rax := s.args .r9, r11 := tmp, flags := fl,
-                        stack := saved s.args pad s.stack, skip := 0}
-    have prep := prepareCorrect f.actuals next rfl
-    simp only [start, passed, if_true, saveOk]
-    cases ev : evaluate s.args s.r10 f.actuals with
+    obtain ⟨x, r, flags, start⟩ := checks
+    have entry := p.entry {s with rax := x, r11 := r, flags := flags, skip := 0} rfl
+    simp only [start, passed, if_true]
+    cases opened : p.evaluate s.args s.r10 with
     | none =>
-      simp only [Prepared, next, ev] at prep
-      simp only [Dispatched, prep]
-    | some vs =>
-      simp only [Prepared, next, ev] at prep
-      obtain ⟨x, t, flags, done⟩ := prep
-      have size := arity ev
-      have room : vs.length ≤ registers.length := by rw [size]; exact fits
-      have ok := pass registers vs {next with rax := x, r11 := t, flags := flags} room
-      rw [size] at ok
-      simp only [next] at ok
-      refine ⟨pad, x, t, flags, ?_⟩
-      simp only [done, if_true, Function.passRegs, ok]
+      simp only [Opened, opened] at entry
+      simp only [entry, Option.bind_eq_bind, Option.bind, Dispatched]
+    | some env =>
+      simp only [Opened, opened] at entry
+      obtain ⟨cells, pad, tmp, fl, len, loc, unique, go⟩ := entry
+      have saveOk := saveCorrect {s with rax := pad, r11 := tmp, flags := fl,
+                                         stack := cells ++ s.stack}
+      let next := {s with rax := s.args .r9, r11 := tmp, flags := fl,
+                          stack := saved s.args pad (cells ++ s.stack), skip := 0}
+      have prep := prepareCorrect f.actuals next rfl env _ _ (savedLayout loc s.args pad s.stack)
+      simp only [go, saveOk, Option.bind_eq_bind, Option.bind]
+      cases ev : evaluate s.args s.r10 f.actuals env with
+      | none =>
+        simp only [Prepared, next, ev] at prep
+        simp only [Dispatched, prep]
+      | some vs =>
+        simp only [Prepared, next, ev] at prep
+        obtain ⟨y, t, flags', done⟩ := prep
+        have size := arity ev
+        have room : vs.length ≤ registers.length := by rw [size]; exact fits
+        have ok := pass registers vs {next with rax := y, r11 := t, flags := flags'} room
+        rw [size] at ok
+        simp only [next] at ok
+        refine ⟨cells, pad, y, t, flags', len, loc, unique, ?_⟩
+        simp only [done, if_true, Function.passRegs, ok]
   · rename_i failed
     simp [failed, checks, Dispatched]
 
-theorem resumeCorrect (f : Function) (k : Suffix) (a : Inputs) (v pad pc ra : Word) (stack : List Word)
-    (clobber : CPU) :
-    resume registers.reverse (f.after k) pc clobber
-      (.returned v pc (saved a pad (ra :: stack))) =
-        observation (finalValue f k a v) ra stack := by
-  have restored := restoreCorrect a pad {clobber with rax := v, stack := ra :: stack, skip := 0}
-  have exited := finishNext f k
-    {clobber with args := a, rax := v, r11 := pad, stack := ra :: stack, skip := 0}
-    ra stack rfl rfl
+theorem resumeCorrect (f : Function) (k : Suffix) (p : Prefix) (a : Inputs)
+    (v pad pc ra : Word) (stack : List Word) (clobber : CPU)
+    (env : Env) (cells : List Word) (len : cells.length = p.depth)
+    (loc : Located env p.slots cells 0) (unique : Distinct p.slots) :
+    resume registers.reverse (f.after k p) pc clobber
+      (.returned v pc (saved a pad (cells ++ (ra :: stack)))) =
+        observation (finalValue f k a v env) ra stack := by
+  have restored := restoreCorrect a pad {clobber with
+    rax := v, stack := cells ++ (ra :: stack), skip := 0}
+  have exited := finishNext f k {clobber with
+    args := a, rax := v, r11 := pad, stack := cells ++ (ra :: stack), skip := 0}
+    ra stack cells env p.slots rfl rfl loc unique
+  rw [len] at exited
   simp only [resume, if_true, restored, Function.after, run, step, perform, exited]
 
-
-theorem execution (f : Function) (k : Suffix) (text : List Nat)
-    (bytes : read (f.layout k) text = expected f k) (fits : f.actuals.length ≤ 6)
-    (leaf : Vela.Preserves f.helper (text.drop (f.layout k).target))
+theorem execution (f : Function) (k : Suffix) (p : Prefix) (text : List Nat)
+    (bytes : read (f.layout k p) text = expected f k p) (fits : f.actuals.length ≤ 6)
+    (leaf : Vela.Preserves f.helper (text.drop (f.layout k p).target))
     (base : Word) (a : Inputs) (initial clobber : CPU) (ra : Word) (stack : List Word) :
-    execute (f.layout k) text base {initial with args := a, stack := ra :: stack, skip := 0}
-      clobber = observation (meaning f a initial.r10 k) ra stack := by
+    execute (f.layout k p) text base {initial with args := a, stack := ra :: stack, skip := 0}
+      clobber = observation (meaning f a initial.r10 k p) ra stack := by
   let s := {initial with args := a, stack := ra :: stack, skip := 0}
-  have dispatched := dispatchCorrect f s rfl fits
+  have dispatched := dispatchCorrect f p s rfl fits
   simp only [s, Dispatched] at dispatched
   simp only [execute, bytes, expected, meaning]
-  cases args : arguments f a initial.r10 with
+  cases args : frameArgs f a initial.r10 p with
   | none =>
     simp only [args] at dispatched
     simp only [dispatched, observation]
-  | some vs =>
+  | some values =>
+    obtain ⟨env, vs⟩ := values
     simp only [args] at dispatched
-    obtain ⟨pad, x, tmp, fl, done⟩ := dispatched
+    obtain ⟨cells, pad, x, tmp, fl, len, loc, unique, done⟩ := dispatched
     let next := {initial with rax := x, r11 := tmp, flags := fl}
-    let pc := base + BitVec.ofNat 64 (f.layout k).resume
-    have result := leaf.2.2 (assign a registers vs) next pc (saved a pad (ra :: stack))
+    let pc := base + BitVec.ofNat 64 (f.layout k p).resume
+    have result := leaf.2.2 (assign a registers vs) next pc (saved a pad (cells ++ (ra :: stack)))
     simp only [Layout.target, next, pc] at result
     simp only [done, Layout.target, result]
     cases ev : Vela.meaning f.helper (assign a registers vs) initial.r10 with
     | none => rfl
     | some v =>
-      simp only [observation, resumeCorrect]
+      exact resumeCorrect f k p a v pad pc ra stack clobber env cells len loc unique
 
-
-def Function.codeBound (f : Function) (k : Suffix := none) :=
+def Function.codeBound (f : Function) (k : Suffix := none) (p : Prefix := []) :=
   55 + 28 * (conditionNodes f.pre + conditionNodes f.actuals + conditionNodes f.post)
-     + f.helper.codeBound + nextBytes k
+     + f.helper.codeBound + nextBytes k + p.bytes + p.locals % 2 + 2 * p.depth
 
-theorem spanPrepare (es : List Expr) : span (prepare es) ≤ 28 * conditionNodes es := by
-  induction es with
+theorem spanPrepare (es : List Expr) (slots : Slots) :
+    span (prepare es slots) ≤ 28 * conditionNodes es := by
+  induction es generalizing slots with
   | nil => exact Nat.le_refl 0
   | cons e es ih =>
-    have := spanExpression e (fun _ => none)
+    have := spanExpression e slots
+    specialize ih (raised slots)
     rw [prepare, spanAppend, span, Inst.width, conditionNodes]
     omega
 
-theorem byteBound (f : Function) (k : Suffix) (text : List Nat) (size : text.length = (expected f k).size)
-    (helper : span (compile f.helper) ≤ f.helper.codeBound) : text.length ≤ (f.codeBound k) := by
+theorem byteBound (f : Function) (k : Suffix) (p : Prefix) (text : List Nat)
+    (size : text.length = (expected f k p).size)
+    (helper : span (compile f.helper) ≤ f.helper.codeBound) : text.length ≤ f.codeBound k p := by
   have pre := spanTests f.pre (fun _ => none)
-  have args := spanPrepare f.actuals
+  have start := p.spanEnter
+  have args := spanPrepare f.actuals (savedSlots p.slots)
   have post := spanFinish f.post
-  have suffix := spanNext k
+  have suffix := spanNext k p.slots
+  have popped := Stack.releaseBytes p.depth
   have savedBytes : span save = 25 := rfl
   have passed : popWidth f.passRegs ≤ 8 := by
     unfold Function.passRegs registers
@@ -419,8 +478,8 @@ theorem byteBound (f : Function) (k : Suffix) (text : List Nat) (size : text.len
   omega
 
 -- Prefix bounds count every push in the segment, even on an untaken branch.
-def Function.stackWords (f : Function) (k : Suffix := none) :=
-  max (pushes f.before) (max (8 + f.helper.stackWords) (1 + pushes (f.after k)))
+def Function.stackWords (f : Function) (k : Suffix := none) (p : Prefix := []) :=
+  max (pushes (f.before p)) (p.depth + max (8 + f.helper.stackWords) (1 + pushes (f.after k p)))
 
 def Within (start bound : Nat) (code : List Inst) : Prop :=
   ∀ (first rest : List Inst) (s t : CPU), code = first ++ rest → s.stack.length = start →
@@ -446,34 +505,38 @@ theorem popDepth (regs : List Arg) (s t : CPU) (ok : pop regs s = some t) :
       simp only [List.length_cons] at tail ⊢
       omega
 
-
 def Aligned (depth : Nat) : Prop :=
-  ∀ rsp : Nat, 64 ≤ rsp → rsp % 16 = 8 →
+  ∀ rsp : Nat, 8 * (depth + 1) ≤ rsp → rsp % 16 = 8 →
     (rsp - 8 * depth) % 16 = 0 ∧ (rsp - 8 * (depth + 1)) % 16 = 8
 
-def StackBound (f : Function) (text : List Nat) (k : Suffix := none) : Prop :=
-  (f.stackWords k) ≤ text.length ∧
+def StackBound (f : Function) (text : List Nat) (k : Suffix := none) (p : Prefix := []) : Prop :=
+  (f.stackWords k p) ≤ text.length ∧
   (∀ regs s t, pop regs s = some t → t.stack.length + regs.length = s.stack.length) ∧
   ∀ s : CPU, s.skip = 0 →
-    let high := s.stack.length + (f.stackWords k)
-    Within s.stack.length high f.before ∧
-    ∀ t, dispatch f.before f.passRegs s = .ok t →
-      t.stack.length = s.stack.length + 7 ∧ Aligned (t.stack.length - s.stack.length) ∧
+    let high := s.stack.length + (f.stackWords k p)
+    Within s.stack.length high (f.before p) ∧
+    ∀ t, dispatch (f.before p) f.passRegs s = .ok t →
+      t.stack.length = s.stack.length + p.depth + 7 ∧ Aligned (t.stack.length - s.stack.length) ∧
       Within (t.stack.length + 1) high (compile f.helper) ∧
       ∀ pc v address frame,
-        Vela.execute (text.drop (f.layout k).target) {t with stack := pc :: t.stack} =
+        Vela.execute (text.drop (f.layout k p).target) {t with stack := pc :: t.stack} =
           .returned v address frame →
         address = pc ∧ frame = t.stack ∧
         ∀ clobber u : CPU, pop registers.reverse {clobber with rax := v, stack := frame, skip := 0}
-          = some u → Within u.stack.length high (f.after k)
+          = some u → Within u.stack.length high (f.after k p)
 
-theorem stackBound (f : Function) (k : Suffix) (text : List Nat) (size : text.length = (expected f k).size)
-    (fits : f.actuals.length ≤ 6) (leaf : Vela.Preserves f.helper (text.drop (f.layout k).target)) :
-    StackBound f text k := by
+theorem stackBound (f : Function) (k : Suffix) (p : Prefix) (text : List Nat)
+    (size : text.length = (expected f k p).size)
+    (fits : f.actuals.length ≤ 6) (leaf : Vela.Preserves f.helper (text.drop (f.layout k p).target)) :
+    StackBound f text k p := by
   refine ⟨?_, popDepth, ?_⟩
-  · have entry := pushesSpan f.before
+  · have entry := pushesSpan (f.before p)
+    have frame : p.depth ≤ span (f.before p) := by
+      simp only [Function.before, spanAppend]
+      have := p.depthSpan
+      omega
     have callee := pushesSpan (compile f.helper)
-    have exit := pushesSpan (f.after k)
+    have exit := pushesSpan (f.after k p)
     rw [size]
     simp only [expected, Layout.target, Layout.resume, Layout.delta, Function.layout,
       Function.stackWords, Vela.Function.stackWords]
@@ -481,22 +544,22 @@ theorem stackBound (f : Function) (k : Suffix) (text : List Nat) (size : text.le
   intro s ready
   refine ⟨within (by unfold Function.stackWords; omega), ?_⟩
   intro t dispatchOk
-  have h := dispatchCorrect f s ready fits
+  have h := dispatchCorrect f p s ready fits
   simp only [Dispatched, dispatchOk] at h
   split at h
   · contradiction
-  obtain ⟨pad, x, tmp, fl, same⟩ := h
+  rename_i vs _
+  obtain ⟨cells, pad, x, tmp, fl, len, _, _, same⟩ := h
   cases same
-  refine ⟨by simp [saved], ?_, within ?_, ?_⟩
+  refine ⟨by simp [saved, len]; omega, ?_, within ?_, ?_⟩
   · intro rsp room align
-    simp [saved]
+    simp [saved, len, Prefix.depth] at room ⊢
     omega
-  · simp only [saved, List.length_cons, Function.stackWords, Vela.Function.stackWords]
+  · simp only [saved, List.length_cons, List.length_append, Function.stackWords, Vela.Function.stackWords]
     omega
   · intro pc v address frame ret
-    rename_i vs _
     have ran := leaf.2.2 (assign s.args registers vs) {s with rax := x, r11 := tmp, flags := fl}
-      pc (saved s.args pad s.stack)
+      pc (saved s.args pad (cells ++ s.stack))
     rw [ran] at ret
     unfold observation at ret
     split at ret
@@ -507,30 +570,33 @@ theorem stackBound (f : Function) (k : Suffix) (text : List Nat) (size : text.le
     have depth := popDepth _ _ _ ok
     apply within
     simp only [registers, List.length_reverse, saved, List.length_cons,
-      List.length_nil, Function.stackWords] at depth ⊢
+      List.length_nil, List.length_append, Function.stackWords] at depth ⊢
     omega
 
-
-def Preserves (f : Function) (text : List Nat) (k : Suffix := none) : Prop :=
-  Valid f text k ∧ text.length ≤ (f.codeBound k) ∧ StackBound f text k ∧
+def Preserves (f : Function) (text : List Nat) (k : Suffix := none) (p : Prefix := []) : Prop :=
+  Valid f text k p ∧ text.length ≤ f.codeBound k p ∧ StackBound f text k p ∧
   ∀ (base : Word) (a : Inputs) (initial clobber : CPU) (ra : Word) (stack : List Word),
-    execute (f.layout k) text base {initial with args := a, stack := ra :: stack, skip := 0}
-      clobber = observation (meaning f a initial.r10 k) ra stack
+    execute (f.layout k p) text base {initial with args := a, stack := ra :: stack, skip := 0}
+      clobber = observation (meaning f a initial.r10 k p) ra stack
 
-theorem translationWith (k : Suffix) (f : Function) (text : List Nat) (valid : Valid f text k) :
-    Preserves f text k := by
+theorem translationFrom (p : Prefix) (k : Suffix) (f : Function) (text : List Nat)
+    (valid : Valid f text k p) :
+    Preserves f text k p := by
   obtain ⟨count, bytes⟩ := Prod.mk.inj valid
   have fits := of_decide_eq_true count
-  have size : text.length = (expected f k).size := congrArg Image.size bytes
-  have decoded : decode (text.drop (f.layout k).target) = some (compile f.helper) :=
+  have size : text.length = (expected f k p).size := congrArg Image.size bytes
+  have decoded : decode (text.drop (f.layout k p).target) = some (compile f.helper) :=
     congrArg Image.helper bytes
   have leaf := Vela.translation _ _ decoded
   have bound : span (compile f.helper) ≤ f.helper.codeBound := by
     rw [decodedWidth decoded]
     exact leaf.1
-  exact ⟨valid, byteBound _ _ _ size bound, stackBound _ _ _ size fits leaf,
-    execution _ _ _ bytes fits leaf⟩
+  exact ⟨valid, byteBound _ _ _ _ size bound, stackBound _ _ _ _ size fits leaf,
+    execution _ _ _ _ bytes fits leaf⟩
 
+theorem translationWith (k : Suffix) (f : Function) (text : List Nat) (valid : Valid f text k) :
+    Preserves f text k :=
+  translationFrom [] k f text valid
 
 theorem translation (f : Function) (text : List Nat) (valid : Valid f text) :
     Preserves f text :=
@@ -538,41 +604,50 @@ theorem translation (f : Function) (text : List Nat) (valid : Valid f text) :
 
 -- Require the whole leaf contract, including off-path precondition safety.
 -- At the call site clients reason solely from the leaf's promised postcondition.
-def Meets (f : Function) (k : Suffix := none) : Prop :=
+def Meets (f : Function) (k : Suffix := none) (p : Prefix := []) : Prop :=
   Vela.Meets f.helper ∧
   (∃ a, conditions a 0 f.pre = some true) ∧
   ∀ a old, conditions a old f.pre ≠ none ∧
     (conditions a old f.pre = some true →
       (∀ v, conditions a v f.post ≠ none) ∧
-      ∃ vs, evaluate a old f.actuals = some vs ∧
-        conditions (assign a registers vs) old f.helper.pre = some true ∧
-        ∀ v, conditions (assign a registers vs) v f.helper.post = some true →
-          match k with
-          | none => conditions a v f.post = some true
-          | some b => ∃ w, nextValue (some b) a v = some w ∧ conditions a w f.post = some true)
+      match p.evaluate a old with
+      | none => False
+      | some env =>
+        ∃ vs, evaluate a old f.actuals env = some vs ∧
+          conditions (assign a registers vs) old f.helper.pre = some true ∧
+          ∀ v, conditions (assign a registers vs) v f.helper.post = some true →
+            match k with
+            | none => conditions a v f.post = some true
+            | some b => ∃ w, nextValue (some b) a v env = some w ∧ conditions a w f.post = some true)
 
-def Certified (f : Function) (text : List Nat) (k : Suffix := none) : Prop :=
-  Preserves f text k ∧ Meets f k ∧
+def Certified (f : Function) (text : List Nat) (k : Suffix := none) (p : Prefix := []) : Prop :=
+  Preserves f text k p ∧ Meets f k p ∧
   ∀ (base : Word) (a : Inputs) (initial clobber : CPU) (ra : Word) (stack : List Word),
     conditions a initial.r10 f.pre = some true →
-    ∃ v, execute (f.layout k) text base {initial with args := a, stack := ra :: stack, skip := 0}
+    ∃ v, execute (f.layout k p) text base {initial with args := a, stack := ra :: stack, skip := 0}
            clobber = .returned v ra stack ∧ conditions a v f.post = some true
 
-theorem link {k : Suffix} {f : Function} {text : List Nat} (code : Preserves f text k)
-    (proof : Meets f k) : Certified f text k := by
+theorem link {p : Prefix} {k : Suffix} {f : Function} {text : List Nat}
+    (code : Preserves f text k p)
+    (proof : Meets f k p) : Certified f text k p := by
   refine ⟨code, proof, ?_⟩
   intro base a initial clobber ra stack entry
-  obtain ⟨vs, evaluated, pre, compose⟩ := ((proof.2.2 a initial.r10).2 entry).2
-  obtain ⟨v, body, post⟩ := ((proof.1.2 (assign a registers vs) initial.r10).2 pre).2
-  have ok : ∃ w, nextValue k a v = some w ∧ conditions a w f.post = some true := by
-    have claim := compose v post
-    cases k with
-    | none => exact ⟨v, rfl, claim⟩
-    | some => exact claim
-  obtain ⟨w, result, claimed⟩ := ok
-  refine ⟨w, ?_, claimed⟩
-  rw [code.2.2.2]
-  simp only [meaning, arguments, Vela.meaning, entry, evaluated, pre, body, post, finalValue, result, claimed,
-    if_true, observation]
+  have site := ((proof.2.2 a initial.r10).2 entry).2
+  cases opened : p.evaluate a initial.r10 with
+  | none => simp only [opened] at site
+  | some env =>
+    simp only [opened] at site
+    obtain ⟨vs, evaluated, pre, compose⟩ := site
+    obtain ⟨v, body, post⟩ := ((proof.1.2 (assign a registers vs) initial.r10).2 pre).2
+    have ok : ∃ w, nextValue k a v env = some w ∧ conditions a w f.post = some true := by
+      have claim := compose v post
+      cases k with
+      | none => exact ⟨v, rfl, claim⟩
+      | some => exact claim
+    obtain ⟨w, result, claimed⟩ := ok
+    refine ⟨w, ?_, claimed⟩
+    rw [code.2.2.2]
+    simp only [meaning, frameArgs, Vela.meaning, entry, opened, evaluated, Option.bind_eq_bind,
+      Option.bind, pure, pre, body, post, finalValue, result, claimed, if_true, observation]
 
 end Calls

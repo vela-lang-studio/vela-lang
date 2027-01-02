@@ -60,26 +60,81 @@ fn lock_directory(root: &Path, mode: LockMode) -> Result<fs::File, String> {
     Ok(dir)
 }
 
+const APPLICATION: &str = "src/main.vela";
+const LIBRARY: &str = "src/lib.vela";
+
 pub fn init(root: &Path, name: &str) -> Result<(), String> {
+    init_package(
+        root,
+        name,
+        APPLICATION,
+        "fn main() -> i64 {\n    return 42;\n}\n",
+    )
+}
+
+pub fn init_library(root: &Path, name: &str) -> Result<(), String> {
+    init_package(
+        root,
+        name,
+        LIBRARY,
+        "pub fn answer() -> i64\n    ensures result == 42;\n{\n    return 42;\n}\n",
+    )
+}
+
+// A dangling symlink still occupies the name.
+fn entry_exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Which source file the root package contributes to this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// Prefer the application and fall back to the library.
+    Auto,
+    /// Select the library even when both files exist.
+    Library,
+}
+
+impl Entry {
+    fn path(self, dir: &Path) -> Result<PathBuf, String> {
+        reject_link(&dir.join("src"))?;
+        let library = dir.join(LIBRARY);
+        if self == Self::Library {
+            return Ok(library);
+        }
+        let app = dir.join(APPLICATION);
+        if entry_exists(&app)? {
+            Ok(app)
+        } else if entry_exists(&library)? {
+            Ok(library)
+        } else {
+            Err(format!(
+                "{}: expected {APPLICATION} or {LIBRARY}",
+                dir.display()
+            ))
+        }
+    }
+}
+
+fn init_package(root: &Path, name: &str, entry: &str, source: &str) -> Result<(), String> {
     validate_name(name)?;
     reject_linked_components(root)?;
     reject_link(&root.join("src"))?;
-    for file in ["Vela.toml", "Vela.lock", "src/main.vela"] {
+    for file in ["Vela.toml", "Vela.lock", APPLICATION, LIBRARY] {
         let path = root.join(file);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => return Err(format!("{} already exists", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+        if entry_exists(&path)? {
+            return Err(format!("{} already exists", path.display()));
         }
     }
     let src = root.join("src");
     fs::create_dir_all(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
     create(&root.join("Vela.toml"), &manifest)?;
-    create(
-        &src.join("main.vela"),
-        "fn main() -> i64 {\n    return 42;\n}\n",
-    )
+    create(&root.join(entry), source)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +175,7 @@ impl Project {
         })
     }
 
-    /// Compile the resolved snapshot in dependency order. Only the root supplies main.
+    /// Compile in dependency order. Only an application supplies main.
     pub fn compile(&self) -> Result<crate::Program, crate::Diagnostic> {
         crate::compile_modules(self.modules())
     }
@@ -128,6 +183,7 @@ impl Project {
     fn modules(&self) -> impl Iterator<Item = crate::parse::Module<'_>> {
         self.sources().map(|(base, package)| crate::parse::Module {
             package: Some((&package.name, &package.version)),
+            library: package.is_library(),
             dependencies: &package.dependencies,
             source: &package.source,
             base,
@@ -146,6 +202,7 @@ impl Project {
         err.render_at(&package.path.to_string_lossy(), &package.source, at - base)
     }
 
+    /// The root package, whether an application or a library.
     pub fn app(&self) -> &Package {
         self.packages
             .last()
@@ -161,6 +218,12 @@ pub struct Package {
     pub path: PathBuf,
     pub source: String,
     pub fingerprint: String,
+}
+
+impl Package {
+    pub fn is_library(&self) -> bool {
+        self.path.ends_with(LIBRARY)
+    }
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
