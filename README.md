@@ -19,7 +19,7 @@ fn main() -> i64 {
 
 ## Roadmap
 
-**2027-01-02 · 0.1.0 开发中 · Linux x86-64**。七包编译器已能脱离 Rust 连续重建自身。当前重点是补齐日用工具链、扩大机器码证明覆盖面和缩短编辑后的构建时间。
+**2027-01-02 · 0.1.0 开发中 · Linux x86-64**。七包编译器已能脱离 Rust 连续重建自身。当前重点是简化工具链重建、扩大机器码证明覆盖面和缩短优化构建时间。
 
 | 里程碑 | 进度 | 主线已通过的验收 |
 | --- | --- | --- |
@@ -30,18 +30,17 @@ fn main() -> i64 {
 | 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)和[会话内按包复用](docs/bootstrap-session.md) |
 | 完整自举 | 推进中 | [连续三代重建](docs/bootstrap-toolchain.md)逐字节一致，已通过[搬迁后的四包验收](docs/bootstrap-readiness.md)和[解释运行编译器](docs/bootstrap-compact-vm.md)。仍有种子命令差异 |
 | Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。16 个示例共核对 6,235 字节。[链接器复验构建](docs/bootstrap-verified-core.md)另核对 897 个字节，尚无整库或全工具链证明 |
-| 编译速度与原生性能 | 推进中 | [开发构建对照 rustc](docs/selfhost-performance.md)和[原生运行测量](docs/bootstrap-division.md)可复现。优化构建仍未达到五倍速度参考线 |
+| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-codegen.md#编译与链接成本)实测比 rustc 快 7.48 至 17.19 倍。[优化构建](docs/selfhost-performance.md)仍未达到五倍参考线，部分[运行负载](docs/bootstrap-codegen.md#用户程序运行)有差距 |
 | 编译器分包与扩展 | 已分包 | [前端、各后端与验证器](docs/compiler-packages.md)分目录维护。为交叉编译预留目标与 ABI 接口，本阶段不提供跨平台编译 |
 
-**下一步**
+**近期进展与下一步**
 
-- [x] [自举编译器按包复用已检查的函数](docs/bootstrap-session.md)。七包连续五次构建总耗时减少 29.9% 至 39.2%，产物与完整编译逐次一致。
-- [x] [自举链接器调用受证的范围检查](docs/bootstrap-verified-core.md)。复验构建已核对调用位置、最终指令和两代重建结果。
 - [x] [三种项目测试模式均可调用库里的 C 导出定义](docs/bootstrap-project-tests.md#测试库里的-c-导出)，继续拒绝 C 导入。
 - [x] [借用与移动规则的模型对照](docs/bootstrap-borrow-safety.md)。两种前端对 88 个跨包用例的判断一致。
+- [x] [缩短向量访问和标量操作](docs/bootstrap-codegen.md)。15 项开发版运行耗时中位数下降 4.8% 至 47.4%，越界检查保留。
 - [ ] 在自举验证失败时列出结构体和定长数组的候选反例值，保持求解时限和复询检查。
 - [ ] 用一条自举命令重新组装、编译并链接三代工具链，自动对照各代源码和产物。
-- [ ] 在不放宽越界检查的情况下，减少开发后端向量访问开销，对照运行时间、自举耗时和程序大小。
+- [ ] 让自举工具在多包检查和原生构建失败时给出真实源文件、行和列。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 

@@ -58,6 +58,8 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 
 fn save_operand(out: &mut Vec<i64>) {
     vec::push(out, 0x50); // push rax
+    let end = vec::len(out);
+    vec::set(out, 10, end);
     return;
 }
 
@@ -116,7 +118,12 @@ fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
     let offset = slot_offset(out, state, i);
     vec::push(out, 0x48);
     vec::push(out, op);
-    vec::push(out, 0x85);
-    dword(out, offset);
+    if offset >= -128 && offset <= 127 {
+        vec::push(out, 0x45); // [rbp+disp8]
+        vec::push(out, offset & 255);
+    } else {
+        vec::push(out, 0x85); // [rbp+disp32]
+        dword(out, offset);
+    }
     return;
 }

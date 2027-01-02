@@ -239,6 +239,7 @@ fn check_programs(session: Session) {
     fixed_width_integers(&session);
     fixed_width_bits(&session);
     fixed_width_arithmetic(&session);
+    comparison_and_operand_boundaries(&session);
     division::check(&session);
     scalar_expressions(&session);
     contracts(&session);
@@ -1257,6 +1258,47 @@ fn functions_and_control_flow(session: &Session) {
     session.reject("fn main(){let x:i64=false; return;}", "binding type");
     session.reject("fn main(){let x=main(); return;}", "cannot bind");
     session.reject("fn main(){return; let x=1;}", "unreachable");
+}
+
+fn comparison_and_operand_boundaries(session: &Session) {
+    let source = r#"
+        fn mark()->i64 { io::write(88); return io::read(); }
+        fn main()->i64 {
+            let n=io::read();
+            let mut i=0;
+            while i<n && i<2 {i=i+1;}
+            assert (i==n || i==2) && i<=n;
+            let limit=2147483647;
+            if n==0 || mark()<10 && mark()!=41 { return n+limit; }
+            if n==1 { return (limit+1) ^ 2147483648; }
+            if n==2 { return (n+4294967295) - (mark()+4294967296); }
+            if n==3 { return (limit+9223372034707292160)+1; }
+            if n==4 { return -9223372036854775808-n; }
+            if n==9 {return 4611686018427387904*2;}
+            if n==10 {return 4611686018427387904*n;}
+            if n==11 {return n*2147483648;}
+            let test=n>=6;
+            if test==(n<7) { return n | 2147483647; }
+            return (n-mark()) - (mark()-n);
+        }
+    "#;
+    let program = session.compile_program(source);
+    for input in [
+        &[0][..],
+        &[1, 9, 41],
+        &[2, 99, 12],
+        &[3, 17],
+        &[4, 10],
+        &[5, 42, 1, 2],
+        &[6, 10],
+        &[7, 11, 23, 27],
+        &[8, 2, 0],
+        &[9, 16],
+        &[10, 31],
+        &[11, 45],
+    ] {
+        session.compare(source, &program, input);
+    }
 }
 
 fn scalar_expressions(session: &Session) {
