@@ -57,13 +57,20 @@ fn patch_here(out: &mut Vec<i64>, site: i64) {
     return;
 }
 
+// During capture, values above the byte range encode a call (1), runtime
+// branch (2), or source position (3). Keep full vector indexes in the payload.
+fn defer_word(out: &mut Vec<i64>, site: i64, kind: i64, value: i64) {
+    vec::set(out, site, 256 + (value << 2) + kind);
+    return;
+}
+
 // A positive label is bound. Otherwise it heads a chain of unresolved sites.
 // Until binding, the first slot of each displacement holds the previous link.
 fn reference(out: &mut Vec<i64>, op: i64, label: i64) {
     let site = branch(out, op);
     // Local returns stay inside the function, so their displacement is final.
     if label != 1 && vec::get(out, 9) != 0 {
-        vec::set(out, site, (1 << 32) + label - 3);
+        defer_word(out, site, 1, label - 3);
         return;
     }
     bind_reference(out, site, label);
@@ -97,7 +104,7 @@ fn define(out: &mut Vec<i64>, label: i64) {
 fn runtime_branch(out: &mut Vec<i64>, op: i64, offset: i64) {
     let site = branch(out, op);
     if vec::get(out, 9) != 0 {
-        vec::set(out, site, (2 << 32) + offset);
+        defer_word(out, site, 2, offset);
         return;
     }
     let target = vec::get(out, 3) + offset;
@@ -108,7 +115,7 @@ fn runtime_branch(out: &mut Vec<i64>, op: i64, offset: i64) {
 fn source_position(out: &mut Vec<i64>, pos: i64) {
     let site = vec::len(out);
     dword(out, pos);
-    if vec::get(out, 9) != 0 { vec::set(out, site, (3 << 32) + pos); }
+    if vec::get(out, 9) != 0 { defer_word(out, site, 3, pos & 0xffff_ffff); }
     return;
 }
 

@@ -1,8 +1,8 @@
 // Only these three four-byte fields depend on the current program layout.
 // Local control flow and inline literal addresses move with their function.
 fn resolve_fragment(out: &mut Vec<i64>, site: i64, marker: i64, shift: i64, targets: &Vec<i64>) {
-    let kind = marker >> 32;
-    let arg = marker & 0xffff_ffff;
+    let kind = marker & 3;
+    let arg = (marker - 256) >> 2;
     if kind == 1 {
         let mut f = arg;
         if vec::len(targets) > 0 { f = vec::get(targets, arg); }

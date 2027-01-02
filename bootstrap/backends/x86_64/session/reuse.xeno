@@ -75,17 +75,6 @@ fn session_signature(types: &Vec<i64>, f: i64, session: &Vec<i64>, g: i64) -> bo
     return true;
 }
 
-fn session_lookup(s: &Vec<i64>, names: &Vec<i64>, module: i64, session: &Vec<i64>, name: i64) -> i64 {
-    let mut link = vec::get(names, function_bucket(session, names, module, name));
-    while link >= 0 {
-        if vec::get(names, link) == module && same_spelling(s, vec::get(names, link + 1), session, name) {
-            return vec::get(names, link + 2);
-        }
-        link = vec::get(names, link + 3);
-    }
-    return -1;
-}
-
 fn session_source(s: &Vec<i64>, start: i64, session: &Vec<i64>, prior: i64) -> bool {
     let mut i = 0;
     while byte(s, start + i) == byte(session, prior + i) {
@@ -114,7 +103,7 @@ fn session_plan(session: &Vec<i64>, s: &Vec<i64>, types: &Vec<i64>, names: &Vec<
     let mut g = vec::get(session, 0);
     while g < base {
         let m = namespace(session, g);
-        let f = session_lookup(s, names, m, session, base + vec::get(session, g));
+        let f = lookup_spelling(s, names, m, session, base + vec::get(session, g));
         let same = !standard_module(m) && vec::get(previous, m) == 1;
         if f >= 0 && session_signature(types, f, session, g) {
             vec::set(targets, g, f);
