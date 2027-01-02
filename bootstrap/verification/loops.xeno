@@ -66,21 +66,26 @@ fn local_operation(out: &Vec<i64>, i: i64, stop: i64, kind: i64) -> bool {
         && op.a == left.id && op.b == right.id && is_signed(type_of(op.id));
 }
 
-fn subtracts_from(out: &Vec<i64>, start: i64, stop: i64, x: i64, y: i64) -> bool {
+// Require one straight-line update. An intermediate subtraction may be
+// overwritten before the back edge or bypassed by a branch.
+fn subtraction_step(out: &Vec<i64>, start: i64, stop: i64, x: i64, y: i64) -> bool {
+    let mut difference = 0;
+    let mut updated = false;
     let mut i = start;
-    while i + 20 <= stop {
+    while i < stop {
         let op = proof_step(out, i);
+        if op.kind == 10 || op.kind == 11 || op.kind == 13 { return false; }
         if op.kind == 2 && op.a == x && local_operation(out, i, stop, token_kind("-"))
             && proof_step(out, i + 5).a == y {
-            let store = proof_step(out, i + 15);
-            if store.kind == 6 && store.a == x && store.id == proof_step(out, i + 10).id {
-                return true;
-            }
+            difference = proof_step(out, i + 10).id;
+        }
+        if op.kind == 6 && op.a == x {
+            if updated || difference == 0 || op.id != difference { return false; }
+            updated = true;
         }
         i = after_step(i, op);
-        if op.kind == 10 || op.kind == 13 { i = op.b; }
     }
-    return false;
+    return updated;
 }
 
 // Only one load in the equality may depend on a loop write. It must be
@@ -98,7 +103,7 @@ fn conserved_remainders(out: &Vec<i64>, state: &Vec<i64>, effects: &Vec<i64>,
         if op.kind == 2 && vec::get(effects, proof_slot(op.a)) != 0 {
             reads = reads + 1;
             if local_operation(out, i, loop_op.id, token_kind("%"))
-                && subtracts_from(out, loop_op.a, loop_op.b, op.a, proof_step(out, i + 5).a) {
+                && subtraction_step(out, loop_op.a, loop_op.b, op.a, proof_step(out, i + 5).a) {
                 slot = proof_slot(op.a);
                 rem = proof_step(out, i + 10).id;
             }

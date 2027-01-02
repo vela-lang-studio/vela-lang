@@ -26,6 +26,24 @@ fn signed_locals(expr: &Expr, wanted: Op) -> Option<(usize, usize)> {
     None
 }
 
+// A subtraction followed by a reset is not the step taken at the back edge.
+fn subtraction_step(body: &Block, x: usize, y: usize) -> bool {
+    let mut updated = false;
+    for statement in &body.stmts {
+        match statement {
+            Stmt::If(..) | Stmt::While(..) | Stmt::Return(_) => return false,
+            Stmt::Assign(id, value) if *id == x => {
+                if updated || signed_locals(value, Op::Sub) != Some((x, y)) {
+                    return false;
+                }
+                updated = true;
+            }
+            _ => {}
+        }
+    }
+    updated
+}
+
 impl Proof<'_> {
     pub(super) fn cast(
         &mut self,
@@ -95,14 +113,7 @@ impl Proof<'_> {
                         stable &= writes[id].is_none();
                     }
                 });
-                if stable
-                    && body.stmts.iter().any(|s| {
-                        let Stmt::Assign(id, value) = s else {
-                            return false;
-                        };
-                        *id == x && signed_locals(value, Op::Sub) == Some((x, y))
-                    })
-                {
+                if stable && subtraction_step(body, x, y) {
                     self.dividends.insert(term.pos, state.locals[x].clone());
                 }
             }

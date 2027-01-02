@@ -69,6 +69,31 @@ fn equal_assignments_preserve_the_same_remainder() {
 }
 
 #[test]
+fn restoring_the_dividend_does_not_take_a_remainder_step() {
+    let work = verifier("verify");
+    let source = r#"pub extern "C" fn reset(x:i64, y:i64) requires x>=0; requires y>0; {
+        let mut a=x;
+        let mut count=1;
+        while count>0 && a>=y
+            invariant count>=0;
+            invariant a>=0;
+            invariant a%y==x%y;
+            decreases count;
+        {
+            a=a-y;
+            a=x;
+            count=count-1;
+        }
+        assert a%y==x%y;
+        return;
+    }"#;
+    let out = total(work.path(), source);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let seed = xeno::compile(source).unwrap().verify_total().unwrap();
+    assert_eq!(seed.obligations, 25);
+}
+
+#[test]
 fn two_occurrences_of_a_changing_dividend_keep_equivalent_terms() {
     let work = verifier("verify");
     for rhs in ["(a+0)%y", "a%(y+0)"] {
