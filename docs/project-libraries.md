@@ -11,11 +11,37 @@
 | 作为依赖使用 | `src/lib.vela` | 调用方只能访问直接依赖中用 `pub` 公开的声明 |
 | 直接传入源文件路径 | 该文件 | 采用单文件规则，不解析项目依赖 |
 
-项目的 `verify`、`build --verified` 和 `build --total` 在成功摘要中标明根入口。双入口项目按应用规则验证 `src/main.vela` 和所选依赖图，根目录的 `src/lib.vela` 不在这份证明里。作为依赖被选择时，它随调用方一起接受检查。
+使用 `check --lib`、`verify --lib` 或 `build --lib` 可显式选择项目中的 `src/lib.vela`，缺少库入口时直接报错。此选项不能用于单文件或 `run`。
+
+项目的 `verify`、`build --verified` 和 `build --total` 在成功摘要中标明根入口。双入口项目按应用规则验证 `src/main.vela` 和所选依赖图，根目录的 `src/lib.vela` 不在这份证明里。用 `--lib` 选择后仅验证库入口和它的依赖，作为依赖被选择时则随调用方一起检查。
 
 不需要新清单字段。现有库在自己的目录执行 `vela lock` 即可生成格式 1 的锁。根库支持与应用相同的 [`add` 和 `remove`](project-deps.md)、`tree`、`lock`、`update`、`check` 与 `verify`。每个项目独立使用根目录的锁和 `vendor/`，不会合并依赖库目录里的锁。版本依赖必须在当前根的本地版本库里可用。路径依赖相对于声明它的清单解析。
 
 根入口改名后，依赖图没有变化时可继续用 `--locked`。入口文件名已纳入构建指纹，即使内容相同也不能复用另一种入口的产物。[版本库的内容摘要](packages.md#锁文件)仍只覆盖清单和库源码的原始字节。
+
+## 同一项目同时提供应用和库
+
+两个入口共享清单和锁，分别计算缓存指纹。两次构建相同的输出类型时，用 `-o` 保留两份文件。以下命令在仓库根目录运行，假定已构建发布版种子。Rust 接口 `vela::project::Entry::Library.resolve` 对应显式选择，`resolve` 函数仍默认选择应用。
+
+```sh
+set -eu
+v="${CARGO_TARGET_DIR:-$PWD/target}/release/vela"
+d="$(mktemp -d)"
+export VELA_CACHE_DIR="$d/cache"
+"$v" init "$d/dual"
+cat >"$d/dual/src/lib.vela" <<'VELA'
+pub fn next() -> i64
+    ensures result == 43;
+{
+    return 43;
+}
+VELA
+"$v" check "$d/dual" --lib --locked
+"$v" verify "$d/dual" --lib --locked --total
+"$v" verify "$d/dual" --locked --total
+"$v" build "$d/dual" --emit wasm --locked --lib -o "$d/dual-lib.wasm"
+"$v" build "$d/dual" --emit wasm --locked -o "$d/dual-app.wasm"
+```
 
 ## 从两个库到应用
 

@@ -308,3 +308,87 @@ fn generated_library_headers_cannot_hide_the_standard_headers_they_use() {
         assert!(out.status.success(), "{out:?}");
     }
 }
+
+#[test]
+fn a_dual_project_can_select_and_verify_the_library_with_the_same_dependency_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_calc(root);
+    let lock = root.join("calc/Vela.lock");
+    let before = fs::read(&lock).unwrap();
+    let lib = root.join("calc/src/lib.vela");
+    fs::write(
+        &lib,
+        "pub fn get()->i64 ensures result==41; {return units::answer();}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("calc/src/main.vela"),
+        "fn main()->i64 { return 7; }",
+    )
+    .unwrap();
+    ok(root, &["check", "calc", "--lib", "--locked"]);
+    ok(root, &["verify", "calc", "--total", "--locked"]);
+    rejected(
+        root,
+        &["verify", "calc/Vela.toml", "--total", "--lib", "--locked"],
+        "postcondition",
+    );
+    fs::write(
+        &lib,
+        "pub fn get()->i64 ensures result==42; {return units::answer();}",
+    )
+    .unwrap();
+    let build = ["build", "calc", "--emit", "wasm", "--locked", "--total"];
+    for (i, is_lib) in [false, true, false, true].into_iter().enumerate() {
+        let mut args = build.to_vec();
+        if is_lib {
+            args.push("--lib");
+        }
+        let out = ok(root, &args);
+        let diag = String::from_utf8_lossy(&out.stderr);
+        let entry = if is_lib {
+            "src/lib.vela"
+        } else {
+            "src/main.vela"
+        };
+        assert!(diag.contains(entry), "{diag}");
+        assert_eq!(diag.contains("cached "), i >= 2, "{diag}");
+        let expr = if is_lib {
+            "api.get() === 42n && !api.main"
+        } else {
+            "api.main() === 7n && !api.get"
+        };
+        let probe=Command::new("node").current_dir(root).arg("-e").arg(format!(
+            "const mod=new WebAssembly.Module(require('fs').readFileSync('calc/.vela/calc.wasm'));const api=new WebAssembly.Instance(mod).exports;if(!({expr})) process.exit(1);"
+        )).output().unwrap();
+        assert!(probe.status.success(), "{diag}: {probe:?}");
+    }
+    assert_eq!(before, fs::read(lock).unwrap());
+}
+
+#[test]
+fn explicit_library_selection_never_falls_back_or_changes_the_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "app"]);
+    let manifest = root.join("app/Vela.toml");
+    let before = fs::read(&manifest).unwrap();
+    for command in ["check", "build", "verify"] {
+        rejected(root, &[command, "app", "--lib"], "app/src/lib.vela");
+        rejected(
+            root,
+            &[command, "app/src/main.vela", "--lib"],
+            "--lib requires a project",
+        );
+        rejected(root, &[command, "app", "--lib", "--lib"], "--lib");
+    }
+    rejected(root, &["run", "app", "--lib"], "--lib");
+    assert!(!root.join("app/.vela").exists());
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("main.vela", root.join("app/src/lib.vela")).unwrap();
+        rejected(root, &["check", "app", "--lib"], "symlink");
+    }
+}

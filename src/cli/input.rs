@@ -1,6 +1,6 @@
 use super::USAGE;
 use std::{fs, path::Path};
-use vela::project::{self, LockMode, Project};
+use vela::project::{self, Entry, LockMode, Project};
 
 pub enum Input<'a> {
     File { path: &'a str, source: String },
@@ -8,13 +8,18 @@ pub enum Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    pub fn open(path: &'a str, mode: LockMode) -> Result<Self, String> {
+    pub fn open(path: &'a str, mode: LockMode, entry: Entry) -> Result<Self, String> {
         let file = Path::new(path);
         if file.is_dir() {
-            return project::resolve(&file.join("Vela.toml"), mode).map(Self::Project);
+            return entry
+                .resolve(&file.join("Vela.toml"), mode)
+                .map(Self::Project);
         }
         if file.file_name() == Some("Vela.toml".as_ref()) {
-            return project::resolve(file, mode).map(Self::Project);
+            return entry.resolve(file, mode).map(Self::Project);
+        }
+        if entry == Entry::Library {
+            return Err("--lib requires a project directory or Vela.toml".into());
         }
         if mode != LockMode::Default {
             return Err("lock options require a project directory or Vela.toml".into());

@@ -4,18 +4,18 @@ mod input;
 mod output;
 use input::Input;
 use std::{io, io::Write, path::Path};
-use vela::project::LockMode;
+use vela::project::{Entry, LockMode};
 
 const USAGE: &str = "usage: vela init [dir] [--name NAME] [--lib]
        vela add NAME --path DIR [--version REQ] [--project PATH] [--offline]
        vela add (NAME@REQ | NAME --version REQ) [--project PATH] [--offline]
        vela remove NAME [--project PATH] [--offline]
        vela <lock|update|tree> [project]
-       vela check [input]
-       vela build [input] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       vela check [input] [--lib]
+       vela build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
        vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
        vela run [input] [--jit]
-       vela verify [input] [--total] [--emit-smt FILE]
+       vela verify [input] [--lib] [--total] [--emit-smt FILE]
        vela verify FILE --object OBJ [--proof PROOF]
 input: file.vela, project directory, or Vela.toml (default: current directory)
 projects: --locked requires an up-to-date lock file, --offline is always in effect";
@@ -44,6 +44,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let mut evidence = evidence::Evidence::default();
     let mut build = build::Options::default();
     let mut jit = false;
+    let mut entry = Entry::Auto;
     let mut mode = if command == "update" {
         LockMode::Update
     } else {
@@ -54,6 +55,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         match flag {
             "--locked" if mode == LockMode::Default => mode = LockMode::Locked,
             "--offline" => (),
+            "--lib" if entry == Entry::Auto && matches!(command, "check" | "build" | "verify") => {
+                entry = Entry::Library;
+            }
             option if command == "build" && option.starts_with('-') => {
                 build.option(option, &mut flags)?
             }
@@ -76,7 +80,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     if object.is_some() && (smt.is_some() || total) {
         return Err("--object cannot be combined with --emit-smt or --total".into());
     }
-    let input = Input::open(path, mode)?;
+    let input = Input::open(path, mode, entry)?;
     if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {
             return Err("expected a project directory or Vela.toml".into());

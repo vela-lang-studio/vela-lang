@@ -90,23 +90,33 @@ fn entry_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn package_entry(root: &Path, dir: &Path) -> Result<PathBuf, String> {
-    reject_link(&dir.join("src"))?;
-    let library = dir.join(LIBRARY);
-    if dir != root {
-        return Ok(library);
-    }
-    // A project with both entries still builds its application as before.
-    let app = root.join(APPLICATION);
-    if entry_exists(&app)? {
-        Ok(app)
-    } else if entry_exists(&library)? {
-        Ok(library)
-    } else {
-        Err(format!(
-            "{}: expected {APPLICATION} or {LIBRARY}",
-            root.display()
-        ))
+/// Which source file the root package contributes to this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// Prefer the application and fall back to the library.
+    Auto,
+    /// Select the library even when both files exist.
+    Library,
+}
+
+impl Entry {
+    fn path(self, dir: &Path) -> Result<PathBuf, String> {
+        reject_link(&dir.join("src"))?;
+        let library = dir.join(LIBRARY);
+        if self == Self::Library {
+            return Ok(library);
+        }
+        let app = dir.join(APPLICATION);
+        if entry_exists(&app)? {
+            Ok(app)
+        } else if entry_exists(&library)? {
+            Ok(library)
+        } else {
+            Err(format!(
+                "{}: expected {APPLICATION} or {LIBRARY}",
+                dir.display()
+            ))
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 # Vela 项目与离线依赖
 
-一个 Vela 包由 `Vela.toml` 定义。根目录存在 `src/main.vela` 时构建应用，否则使用 `src/lib.vela` 构建[独立库](project-libraries.md)。依赖包总是使用 `src/lib.vela`。项目解析器直接读本地文件，按包保留源码和路径，不执行依赖自带的构建脚本。构建种子工具本身仍使用 Cargo。
+一个 Vela 包由 `Vela.toml` 定义。根目录存在 `src/main.vela` 时构建应用，否则使用 `src/lib.vela` 构建[独立库](project-libraries.md)。双入口时可向 `check`、`verify`、`build` 传入 `--lib` 选择库。依赖包总是使用 `src/lib.vela`。项目解析器直接读本地文件，按包保留源码和路径，不执行依赖自带的构建脚本。构建种子工具本身仍使用 Cargo。
 
 [`vela add` 和 `vela remove`](project-deps.md) 可以编辑根包的直接依赖并同步锁文件。路径以根清单所在目录为准，版本来自项目内的 `vendor/`。
 
