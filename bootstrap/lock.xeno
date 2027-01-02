@@ -45,6 +45,12 @@ fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>, requests: 
     let name = lock_copy(data, &manifest, identity.name);
     let version = lock_copy(data, &manifest, identity.version);
     let path = lock_copy(data, origin, pkg_all(origin));
+    let mut sum = pkg_span { start: 0, end: 0 };
+    if pkg_vendor(data, path) {
+        let digest = project_checksum(&manifest, &source);
+        sum = lock_copy(data, &digest, pkg_all(&digest));
+        pkg_pin(data, path, name, version, sum);
+    }
     let start = pkg_requests(requests);
     let order = lock_order(&manifest, &raw);
     let mut i = 0;
@@ -60,7 +66,7 @@ fn lock_open(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>, requests: 
         i = i + 1;
     }
     return pkg_node {
-        name: name, version: version, origin: path, checksum: pkg_span { start: 0, end: 0 },
+        name: name, version: version, origin: path, checksum: sum,
         edges: pkg_span { start: start, end: pkg_requests(requests) }
     };
 }
@@ -77,6 +83,10 @@ fn lock_emit(out: &mut Vec<i64>, data: &Vec<i64>, requests: &Vec<i64>, node: pkg
         pkg_check(c != 34 && c != 92, "unsupported quote or backslash in dependency path");
         vec::push(out, c);
         pos = pos + 1;
+    }
+    if node.checksum.start != 0 {
+        pkg_text(out, "\"\nchecksum = \"");
+        pkg_append(out, data, node.checksum);
     }
     pkg_text(out, "\"\ndependencies = [");
     let mut i = node.edges.start;
@@ -98,6 +108,58 @@ fn lock_find(data: &Vec<i64>, nodes: &Vec<i64>, name: pkg_span) -> i64 {
         i = i + 1;
     }
     return -1;
+}
+
+fn lock_newer(versions: &Vec<i64>, candidate: pkg_version, best: pkg_span) -> bool {
+    if best.start == best.end { return true; }
+    let other = pkg_parse_version(versions, best, false);
+    let cmp = pkg_compare(candidate, other);
+    if cmp != 0 { return cmp > 0; }
+    let pre = pkg_precedence(versions, candidate.pre, versions, other.pre);
+    if pre != 0 { return pre > 0; }
+    return pkg_components(versions, candidate.build, versions, other.build) > 0;
+}
+
+fn lock_choose(versions: &Vec<i64>, data: &Vec<i64>, request: pkg_request) -> pkg_span {
+    let mut best = pkg_span { start: 0, end: 0 };
+    let mut i = 0;
+    while i < vec::len(versions) {
+        let start = i;
+        while i < vec::len(versions) && vec::get(versions, i) != 0 { i = i + 1; }
+        pkg_check(i > start && i < vec::len(versions), "invalid vendor directory listing");
+        let entry = pkg_span { start: start, end: i };
+        let candidate = pkg_try_version(versions, entry, false);
+        if candidate.parts != 0 && pkg_matches(data, request.req, versions, candidate)
+            && lock_newer(versions, candidate, best) {
+            best = entry;
+        }
+        i = i + 1;
+    }
+    if best.start == best.end { pkg_fail_at("no compatible vendor version for ", data, request.name); }
+    return best;
+}
+
+fn lock_target(root: &Vec<i64>, data: &Vec<i64>, parent: pkg_span,
+    request: pkg_request, nodes: &Vec<i64>, old: i64) -> Vec<i64> {
+    if request.path.start != 0 { return pkg_path(data, parent, data, request.path); }
+    let mut origin = vec::new();
+    if old >= 0 {
+        let pin = pkg_at(nodes, old).origin;
+        pkg_check(pkg_vendor(data, pin), "conflicting package sources");
+        pkg_append(&mut origin, data, pin);
+        return origin;
+    }
+    pkg_text(&mut origin, "vendor:");
+    pkg_append(&mut origin, data, request.name);
+    let dir = pkg_dir(root, &origin, pkg_all(&origin));
+    let versions = project_list(&dir);
+    if vec::len(&versions) == 1 && pkg_byte(&versions, 0) == -1 {
+        pkg_fail_at("cannot list ", &dir, pkg_all(&dir));
+    }
+    let selected = lock_choose(&versions, data, request);
+    vec::push(&mut origin, 47);
+    pkg_append(&mut origin, &versions, selected);
+    return origin;
 }
 
 fn project_lock(root: &Vec<i64>) -> Vec<i64> {
@@ -129,9 +191,8 @@ fn project_lock(root: &Vec<i64>) -> Vec<i64> {
             vec::push(&mut stack, id);
             vec::push(&mut stack, edge + 1);
             let request = pkg_request_at(&requests, edge);
-            pkg_check(request.path.start != 0, "version dependencies require a local vendor directory");
-            let target = pkg_path(&data, node.origin, &data, request.path);
             let old = lock_find(&data, &nodes, request.name);
+            let target = lock_target(root, &data, node.origin, request, &nodes, old);
             let mut child = node;
             if old >= 0 {
                 child = pkg_at(&nodes, old);

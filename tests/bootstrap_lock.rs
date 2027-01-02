@@ -9,7 +9,13 @@ fn resolver(entry: &str) -> String {
     let lock = fs::read_to_string("bootstrap/lock.xeno").unwrap();
     let files = include_str!("bootstrap_project/files.xeno");
     let main = include_str!("bootstrap_project/bundle.xeno").replace("project_bundle", entry);
-    format!("{project}\n{lock}\n{files}\n{main}")
+    let list = r#"
+fn project_list(path: &Vec<i64>) -> Vec<i64> {
+    fixture_expect(path);
+    return fixture_bytes();
+}
+"#;
+    format!("{project}\n{lock}\n{files}\n{list}\n{main}")
 }
 
 #[test]
@@ -54,6 +60,107 @@ fn a_shared_path_library_is_locked_once_before_both_requesters() {
             "../units/src/lib.xeno",
         ],
     );
+    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
+}
+
+fn offline_lock(versions: &[u8]) -> Vec<u8> {
+    let root = std::path::Path::new("examples/offline");
+    let mut input = fixture::file_sequence(
+        root,
+        &[
+            "Xeno.toml",
+            "src/main.xeno",
+            "scale/Xeno.toml",
+            "scale/src/lib.xeno",
+        ],
+    );
+    fixture::read(&mut input, "./vendor/units", versions);
+    let units = "vendor/units/1.2.0";
+    let manifest = fs::read(root.join(units).join("Xeno.toml")).unwrap();
+    let source = fs::read(root.join(units).join("src/lib.xeno")).unwrap();
+    fixture::read(&mut input, &format!("./{units}/Xeno.toml"), &manifest);
+    fixture::read(&mut input, &format!("./{units}/src/lib.xeno"), &source);
+    fixture::checksum(&mut input, &manifest, &source);
+    input
+}
+
+#[test]
+fn offline_lock_is_recreated_from_the_original_sources_and_local_vendor_directory() {
+    let input = offline_lock(b"1.2.0\0");
+    let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
+    assert_eq!(lock, fs::read("examples/offline/Xeno.lock").unwrap());
+}
+
+#[test]
+fn vendor_choice_uses_semantic_order_and_ignores_unrelated_directory_entries() {
+    for entries in [
+        b"1.1.20\x001.2.0\x002.0.0\x001.3.0-rc.1\x00README\x00".as_slice(),
+        b"1.3.0-rc.1\x002.0.0\x001.2.0\x001.1.20\x00",
+        b".git\x001.2.0\x001.02.0\x001.2.0.0\x0018446744073709551616.0.0\x00\xff\x00",
+    ] {
+        let lock = fixture::run(&resolver("project_lock"), &offline_lock(entries)).unwrap();
+        assert_eq!(lock, fs::read("examples/offline/Xeno.lock").unwrap());
+    }
+}
+
+fn package(root: &std::path::Path, dir: &str, name: &str, version: &str, deps: &str) {
+    let path = root.join(dir);
+    fs::create_dir_all(path.join("src")).unwrap();
+    fs::write(
+        path.join("Xeno.toml"),
+        format!("[package]\nname='{name}'\nversion='{version}'\n[dependencies]\n{deps}"),
+    )
+    .unwrap();
+    fs::write(
+        path.join("src/lib.xeno"),
+        "pub fn value() -> i64 { return 42; }",
+    )
+    .unwrap();
+}
+
+fn vendor(input: &mut Vec<u8>, root: &std::path::Path, name: &str, version: &str) {
+    let dir = format!("vendor/{name}/{version}");
+    let manifest = fs::read(root.join(&dir).join("Xeno.toml")).unwrap();
+    let source = fs::read(root.join(&dir).join("src/lib.xeno")).unwrap();
+    fixture::read(input, &format!("./{dir}/Xeno.toml"), &manifest);
+    fixture::read(input, &format!("./{dir}/src/lib.xeno"), &source);
+    fixture::checksum(input, &manifest, &source);
+}
+
+#[test]
+fn vendor_build_metadata_breaks_precedence_ties_in_the_same_order_as_the_seed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    fs::write(
+        root.join("Xeno.toml"),
+        "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\nunits='=1.2.0'",
+    )
+    .unwrap();
+    let mut listing = Vec::new();
+    for version in [
+        "1.2.0",
+        "1.2.0+099",
+        "1.2.0+2",
+        "1.2.0+9",
+        "1.2.0+99",
+        "1.2.0+99.1",
+    ] {
+        package(
+            root,
+            &format!("vendor/units/{version}"),
+            "units",
+            version,
+            "",
+        );
+        listing.extend(version.bytes());
+        listing.push(0);
+    }
+    let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
+    fixture::read(&mut input, "./vendor/units", &listing);
+    vendor(&mut input, root, "units", "1.2.0+099");
     let lock = fixture::run(&resolver("project_lock"), &input).unwrap();
     project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
     assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
