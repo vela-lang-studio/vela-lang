@@ -79,6 +79,19 @@ fn a_shared_parameter_expands_to_a_typed_pointer_and_element_count() {
 }
 
 #[test]
+fn c_can_mutate_a_growing_vectors_borrowed_window_and_return_control_to_the_owner() {
+    let source = fs::read_to_string("examples/ffi/vector_window.vela").unwrap();
+    let client = fs::read_to_string("examples/ffi/vector_window.c").unwrap();
+    let dir = link(
+        &source,
+        NativeTarget::Object,
+        client.strip_prefix("#include \"vector_window.h\"").unwrap(),
+    );
+    let out = run(&dir, &[]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn a_foreign_copy_can_call_back_on_a_disjoint_subslice_and_accept_empty_input() {
     let src = include_str!("../examples/ffi/buffers.vela");
     let client = include_str!("../examples/ffi/buffers.c");

@@ -39,6 +39,17 @@ fn scan(expr: &Expr, action: &mut Option<(Builtin, usize)>) -> bool {
 }
 
 impl Emitter<'_> {
+    // RAX points to an owner slot. Save the current length below the data
+    // address while the bounds are evaluated. An unallocated vector has both zero.
+    pub(super) fn save_vector_elements(&mut self) {
+        self.bytes.extend([0x48, 0x8b, 0x00]); // mov rax, [rax]
+        self.bytes.extend([0x31, 0xc9, 0x48, 0x85, 0xc0]); // xor ecx, ecx / test rax, rax
+        self.bytes.extend([0x74, 7]); // jz save
+        self.bytes.extend([0x48, 0x8b, 0x08]); // mov rcx, [rax]
+        self.bytes.extend([0x48, 0x83, 0xc0, 16]); // add rax, header bytes
+        self.bytes.extend([0x51, 0x50]); // push rcx / push rax
+    }
+
     pub(super) fn vector_loop(&mut self, test: &Expr, body: &Block) {
         let mut action = None;
         if !scan(test, &mut action) || action.is_some() {

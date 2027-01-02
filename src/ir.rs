@@ -388,9 +388,16 @@ impl View {
     pub fn item(&self) -> Ty {
         match self.base.ty {
             Ty::Array(a) => a.element(),
-            Ty::Slice(s) => Ty::Int(s.item),
-            _ => unreachable!("type-checked slice"),
+            ty => ty.sequence_element(),
         }
+    }
+
+    // Arrays and other slices already satisfy the maximum extent.
+    pub fn limit(&self) -> Option<i64> {
+        self.base
+            .ty
+            .is_vector_borrow()
+            .then(|| Array::max_count(self.item()))
     }
 }
 

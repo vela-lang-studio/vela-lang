@@ -172,6 +172,12 @@ impl Emitter<'_> {
         };
         let (data, len) = if let Ty::Array(a) = view.base.ty {
             (self.array_items(&view.base)?, a.count.to_string())
+        } else if view.base.ty.is_vector_borrow() {
+            let owner = self.expr(&view.base)?;
+            (
+                format!("(({qual}{ty} *)({owner})->data)"),
+                format!("vela_rt_vec_len({owner})"),
+            )
         } else {
             let base = self.expr(&view.base)?;
             (
@@ -192,7 +198,10 @@ impl Emitter<'_> {
         if view.start.is_some() || view.end.is_some() {
             self.line(format_args!("if ((uint64_t)({lo}) > (uint64_t)({hi}) || (uint64_t)({hi}) > (uint64_t)({len})) vela_rt_fail({pos}, \"slice out of bounds\");"));
         }
-        // A zero-length C buffer may be null, even after another empty reborrow.
+        if let Some(limit) = view.limit() {
+            self.line(format_args!("if ((uint64_t)({hi}) - (uint64_t)({lo}) > {limit}) vela_rt_fail({pos}, \"slice out of bounds\");"));
+        }
+        // An empty vector or a zero-length C buffer may have null data.
         let ptr = if view.start.is_some() {
             format!("({lo}) ? {data} + ({lo}) : {data}")
         } else {

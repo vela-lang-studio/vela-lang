@@ -253,11 +253,11 @@ impl Emitter {
             }
             Kind::Local(id) => self.load_argument(ARGUMENTS[*id]),
             Kind::Result => self.bytes.extend([0x4c, 0x89, 0xd0]),
-            Kind::Int(n) if expr.ty == Ty::I64 => self.immediate(*n),
+            Kind::Int(n) if matches!(expr.ty, Ty::I64 | Ty::U64) => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),
             Kind::Neg(v) | Kind::Not(v) => {
                 self.immediate(0);
-                self.binary(if v.ty == Ty::I64 { Op::Sub } else { Op::Eq }, v)?;
+                self.binary(if v.ty == Ty::Bool { Op::Eq } else { Op::Sub }, v.ty, v)?;
             }
             Kind::Binary(Op::And, a, b) => self.select(
                 a,
@@ -277,7 +277,7 @@ impl Emitter {
             )?,
             Kind::Binary(op, a, b) => {
                 self.expr(a)?;
-                self.binary(*op, b)?;
+                self.binary(*op, a.ty, b)?;
             }
             _ => {
                 return Err(Diagnostic::new(
@@ -312,7 +312,7 @@ impl Emitter {
         self.bytes.extend(n.to_le_bytes());
     }
 
-    fn binary(&mut self, op: Op, b: &Expr) -> Result<(), Diagnostic> {
+    fn binary(&mut self, op: Op, lhs: Ty, b: &Expr) -> Result<(), Diagnostic> {
         self.push(None);
         self.expr(b)?;
         self.stack.pop();
@@ -322,6 +322,10 @@ impl Emitter {
                 let cmov = match op {
                     Op::Eq => 0x44,
                     Op::Ne => 0x45,
+                    Op::Lt if lhs == Ty::U64 => 0x42,
+                    Op::Ge if lhs == Ty::U64 => 0x43,
+                    Op::Le if lhs == Ty::U64 => 0x46,
+                    Op::Gt if lhs == Ty::U64 => 0x47,
                     Op::Lt => 0x4c,
                     Op::Ge => 0x4d,
                     Op::Le => 0x4e,
@@ -335,7 +339,12 @@ impl Emitter {
                 return Ok(());
             }
             Op::Div | Op::Rem => {
-                self.bytes.extend([0x52, 0x48, 0x99, 0x49, 0xf7, 0xfb]); // push rdx; cqo; idiv r11
+                self.bytes.push(0x52); // push rdx
+                if lhs == Ty::U64 {
+                    self.bytes.extend([0x31, 0xd2, 0x49, 0xf7, 0xf3]); // xor edx,edx; div r11
+                } else {
+                    self.bytes.extend([0x48, 0x99, 0x49, 0xf7, 0xfb]); // cqo; idiv r11
+                }
                 if op == Op::Rem {
                     self.bytes.extend([0x48, 0x89, 0xd0]); // mov rax, rdx
                 }
@@ -346,8 +355,12 @@ impl Emitter {
                 self.bytes
                     .extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
                 self.bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
-                self.bytes
-                    .extend([0x48, 0xd3, if op == Op::Shl { 0xe0 } else { 0xf8 }, 0x59]);
+                let opcode = match (op, lhs) {
+                    (Op::Shl, _) => 0xe0,
+                    (_, Ty::U64) => 0xe8, // shr rax, cl
+                    _ => 0xf8,            // sar rax, cl
+                };
+                self.bytes.extend([0x48, 0xd3, opcode, 0x59]);
                 return Ok(());
             }
             Op::BitAnd | Op::BitOr | Op::BitXor => {
@@ -361,10 +374,14 @@ impl Emitter {
             }
             Op::Add => self.bytes.extend([0x4c, 0x01, 0xd8]),
             Op::Sub => self.bytes.extend([0x4c, 0x29, 0xd8]),
+            Op::Mul if lhs == Ty::U64 => {
+                self.bytes.extend([0x52, 0x49, 0xf7, 0xe3, 0x5a]); // push rdx; mul r11; pop rdx
+            }
             Op::Mul => self.bytes.extend([0x49, 0x0f, 0xaf, 0xc3]),
             _ => return Err(Diagnostic::new(b.pos, "unsupported certified operation")),
         }
-        self.bytes.extend([0x71, 0x02, 0x0f, 0x0b]); // jno +2; ud2
+        let skip_trap = if lhs == Ty::U64 { 0x73 } else { 0x71 }; // jae or jno
+        self.bytes.extend([skip_trap, 2, 0x0f, 0x0b]);
         Ok(())
     }
 }

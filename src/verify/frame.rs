@@ -180,12 +180,14 @@ impl Proof<'_> {
         }
     }
 
-    pub(super) fn freshen(&mut self, state: &mut State, id: usize, ty: Ty) {
+    pub(super) fn freshen(&mut self, state: &mut State, id: usize, ty: Ty, change: calls::Change) {
         let unknown = self.fresh(ty);
         let original = &state.locals[id];
         let read = if let Some(range) = state.range(id) {
             format!("(ite {} ({unknown} i) ({original} i))", range.contains("i"))
-        } else if matches!(ty, Ty::Slice(_)) {
+        } else if matches!(ty, Ty::Slice(_))
+            || (change == calls::Change::Elements && ty.vector_item().is_some())
+        {
             format!("({unknown} i)")
         } else {
             state.locals[id] = unknown;

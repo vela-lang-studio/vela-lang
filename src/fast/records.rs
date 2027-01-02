@@ -161,7 +161,12 @@ impl Emitter<'_> {
     pub(super) fn view(&mut self, view: &super::View, pos: usize) -> Result<(), Diagnostic> {
         let descriptor = self.storage(16)?;
         self.expr(&view.base)?;
-        self.bytes.push(0x50);
+        match view.base.ty {
+            Ty::Array(_) => self.bytes.push(0x50),
+            Ty::Slice(_) => self.bytes.extend([0xff, 0x70, 8, 0xff, 0x30]), // push length / data
+            Ty::VectorRef(_) => self.save_vector_elements(),
+            _ => unreachable!("type-checked slice"),
+        }
         if let Some(lo) = &view.start {
             self.expr(lo)?;
             self.bytes.push(0x50);
@@ -173,10 +178,12 @@ impl Emitter<'_> {
         } else if let Ty::Array(a) = view.base.ty {
             self.immediate(0, i64::from(a.count));
         } else {
-            self.bytes
-                .extend([0x48, 0x8b, 0x44, 0x24, 8, 0x48, 0x8b, 0x40, 8]); // length of the saved slice
+            self.bytes.extend([0x48, 0x8b, 0x44, 0x24, 16]); // saved length
         }
         self.bytes.extend([0x59, 0x5a]); // begin in rcx, base in rdx, end in rax
+        if !matches!(view.base.ty, Ty::Array(_)) {
+            self.bytes.push(0x5e); // pop rsi (length)
+        }
         if view.start.is_some() || view.end.is_some() {
             self.bytes.extend([0x48, 0x39, 0xc1]); // cmp rcx, rax
             self.trap(0x87, pos, rt::SLICE_BOUNDS);
@@ -184,15 +191,17 @@ impl Emitter<'_> {
                 self.bytes.extend([0x48, 0x3d]);
                 self.bytes.extend(a.count.to_le_bytes());
             } else {
-                self.bytes.extend([0x48, 0x3b, 0x42, 8]);
+                self.bytes.extend([0x48, 0x39, 0xf0]); // cmp rax, rsi
             }
             self.trap(0x87, pos, rt::SLICE_BOUNDS);
         }
-        if matches!(view.base.ty, Ty::Slice(_)) {
-            self.bytes.extend([0x48, 0x8b, 0x12]); // data = base->data
-        }
         let scale = (view.item().bits() / 8).trailing_zeros() as u8;
         self.bytes.extend([0x48, 0x29, 0xc8]); // sub rax,rcx
+        if let Some(limit) = view.limit() {
+            self.bytes.extend([0x48, 0x3d]); // cmp rax, maximum number of elements
+            self.bytes.extend((limit as u32).to_le_bytes());
+            self.trap(0x87, pos, rt::SLICE_BOUNDS);
+        }
         self.bytes.extend([0x48, 0x8d, 0x14, (scale << 6) | 0x0a]); // lea rdx,[rdx+rcx*scale]
         self.bytes.extend([0x48, 0x89, 0x95]);
         self.bytes.extend(descriptor.to_le_bytes());

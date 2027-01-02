@@ -141,7 +141,16 @@ impl State<'_> {
         Ok(())
     }
 
-    fn access(&self, id: usize, pos: usize, exclusive: bool) -> Result<(), Diagnostic> {
+    fn access(&mut self, id: usize, pos: usize, exclusive: bool) -> Result<(), Diagnostic> {
+        if self.function.locals[id].ty.is_owner() {
+            if self.path.moved.contains(&id) {
+                return Err(Diagnostic::new(
+                    pos,
+                    format!("use of moved vector '{}'", self.function.locals[id].name),
+                ));
+            }
+            self.record_use(id, pos);
+        }
         if self
             .loans
             .iter()
@@ -182,15 +191,6 @@ impl State<'_> {
     fn expr(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match &expr.kind {
             Kind::Local(id) | Kind::Borrow(id) => {
-                if self.path.moved.contains(id) {
-                    return Err(Diagnostic::new(
-                        expr.pos,
-                        format!("use of moved vector '{}'", self.function.locals[*id].name),
-                    ));
-                }
-                if self.function.locals[*id].ty.is_owner() {
-                    self.record_use(*id, expr.pos);
-                }
                 if expr.ty.is_borrow() {
                     self.borrow(*id, expr.pos, expr.ty.is_exclusive())?;
                 } else {

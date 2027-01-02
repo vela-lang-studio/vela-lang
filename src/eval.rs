@@ -1,26 +1,28 @@
 use super::{Diagnostic, Program, ir::*};
 use std::io::{Read, Write};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Ref, RefCell},
     rc::Rc,
 };
+
+type Buffer = Rc<RefCell<Vec<i64>>>;
 
 #[derive(Clone)]
 enum Value {
     Number(i64),
     Record(Rc<[Value]>),
-    Array(Rc<[Cell<i64>]>),
-    Slice(Rc<[Cell<i64>]>, usize, usize),
-    Vector(Rc<RefCell<Vec<i64>>>),
+    Array(Buffer),
+    Slice(Buffer, usize, usize),
+    Vector(Buffer),
     Text(std::sync::Arc<str>),
 }
 
 impl Value {
-    fn elements(&self) -> &[Cell<i64>] {
+    fn elements(&self) -> Ref<'_, [i64]> {
         match self {
-            Self::Array(data) => data,
-            Self::Slice(data, lo, hi) => &data[*lo..*hi],
-            _ => unreachable!("type-checked array or slice"),
+            Self::Array(data) | Self::Vector(data) => Ref::map(data.borrow(), Vec::as_slice),
+            Self::Slice(data, lo, hi) => Ref::map(data.borrow(), |xs| &xs[*lo..*hi]),
+            _ => unreachable!("type-checked sequence"),
         }
     }
 
@@ -163,10 +165,10 @@ impl Frame<'_, '_, '_> {
                     let new = self.eval(value)?;
                     let place = self.locals[*id].project(&path.indices);
                     if let Some(i) = element {
-                        if let Value::Array(data) = place {
-                            Rc::make_mut(data)[i].set(new.number());
-                        } else {
-                            place.elements()[i].set(new.number());
+                        match place {
+                            Value::Array(data) => Rc::make_mut(data).get_mut()[i] = new.number(),
+                            Value::Slice(data, lo, _) => data.borrow_mut()[*lo + i] = new.number(),
+                            _ => unreachable!("type-checked array or slice"),
                         }
                     } else {
                         *place = new;
@@ -228,7 +230,7 @@ impl Frame<'_, '_, '_> {
         let len = if let Ty::Array(a) = view.base.ty {
             a.count as usize
         } else {
-            self.locals[view.base.owner().expect("slice parameter")]
+            self.locals[view.base.owner().expect("borrowed sequence")]
                 .elements()
                 .len()
         };
@@ -242,10 +244,13 @@ impl Frame<'_, '_, '_> {
         } else {
             len as u64
         };
-        if begin > end || end > len as u64 {
+        if begin > end
+            || end > len as u64
+            || view.limit().is_some_and(|max| end - begin > max as u64)
+        {
             return Err(Diagnostic::new(pos, "slice out of bounds"));
         }
-        // Detach the owner's value once. Reborrows of a slice share the detached cells.
+        // Arrays have value semantics. Vectors and reborrows share the owner's buffer.
         let base = if exclusive && matches!(view.base.ty, Ty::Array(_)) {
             let (id, _, path) = view.place();
             let place = self.locals[id].project(&path);
@@ -258,9 +263,9 @@ impl Frame<'_, '_, '_> {
             self.eval(&view.base)?
         };
         let (data, offset) = match base {
-            Value::Array(data) => (data, 0),
+            Value::Array(data) | Value::Vector(data) => (data, 0),
             Value::Slice(data, lo, _) => (data, lo),
-            _ => unreachable!("type-checked array or slice"),
+            _ => unreachable!("type-checked sequence"),
         };
         Ok(Value::Slice(
             data,
@@ -367,10 +372,10 @@ impl Frame<'_, '_, '_> {
                 let n = expr.ty.array().count as usize;
                 let mut result = Vec::with_capacity(n);
                 for value in values {
-                    result.push(Cell::new(self.eval(value)?.number()));
+                    result.push(self.eval(value)?.number());
                 }
-                result.resize(n, result[0].clone());
-                return Ok(Value::Array(result.into()));
+                result.resize(n, result[0]);
+                return Ok(Value::Array(Rc::new(RefCell::new(result))));
             }
             Kind::View(view) => return self.view(view, expr.pos, expr.ty.is_exclusive()),
             Kind::Length(base) => {
@@ -378,9 +383,9 @@ impl Frame<'_, '_, '_> {
             }
             Kind::Index(base, index) => {
                 let value = self.eval(base)?;
-                let items = value.elements();
-                let i = self.array_index(index, expr.pos, items.len())?;
-                return Ok(Value::Number(items[i].get()));
+                let len = value.elements().len();
+                let i = self.array_index(index, expr.pos, len)?;
+                return Ok(Value::Number(value.elements()[i]));
             }
             Kind::Record(fields) => {
                 let mut values = vec![Value::Number(0); fields.len()];
