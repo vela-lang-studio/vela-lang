@@ -5,9 +5,9 @@ fn observation(s: &Vec<i64>, name: i64, member: i64) -> bool {
         matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte"));
 }
 
-fn shared_bytes(actual: i64, pos: i64) {
+fn shared_bytes(s: &Vec<i64>, actual: i64, pos: i64) {
     let bytes = vector_type(9, 1);
-    if !accepts(actual, bytes) { require_kind(actual, bytes, pos); }
+    if !accepts(actual, bytes) { require_kind(s, actual, bytes, pos); }
     return;
 }
 
@@ -17,17 +17,17 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
     if observation(s, name, member) {
         let mut count = 2;
         if matches(s, member, "len") { count = 1; }
-        check(n == count, name, "invalid arguments");
+        source_check(s, n == count, name, "invalid arguments");
         let actual = type_of(vec::get(args, 0));
         let vector = matches(s, name, "vec");
         if vector {
-            check(is_vector_borrow(actual), first_pos, "expected vector borrow");
+            source_check(s, is_vector_borrow(actual), first_pos, "expected vector borrow");
         } else {
-            check(actual == 3, first_pos, "expected text");
+            source_check(s, actual == 3, first_pos, "expected text");
         }
         if n == 2 {
             let index = type_of(vec::get(args, 1));
-            if index != 14 { wrong_kind(index, 14, second_pos, "invalid arguments"); }
+            if index != 14 { wrong_kind(s, index, 14, second_pos, "invalid arguments"); }
             if vector { return element_type(actual); }
         }
         return 14;
@@ -37,44 +37,44 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         if matches(s, member, "pop") { count = 1; }
         if matches(s, member, "push") { count = 2; }
         if matches(s, member, "set") { count = 3; }
-        check(count != 0, name, "unknown builtin");
-        check(n == count, name, "invalid arguments");
+        source_check(s, count != 0, name, "unknown builtin");
+        source_check(s, n == count, name, "invalid arguments");
         let actual = type_of(vec::get(args, 0));
-        check(is_vector(actual), first_pos, "expected vector borrow");
+        source_check(s, is_vector(actual), first_pos, "expected vector borrow");
         let item = element_type(actual);
-        require_kind(actual, vector_type(item, 2), first_pos);
+        require_kind(s, actual, vector_type(item, 2), first_pos);
         if n == 1 { return item; }
-        if n == 3 { require_kind(type_of(vec::get(args, 1)), 14, second_pos); }
-        require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
+        if n == 3 { require_kind(s, type_of(vec::get(args, 1)), 14, second_pos); }
+        require_kind(s, type_of(vec::get(args, n - 1)), item, last_pos);
         return 0;
     }
     if matches(s, name, "process") {
         if matches(s, member, "image") {
-            check(n == 1, name, "invalid arguments");
-            require_kind(type_of(vec::get(args, 0)), vector_type(9, 2), first_pos);
+            source_check(s, n == 1, name, "invalid arguments");
+            require_kind(s, type_of(vec::get(args, 0)), vector_type(9, 2), first_pos);
             return 2;
         }
         if matches(s, member, "write_stderr") {
-            check(n == 1, name, "invalid arguments");
-            shared_bytes(type_of(vec::get(args, 0)), first_pos);
+            source_check(s, n == 1, name, "invalid arguments");
+            shared_bytes(s, type_of(vec::get(args, 0)), first_pos);
             return 2;
         }
-        check(matches(s, member, "run") || matches(s, member, "run_quiet") ||
+        source_check(s, matches(s, member, "run") || matches(s, member, "run_quiet") ||
             matches(s, member, "run_image") || matches(s, member, "run_files"), name, "unknown builtin");
-        check(n == 3, name, "invalid arguments");
-        shared_bytes(type_of(vec::get(args, 0)), first_pos);
-        shared_bytes(type_of(vec::get(args, 1)), second_pos);
-        require_kind(type_of(vec::get(args, 2)), vector_type(9, 2), last_pos);
+        source_check(s, n == 3, name, "invalid arguments");
+        shared_bytes(s, type_of(vec::get(args, 0)), first_pos);
+        shared_bytes(s, type_of(vec::get(args, 1)), second_pos);
+        require_kind(s, type_of(vec::get(args, 2)), vector_type(9, 2), last_pos);
         return 14;
     }
     if matches(s, name, "fs") {
         if matches(s, member, "unlock") {
-            check(n == 0, name, "invalid arguments");
+            source_check(s, n == 0, name, "invalid arguments");
             return 2;
         }
         if matches(s, member, "cwd") {
-            check(n == 1, name, "invalid arguments");
-            require_kind(type_of(vec::get(args, 0)), vector_type(9, 2), first_pos);
+            source_check(s, n == 1, name, "invalid arguments");
+            require_kind(s, type_of(vec::get(args, 0)), vector_type(9, 2), first_pos);
             return 2;
         }
         let create = matches(s, member, "create") || matches(s, member, "publish");
@@ -82,67 +82,67 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         let compare = matches(s, member, "same_file");
         let unary = matches(s, member, "mkdir") || matches(s, member, "private_dir");
         let lock = matches(s, member, "lock");
-        check(create || replace || compare || unary || lock || matches(s, member, "read") ||
+        source_check(s, create || replace || compare || unary || lock || matches(s, member, "read") ||
             matches(s, member, "read_private") || matches(s, member, "list"),
             name, "unknown builtin");
         let mut count = 2;
         if unary { count = 1; }
         if create || replace { count = 3; }
-        check(n == count, name, "invalid arguments");
-        shared_bytes(type_of(vec::get(args, 0)), first_pos);
+        source_check(s, n == count, name, "invalid arguments");
+        shared_bytes(s, type_of(vec::get(args, 0)), first_pos);
         if unary { return 2; }
         let data = type_of(vec::get(args, 1));
         if compare {
-            shared_bytes(data, second_pos);
+            shared_bytes(s, data, second_pos);
             return 2;
         }
         if create || replace {
-            shared_bytes(data, second_pos);
+            shared_bytes(s, data, second_pos);
             let last = type_of(vec::get(args, 2));
-            if create { require_kind(last, 2, last_pos); }
-            if replace { shared_bytes(last, last_pos); }
+            if create { require_kind(s, last, 2, last_pos); }
+            if replace { shared_bytes(s, last, last_pos); }
         } else {
-            if lock { require_kind(data, 2, second_pos); }
-            else { require_kind(data, vector_type(9, 2), second_pos); }
+            if lock { require_kind(s, data, 2, second_pos); }
+            else { require_kind(s, data, vector_type(9, 2), second_pos); }
         }
         return 2;
     }
     if matches(s, name, "env") {
         if matches(s, member, "var") {
-            check(n == 2, name, "invalid arguments");
-            shared_bytes(type_of(vec::get(args, 0)), first_pos);
-            require_kind(type_of(vec::get(args, 1)), vector_type(9, 2), second_pos);
+            source_check(s, n == 2, name, "invalid arguments");
+            shared_bytes(s, type_of(vec::get(args, 0)), first_pos);
+            require_kind(s, type_of(vec::get(args, 1)), vector_type(9, 2), second_pos);
             return 2;
         }
         if matches(s, member, "count") {
-            check(n == 0, name, "invalid arguments");
+            source_check(s, n == 0, name, "invalid arguments");
             return 14;
         }
         if matches(s, member, "arg") {
-            check(n == 1, name, "invalid arguments");
-            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
+            source_check(s, n == 1, name, "invalid arguments");
+            require_kind(s, type_of(vec::get(args, 0)), 14, first_pos);
             return vector_type(9, 0);
         }
     }
     if matches(s, name, "io") {
         if matches(s, member, "read") {
-            check(n == 0, name, "invalid arguments");
+            source_check(s, n == 0, name, "invalid arguments");
             return 14;
         }
         if matches(s, member, "write") {
-            check(n == 1, name, "invalid arguments");
-            require_kind(type_of(vec::get(args, 0)), 14, first_pos);
+            source_check(s, n == 1, name, "invalid arguments");
+            require_kind(s, type_of(vec::get(args, 0)), 14, first_pos);
             return 0;
         }
         let newline = matches(s, member, "println");
         if newline || matches(s, member, "print") {
-            check(n == 1, name, "invalid arguments");
+            source_check(s, n == 1, name, "invalid arguments");
             let ty = type_of(vec::get(args, 0));
-            if ty != 14 && ty != 3 { wrong_kind(ty, 14, first_pos, "invalid arguments"); }
+            if ty != 14 && ty != 3 { wrong_kind(s, ty, 14, first_pos, "invalid arguments"); }
             return 0;
         }
     }
-    error(name, "unknown builtin", "");
+    source_error(s, name, "unknown builtin", "");
     return 0;
 }
 
@@ -163,14 +163,14 @@ fn emitting(mode: i64) -> bool {
 
 fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64) -> i64 {
     let mode = vec::get(state, 3);
-    check(mode > 1, name, "old is only allowed in a postcondition");
+    source_check(s, mode > 1, name, "old is only allowed in a postcondition");
     if collecting(mode) {
         vec::set(state, 3, -1);
         let id = expression(out, s, functions, state, 1);
         vec::set(state, 3, mode);
         expect(s, state, ")");
         let ty = type_of(id);
-        check(has_layout(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
+        source_check(s, has_layout(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
         // A hidden local has no name lookup. Its bucket link holds the resume offset.
         let i = vec::len(state);
         let resume = cursor(state);
@@ -179,7 +179,7 @@ fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &m
         return id;
     }
     let i = vec::get(state, 7);
-    check(i < vec::len(state) && vec::get(state, i) == name, name, "expected entry value");
+    source_check(s, i < vec::len(state) && vec::get(state, i) == name, name, "expected entry value");
     let resume = vec::get(state, i + 5);
     vec::set(state, 0, resume);
     vec::set(state, 7, i + local_size());
@@ -198,8 +198,8 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         let pos = cursor(state);
         let ty = parse_type(s, functions, state);
         let offset = matches(s, member, "offset_of");
-        check(has_layout(ty) && (!offset || !is_integer(ty)), pos, "expected a type with the requested layout");
-        check(!offset || !is_array(ty), pos, "expected a struct for offset_of");
+        source_check(s, has_layout(ty) && (!offset || !is_integer(ty)), pos, "expected a type with the requested layout");
+        source_check(s, !offset || !is_array(ty), pos, "expected a struct for offset_of");
         let mut n = layout_size(functions, ty);
         if matches(s, member, "align_of") { n = alignment(functions, ty); }
         if offset {
@@ -212,7 +212,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if emitting(mode) { emit_constant(out, id, n); }
         return id;
     }
-    check(mode == 0 || observation(s, name, member), name, "calls are not allowed in contracts");
+    source_check(s, mode == 0 || observation(s, name, member), name, "calls are not allowed in contracts");
     let mut args = vec::new();
     if member >= 0 && matches(s, name, "vec") && matches(s, member, "new") {
         let mut item = 14;
@@ -275,10 +275,10 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if emitting(mode) { emit_builtin(out, s, name, member, &args, id); }
         return id;
     }
-    check(module >= 0, name, "not a direct dependency");
-    check(f >= 0, name, "unknown function");
-    check(member < 0 || vec::get(functions, f + 4) > 0, name, "private function");
-    check(vec::len(&args) == vec::get(functions, f + 3), name, "wrong argument count");
+    source_check(s, module >= 0, name, "not a direct dependency");
+    source_check(s, f >= 0, name, "unknown function");
+    source_check(s, member < 0 || vec::get(functions, f + 4) > 0, name, "private function");
+    source_check(s, vec::len(&args) == vec::get(functions, f + 3), name, "wrong argument count");
     if bad_arg >= 0 {
         let actual = type_of(vec::get(&args, bad_arg));
         let wanted = vec::get(functions, first_parameter(f) + 1 + 2 * bad_arg);

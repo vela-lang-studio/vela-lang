@@ -1,4 +1,4 @@
-fn unescape(ch: i64, pos: i64) -> i64 {
+fn unescape(s: &Vec<i64>, ch: i64, pos: i64) -> i64 {
     if ch == 34 || ch == 92 {
         return ch;
     }
@@ -11,7 +11,7 @@ fn unescape(ch: i64, pos: i64) -> i64 {
     if ch == 116 {
         return 9;
     }
-    check(ch == 48, pos, "unknown string escape");
+    source_check(s, ch == 48, pos, "unknown string escape");
     return 0;
 }
 
@@ -24,7 +24,7 @@ fn literal(out: &mut Vec<i64>, s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
         let mut ch = byte(s, i);
         if ch == 92 {
             i = i + 1;
-            ch = unescape(byte(s, i), i - 1);
+            ch = unescape(s, byte(s, i), i - 1);
         }
         vec::push(&mut bytes, ch);
         i = i + 1;
@@ -56,7 +56,7 @@ fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
         let label = ident(s, state);
         let field = member(s, functions, ty, label);
         let index = (field - first) / 4;
-        check(vec::get(&seen, index) == 0, label, "duplicate field initializer");
+        source_check(s, vec::get(&seen, index) == 0, label, "duplicate field initializer");
         vec::set(&mut seen, index, 1);
         initialized = initialized + 1;
         expect(s, state, ":");
@@ -69,7 +69,7 @@ fn construct(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
     if initialized != count {
         let mut i = 0;
         while vec::get(&seen, i) != 0 { i = i + 1; }
-        error_prefix(name);
+        source_prefix(s, name);
         io::print("missing field '");
         write_name(s, vec::get(functions, first + i * 4));
         io::println("'");
@@ -82,7 +82,7 @@ fn array_literal(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: 
     let emit = emitting(vec::get(state, 3));
     let first = expression(out, s, functions, state, 1);
     let element = type_of(first);
-    check(is_integer(element), vec::get(state, 4), "expected an integer array element");
+    source_check(s, is_integer(element), vec::get(state, 4), "expected an integer array element");
     if eat(s, state, ";") {
         let ty = array_type(s, state, element);
         expect(s, state, "]");
@@ -96,7 +96,7 @@ fn array_literal(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: 
     let mut n = 1;
     while eat(s, state, ",") && !matches(s, cursor(state), "]") {
         let item = expression(out, s, functions, state, 1);
-        require_kind(type_of(item), element, vec::get(state, 4));
+        require_kind(s, type_of(item), element, vec::get(state, 4));
         if emit { append_item(out, &mut items, item, n); }
         n = n + 1;
     }
@@ -112,12 +112,12 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     let emit = emitting(mode);
     if at_entry(mode) {
         let borrowed = matches(s, pos, "&") && matches(s, skip(s, end(s, pos)), "result");
-        check(!borrowed && !matches(s, pos, "result"), pos, "result is unavailable at entry");
+        source_check(s, !borrowed && !matches(s, pos, "result"), pos, "result is unavailable at entry");
     }
     if eat(s, state, "[") { return evaluated(array_literal(out, s, functions, state)); }
     if mode > 1 && eat(s, state, "result") {
         let ret = (mode - 2) / 2;
-        check(ret != 0, pos, "unit function has no result");
+        source_check(s, ret != 0, pos, "unit function has no result");
         let id = fresh(state, ret);
         if emit && !is_owner(ret) { emit_result(out, functions, id); }
         return evaluated(id);
@@ -125,7 +125,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     if eat(s, state, "&") {
         if mode > 1 && eat(s, state, "result") {
             let ret = (mode - 2) / 2;
-            check(is_owner(ret), pos, "expected a returned vector to borrow");
+            source_check(s, is_owner(ret), pos, "expected a returned vector to borrow");
             let id = fresh(state, vector_type(element_type(ret), 1));
             if emit { emit_result(out, functions, id); }
             return evaluated(id);
@@ -150,14 +150,14 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     }
     if eat(s, state, "~") {
         let operand = expression(out, s, functions, state, 11);
-        check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer");
+        source_check(s, is_integer(type_of(operand)), vec::get(state, 4), "expected integer");
         let id = fresh(state, type_of(operand));
         if emit { emit_not(out, id, operand); }
         return evaluated(id);
     }
     if eat(s, state, "!") {
         let operand = expression(out, s, functions, state, 11);
-        check(type_of(operand) == 2, vec::get(state, 4), "expected boolean");
+        source_check(s, type_of(operand) == 2, vec::get(state, 4), "expected boolean");
         let id = fresh(state, 2);
         if emit { emit_not(out, id, operand); }
         return evaluated(id);
@@ -170,7 +170,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
     let negative = eat(s, state, "-");
     if negative && !digit(byte(s, cursor(state))) {
         let operand = expression(out, s, functions, state, 11);
-        check(is_integer(type_of(operand)), vec::get(state, 4), "expected integer operands");
+        source_check(s, is_integer(type_of(operand)), vec::get(state, 4), "expected integer operands");
         let id = fresh(state, type_of(operand));
         if emit { emit_operator(out, s, pos, -1, operand, id); }
         return evaluated(id);
@@ -194,7 +194,7 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
             return evaluated(id);
         }
         let inner = expression(out, s, functions, state, 1);
-        check(is_integer(type_of(inner)), vec::get(state, 4), "expected integer");
+        source_check(s, is_integer(type_of(inner)), vec::get(state, 4), "expected integer");
         expect(s, state, ")");
         let id = fresh(state, target);
         if emit { emit_cast(out, inner, id, pos); }

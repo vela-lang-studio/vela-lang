@@ -53,6 +53,7 @@ fn project_sources(input: Vec<i64>, types: &mut Vec<i64>) -> Vec<i64> {
     }
     // The final package keeps its namespace and dependency list in either
     // form. Slot 7 records whether the root must obey library entry rules.
+    let size_limit = source_length(&input);
     let mut magic = "#!xeno-project-v1\n";
     if byte(&input, text::len("#!xeno-")) == text::byte("library", 0) {
         magic = "#!xeno-library-v1\n";
@@ -112,7 +113,7 @@ fn project_sources(input: Vec<i64>, types: &mut Vec<i64>) -> Vec<i64> {
             p = index.next;
         }
         p = separator(&input, p, 10);
-        check(size.value <= vec::len(&input) - p, p, "truncated package source");
+        check(size.value <= size_limit - p, p, "truncated package source");
         let stop = p + size.value;
         while p < stop {
             vec::push(&mut s, byte(&input, p));
@@ -122,7 +123,11 @@ fn project_sources(input: Vec<i64>, types: &mut Vec<i64>) -> Vec<i64> {
         validate_utf8(&s, start);
         i = i + 1;
     }
-    check(p == vec::len(&input), p, "trailing project bytes");
+    check(p == size_limit, p, "trailing project bytes");
+    while p < vec::len(&input) {
+        vec::push(&mut s, vec::get(&input, p));
+        p = p + 1;
+    }
     return s;
 }
 

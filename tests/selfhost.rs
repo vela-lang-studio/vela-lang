@@ -712,6 +712,9 @@ fn init_refuses_conflicting_entries_before_publishing_any_source() {
     assert!(!dir.join("target_dir/sub").exists());
 }
 
+#[path = "selfhost/diagnostics.rs"]
+mod diagnostics;
+
 #[path = "selfhost/edits.rs"]
 mod edits;
 

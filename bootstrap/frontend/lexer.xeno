@@ -22,6 +22,23 @@ fn check(ok: bool, pos: i64, message: str) {
     return;
 }
 
+fn source_error(s: &Vec<i64>, pos: i64, message: str, detail: str) {
+    report_source(s, pos, true);
+    error(pos, message, detail);
+    return;
+}
+
+fn source_check(s: &Vec<i64>, ok: bool, pos: i64, message: str) {
+    if !ok { source_error(s, pos, message, ""); }
+    return;
+}
+
+fn source_prefix(s: &Vec<i64>, pos: i64) {
+    report_source(s, pos, true);
+    error_prefix(pos);
+    return;
+}
+
 fn read_source() -> Vec<i64> {
     let mut source = vec::new();
     let mut b = io::read();
@@ -32,15 +49,24 @@ fn read_source() -> Vec<i64> {
     return source;
 }
 
+fn encoding_check(s: &Vec<i64>, ok: bool, pos: i64, message: str) {
+    if !ok {
+        report_source(s, pos, false);
+        error(pos, message, "");
+    }
+    return;
+}
+
 fn validate_utf8(s: &Vec<i64>, start: i64) {
     let mut i = start;
-    while i < vec::len(s) {
+    let stop = source_length(s);
+    while i < stop {
         let b = byte(s, i);
-        check(b >= 0 && b <= 255, i, "invalid source byte");
+        encoding_check(s, b >= 0 && b <= 255, i, "invalid source byte");
         if b >= 128 {
-            check(b >= 194 && b <= 244, i, "invalid UTF-8");
+            encoding_check(s, b >= 194 && b <= 244, i, "invalid UTF-8");
             let next = byte(s, i + 1);
-            check((b != 224 || next >= 160) && (b != 237 || next <= 159) &&
+            encoding_check(s, (b != 224 || next >= 160) && (b != 237 || next <= 159) &&
                 (b != 240 || next >= 144) && (b != 244 || next <= 143), i, "invalid UTF-8");
             let mut count = 1;
             if b >= 224 {
@@ -51,7 +77,7 @@ fn validate_utf8(s: &Vec<i64>, start: i64) {
             }
             while count > 0 {
                 i = i + 1;
-                check(byte(s, i) >= 128 && byte(s, i) <= 191, i, "invalid UTF-8");
+                encoding_check(s, byte(s, i) >= 128 && byte(s, i) <= 191, i, "invalid UTF-8");
                 count = count - 1;
             }
         }
@@ -97,10 +123,10 @@ fn end(s: &Vec<i64>, at: i64) -> i64 {
     if b == 34 {
         while byte(s, i) != 34 {
             let ch = byte(s, i);
-            check(ch >= 0 && ch != 10 && ch != 13, at, "unterminated string");
+            source_check(s, ch >= 0 && ch != 10 && ch != 13, at, "unterminated string");
             if ch == 92 {
                 i = i + 1;
-                check(byte(s, i) >= 0, at, "unterminated string");
+                source_check(s, byte(s, i) >= 0, at, "unterminated string");
             }
             i = i + 1;
         }
@@ -154,7 +180,7 @@ fn eat(s: &Vec<i64>, state: &mut Vec<i64>, token: str) -> bool {
 
 fn expect(s: &Vec<i64>, state: &mut Vec<i64>, token: str) {
     if !eat(s, state, token) {
-        error(cursor(state), "expected ", token);
+        source_error(s, cursor(state), "expected ", token);
     }
     return;
 }
@@ -184,24 +210,24 @@ fn number(s: &Vec<i64>, state: &mut Vec<i64>, negative: bool, unsigned: bool) ->
     while i < stop {
         let ch = byte(s, i);
         if ch == 95 {
-            check(!needs_digit, pos, "invalid integer literal");
+            source_check(s, !needs_digit, pos, "invalid integer literal");
             needs_digit = true;
         } else {
             let d = digit_value(ch);
-            check(d < base, pos, "invalid integer literal");
+            source_check(s, d < base, pos, "invalid integer literal");
             low = low * base + d;
             high = high * base + (low >> 32);
-            check(high <= 0xffff_ffff, pos, "integer out of range");
+            source_check(s, high <= 0xffff_ffff, pos, "integer out of range");
             low = low & 0xffff_ffff;
             needs_digit = false;
         }
         i = i + 1;
     }
-    check(!needs_digit, pos, "invalid integer literal");
+    source_check(s, !needs_digit, pos, "invalid integer literal");
     let bits = high << 32 | low;
     step(s, state);
     if unsigned || negative && bits == -9223372036854775808 { return bits; }
-    check(bits >= 0, pos, "integer out of range");
+    source_check(s, bits >= 0, pos, "integer out of range");
     if negative { return -bits; }
     return bits;
 }
