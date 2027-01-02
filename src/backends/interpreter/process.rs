@@ -32,20 +32,7 @@ pub(super) fn image(out: &Value) -> bool {
 
 pub(super) fn write_stderr(arg: &Value) -> bool {
     let bytes = arg.elements().iter().map(|&n| n as u8).collect::<Vec<_>>();
-    write_errors(&bytes)
-}
-
-pub(super) fn write_errors(mut pending: &[u8]) -> bool {
-    // std::io::Stderr reports success on EBADF.
-    let stderr = io::stderr();
-    while !pending.is_empty() {
-        match rustix::io::write(&stderr, pending) {
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(_) | Ok(0) => return false,
-            Ok(written) => pending = &pending[written..],
-        }
-    }
-    true
+    super::streams::write_stderr(&bytes)
 }
 
 pub(super) fn run(args: &[Value], mode: ProcessMode) -> i64 {

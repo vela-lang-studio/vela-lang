@@ -20,6 +20,10 @@ fn vm_output_byte(byte: i64) {
     return;
 }
 
+fn vm_error_byte(byte: i64) -> i64 {
+    return vm_flag(io::write_err(byte));
+}
+
 fn vm_output_number(n: i64, newline: bool) {
     if newline { io::println(n); } else { io::print(n); }
     return;
@@ -49,10 +53,6 @@ fn vm_host(program: &Vec<i64>, heap: &mut Vec<i64>, kind: i64, arg: i64, second:
         if state[1] == 0 || !fs::unlock() { return 0; }
         state[1] = 0;
         return 1;
-    }
-    if kind == 34 {
-        source_check(program, arg >= 0 && arg <= 255, pos, "byte out of range");
-        return vm_flag(io::write_err(arg));
     }
     if kind == 26 {
         let bytes = vm_to_bytes(heap, arg, pos);

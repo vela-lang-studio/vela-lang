@@ -402,14 +402,21 @@ fn byte_streams_are_selected_by_use_and_guarded_at_the_guest_call_site() {
     compare_fault(&generator, "fn main(){io::write(-1);return;}");
 }
 
+fn diagnostic_images(source: &str) -> [Vec<u8>; 2] {
+    [
+        compile(&compiler(), source).unwrap(),
+        xeno::compile(source).unwrap().emit_wasm().unwrap(),
+    ]
+}
+
 #[test]
 fn diagnostic_writes_use_a_separate_optional_import_and_return_the_host_status() {
-    let source = "fn send(x:i64)->bool{return io::write_err(x);}";
-    let image = compile(&compiler(), source).unwrap();
-    node(
-        &image,
-        &format!(
-            r#"assert.deepEqual(WebAssembly.Module.imports(module),
+    let source = "pub fn send(x:i64)->bool{return io::write_err(x);}";
+    for image in diagnostic_images(source) {
+        node(
+            &image,
+            &format!(
+                r#"assert.deepEqual(WebAssembly.Module.imports(module),
               [{{module:'xeno',name:'write_err',kind:'function'}}]);
             replies.push(0,1);
             assert.equal(api.send(0n),0);
@@ -418,26 +425,27 @@ fn diagnostic_writes_use_a_separate_optional_import_and_return_the_host_status()
             assert.deepEqual(output,[]);
             assert.deepEqual(offsets,[{pos}n,{pos}n]);
             assert.equal(api["xeno.fault"].value,0n);"#,
-            pos = source.find("io::write_err").unwrap(),
-        ),
-    );
+                pos = source.find("io::write_err").unwrap(),
+            ),
+        );
+    }
 }
 
 #[test]
 fn diagnostic_writes_trap_at_the_call_for_invalid_bytes_or_non_boolean_replies() {
-    let source = "fn send(x:i64)->bool{return io::write_err(x);}";
-    let image = compile(&compiler(), source).unwrap();
-    node(
-        &image,
-        &format!(
-            r#"const messages=Buffer.from(WebAssembly.Module.customSections(module,"xeno.errors")[0]).toString().split("\0");
+    let source = "pub fn send(x:i64)->bool{return io::write_err(x);}";
+    for image in diagnostic_images(source) {
+        node(
+            &image,
+            &format!(
+                r#"const messages=Buffer.from(WebAssembly.Module.customSections(module,"xeno.errors")[0]).toString().split("\0");
             function trap(byte,reason){{
                 assert.throws(()=>api.send(byte),WebAssembly.RuntimeError);
                 const tag=api["xeno.fault"].value;
                 assert.equal(tag>>8n,{pos}n);
                 assert.equal(messages[Number(tag&255n)-1],reason);
             }}
-            for(const byte of [-1n,256n,4294967296n])trap(byte,"byte out of range");
+            for(const byte of [-9223372036854775808n,-1n,256n,4294967296n,9223372036854775807n])trap(byte,"byte out of range");
             assert.deepEqual(errors,[]);
             for(const reply of [-1,2,2147483647,-2147483648]){{
                 replies.push(reply);
@@ -446,9 +454,10 @@ fn diagnostic_writes_trap_at_the_call_for_invalid_bytes_or_non_boolean_replies()
             assert.deepEqual(errors,[65,65,65,65]);
             assert.equal(api.send(66n),1);
             assert.equal(api["xeno.fault"].value,0n);"#,
-            pos = source.find("io::write_err").unwrap(),
-        ),
-    );
+                pos = source.find("io::write_err").unwrap(),
+            ),
+        );
+    }
 }
 
 #[test]
