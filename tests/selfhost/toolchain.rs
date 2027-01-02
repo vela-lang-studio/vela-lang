@@ -57,6 +57,15 @@ fn a_locked_multi_package_toolchain_rebuilds_its_sources_and_itself() {
         );
     }
     success(run(dir, seed, &["check", "tools", "--locked"]));
+    let interpreted = run(
+        dir,
+        &compiler,
+        &["run", "tools", "--locked", "--offline", "--", "--help"],
+    );
+    assert_eq!(
+        success(interpreted),
+        success(run(dir, &compiler, &["--help"]))
+    );
     assemble(&compiler, &second);
     let mut files = vec![
         "Xeno.toml".to_owned(),
