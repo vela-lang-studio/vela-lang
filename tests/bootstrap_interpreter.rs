@@ -688,10 +688,20 @@ fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failu
         assert vec::len(&out)==2 && vec::get(&out,0)==u8(0);
         let bad=vec::new(u8);
         assert process::run(&bad,&data,&mut out)<0;
-        return i64(vec::get(&out,1));
+        let mut noisy=env::arg(1);
+        vec::push(&mut noisy,u8(0));
+        assert process::run_quiet(&noisy,&data,&mut out)==-4096;
+        assert vec::get(&out,1)==u8(255);
+        assert process::run_quiet(&args,&bad,&mut out)==0;
+        assert vec::len(&out)==0;
+        return i64(vec::get(&data,1));
     }";
     let mut output = Vec::new();
-    vm.run_with_args(&mut &source[..], &mut output, &[b"/bin/cat"])
-        .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
+    vm.run_with_args(
+        &mut &source[..],
+        &mut output,
+        &[b"/bin/cat", b"/bin/cat\0/dev/null/not-a-directory"],
+    )
+    .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
     assert_eq!(output, b"255\n");
 }

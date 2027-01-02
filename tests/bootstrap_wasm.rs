@@ -337,6 +337,14 @@ fn project_exports_follow_the_selected_root_and_host_operations_fail_before_publ
             "fn f()->i64{return env::count();}fn main(){return;}",
             "host operations",
         ),
+        (
+            "fn main()->i64{let args=vec::new(u8);let mut out=vec::new(u8);return process::run(&args,&args,&mut out);}",
+            "host operations",
+        ),
+        (
+            "fn main()->i64{let args=vec::new(u8);let mut out=vec::new(u8);return process::run_quiet(&args,&args,&mut out);}",
+            "host operations",
+        ),
         (r#"pub extern "C" fn f()->i64{return 42;}"#, "C ABI"),
     ] {
         let err = compile(&generator, source).unwrap_err();
