@@ -1,3 +1,6 @@
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "bootstrap_interpreter/bytes.rs"]
+mod bytes;
 #[path = "bootstrap_interpreter/pack.rs"]
 mod pack;
 use pack::packed;
@@ -610,6 +613,26 @@ fn nested_and_recursive_calls_keep_their_arguments_and_return_to_the_right_expre
 }
 
 #[test]
+fn inline_arguments_text_and_array_items_resume_at_the_next_instruction() {
+    let vm = interpreter();
+    same(
+        &vm,
+        r#"fn pick(a:i64,b:i64,c:i64)->i64 requires a==1; ensures result==42; {return a+b+c;}
+        fn main(){
+            let v=[1,2,39];
+            let a=[7;3];
+            if text::byte("123456789",8)==57 && a[2]==7 {
+                let val=pick(v[0],v[1],v[2]);
+                assert val==42;
+                io::write(val);
+            } else {assert false;}
+            io::write(65);
+            return;
+        }"#,
+    );
+}
+
+#[test]
 fn loops_reenter_the_condition_and_preserve_only_live_bindings() {
     let vm = interpreter();
     same(
@@ -643,6 +666,34 @@ fn runaway_loops_fail_at_the_execution_limit() {
         result.stdout,
         b"\n#error byte 3 interpreter instruction limit exceeded\n"
     );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn the_last_allowed_instruction_precedes_a_rejected_output_call() {
+    let vm = interpreter();
+    // Two initial instructions, nine per iteration and four for the final test.
+    // Each write takes two instructions, including the byte constant.
+    for n in [111108, 111109] {
+        let source = format!(
+            "fn main(){{let mut i=0;while i<{n}{{i=i+1;}}
+             io::write(65);io::write(66);io::write(67);io::write(68);
+             io::write(69);io::write(70);io::write(71);return;}}"
+        );
+        let out = native_run::execute(&vm, true, source.as_bytes());
+        if n == 111108 {
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"ABCDEFG");
+        } else {
+            let at = source.rfind("io::write").unwrap();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(
+                out.stdout,
+                format!("ABCDEF\n#error byte {at} interpreter instruction limit exceeded\n")
+                    .as_bytes()
+            );
+        }
+    }
 }
 
 fn same(vm: &xeno::Program, source: &str) {
