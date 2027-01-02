@@ -158,3 +158,85 @@ fn unknown_identifies_the_first_unresolved_goal_but_a_missing_solver_has_no_sour
     assert_eq!(out.stdout, b"\n#error byte 22 solver returned unknown\n");
     assert!(out.stderr.starts_with(b"test.xeno:2:12\n"), "{out:?}");
 }
+
+#[test]
+fn jit_locates_runtime_faults_in_the_compiled_snapshot_and_preserves_guest_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let source = "fn main(){\r\n io::println(\"ok\");\r\n assert false;\r\n return;}";
+    fs::write(root.join("trap.xeno"), source).unwrap();
+    let node = root.join("run-node");
+    fs::write(
+        &node,
+        format!(
+            "#!/bin/sh\nprintf replaced > trap.xeno\nexec '{}' \"$@\"\n",
+            super::executable("node").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = run(
+        root,
+        &tool,
+        &[
+            "run",
+            "trap.xeno",
+            "--jit",
+            "--node",
+            node.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let pos = source.find("false").unwrap();
+    assert_eq!(
+        out.stdout,
+        format!("ok\n\n#error byte {pos} assertion failed\n").as_bytes()
+    );
+    assert_eq!(fs::read(root.join("trap.xeno")).unwrap(), b"replaced");
+    assert!(out.stderr.starts_with(b"trap.xeno:3:9\n"), "{out:?}");
+}
+
+#[test]
+fn jit_distinguishes_a_dependency_trap_from_a_host_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    let body = "pub fn twice()->i64 {\r\n   assert false;\r\n   return 28;\r\n}";
+    fs::write(app.join("scale/src/lib.xeno"), body).unwrap();
+    let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
+    let pos = units.len() + 1 + body.find("false").unwrap();
+    let invoke = |node: &Path| {
+        run(
+            root,
+            &tool,
+            &[
+                "run",
+                "app",
+                "--locked",
+                "--jit",
+                "--node",
+                node.to_str().unwrap(),
+            ],
+        )
+    };
+    let out = invoke(&super::executable("node"));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!("\n#error byte {pos} assertion failed\n").as_bytes()
+    );
+    assert!(
+        out.stderr.starts_with(b"app/scale/src/lib.xeno:2:11\n"),
+        "{out:?}"
+    );
+    let missing = invoke(&root.join("no-node"));
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.starts_with(b"#error JIT "), "{missing:?}");
+    assert!(!String::from_utf8_lossy(&missing.stderr).contains(".xeno:"));
+    assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+}
