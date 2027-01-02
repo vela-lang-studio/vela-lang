@@ -6,6 +6,8 @@ use xeno::project::{self, LockMode};
 
 #[path = "bootstrap_interpreter/pack.rs"]
 mod interpreter;
+#[path = "bootstrap_project/stages.rs"]
+mod stages;
 
 fn project_layer() -> String {
     let mut source = String::new();
@@ -75,6 +77,151 @@ fn run(root: &Path) -> Result<Vec<u8>, String> {
             Err(text)
         }
     }
+}
+
+#[test]
+fn test_imports_obey_direct_edges_and_public_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project::init_library(root, "calc").unwrap();
+    project::init_library(&root.join("dep"), "dep").unwrap();
+    project::init_library(&root.join("inner"), "inner").unwrap();
+    let manifest = root.join("Xeno.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname='calc'\nversion='1.0.0'\n[dependencies]\ndep={path='dep'}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("dep/Xeno.toml"),
+        "[package]\nname='dep'\nversion='1.0.0'\n[dependencies]\ninner={path='../inner'}\n",
+    )
+    .unwrap();
+    let root_src = "fn hidden()->i64{return dep::public_value();}";
+    let dep_src = "pub fn public_value()->i64{return inner::answer();}";
+    fs::write(root.join("src/lib.xeno"), root_src).unwrap();
+    fs::write(root.join("dep/src/lib.xeno"), dep_src).unwrap();
+    project::resolve(&manifest, LockMode::Default).unwrap();
+    let base = root_src.len()
+        + dep_src.len()
+        + fs::read(root.join("inner/src/lib.xeno")).unwrap().len()
+        + 3;
+    fs::create_dir(root.join("tests")).unwrap();
+    let file = root.join("tests/value.xeno");
+    fs::write(&file, "fn main()->i64{return dep::public_value();}").unwrap();
+    assert_eq!(run(root).unwrap(), b"42\n");
+    for (call, reason) in [
+        ("calc::hidden()", "private function"),
+        ("inner::answer()", "not a direct dependency"),
+    ] {
+        let prefix = "fn main()->i64{return ";
+        fs::write(&file, format!("{prefix}{call};}}")).unwrap();
+        let error = run(root).unwrap_err();
+        assert!(
+            error.contains(&format!("#error byte {} {reason}", base + prefix.len())),
+            "{error}"
+        );
+    }
+}
+
+fn offline() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Path::new("examples/offline");
+    for name in [
+        "Xeno.toml",
+        "Xeno.lock",
+        "src/main.xeno",
+        "scale/Xeno.toml",
+        "scale/src/lib.xeno",
+        "vendor/units/1.2.0/Xeno.toml",
+        "vendor/units/1.2.0/src/lib.xeno",
+    ] {
+        let dest = dir.path().join(name);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(source.join(name), dest).unwrap();
+    }
+    let tests = dir.path().join("tests");
+    fs::create_dir(&tests).unwrap();
+    fs::copy(source.join("src/main.xeno"), tests.join("a.xeno")).unwrap();
+    fs::write(
+        tests.join("b.xeno"),
+        "fn main()->i64{assert io::read()==-1;return units::base();}",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn both_second_generations_test_the_same_locked_offline_graph_and_reject_changed_vendor_sources() {
+    let good = offline();
+    let bad = offline();
+    fs::write(
+        bad.path().join("vendor/units/1.2.0/src/lib.xeno"),
+        "pub fn base()->i64{return 0;}",
+    )
+    .unwrap();
+    let failure = b"#error project vendor checksum mismatch for vendor:units/1.2.0\n";
+    assert_eq!(run(good.path()).unwrap(), b"42\n14\n");
+    assert_eq!(run(bad.path()).unwrap_err().as_bytes(), failure);
+    stages::generations(
+        &runner(),
+        &[
+            (&request(good.path()), 0, b"42\n14\n"),
+            (&request(bad.path()), 1, failure),
+        ],
+    );
+}
+
+#[test]
+fn one_test_cannot_change_the_later_inputs_already_checked_for_this_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project::init_library(root, "calc").unwrap();
+    let library = root.join("src/lib.xeno");
+    let old_lib = "pub fn value()->i64{return 42;}";
+    let new_lib = "pub fn value()->i64{return 21;}";
+    fs::write(&library, old_lib).unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    let lock = fs::read(root.join("Xeno.lock")).unwrap();
+    let tests = root.join("tests");
+    fs::create_dir(&tests).unwrap();
+    let first = tests.join("a.xeno");
+    let next = tests.join("b.xeno");
+    let old_test = "fn main()->i64{return calc::value();}";
+    let new_test = "fn main()->i64{return calc::value()+1;}";
+    fs::write(&next, old_test).unwrap();
+    fs::write(
+        &first,
+        format!(
+            r#"
+        fn raw(s:str)->Vec<u8> {{
+            let mut i=0;
+            let mut bytes=vec::new(u8);
+            while i<text::len(s) {{
+                vec::push(&mut bytes,u8(text::byte(s,i)));
+                i=i+1;
+            }}
+            return bytes;
+        }}
+        fn change(path:str, before:str, after:str) {{
+            let p=raw(path);let x=raw(before);let y=raw(after);
+            assert fs::replace(&p,&x,&y);
+            return;
+        }}
+        fn main() {{
+            change({library:?},{old_lib:?},{new_lib:?});
+            change({next:?},{old_test:?},{new_test:?});
+            return;
+        }}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(run(root).unwrap(), b"42\n");
+    assert_eq!(fs::read_to_string(&library).unwrap(), new_lib);
+    assert_eq!(fs::read_to_string(&next).unwrap(), new_test);
+    fs::write(first, "fn main(){return;}").unwrap();
+    assert_eq!(run(root).unwrap(), b"22\n");
+    assert_eq!(fs::read(root.join("Xeno.lock")).unwrap(), lock);
 }
 
 #[test]
