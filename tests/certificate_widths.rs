@@ -66,3 +66,27 @@ fn big_endian_fields_match_all_byte_pairs_with_dirty_high_bits() {
         "#,
     );
 }
+
+#[path = "support/axioms.rs"]
+mod axioms;
+
+fn replay(lean: &str, checks: &str, names: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Checks.lean"), format!("{lean}\n{checks}")).unwrap();
+    let checked = Command::new("lean")
+        .current_dir(dir.path())
+        .args(["-DwarningAsError=true", "Checks.lean"])
+        .output()
+        .unwrap();
+    axioms::check(checked, names);
+}
+
+#[test]
+fn big_endian_hand_proof_covers_all_raw_register_inputs() {
+    let cert = certify(BE16, Some(include_str!("../proof/examples/be16.lean"))).unwrap();
+    replay(
+        &cert.lean,
+        include_str!("../proof/examples/be16_scope.lean"),
+        &["Vela.object_correct"],
+    );
+}

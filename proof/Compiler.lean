@@ -238,8 +238,23 @@ def Format.read (t : Format) (v : Word) : Int :=
 def Format.min (t : Format) : Int := if t.signed then -2^(t.bits-1) else 0
 def Format.limit (t : Format) : Int := if t.signed then 2^(t.bits-1) else 2^t.bits
 
+-- Keep guard evaluation in Nat. Reducing Int comparisons against wide
+-- literal bounds can exhaust kernel recursion on symbolic byte inputs.
 def Format.cast (s t : Format) (x : Word) : Option Word :=
-  if t.min ≤ s.read x ∧ s.read x < t.limit then some x else none
+  let limit := if t.signed then 2^(t.bits-1) else 2^t.bits
+  if s.signed ∧ 2^63 ≤ x.toNat then
+    if t.signed ∧ 2^64 - x.toNat ≤ limit then some x else none
+  else if x.toNat < limit then some x else none
+
+theorem Format.castSpec (s t : Format) (x : Word) :
+    s.cast t x = if t.min ≤ s.read x ∧ s.read x < t.limit then some x else none := by
+  have bound := x.isLt
+  cases sh : s.signed <;> cases t
+  all_goals try rename_i k; cases k
+  all_goals simp only [Format.read, Format.cast, sh]
+  all_goals simp [Format.min, Format.limit, Format.signed, Format.bits, Narrow.bits,
+    BitVec.toInt_eq_toNat_cond]
+  all_goals (repeat' split) <;> first | rfl | omega
 
 def Format.low (x : Word) : Format → Word
   | .narrow k => k.low x
@@ -258,7 +273,7 @@ theorem Format.castTest (s t : Format) (x : Word) :
     all_goals simp [Format.min, Format.limit, Format.signed, Format.bits,
       Format.low, Narrow.low, Narrow.bits, BitVec.toNat_eq, BitVec.toInt_eq_toNat_cond]
     all_goals (try split) <;> omega
-  simp only [Format.cast, same]
+  simp only [Format.castSpec, same]
   split <;> split <;> simp_all
 
 inductive Unary where
