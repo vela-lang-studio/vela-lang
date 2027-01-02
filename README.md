@@ -19,7 +19,7 @@ fn main() -> i64 {
 
 ## 从源码运行
 
-使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，机器码证明和完整测试还需要 Lean 4.19.0，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。自举打包需要 Python 3，Linux 上的内存上限测试使用 util-linux 的 `prlimit`。在仓库根目录执行以下命令。
+使用稳定版 Rust 工具链构建种子编译器。Linux x86-64 的直接后端需要 GNU binutils。静态验证需要 Z3，机器码证明和完整测试还需要 Lean 4.19.0，优化原生构建需要 GCC 或 Clang，JIT 和 Wasm 测试使用 Node.js 24.20.0。首次由种子打包时需要 Python 3，后续 Xeno 可独立[汇编运行时](docs/runtime-assembler.md)并重新打包。Linux 上的内存上限测试使用 util-linux 的 `prlimit`。在仓库根目录执行以下命令。
 
 ```sh
 cargo build --release --locked

@@ -1,0 +1,164 @@
+// Keep symbols in the original coordinate system until all branches fit.
+fn ra_reference(s: &Vec<i64>, symbols: &mut Vec<i64>, name: ra_word, pos: i64) -> i64 {
+    let at = ra_find(s, symbols, name);
+    if at >= 0 {
+        ra_check(vec::get(symbols, at + 3) != 2, pos, "expected text label");
+        return at;
+    }
+    let index = vec::len(symbols);
+    ra_symbol(s, symbols, name, -1, 0, pos);
+    return index;
+}
+
+// The raw bytes include a placeholder of the original width at each site.
+// Only growth changes during relaxation. A negative minus denotes the PC.
+struct ra_fixup {
+    site: i64, width: i64, growth: i64, symbol: i64, pos: i64, minus: i64, addend: i64
+}
+
+fn ra_fixup_at(sites: &Vec<i64>, i: i64) -> ra_fixup {
+    return ra_fixup {
+        site: vec::get(sites, i), width: vec::get(sites, i + 1), growth: vec::get(sites, i + 2),
+        symbol: vec::get(sites, i + 3), pos: vec::get(sites, i + 4),
+        minus: vec::get(sites, i + 5), addend: vec::get(sites, i + 6)
+    };
+}
+
+fn ra_fix(sites: &mut Vec<i64>, site: i64, width: i64, symbol: i64, pos: i64, minus: i64, addend: i64) {
+    vec::push(sites, site);
+    vec::push(sites, width);
+    vec::push(sites, 0);
+    vec::push(sites, symbol);
+    vec::push(sites, pos);
+    vec::push(sites, minus);
+    vec::push(sites, addend);
+    return;
+}
+
+fn ra_branch(image: &mut Vec<i64>, sites: &mut Vec<i64>, symbol: i64, opcode: i64, pos: i64) {
+    vec::push(image, opcode);
+    let mut width = 1;
+    if opcode == 0xe8 { width = 4; }
+    ra_fix(sites, vec::len(image), width, symbol, pos, -1, 0);
+    ra_put(image, 0, width);
+    return;
+}
+
+fn ra_jump(s: &Vec<i64>, op: ra_word) -> i64 {
+    if ra_is(s, op, "jmp") { return 0xeb; }
+    if ra_is(s, op, "call") { return 0xe8; }
+    if ra_is(s, op, "jz") { return 0x74; }
+    if ra_is(s, op, "jnz") { return 0x75; }
+    let cc = ra_index(s, op, "jo jno jb jae je jne jbe ja js jns jp jnp jl jge jle jg");
+    if cc < 0 { return -1; }
+    return 0x70 + cc;
+}
+
+fn ra_positions(size: i64, sites: &Vec<i64>) -> Vec<i64> {
+    let mut positions = vec::new();
+    let mut extra = 0;
+    let mut i = 0;
+    let mut p = 0;
+    while p <= size {
+        vec::push(&mut positions, p + extra);
+        if i < vec::len(sites) && p == vec::get(sites, i) {
+            extra = extra + vec::get(sites, i + 2);
+            i = i + 7;
+        }
+        p = p + 1;
+    }
+    return positions;
+}
+
+// Expanding a nearby jump can push another one beyond signed-byte range.
+// Every pass that changes the layout widens at least one previously short jump.
+fn ra_relax(image: &Vec<i64>, symbols: &Vec<i64>, sites: &mut Vec<i64>) -> Vec<i64> {
+    let mut changed = true;
+    let mut positions = vec::new();
+    while changed {
+        changed = false;
+        positions = ra_positions(vec::len(image), sites);
+        let mut i = 0;
+        while i < vec::len(sites) {
+            let fix = ra_fixup_at(sites, i);
+            let target = vec::get(symbols, fix.symbol + 2);
+            ra_check(target >= 0, fix.pos, "undefined label");
+            if fix.width == 1 && fix.growth == 0 {
+                let delta = vec::get(&positions, target) - vec::get(&positions, fix.site) - 1;
+                if !ra_signed_byte(delta) {
+                    let mut growth = 4;
+                    if vec::get(image, fix.site - 1) == 0xeb { growth = 3; }
+                    vec::set(sites, i + 2, growth);
+                    changed = true;
+                }
+            }
+            i = i + 7;
+        }
+    }
+    return positions;
+}
+
+fn ra_layout(raw: &Vec<i64>, symbols: &mut Vec<i64>, sites: &mut Vec<i64>) -> Vec<i64> {
+    let positions = ra_relax(raw, symbols, sites);
+    let mut i = 0;
+    while i < vec::len(symbols) {
+        let old = vec::get(symbols, i + 2);
+        if old >= 0 && vec::get(symbols, i + 3) != 2 {
+            vec::set(symbols, i + 2, vec::get(&positions, old));
+        }
+        i = i + 4;
+    }
+    let mut out = vec::new();
+    let mut p = 0;
+    i = 0;
+    while i < vec::len(sites) {
+        let fix = ra_fixup_at(sites, i);
+        while p < fix.site { vec::push(&mut out, vec::get(raw, p)); p = p + 1; }
+        let mut width = fix.width;
+        p = fix.site + width;
+        if fix.growth != 0 {
+            let opcode = vec::pop(&mut out);
+            if opcode == 0xeb { vec::push(&mut out, 0xe9); }
+            else {
+                vec::push(&mut out, 0x0f);
+                vec::push(&mut out, opcode + 16);
+            }
+            width = 4;
+        }
+        let target = vec::get(symbols, fix.symbol + 2);
+        let mut base = vec::len(&out) + width;
+        if fix.minus >= 0 {
+            base = vec::get(symbols, fix.minus + 2);
+            ra_check(base >= 0, fix.pos, "undefined label");
+        }
+        let delta = target + fix.addend - base;
+        ra_check(delta >= -2147483648 && delta <= 2147483647, fix.pos, "relative address out of range");
+        ra_put(&mut out, delta, width);
+        i = i + 7;
+    }
+    while p < vec::len(raw) { vec::push(&mut out, vec::get(raw, p)); p = p + 1; }
+    return out;
+}
+
+fn ra_rip(image: &mut Vec<i64>, s: &Vec<i64>, symbols: &mut Vec<i64>, sites: &mut Vec<i64>,
+    reg: i64, rip: ra_word, pos: i64) -> i64 {
+    let plus = ra_token(s, rip.end);
+    ra_expect(s, plus, "+", pos);
+    let target = ra_token(s, plus.end);
+    let symbol = ra_reference(s, symbols, target, pos);
+    let mut next = ra_token(s, target.end);
+    let mut addend = 0;
+    if ra_is(s, next, "+") || ra_is(s, next, "-") {
+        let offset = ra_token(s, next.end);
+        addend = ra_number(s, offset, pos);
+        if ra_is(s, next, "-") { addend = -addend; }
+        next = ra_token(s, offset.end);
+    }
+    ra_expect(s, next, "]", pos);
+    ra_prefix(image, 8, reg, 0, 0, false);
+    vec::push(image, 0x8d);
+    vec::push(image, ((reg & 7) << 3) | 5);
+    ra_fix(sites, vec::len(image), 4, symbol, pos, -1, addend);
+    ra_put(image, 0, 4);
+    return next.end;
+}
