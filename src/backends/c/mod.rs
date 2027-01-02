@@ -130,7 +130,7 @@ impl Program {
             ));
         }
         let mut out = String::new();
-        let mut files = false;
+        let mut runtime = HostRuntime::default();
         if target == NativeTarget::Freestanding {
             if let Some(import) = self.first_c_import() {
                 return Err(Diagnostic::new(
@@ -141,6 +141,7 @@ impl Program {
             out.push_str("#define xeno_rt_freestanding 1\n");
         }
         out.push_str(include_str!("runtime.h"));
+        let after_runtime = out.len();
         if self.c_buffers() {
             out.push_str(include_str!("buffers.h"));
         }
@@ -163,7 +164,7 @@ impl Program {
                 function,
                 target,
                 out: &mut out,
-                files: &mut files,
+                runtime: &mut runtime,
                 next: 0,
                 depth: 1,
             };
@@ -172,7 +173,13 @@ impl Program {
         }
         if executable {
             let id = self.entry()?;
-            out.push_str("\nint main(int argc, char **argv) {\n    xeno_rt_args(argc, argv);\n");
+            if runtime.process {
+                out.insert_str(after_runtime, include_str!("process.h"));
+                out.push_str("\nint main(int argc, char **argv, char **envp) {\n    xeno_rt_environment = envp;\n");
+            } else {
+                out.push_str("\nint main(int argc, char **argv) {\n");
+            }
+            out.push_str("    xeno_rt_args(argc, argv);\n");
             if self.functions[id].ret == Ty::I64 {
                 writeln!(out, "    xeno_rt_print_i64(xeno_rt_f{id}(), 1, 0);").unwrap();
             } else {
@@ -180,11 +187,17 @@ impl Program {
             }
             out.push_str("    if (fflush(stdout) == EOF) xeno_rt_fail(0, \"output error\");\n    return 0;\n}\n");
         }
-        if files {
+        if runtime.files {
             out.insert_str(0, "#define xeno_rt_files 1\n");
         }
         Ok(out)
     }
+}
+
+#[derive(Default)]
+struct HostRuntime {
+    files: bool,
+    process: bool,
 }
 
 struct Emitter<'a> {
@@ -192,7 +205,7 @@ struct Emitter<'a> {
     function: &'a Function,
     target: NativeTarget,
     out: &'a mut String,
-    files: &'a mut bool,
+    runtime: &'a mut HostRuntime,
     next: usize,
     depth: usize,
 }
@@ -411,8 +424,16 @@ impl Emitter<'_> {
                     "host operations require an executable",
                 ));
             }
+            Builtin::Host(HostOp::ProcessRun { quiet }) => {
+                self.runtime.process = true;
+                if quiet {
+                    "xeno_rt_process_run_quiet"
+                } else {
+                    "xeno_rt_process_run"
+                }
+            }
             Builtin::Host(HostOp::File(op)) => {
-                *self.files = true;
+                self.runtime.files = true;
                 match op {
                     FileOp::CurrentDir => "xeno_rt_fs_cwd",
                     FileOp::CreateDir => "xeno_rt_fs_mkdir",

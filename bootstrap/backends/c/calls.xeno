@@ -36,7 +36,7 @@ fn write_arguments(args: &Vec<i64>) {
 }
 
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
-    if matches(s, name, "env") || matches(s, name, "fs") {
+    if host_module(s, name) {
         check(vec::get(out, 0) >= 0, name, "host operations require an executable");
     }
     declare(id);
@@ -67,6 +67,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if matches(s, name, "vec") { io::print("vec_"); }
         if matches(s, name, "text") { io::print("text_"); }
         if matches(s, name, "fs") { io::print("fs_"); }
+        if matches(s, name, "process") { io::print("process_"); }
         if matches(s, name, "env") && matches(s, member, "count") { io::print("arg_"); }
         // Only builtin names checked by the front end reach this branch.
         write_name(s, member);

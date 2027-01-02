@@ -671,3 +671,37 @@ fn local_writes_and_expression_order_match_the_seed() {
         same(&vm, source);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failure() {
+    let vm = interpreter();
+    let source = b"fn main()->i64 {
+        let mut args=env::arg(0);
+        vec::push(&mut args,u8(0));
+        let mut data=vec::new(u8);
+        vec::push(&mut data,u8(0));
+        vec::push(&mut data,u8(255));
+        let mut out=vec::new(u8);
+        vec::push(&mut out,u8(7));
+        assert process::run(&args,&data,&mut out)==0;
+        assert vec::len(&out)==2 && vec::get(&out,0)==u8(0);
+        let bad=vec::new(u8);
+        assert process::run(&bad,&data,&mut out)<0;
+        let mut noisy=env::arg(1);
+        vec::push(&mut noisy,u8(0));
+        assert process::run_quiet(&noisy,&data,&mut out)==-4096;
+        assert vec::get(&out,1)==u8(255);
+        assert process::run_quiet(&args,&bad,&mut out)==0;
+        assert vec::len(&out)==0;
+        return i64(vec::get(&data,1));
+    }";
+    let mut output = Vec::new();
+    vm.run_with_args(
+        &mut &source[..],
+        &mut output,
+        &[b"/bin/cat", b"/bin/cat\0/dev/null/not-a-directory"],
+    )
+    .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&output)));
+    assert_eq!(output, b"255\n");
+}

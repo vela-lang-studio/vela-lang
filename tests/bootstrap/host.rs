@@ -126,9 +126,13 @@ fn bootstrapped_directory_readers_emit_the_filename_and_terminator() {
 #[test]
 fn a_c_library_cannot_depend_on_the_process_entry_point() {
     let session = Session::bootstrap(Format::C);
+    session.compile_program(process::ABI_NAMES);
+    assert_eq!(session.run("program", b"").stdout, b"42\n");
     for body in [
         "return env::count();",
         "let a=env::arg(0); return 1;",
+        "let p=vec::new(u8); let mut d=vec::new(u8); return process::run(&p,&p,&mut d);",
+        "let p=vec::new(u8); let mut d=vec::new(u8); return process::run_quiet(&p,&p,&mut d);",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::read(&p,&mut d);return 1;",
         "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::list(&p,&mut d);return 1;",
         "let p=vec::new(u8); assert fs::create(&p,&p,false);return 1;",
@@ -173,5 +177,42 @@ fn both_compilers_create_only_the_requested_directory() {
         assert!(out.status.success(), "{out:?}");
         assert!(root.join("新目录").is_dir());
         assert_eq!(out.stdout, b"42\n");
+    }
+}
+
+#[path = "../support/process.rs"]
+mod process;
+
+#[test]
+fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let compile = |dir: &std::path::Path, source: &str| {
+            session.compile_program(source);
+            let mut cmd = Command::new(session.work.path().join("program"));
+            cmd.current_dir(dir);
+            vec![cmd]
+        };
+        process::check_status(compile);
+        process::check_handles(compile);
+        process::check_exchange(compile);
+        session.reject_at_seed_offset(
+            "fn reject(a:&Vec<u8>,b:&mut Vec<u8>) requires process::run_quiet(a,a,b)==0; {return;} fn main(){return;}",
+            "calls are not allowed in contracts",
+        );
+        for (call, reason) in [
+            ("process::run(&a,&a)", "invalid arguments"),
+            ("process::spawn(&a,&a,&mut b)", "unknown builtin"),
+            ("process::run_quiet(&x,&a,&mut b)", "expected &Vec<u8>"),
+            ("process::run(&a,&x,&mut b)", "expected &Vec<u8>"),
+            ("process::run_quiet(&a,&a,&b)", "expected &mut Vec<u8>"),
+            ("process::run(&a,&a,&mut x)", "expected &mut Vec<u8>"),
+            ("process::run(&a,&a,&mut a)", "conflicting borrow"),
+            ("process::run_quiet(&a,&b,&mut b)", "conflicting borrow"),
+        ] {
+            session.reject_at_seed_offset(&format!(
+                "fn main()->i64{{let mut a=vec::new(u8);let mut b=vec::new(u8);let mut x=vec::new();return {call};}}"
+            ), reason);
+        }
     }
 }

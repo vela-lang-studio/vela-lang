@@ -1,6 +1,8 @@
 use crate::{Diagnostic, ir::*};
 #[cfg(target_os = "linux")]
 mod files;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod process;
 use std::io::{Read, Write};
 use std::{
     cell::{Ref, RefCell},
@@ -308,6 +310,17 @@ impl Frame<'_, '_, '_> {
     ) -> Result<Value, Diagnostic> {
         let io_error = |e: std::io::Error| Diagnostic::new(pos, e.to_string());
         match builtin {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Builtin::Host(HostOp::ProcessRun { quiet }) => {
+                return Ok(Value::Number(process::run(args, quiet)));
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            Builtin::Host(HostOp::ProcessRun { .. }) => {
+                return Err(Diagnostic::new(
+                    pos,
+                    "process operations require Linux x86-64",
+                ));
+            }
             Builtin::Host(HostOp::File(op)) => {
                 #[cfg(target_os = "linux")]
                 return Ok(Value::Number(i64::from(

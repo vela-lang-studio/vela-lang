@@ -143,7 +143,7 @@ fn pkg_name(s: &Vec<i64>, name: pkg_span) -> bool {
         if !pkg_letter(c) && !pkg_digit(c) { return false; }
         i = i + 1;
     }
-    let reserved = "fn struct return if else true false let mut while bool str Vec pub extern requires ensures result invariant decreases assert i8 i16 i32 i64 u8 u16 u32 u64 io vec text std math mem bytes fs env";
+    let reserved = "fn struct return if else true false let mut while bool str Vec pub extern requires ensures result invariant decreases assert i8 i16 i32 i64 u8 u16 u32 u64 io vec text std math mem bytes fs env process";
     i = 0;
     while i < text::len(reserved) {
         let mut j = name.start;

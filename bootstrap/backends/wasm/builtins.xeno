@@ -1,5 +1,5 @@
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
-    if matches(s, name, "env") || matches(s, name, "fs") {
+    if host_module(s, name) {
         error(name, "Wasm does not support host operations", "");
     }
     if matches(s, name, "vec") {
