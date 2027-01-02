@@ -3,9 +3,9 @@ use super::{evidence::Evidence, input::Input};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use xeno::NativeTarget;
+use xeno::{ArtifactFormat, NativeTarget};
 
-fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
+fn default_path(input: &Input<'_>, format: ArtifactFormat) -> Result<PathBuf, String> {
     let (root, name) = match input {
         Input::File { path, .. } => (
             Path::new("."),
@@ -18,14 +18,7 @@ fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
         return Err(format!("{} is a symlink", dir.display()));
     }
     fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    let mut file = std::ffi::OsString::from(if matches!(extension, ".so" | ".a") {
-        "lib"
-    } else {
-        ""
-    });
-    file.push(name);
-    file.push(extension);
-    Ok(dir.join(file))
+    Ok(dir.join(format.file_name(name)))
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -138,19 +131,21 @@ impl Options {
         ) {
             input.require_application()?;
         }
-        let (extension, key) = match target {
-            Target::Development => ("", Some("native")),
-            Target::Certified => (".o", None),
-            Target::Wasm => (".wasm", Some("wasm")),
-            Target::Native(NativeTarget::Executable) => ("", None),
-            Target::Native(NativeTarget::Static) => (".a", None),
-            Target::Native(NativeTarget::Shared) => (".so", None),
-            Target::Native(NativeTarget::Object | NativeTarget::ApplicationObject) => (".o", None),
-            Target::Native(NativeTarget::Freestanding) => (".bare.o", None),
-            Target::C => (".c", None),
-            // Library names such as stdint must not shadow C headers on the include path.
-            Target::Header if input.library().is_some() => (".xeno.h", None),
-            Target::Header => (".h", None),
+        let (format, key) = match target {
+            Target::Development => (
+                ArtifactFormat::Native(NativeTarget::Executable),
+                Some("native"),
+            ),
+            Target::Certified => (ArtifactFormat::Native(NativeTarget::Object), None),
+            Target::Wasm => (ArtifactFormat::Wasm, Some("wasm")),
+            Target::Native(kind) => (ArtifactFormat::Native(kind), None),
+            Target::C => (ArtifactFormat::C, None),
+            Target::Header => (
+                ArtifactFormat::Header {
+                    library: input.library().is_some(),
+                },
+                None,
+            ),
         };
         let report = |err| input.render(err);
         let verified = if self.checks_ir() {
@@ -209,7 +204,7 @@ impl Options {
         };
         let path = match &self.output {
             Some(path) => path.clone(),
-            None => default_path(input, extension)?,
+            None => default_path(input, format)?,
         };
         destination(input, &path)?;
         self.evidence.check_outputs(input, &path)?;

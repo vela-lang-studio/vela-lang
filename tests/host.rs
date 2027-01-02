@@ -499,3 +499,44 @@ fn mkdir_is_single_level_private_and_never_follows_a_symlink() {
     assert_eq!(fs::read(root.join("present")).unwrap(), b"keep");
     assert!(compile("fn main() {let v=vec::new();assert fs::mkdir(&v);return;}").is_err());
 }
+
+#[test]
+fn directory_locks_are_exclusive_or_shared_scoped_and_do_not_leak_descriptors() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("project")).unwrap();
+    symlink("project", root.join("alias")).unwrap();
+    let src = "fn main()->i64 {
+        let path=env::arg(0);
+        let alias=env::arg(1);
+        assert !fs::unlock();
+        assert !fs::lock(&alias,false);
+        let mut i=0;
+        while i<2048 {
+            assert fs::lock(&path,i%2==0);
+            assert !fs::lock(&path,false);
+            assert fs::unlock();
+            assert !fs::unlock();
+            i=i+1;
+        }
+        assert fs::lock(&path,false);
+        return 42;
+    }";
+    for out in run(root, src, &["project", "alias"]) {
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+    fs::File::open(root.join("project"))
+        .unwrap()
+        .try_lock()
+        .unwrap();
+    for code in ["fs::lock()", "fs::lock(&dir,0)", "fs::unlock(&dir)"] {
+        assert!(
+            compile(&format!(
+                "fn main(){{let dir=vec::new(u8);assert {code};return;}}"
+            ))
+            .is_err()
+        );
+    }
+}

@@ -40,7 +40,7 @@ impl LinkInput<'_> {
         };
         code.bytes.extend_from_slice(rt::CODE);
         let entry = code.bytes.len();
-        code.bytes.extend([0x49, 0x89, 0xe4]); // mov r12, rsp (initial argc and argv)
+        code.runtime(rt::HOST_ENTER);
         code.call(self.entry()?, &[])?;
         if function.ret == Ty::I64 {
             code.print_number(true, function.pos);
@@ -706,11 +706,15 @@ impl<'a> Emitter<'a> {
                 self.runtime(match op {
                     HostOp::ArgCount => rt::ARG_COUNT,
                     HostOp::Arg => rt::ARG,
-                    HostOp::ReadFile => rt::FS_READ,
-                    HostOp::ListDir => rt::FS_LIST,
-                    HostOp::CreateFile => rt::FS_CREATE,
-                    HostOp::CreateDir => rt::FS_MKDIR,
-                    HostOp::CurrentDir => rt::FS_CWD,
+                    HostOp::File(op) => match op {
+                        FileOp::ReadFile => rt::FS_READ,
+                        FileOp::ListDir => rt::FS_LIST,
+                        FileOp::CreateFile => rt::FS_CREATE,
+                        FileOp::CreateDir => rt::FS_MKDIR,
+                        FileOp::CurrentDir => rt::FS_CWD,
+                        FileOp::Lock => rt::FS_LOCK,
+                        FileOp::Unlock => rt::FS_UNLOCK,
+                    },
                 });
             }
             Read => self.io(rt::READ_BYTE, pos),

@@ -49,8 +49,8 @@ fn record_words(functions: &Vec<i64>, ty: i64) -> i64 {
 }
 
 // C may use r12 for its own locals before calling us back. Recover the
-// program's argument pair from the object's private .bss on each C entry.
-fn save_arguments(out: &mut Vec<i64>, f: i64) {
+// program's process block from the object's private .bss on each C entry.
+fn save_process(out: &mut Vec<i64>, f: i64) {
     machine(out, "41544c8d25"); // push r12 / lea r12, [rip+disp32]
     let site = vec::len(out) - vec::get(out, 3);
     vec::set(out, 7 + f, site);
@@ -65,8 +65,8 @@ fn export_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
     machine(out, "554889e54151415051525657"); // frame / push r9, r8, rcx, rdx, rsi, rdi
     check_export_buffers(out, functions, f, &layout);
     let mut result_offset = -48 - 8 * result_words;
-    if object_argv(out) {
-        save_arguments(out, f);
+    if object_process(out) {
+        save_process(out, f);
         result_offset = result_offset - 8;
     }
     if result_words > 0 { reserve_result(out, result_words); }
@@ -106,22 +106,22 @@ fn export_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
             dword(out, result_offset + 8);
         }
     }
-    if object_argv(out) { machine(out, "4c8b65c8"); } // mov r12, [rbp-56]
+    if object_process(out) { machine(out, "4c8b65c8"); } // mov r12, [rbp-56]
     machine(out, "c9c3"); // leave / ret
     return;
 }
 
 fn export_main(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     machine(out, "554889e5"); // push rbp / mov rbp, rsp
-    if object_argv(out) {
-        save_arguments(out, entry);
+    if object_process(out) {
+        save_process(out, entry);
         machine(out, "89ff49893c244989742408"); // mov edi, edi / mov [r12], rdi / mov [r12+8], rsi
     }
     reference(out, 0xe8, 3 + entry);
     if vec::get(functions, entry + 1) == 14 {
         print_number(out, true, vec::get(functions, entry));
     }
-    if object_argv(out) { machine(out, "4c8b65f8"); } // mov r12, [rbp-8]
+    if object_process(out) { machine(out, "4c8b65f8"); } // mov r12, [rbp-8]
     machine(out, "c931c0c3"); // leave / xor eax, eax / ret
     return;
 }

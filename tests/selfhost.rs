@@ -451,3 +451,91 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     assert!(!fail.status.success());
     assert!(!dir.join("invalid.xeno").exists());
 }
+
+#[test]
+fn init_matches_the_seed_for_application_library_and_current_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    let driver = compile_driver(path);
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    for base in ["initial", "new"] {
+        fs::create_dir_all(path.join(base).join("current-dir")).unwrap();
+    }
+    for (args, package, library) in [
+        (&["init", "hello-world/"][..], "hello-world", false),
+        (
+            &["init", "--lib", "one/two/lib-test", "--name", "calc"],
+            "one/two/lib-test",
+            true,
+        ),
+        (&["init"], "current-dir", false),
+        (&["init", "--name", "chosen", "目录", "--lib"], "目录", true),
+    ] {
+        for (base, tool) in [("initial", seed), ("new", &driver)] {
+            let mut root = path.join(base);
+            if args.len() == 1 {
+                root = root.join(package);
+            }
+            success(run(&root, tool, args));
+            assert!(!run(&root, tool, args).status.success());
+        }
+        let entry = if library {
+            "src/lib.xeno"
+        } else {
+            "src/main.xeno"
+        };
+        for file in ["Xeno.toml", "Xeno.lock", entry] {
+            let read = |root: &str| fs::read(path.join(root).join(package).join(file)).unwrap();
+            assert_eq!(read("initial"), read("new"), "{args:?} {file}");
+        }
+        let project = path.join("new").join(package);
+        success(run(&project, &driver, &["check", "--locked"]));
+        if !library {
+            success(run(&project, &driver, &["build", "--locked", "-o", "app"]));
+            assert_eq!(success(run(&project, &project.join("app"), &[])), b"42\n");
+        }
+    }
+}
+
+#[test]
+fn init_refuses_conflicting_entries_before_publishing_any_source() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let driver = compile_driver(dir);
+    for args in [
+        &["init", "bad", "--name", "fn"][..],
+        &["init", "bad", "--name"],
+        &["init", "bad", "--lib", "--lib"],
+        &["init", "bad", "other"],
+        &["init", "bad", "--name", "valid", "--name", "again"],
+        &["init", "bad", "--locked"],
+    ] {
+        assert!(!run(dir, &driver, args).status.success(), "{args:?}");
+        assert!(!dir.join("bad").exists());
+    }
+    for (i, entry) in [
+        "Xeno.toml",
+        "Xeno.lock",
+        "src/main.xeno",
+        "src/lib.xeno",
+        "src",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("example{i}");
+        let root = dir.join(&name);
+        fs::create_dir_all(root.join(entry).parent().unwrap()).unwrap();
+        symlink("missing", root.join(entry)).unwrap();
+        assert!(!run(dir, &driver, &["init", &name]).status.success());
+        assert!(root.join(entry).is_symlink());
+        assert!(!root.join("Xeno.toml").exists());
+        assert!(!root.join("Xeno.lock").exists());
+        assert!(!root.join("src/main.xeno").exists());
+    }
+    fs::create_dir(dir.join("target_dir")).unwrap();
+    symlink("target_dir", dir.join("alias")).unwrap();
+    assert!(!run(dir, &driver, &["init", "alias/sub"]).status.success());
+    assert!(!dir.join("target_dir/sub").exists());
+}

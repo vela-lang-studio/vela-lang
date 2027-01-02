@@ -262,7 +262,20 @@ vec_grow:
     mov rdi, [rsp + 16]
     jmp _vec_allocation
 
-# The ELF entry preserves the initial stack pointer in r12.
+# Standalone ELF and C-hosted programs use the same process block in r12.
+# It contains argc, argv and the directory lock fd + 1 (zero means unlocked).
+.global host_enter
+host_enter:
+    pop rcx
+    mov rax, [rsp]
+    lea rdx, [rsp + 8]
+    push 0                  # preserve entry alignment
+    push 0
+    push rdx
+    push rax
+    mov r12, rsp
+    jmp rcx
+
 .global arg_count
 arg_count:
     mov rax, [r12]
@@ -280,7 +293,8 @@ arg:
     call arg_count
     cmp rdi, rax
     jae .Lbad_argument
-    mov rsi, [r12 + rdi*8 + 16]
+    mov rsi, [r12 + 8]
+    mov rsi, [rsi + rdi*8 + 8]
 .Largument_copy:
     push 0
     push rcx
@@ -523,6 +537,62 @@ fs_list:
     pop rbx
     ret
 
+# rdi = path, rsi = shared. Keep a single owned descriptor until unlock or exit.
+.global fs_lock
+fs_lock:
+    cmp qword ptr [r12 + 16], 0
+    jne .Llock_failed
+    push rsi
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lpath
+    test rax, rax
+    jz .Llock_path
+    mov rdi, rsp
+    mov esi, 0x10000        # O_DIRECTORY
+    call .Lopen
+    test rax, rax
+    js .Llock_path
+    add rsp, 4096
+    pop rsi
+    mov rdi, rax
+    neg esi
+    add esi, 2              # false = LOCK_EX, true = LOCK_SH
+.Llock_again:
+    mov eax, 73             # flock
+    syscall
+    cmp rax, -4
+    je .Llock_again
+    test rax, rax
+    jnz .Llock_close
+    inc rdi
+    mov [r12 + 16], rdi
+    mov eax, 1
+    ret
+.Llock_path:
+    add rsp, 4104
+    jmp .Llock_failed
+.Llock_close:
+    mov eax, 3
+    syscall
+.Llock_failed:
+    xor eax, eax
+    ret
+
+.global fs_unlock
+fs_unlock:
+    xor edi, edi
+    xchg rdi, [r12 + 16]
+    test rdi, rdi
+    jz .Llock_failed
+    dec rdi
+    mov eax, 3
+    syscall
+    test rax, rax
+    sete al
+    movzx eax, al
+    ret
+
 # getcwd returns a zero-terminated absolute path. Reuse argv's byte copy.
 .global fs_cwd
 fs_cwd:
@@ -697,16 +767,6 @@ fs_create:
     .asciz "/"
 
 .ifdef XENO_BOOTSTRAP_OBJECT
-# An object linked to a C entry point has argc and argv in separate words.
-.global c_arg
-c_arg:
-    call arg_count
-    cmp rdi, rax
-    jae .Lbad_argument
-    mov rsi, [r12 + 8]
-    mov rsi, [rsi + rdi*8 + 8]
-    jmp .Largument_copy
-
 failure c_buffer_too_long, "C buffer too long"
 failure c_buffer_null, "null C buffer"
 failure c_buffer_alignment, "misaligned C buffer"

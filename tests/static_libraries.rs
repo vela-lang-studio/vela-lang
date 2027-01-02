@@ -123,10 +123,13 @@ fn only_regular_elf_objects_with_unique_member_names_may_be_archived() {
     fails(create().arg("bad.o"), "relocatable");
     fails(create().arg("shared.o"), "relocatable");
     fails(create().arg("libold.a"), "cannot overwrite");
-    let mut fake = fs::read(dir.join("same.o")).unwrap();
-    fake[18] = 183;
-    fs::write(dir.join("other.o"), fake).unwrap();
-    fails(create().arg("other.o"), "relocatable");
+    // Machine, object class, byte order, OS ABI, ABI version and ELF version.
+    for (offset, value) in [(18, 183), (4, 1), (5, 2), (7, 9), (8, 1), (20, 0), (52, 52)] {
+        let mut fake = fs::read(dir.join("same.o")).unwrap();
+        fake[offset] = value;
+        fs::write(dir.join("other.o"), fake).unwrap();
+        fails(create().arg("other.o"), "relocatable");
+    }
     fs::copy(dir.join("same.o"), dir.join("bad\nname.o")).unwrap();
     fails(create().arg("bad\nname.o"), "archive member name");
     assert_eq!(fs::read(dir.join("libold.a")).unwrap(), b"keep");

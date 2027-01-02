@@ -518,6 +518,12 @@ fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool,
     previous: &Vec<i64>, pins: &Vec<i64>) -> Vec<i64> {
     let mut entry = "src/main.xeno";
     if library { entry = "src/lib.xeno"; }
+    let source = pkg_file(root, entry);
+    return lock_from_source(root, manifest, &source, previous, pins);
+}
+
+fn lock_from_source(root: &Vec<i64>, manifest: &Vec<i64>, source: &Vec<i64>,
+    previous: &Vec<i64>, pins: &Vec<i64>) -> Vec<i64> {
     let mut data = vec::new();
     // Pinned spans index the original lock. New spans follow its bytes.
     if pkg_count(pins) > 0 { pkg_append(&mut data, previous, pkg_all(previous)); }
@@ -525,8 +531,7 @@ fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool,
     let mut requests = vec::new();
     let mut origin = vec::new();
     pkg_text(&mut origin, ".");
-    let source = pkg_file(root, entry);
-    let app = lock_package(manifest, &source, &origin, &mut data, &mut requests);
+    let app = lock_package(manifest, source, &origin, &mut data, &mut requests);
     pkg_store_node(&mut cache, app);
     let mut choices = vec::new();
     // A nonzero first slot makes compatible pins mandatory on the first pass.

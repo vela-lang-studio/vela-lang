@@ -33,7 +33,7 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
     set_dword(out, h + 124, 6);
     set_dword(out, h + 168, 16);
 
-    machine(out, "4989e4"); // mov r12, rsp
+    runtime_branch(out, 0xe8, rt_host_enter());
     reference(out, 0xe8, 3 + entry);
     if vec::get(functions, entry + 1) == 14 {
         print_number(out, true, vec::get(functions, entry));
