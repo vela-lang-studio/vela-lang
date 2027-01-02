@@ -4,6 +4,8 @@
 
 [自举链接器](../bootstrap/linker/elf64/function.xeno)的 `link_check_function(object: &Vec<u8>, image: &Vec<u8>) -> i64` 接受两个只读快照。成功返回正的函数字节数，失败通过现有链接诊断拒绝。比较过程不读取路径，不调用外部工具，也不执行被检查的映像。调用方可以先检查字节，但必须在**同一份对象**的源码、对象布局和证明也通过后，才能报告受证函数的复验结果。
 
+[种子链接器](../src/linker/elf64.rs)通过 `xeno::check_linked_function(object, image)` 提供同一检查。两个实现分别解析 ELF。它们只接收字节，均由 `verify --object` 负责证明与发布。单独调用链接模块得到的长度不能当作受证结果。
+
 ## 从 C 程序复验一个函数
 
 在仓库根目录使用带有 `--linked` 选项的[统一工具链](bootstrap-toolchain.md)，并确保 `cc` 和 Lean 可用。
@@ -15,10 +17,20 @@ src=proof/examples/successor.xeno
 proof=proof/examples/successor.lean
 xeno build "$src" --emit certified-obj --proof "$proof" -o "$work/successor.o"
 cc -std=c11 -O2 -fPIE -pie proof/examples/caller.c "$work/successor.o" -o "$work/caller"
-xeno verify "$src" --object "$work/successor.o" --linked "$work/caller" --proof "$proof"
+xeno verify "$src" --object "$work/successor.o" --linked "$work/caller" \
+    --proof "$proof" --emit-lean "$work/Replay.lean" > "$work/report"
+cat "$work/report"
+grep -Fx "matched 121 linked function bytes" "$work/report"
+grep -Fx "linked image sha256 $(sha256sum "$work/caller" | cut -d' ' -f1)" "$work/report"
+lean -DwarningAsError=true "$work/Replay.lean"
+"$work/caller"
 ```
 
-成功输出包含 `matched 121 linked function bytes`。若仅改动目标文件内的源码摘要，即使指令相同，证书复核也会拒绝该对象，且不会发布 Lean 证明文件。可以另行执行 `"$work/caller"` 检验调用样例。
+种子和自举驱动都支持本例。成功报告的长度只统计指定函数，`linked image sha256` 则覆盖整个最终文件，包括节表和未装载的数据。该摘要与比较使用同一份映像快照。需要留档时保存源码、对象、手写证明、完整映像和命令报告。重新部署前核对摘要，文件有变动就重新复验。
+
+`--linked` 只能在 `verify --object` 里出现一次。命令首先检查映像中的函数是否与同一份对象相符，再复核源码和对象上的定理，最后独占创建可选的 `.lean` 文件并报告匹配结果。省略 `--proof` 时执行自动验证。单独重放 Lean 文件只复验对象对应的定理，映像匹配和摘要由受信任的读取器与命令保证。
+
+若仅改动目标文件内的源码摘要，即使指令相同，证书复核也会拒绝该对象，且不会发布 Lean 证明文件。例子最后一步单独运行 C 客户端。
 
 ## 复验范围
 
@@ -53,3 +65,5 @@ CC=clang cargo test --locked --test bootstrap_linked
 另以[十六份受证对象](bootstrap-certificates.md)逐件对照已有手写和自动证明产物。用自举编译器构建独立检查程序，复验 GCC 和 Clang 各生成的固定地址程序、PIE、从 Xeno 静态归档提取成员的 PIE、完全静态程序和共享库，另验一份 Xeno 共享库。11 个映像各包含 6,235 个匹配指令字节。[C 示例](../proof/examples/linked.c)分别调用这些函数并检查结果。
 
 本轮 `improve-codebase-architecture` 将节、符号和装载映射的核对集中在一个链接模块内，证书后端与命令无需解释 ELF 字段。复查后补上对动态段缺符号表、保留空项被占用、定义落在局部范围和缺节表的拒绝。既有普通链接流程、目标约束和证明预算保持不变。
+
+在 `97e7d6a` 上复验同一批十六个对象和带 C 客户端的最终文件，两个命令均报告 `d5a80ca7c391552e35048b2f5cf7a2e911307333b74d74187f37552854513467`。两者独立生成的证明逐件与原始证明一致。另用包装脚本在启动真实 Lean 时更新磁盘对象与映像，两者均报告之前读取的快照，下一次请求均拒绝新内容。摘要只标识本次映像，换用其他链接器或参数时需按实际文件核对。

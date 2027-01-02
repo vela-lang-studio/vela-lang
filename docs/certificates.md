@@ -15,10 +15,11 @@ xeno build "$src" --emit certified-obj -o "$out/successor.o" \
 xeno verify "$src" --object "$out/successor.o" --proof "$term"
 lean -DwarningAsError=true "$out/Replay.lean"
 cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
+xeno verify "$src" --object "$out/successor.o" --linked "$out/caller" --proof "$term"
 "$out/caller"
 ```
 
-也可运行 `python3 scripts/check-certificates.py target/debug/xeno`。脚本逐个构建、复核并在独立的 Lean 进程里重放十六个例子，再用[同一个 C 调用者](../proof/examples/linked.c)把它们链接到一个可执行文件。GNU `objdump` 按符号取出链接前后的指令，逐一核对 Lean 中的 `text`。每个例子的三处字节都要精确相同。
+也可运行 `python3 scripts/check-certificates.py target/debug/xeno`。脚本逐个构建、复核并在独立的 Lean 进程里重放十六个例子，再用[同一个 C 调用者](../proof/examples/linked.c)把它们链接到一个可执行文件。GNU `objdump` 按符号取出链接前后的指令，逐一核对 Lean 中的 `text`。每个例子的三处字节都要精确相同。脚本还运行[链接后函数复验](bootstrap-linked-function.md)。可以追加自举编译器路径，让两个实现读取同一批对象与可执行文件，分别核对报告、证明和改动指令的反例。
 
 | 证明范围 | 函数及指令字节数 |
 | --- | --- |
@@ -76,4 +77,4 @@ cc -std=c11 -O2 proof/examples/caller.c "$out/successor.o" -o "$out/caller"
 - 还允许一个[同文件的标量辅助函数](certificate-calls.md)。入口可先[声明局部、赋值或断言](certificate-prefix.md)，然后直接 `return helper(...);`，也可[将辅助函数结果绑定为局部](certificate-resume.md)，接着使用局部声明、更新、断言、分支并显式返回。两个函数的机器码包含在同一个全局符号内。`Calls` 模型核对 `CALL` 的目标、返回地址、实参、辅助契约、窄整数返回值的扩展、寄存器恢复、对齐和额外栈空间。当前不允许在这个模型中混用循环、递归、嵌套调用或外部导入。
 - [AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex)约定前六个参数依次来自 `RDI, RSI, RDX, RCX, R8, R9`。模型依据 [AMD64 指令手册](https://docs.amd.com/api/khub/documents/j44LvPXzuuXgM0WyHKQfeQ/content#page=23)跟踪指令读取的寄存器、栈和标志。有符号运算检查溢出和有符号比较条件。`u64` 运算按[无符号规则](certificate-unsigned.md)检查进位、借位和乘积高字。窄整数先按声明类型解释低位，再检查算术结果能否装入该类型。移位先把整个计数作为无符号数与实际位宽比较，再临时使用并恢复 `RCX`。除余先保存 `RDX`，有符号时用 `CQO` 与 `IDIV`，无符号时清零高字后用 `DIV`，正常返回前恢复 `RDX`。除数零及有符号最小值除以负一均陷阱，求余同样适用。
 - 信任前端、IR 到 `subject` 的对应、ELF 构造与提取、Lean 工具链和标准逻辑公理，以及机器模型和真实 ISA 的对应。自动契约路径还信任 IR 验证器和 Z3。证明项来自受信任的本地项目。语法过滤和依赖检查不能隔离恶意 Lean 代码，重放应使用可信工具链和输入。
-- 假设 C 调用方遵循 ABI，返回地址有效，栈有足够可读写空间，代码未被替换，运行中没有异步干扰。模型仅观察正常返回与陷阱，不区分操作系统信号，未证明实际机器提供足够栈空间，也没有给出运行时间上界。链接后字节一致性是独立实验，整个链接器、装载器、调用者和硬件均在定理范围之外。普通原生、Wasm、JIT、外部调用、堆与其他循环形态不在该证书覆盖范围内。证书拒绝尚未建模的 `decreases` 条款。
+- 假设 C 调用方遵循 ABI，返回地址有效，栈有足够可读写空间，代码未被替换，运行中没有异步干扰。模型仅观察正常返回与陷阱，不区分操作系统信号，未证明实际机器提供足够栈空间，也没有给出运行时间上界。`--linked` 另行核对链接后的指令并记录完整文件摘要。映像匹配、整个链接器、装载器、调用者和硬件均在定理范围之外。普通原生、Wasm、JIT、外部调用、堆与其他循环形态不在该证书覆盖范围内。证书拒绝尚未建模的 `decreases` 条款。

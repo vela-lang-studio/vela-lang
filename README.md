@@ -68,6 +68,8 @@ python3 scripts/check-certificates.py target/release/xeno
 
 脚本检查[递增](proof/examples/successor.lean)、[两数取大](proof/examples/maximum.lean)、[局部变量交换](proof/examples/swap.lean)、[分支汇合取绝对值](proof/examples/magnitude.lean)、[循环计算精确余数](proof/examples/batch_remainder.lean)、[循环累计进度](proof/examples/advance_by.lean)、[按请求分配额度](proof/examples/quota_grant.lean)、[计算剩余容量](proof/examples/tail_room.lean)、[获批后扣除额度](proof/examples/remaining.lean)、[计算带头尾的帧大小](proof/examples/framed_size.lean)、[限制无符号容量](proof/examples/cap_size.lean)、[计算区间末端](proof/examples/window_end.lean)、[网络字节序](proof/examples/be16.lean)、[受检窄化](proof/examples/checked_octet.lean)、[字段相加](proof/examples/field_sum.lean)和[窄返回值再扩展](proof/examples/wide_echo.lean)十六份手写证明，独立重放 Lean 定理，将 C 调用者与全部目标文件链接，逐个比较证明、目标文件和可执行文件中的指令字节。[定宽整数证明](docs/certificate-widths.md)覆盖八种整数签名。[机器码证书](docs/certificates.md)目前限于 Linux x86-64 上的专用后端，支持独立入口、[一次本地调用](docs/certificate-calls.md)、[调用前的局部计算](docs/certificate-prefix.md)及[返回后的计算](docs/certificate-resume.md)。普通构建与一般 C 代码不在这项证明内。
 
+`verify SOURCE --object OBJ --linked IMAGE` 可[复验链接后的函数](docs/bootstrap-linked-function.md)，并报告匹配字节数和整个程序或共享库的 SHA-256。单独重放 Lean 证明覆盖对象。实际装载、外部调用和程序的其余代码仍需独立保证。
+
 ## 复现自举
 
 [多包工具链](docs/bootstrap-toolchain.md)用 Xeno 的项目、依赖管理和链接器重建自身。下面的命令会比对连续三代项目和程序，保留通过复验的可执行文件。`-o` 需要新文件名。
