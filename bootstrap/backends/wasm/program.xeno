@@ -49,7 +49,8 @@ fn c_linkage() -> bool { return false; }
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let mut test_root = 0;
     if vec::len(out) != 0 { test_root = vec::pop(out); }
-    while vec::len(out) < vec::len(functions) + vec::len(s) { vec::push(out, 0); }
+    let limit = vec::len(functions) + source_length(s);
+    while vec::len(out) < limit { vec::push(out, 0); }
     vec::set(out, 5, vec::len(functions));
     wasm_record_table(out, functions);
     vec::set(out, 1, entry);

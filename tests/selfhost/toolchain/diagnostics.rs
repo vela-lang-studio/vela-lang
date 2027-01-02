@@ -423,3 +423,36 @@ fn interpreter_limits_identify_the_rejected_instruction_or_call_site() {
         "instruction",
     );
 }
+
+#[test]
+fn verification_and_wasm_use_the_selected_library_and_keep_encoding_errors_byte_precise() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    fs::write(app.join("src/lib.xeno"), "pub fn demo() -> i64 {return 1 }").unwrap();
+    fs::write(root.join("end.xeno"), b"//\r\n//\xe6\x96").unwrap();
+    for (file, flags, prefix) in [
+        ("app", &["--lib", "--locked"][..], "app/src/lib.xeno:1:32\n"),
+        ("end.xeno", &[][..], "end.xeno:byte 8\n"),
+    ] {
+        let call = |verb, extra: &[&str]| {
+            let mut args = vec![verb, file];
+            args.extend_from_slice(flags);
+            args.extend_from_slice(extra);
+            run(root, &tool, &args)
+        };
+        let expected = call("check", &[]);
+        assert_eq!(expected.status.code(), Some(1), "{expected:?}");
+        for out in [
+            call("verify", &["--emit-smt", "query.smt2"]),
+            call("build", &["--emit", "wasm", "-o", "out.wasm"]),
+        ] {
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(out.stdout, expected.stdout);
+            assert!(out.stderr.starts_with(prefix.as_bytes()), "{out:?}");
+        }
+        assert!(!root.join("query.smt2").exists() && !root.join("out.wasm").exists());
+    }
+}
