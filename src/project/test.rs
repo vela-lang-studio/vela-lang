@@ -3,6 +3,7 @@ use crate::{Diagnostic, Program, parse::Module};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// A test entry with its own source and the project's resolved library snapshot.
 pub struct ProjectTest<'p> {
     project: &'p Project,
     path: PathBuf,
@@ -16,6 +17,8 @@ impl Project {
         self.modules().filter(|module| module.library)
     }
 
+    /// Read tests/*.vela in path order. Resolve with Entry::PreferLibrary to
+    /// expose the root library even when the project also has an application.
     pub fn tests(&self) -> Result<Vec<ProjectTest<'_>>, String> {
         let dir = self.root.join("tests");
         reject_link(&dir)?;
@@ -60,6 +63,7 @@ impl ProjectTest<'_> {
         &self.path
     }
 
+    /// Compile as a consumer of the direct dependencies and any root library.
     pub fn compile(&self) -> Result<Program, Diagnostic> {
         let root = self.project.app();
         let mut dependencies = root.dependencies.clone();
@@ -67,6 +71,7 @@ impl ProjectTest<'_> {
             dependencies.push(root.name.clone());
         }
         let test = Module {
+            // A package entry requires main. This name cannot shadow a real package.
             package: Some(("<test>", &root.version)),
             library: false,
             dependencies: &dependencies,
@@ -76,6 +81,7 @@ impl ProjectTest<'_> {
         crate::compile_modules(self.project.libraries().chain([test]))
     }
 
+    /// Render an offset against the libraries, test entry and standard library.
     pub fn render(&self, err: &Diagnostic) -> String {
         if let Some(at) = err.offset
             && at >= self.base

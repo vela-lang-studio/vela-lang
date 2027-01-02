@@ -42,17 +42,18 @@ impl Options {
 
     pub fn run(&self, project: &Project) -> Result<(), String> {
         let tests = project.tests()?;
-        let mut programs = Vec::with_capacity(tests.len());
-        for test in &tests {
-            let program = test.compile().map_err(|e| failure(test, e))?;
+        let count = tests.len();
+        let mut programs = Vec::with_capacity(count);
+        for test in tests {
+            let program = test.compile().map_err(|e| failure(&test, e))?;
             let summary = if self.verified || self.total {
                 let (_, summary) =
-                    super::verify_program(&program, self.total).map_err(|e| failure(test, e))?;
+                    super::verify_program(&program, self.total).map_err(|e| failure(&test, e))?;
                 format!(" {summary}")
             } else {
                 String::new()
             };
-            programs.push((program, summary));
+            programs.push((test, program, summary));
         }
         let mut report = io::stderr().lock();
         if project.app().is_library() {
@@ -61,22 +62,22 @@ impl Options {
             writeln!(report, "testing without the application entry")
         }
         .map_err(|e| e.to_string())?;
-        for (test, (program, summary)) in tests.iter().zip(programs) {
+        for (test, program, summary) in programs {
             match self.engine {
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-                Engine::Native => native(test, &program)?,
+                Engine::Native => native(&test, &program)?,
                 Engine::Interpreter | Engine::Jit => {
                     super::run(
                         &program,
                         self.engine == Engine::Jit,
                         &mut io::empty(),
-                        |e| failure(test, e),
+                        |e| failure(&test, e),
                     )?;
                 }
             }
             writeln!(report, "ok {}{summary}", test.path().display()).map_err(|e| e.to_string())?;
         }
-        writeln!(report, "{} passed", tests.len()).map_err(|e| e.to_string())
+        writeln!(report, "{count} passed").map_err(|e| e.to_string())
     }
 }
 
@@ -86,8 +87,10 @@ fn native(test: &ProjectTest<'_>, program: &vela::Program) -> Result<(), String>
     use std::process::{Command, Stdio};
     let bytes = program.emit_elf().map_err(|e| failure(test, e))?;
     let report = |e| format!("native test {}: {e}", test.path().display());
-    let dir = tempfile::tempdir().map_err(report)?;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(report)?;
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(report)?;
     let path = dir.path().join("test");
     super::build::write_elf(&path, bytes)?;
     let result = Command::new(path)

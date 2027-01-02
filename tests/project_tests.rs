@@ -16,14 +16,30 @@ fn ok(dir: &Path, args: &[&str]) -> Output {
     out
 }
 
+fn rejected(dir: &Path, args: &[&str], reason: &str) -> Output {
+    let out = vela(dir, args);
+    assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+    let report = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        report.contains(reason) && !report.contains(" passed"),
+        "{report}"
+    );
+    out
+}
+
+fn library_with_tests(root: &Path) -> std::path::PathBuf {
+    ok(root, &["init", "--lib", "calc"]);
+    let calc = root.join("calc");
+    fs::create_dir(calc.join("tests")).unwrap();
+    calc
+}
+
 #[test]
 fn a_library_test_calls_the_public_package_through_its_existing_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    ok(root, &["init", "--lib", "calc"]);
-    let calc = root.join("calc");
+    let calc = library_with_tests(root);
     let before = fs::read(calc.join("Vela.lock")).unwrap();
-    fs::create_dir(calc.join("tests")).unwrap();
     fs::write(
         calc.join("tests/answer.vela"),
         "fn main() { assert calc::answer() == 42; io::println(calc::answer()); return; }",
@@ -38,17 +54,6 @@ fn a_library_test_calls_the_public_package_through_its_existing_lock() {
     );
     assert_eq!(before, fs::read(calc.join("Vela.lock")).unwrap());
     assert!(!calc.join(".vela").exists());
-}
-
-fn rejected(dir: &Path, args: &[&str], reason: &str) -> Output {
-    let out = vela(dir, args);
-    assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
-    let report = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        report.contains(reason) && !report.contains(" passed"),
-        "{report}"
-    );
-    out
 }
 
 #[test]
@@ -157,9 +162,7 @@ fn each_sorted_test_has_an_independent_main_and_all_compile_before_execution() {
 fn verified_tests_check_even_uncalled_helpers_before_running_any_test() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    ok(root, &["init", "--lib", "calc"]);
-    let calc = root.join("calc");
-    fs::create_dir(calc.join("tests")).unwrap();
+    let calc = library_with_tests(root);
     fs::write(
         calc.join("tests/a.vela"),
         "fn main() -> i64 { assert calc::answer() == 42; return 7; }",
@@ -195,15 +198,13 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     ok(root, &["init", "--lib", "dep"]);
-    ok(root, &["init", "--lib", "calc"]);
-    let calc = root.join("calc");
+    let calc = library_with_tests(root);
     ok(&calc, &["add", "dep", "--path", "../dep"]);
     fs::write(
         calc.join("src/main.vela"),
         "fn main() { assert false; return; }",
     )
     .unwrap();
-    fs::create_dir(calc.join("tests")).unwrap();
     fs::write(
         calc.join("tests/math.vela"),
         "fn main() -> i64 { return calc::answer(); }",
@@ -237,15 +238,17 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
 fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    ok(root, &["init", "--lib", "calc"]);
-    let calc = root.join("calc");
-    fs::create_dir(calc.join("tests")).unwrap();
+    let calc = library_with_tests(root);
     fs::write(
         calc.join("src/lib.vela"),
         "pub fn checked() {\n    assert false;\n    return;\n}",
     )
     .unwrap();
-    fs::write(calc.join("tests/a.vela"), "fn main() { io::println(17); checked(); return; } fn checked() { calc::checked(); return; }").unwrap();
+    fs::write(
+        calc.join("tests/a.vela"),
+        "fn main() { io::println(17); checked(); return; } fn checked() { calc::checked(); return; }",
+    )
+    .unwrap();
     fs::write(
         calc.join("tests/b.vela"),
         "fn main() { io::println(23); return; }",
@@ -282,11 +285,9 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
 fn native_tests_run_temporary_elf_files_and_translate_traps_to_source_locations() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    ok(root, &["init", "--lib", "calc"]);
-    let calc = root.join("calc");
+    let calc = library_with_tests(root);
     let scratch = root.join("scratch");
     fs::create_dir(&scratch).unwrap();
-    fs::create_dir(calc.join("tests")).unwrap();
     let path = calc.join("tests/probe.vela");
     fs::write(
         &path,
