@@ -16,11 +16,15 @@ def chain(size, count):
     if extra:
         raise ValueError("each iteration must call every helper")
     helpers = bench.functions(size)[0]["xeno"].split("fn main()")[0]
-    calls = "".join(f"        x = f{i}(x);\n" for i in range(size))
+    # Keep the long call sequence outside the loop in both languages.
+    helpers += "fn chain(seed:i64) -> i64 {\n    let mut x = seed;\n"
+    helpers += "".join(f"    x = f{i}(x);\n" for i in range(size))
+    helpers += "    return x;\n}\n"
     body = f"""    let mut i = 0;
     let mut sum = 0;
     while i < {rounds} {{
-{calls}        sum = sum + x;
+        x = chain(x);
+        sum = sum + x;
         x = x + 1;
         i = i + 1;
     }}
