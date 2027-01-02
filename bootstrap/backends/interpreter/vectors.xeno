@@ -74,16 +74,10 @@ fn vm_to_bytes(heap: &mut Vec<i64>, v: i64, pos: i64) -> Vec<u8> {
 
 fn vm_from_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>, pos: i64) {
     vm_work(heap, vec::len(bytes), pos);
-    vec::set(heap, v + 1, 0);
-    let mut i = 0;
-    while i < vec::len(bytes) {
-        vm_push(heap, v, i64(vec::get(bytes, i)), pos);
-        i = i + 1;
-    }
+    check(vm_replace_bytes(heap, v, bytes), pos, "interpreter heap limit exceeded");
     return;
 }
 
-// Reserve a complete block before replacing the caller's bytes.
 // Failed transfers still consume the available work budget.
 fn vm_try_from_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>, pos: i64) -> bool {
     let count = vec::len(bytes);
@@ -92,16 +86,26 @@ fn vm_try_from_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>, pos: i64) -> 
         vm_work(heap, remaining, pos);
         return false;
     }
-    let current = vec::get(heap, v);
-    if count > vm_capacity(heap, current) {
+    vm_work(heap, count, pos);
+    return vm_replace_bytes(heap, v, bytes);
+}
+
+// The complete size is known. Reserve once before changing any guest bytes.
+fn vm_replace_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>) -> bool {
+    let count = vec::len(bytes);
+    let mut data = vec::get(heap, v);
+    if count > vm_capacity(heap, data) {
         let block = vm_try_alloc(heap, count);
-        if block == 0 {
-            vm_work(heap, count, pos);
-            return false;
-        }
-        vm_free(heap, current);
+        if block == 0 { return false; }
+        vm_free(heap, data);
         vec::set(heap, v, block);
+        data = block;
     }
-    vm_from_bytes(heap, v, bytes, pos);
+    let mut i = 0;
+    while i < count {
+        vec::set(heap, data + i, i64(vec::get(bytes, i)));
+        i = i + 1;
+    }
+    vec::set(heap, v + 1, count);
     return true;
 }

@@ -9,7 +9,8 @@ fn session_index(session: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>) {
     }
     vec::set(session, 6, i);
     i = 0;
-    while i < vec::len(s) {
+    let stop = source_length(s);
+    while i < stop {
         vec::push(session, vec::get(s, i));
         i = i + 1;
     }

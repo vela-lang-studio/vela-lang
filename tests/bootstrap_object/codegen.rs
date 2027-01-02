@@ -1,0 +1,237 @@
+use super::{Session, success};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn run(session: &Session, source: &str, client: &str) -> PathBuf {
+    let object = session.client(source, client);
+    let output = session.invoke("program", b"");
+    assert!(output.status.success(), "{output:?}");
+    object
+}
+
+fn count_ops(object: &Path, ops: &[&str]) -> usize {
+    let listing = success(
+        Command::new("objdump")
+            .args(["-d", "-M", "att", "--no-show-raw-insn"])
+            .arg(object),
+    );
+    String::from_utf8(listing)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .filter(|op| ops.contains(op))
+        .count()
+}
+
+#[test]
+fn vector_lengths_need_no_runtime_calls_for_either_mapping_state() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn count()->i64 {
+            let mut fresh=vec::new(u8);
+            let empty=vec::len(&fresh);
+            vec::push(&mut fresh,u8(19));
+            let mut words=vec::new();
+            vec::push(&mut words,42);
+            let n=vec::len(&words);
+            let last=vec::pop(&mut words);
+            return empty*1000+vec::len(&fresh)*100+n*10+vec::len(&words);
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) { return count() != 110; }",
+    );
+    let control = source
+        .replace("vec::len(&fresh)", "0")
+        .replace("vec::len(&words)", "0");
+    let calls = &["call"];
+    assert_eq!(
+        count_ops(&object, calls),
+        count_ops(&session.object(&control, "control.o"), calls)
+    );
+}
+
+#[test]
+fn word_and_byte_access_check_the_unscaled_index_in_the_caller() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn access_at(index:i64)->i64 {
+            let mut words=vec::new();
+            let mut bytes=vec::new(i8);
+            vec::push(&mut words,1);
+            vec::push(&mut bytes,i8(2));
+            vec::set(&mut words,index,-4294967297);
+            vec::set(&mut bytes,index,i8(-111));
+            return vec::get(&words,index)+i64(vec::get(&bytes,index));
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) { return access_at(0) != -INT64_C(4294967408); }",
+    );
+    let control = format!("{}return 0;}}", source.split("vec::set").next().unwrap());
+    let bounds = &["jb", "jae"];
+    assert_eq!(
+        count_ops(&object, bounds),
+        count_ops(&session.object(&control, "control.o"), bounds) + 4
+    );
+}
+
+#[test]
+fn word_appends_and_removals_use_the_same_inline_capacity_and_length_checks_as_bytes() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn grow()->i64 {
+            let mut v=vec::new();
+            let mut i=0;
+            while i<4097 {
+                vec::push(&mut v,i);
+                i=i+1;
+            }
+            return vec::pop(&mut v);
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) { return grow() != 4096; }",
+    );
+    let bytes = source
+        .replace("vec::new()", "vec::new(u8)")
+        .replace("v,i);", "v,u8(i & 255));")
+        .replace("return vec::pop(&mut v);", "return i64(vec::pop(&mut v));");
+    let checks = &["jb", "jae"];
+    assert_eq!(
+        count_ops(&object, checks),
+        count_ops(&session.object(&bytes, "bytes.o"), checks)
+    );
+}
+
+#[test]
+fn frame_offsets_on_both_sides_of_the_signed_byte_limit_stay_distinct() {
+    let session = Session::bootstrap();
+    let parameters = (0..15).map(|i| format!("p{i}:i64,")).collect::<String>();
+    let locals = (0..16)
+        .map(|i| format!("let mut v{i}={i};"))
+        .collect::<String>();
+    // p0 and p1 are at +128 and +120. v14 and v15 are at -128 and -136.
+    let source = format!(
+        r#"
+        pub extern "C" fn frame({parameters})->i64 {{
+            {locals}
+            v14=p1+v14;
+            v15=p0+v15;
+            assert v14==21 && v15==118;
+            return p1+v14+p1+v14+p1+v14;
+        }}
+    "#
+    );
+    let object = run(
+        &session,
+        &source,
+        "int main(void) {return frame(103,7,0,0,0,0,0,0,0,0,0,0,0,0,0)!=84;}",
+    );
+    let far = source.replace("p1+v14+p1+v14+p1+v14", "p0+v15+p0+v15+p0+v15");
+    let far_object = session.object(&far, "far.o");
+    assert!(object.metadata().unwrap().len() < far_object.metadata().unwrap().len());
+}
+
+#[test]
+fn binary_operations_with_nonnegative_signed_word_immediates_need_no_operand_push() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn calculate(x:i64)->i64 {
+            if x==0 {return 5;}
+            return ((((x+7)-9)&255)|512)^32;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) {return calculate(0)!=5 || calculate(43)!=521 || calculate(-4)!=730;}",
+    );
+    let control = session.object(
+        r#"pub extern "C" fn calculate(x:i64)->i64 {return x;}"#,
+        "base.o",
+    );
+    assert_eq!(
+        count_ops(&object, &["push"]),
+        count_ops(&control, &["push"])
+    );
+}
+
+#[test]
+fn binary_operations_can_read_a_nearby_word_without_a_temporary_stack_slot() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn combine(a:i64,b:i64)->i64 {
+            if a<b {return 0;}
+            return ((((a+b)-b)&b)|b)^a;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) {return combine(2,7)!=0 || combine(7,2)!=5 || combine(-1,-3)!=2;}",
+    );
+    let control = session.object(
+        r#"pub extern "C" fn combine(a:i64,b:i64)->i64 {return a;}"#,
+        "base.o",
+    );
+    assert_eq!(
+        count_ops(&object, &["push"]),
+        count_ops(&control, &["push"])
+    );
+}
+
+#[test]
+fn immediate_branches_use_the_comparison_flags() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn range(a:i64,b:i64)->i64 {
+            let mut i=a;
+            while i<b {i=i+1;}
+            if i==a {return a;}
+            return i;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) {return range(-8,15)!=15 || range(9,1)!=9;}",
+    );
+    let control = session.object(
+        r#"pub extern "C" fn range(a:i64,b:i64)->i64 {return a;}"#,
+        "base.o",
+    );
+    let flags = &["setl", "sete"];
+    assert_eq!(count_ops(&object, flags), count_ops(&control, flags));
+}
+
+#[test]
+fn signed_products_use_a_small_right_operand_directly() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn product(a:i64,b:i64)->i64 {
+            return a*17*b*2147483647;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) {return product(-1,3)!=-INT64_C(109521665997);}",
+    );
+    let control = session.object(
+        r#"pub extern "C" fn product(a:i64,b:i64)->i64 {return a;}"#,
+        "base.o",
+    );
+    assert_eq!(
+        count_ops(&object, &["push"]),
+        count_ops(&control, &["push"])
+    );
+}

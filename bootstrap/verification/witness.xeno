@@ -17,6 +17,70 @@ fn model_function(functions: &Vec<i64>, goal: &Vec<i64>) -> i64 {
     return f;
 }
 
+// Field offsets are relative to the original parameter symbol. The source
+// path is kept separately so sibling fields can reuse its prefix.
+struct ModelInput { root: i64, ty: i64, offset: i64, pos: i64 }
+
+// The same walk writes value queries and consumes their replies. A negative
+// balance means another field or element was actually omitted.
+fn model_fields(smt: &mut Vec<i64>, source: &Vec<i64>, types: &Vec<i64>, data: &Vec<i64>,
+    path: &mut Vec<i64>, input: ModelInput, remaining: i64) -> i64 {
+    let mut left = remaining;
+    if is_record(input.ty) {
+        let mut field = first_field(types, input.ty);
+        while field < next_record(types, input.ty) {
+            if left <= 0 { return -1; }
+            let mut child = input;
+            child.ty = vec::get(types, field + 1);
+            child.offset = input.offset + vec::get(types, field + 2);
+            vec::push(path, vec::get(types, field));
+            left = model_fields(smt, source, types, data, path, child, left);
+            let discarded = vec::pop(path);
+            field = field + 4;
+        }
+        return left;
+    }
+    let mut count = 1;
+    if is_array(input.ty) { count = array_count(input.ty); }
+    let mut index = 0;
+    while index < count {
+        if left <= 0 { return -1; }
+        model_value(smt, source, data, path, input, index);
+        index = index + 1;
+        left = left - 1;
+    }
+    return left;
+}
+
+fn model_value(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
+    path: &Vec<i64>, input: ModelInput, index: i64) {
+    let mut ty = input.ty;
+    if is_array(ty) { ty = element_type(ty); }
+    let mut expr = smt_buffer();
+    let root = type_of(input.root);
+    if is_array(root) || is_record(root) {
+        // An array field reserves consecutive keys, one per element.
+        field_term(&mut expr, input.root, input.offset + index, ty);
+    } else { term(&mut expr, input.root); }
+    if vec::len(data) == 0 { model_request(smt, &expr); return; }
+    if vec::get(smt, 0) != 0 { smt_text(smt, ", "); }
+    let n = model_read(smt, data, &expr, ty, input.pos);
+    let mut i = 0;
+    while i < vec::len(path) {
+        if i != 0 { smt_byte(smt, 46); }
+        model_name(smt, source, vec::get(path, i));
+        i = i + 1;
+    }
+    if is_array(input.ty) {
+        smt_byte(smt, 91);
+        smt_number(smt, index);
+        smt_byte(smt, 93);
+    }
+    smt_byte(smt, 61);
+    model_number(smt, ty, n);
+    return;
+}
+
 fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goal: &Vec<i64>, data: &Vec<i64>) {
     let f = model_function(functions, goal);
     let mut base = vec::get(goal, vec::len(goal) - 1);
@@ -25,26 +89,28 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
         model_name(smt, source, vec::get(functions, f));
         smt_byte(smt, 40);
     }
-    let mut first = true;
+    let pos = vec::get(goal, smt_header());
+    let mut remaining = 64;
+    let mut path = vec::new();
     let mut p = first_parameter(f);
     while p < next_function(functions, f) {
         base = base + 0x1_0000_0000;
         let ty = vec::get(functions, p + 1);
+        let input = ModelInput { root: base + ty, ty: ty, offset: 0, pos: pos };
+        vec::push(&mut path, vec::get(functions, p));
         if is_integer(ty) || ty == 2 {
-            let mut expr = smt_buffer();
-            term(&mut expr, base + ty);
-            if reading {
-                let n = model_read(smt, data, &expr, ty, vec::get(goal, smt_header()));
-                if !first { smt_text(smt, ", "); }
-                first = false;
-                model_name(smt, source, vec::get(functions, p));
-                smt_byte(smt, 61);
-                model_number(smt, ty, n);
-            } else { model_request(smt, &expr); }
+            model_value(smt, source, data, &path, input, 0);
         }
+        if is_record(ty) || is_array(ty) {
+            remaining = model_fields(smt, source, functions, data, &mut path, input, remaining);
+        }
+        let discarded = vec::pop(&mut path);
         p = p + 2;
     }
-    if reading { smt_byte(smt, 41); }
+    if reading {
+        if remaining < 0 { smt_text(smt, ", ... (additional fields or elements omitted)"); }
+        smt_byte(smt, 41);
+    }
     return;
 }
 

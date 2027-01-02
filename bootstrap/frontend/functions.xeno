@@ -4,7 +4,7 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut 
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         let name = vec::get(functions, i);
-        check(local(s, state, name) < 0, name, "duplicate local");
+        source_check(s, local(s, state, name) < 0, name, "duplicate local");
         bind(s, functions, state, name, vec::get(functions, i + 1), false);
         i = i + 2;
     }
@@ -22,14 +22,14 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut 
     }
     measure(out, s, functions, state);
     let complete = block(out, s, functions, state, ret);
-    check(complete, vec::get(functions, f), "expected explicit return");
+    source_check(s, complete, vec::get(functions, f), "expected explicit return");
     // The return slot, parameters and hidden entry values survive owner cleanup.
     begin_postconditions(out);
     vec::set(state, 0, post);
     while eat(s, state, "ensures") {
         predicate(out, s, functions, state, 2 + 2 * ret, 2);
     }
-    check_uses(state);
+    check_uses(s, state);
     end_function(out, ret);
     while vec::len(state) > base { let discarded = vec::pop(state); }
     return;
@@ -119,17 +119,17 @@ fn checked_entry(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool, state: &mu
         let name = vec::get(functions, f);
         add_function_name(s, state, namespace(functions, f), name, f);
         if abi(functions, f) != 0 {
-            check(allow_ffi || abi(functions, f) != 1, name, "C imports require --allow-ffi");
+            source_check(s, allow_ffi || abi(functions, f) != 1, name, "C imports require --allow-ffi");
             // C symbols share a namespace across all Xeno packages.
-            check(lookup(s, state, -1, name) < 0, name, "duplicate C symbol");
+            source_check(s, lookup(s, state, -1, name) < 0, name, "duplicate C symbol");
             add_function_name(s, state, -1, name, f);
             if abi(functions, f) == 2 { exported = true; }
         }
         if matches(s, name, "main") && !standard_module(namespace(functions, f)) {
-            check(!library && namespace(functions, f) == root, name, "a library cannot define main");
-            check(vec::get(functions, f + 3) == 0, name, "main cannot have parameters");
+            source_check(s, !library && namespace(functions, f) == root, name, "a library cannot define main");
+            source_check(s, vec::get(functions, f + 3) == 0, name, "main cannot have parameters");
             let ret = vec::get(functions, f + 1);
-            check(ret == 0 || ret == 14, name, "main must return i64 or no value");
+            source_check(s, ret == 0 || ret == 14, name, "main must return i64 or no value");
             entry = f;
         }
         f = next_function(functions, f);
@@ -137,13 +137,13 @@ fn checked_entry(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool, state: &mu
     let mut base = 0;
     if root != 0 { base = vec::get(functions, root); }
     let mode = vec::get(functions, 6);
-    if root != 0 && !library { check(entry >= 0, base, "missing main"); }
+    if root != 0 && !library { source_check(s, entry >= 0, base, "missing main"); }
     if mode != 2 && entry < 0 {
         if library || mode == 1 {
-            check(c_linkage() || mode == 1, base, "a library requires object output");
-            check(exported, base, "an object requires at least one exported C function");
+            source_check(s, c_linkage() || mode == 1, base, "a library requires object output");
+            source_check(s, exported, base, "an object requires at least one exported C function");
         } else {
-            check(exported, base, "missing main");
+            source_check(s, exported, base, "missing main");
         }
     }
     return entry;

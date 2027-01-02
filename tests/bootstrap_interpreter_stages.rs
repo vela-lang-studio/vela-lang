@@ -86,6 +86,18 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
         (b"fn main()->i64 {let n=u64(0xffffffffffffffff); return i64(n / u64(0x600000000000000));}",0,b"42\n"),
         (overflow.as_bytes(),1,error.as_bytes()),
     ];
+    let large = root.path().join("large");
+    let data: Vec<_> = (0..=255_u8).cycle().take(262144).collect();
+    std::fs::write(&large, data).unwrap();
+    let mut read = with_path(&large);
+    read.push_str(
+        "let mut v=vec::new(u8);vec::push(&mut v,u8(42));
+         assert fs::read(&path,&mut v);
+         assert vec::len(&v)==262144 && vec::get(&v,0)==u8(0);
+         assert bytes::load_u16_le(&v[262142..])==u16(0xfffe);
+         return i64(vec::pop(&mut v));}",
+    );
+    cases.push((read.as_bytes(), 0, b"255\n"));
     let file = root.path().join("bytes");
     std::fs::write(&file, b"\xff").unwrap();
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
