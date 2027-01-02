@@ -5,6 +5,7 @@ pub(super) fn check(session: &Session) {
     recompile_library(session);
     diagnostics(session);
     byte_operations(session);
+    runtime_inputs(session);
     for source in [
         include_str!("../../examples/verified/alignment.vela"),
         include_str!("../../examples/verified/byte_order.vela"),
@@ -242,4 +243,36 @@ fn byte_operations(session: &Session) {
         assert vec::get(&v,0)==255 && vec::get(&v,9)==255;
         return i64(a[1]);}";
     session.expect(&source, b"", b"42\n");
+}
+
+fn runtime_inputs(session: &Session) {
+    let source = "fn sample()->i64 {let x=io::read();io::write(x);return x;}
+        fn main()->i64 {
+            let n=math::min(sample(),sample());
+            let aligned=mem::align_down(n,io::read());
+            let start=io::read();
+            let stop=io::read();
+            let mut buf=[u8(99);4];
+            bytes::store_u16_be(&mut buf[start..stop],u16(aligned));
+            return i64(bytes::load_u16_be(&buf[start..]));
+        }";
+    let compiled = session.compile_program(source);
+    for alignment in [0, 1, 3, 8, 128] {
+        for start in 0..=5 {
+            for stop in 0..=5 {
+                let input = [43, 41, alignment, start, stop];
+                let result = session.compare(source, &compiled, &input);
+                if alignment.is_power_of_two() && stop <= 4 && start + 2 <= stop {
+                    assert!(result.status.success(), "{input:?}");
+                    assert_eq!(
+                        result.stdout,
+                        format!("+){}\n", 41 & !(alignment - 1)).as_bytes()
+                    );
+                } else {
+                    assert!(!result.status.success(), "{input:?}");
+                    assert_eq!(result.stdout, b"+)");
+                }
+            }
+        }
+    }
 }
