@@ -1,5 +1,5 @@
 use crate::{Diagnostic, Program};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 
 fn host_error(error: io::Error) -> Diagnostic {
@@ -81,7 +81,14 @@ fn drive(
                     Diagnostic::tool(format!("Node.js Wasm JIT: {reason}"))
                 });
             }
-            258 => return Ok(()),
+            258 if pos == 0 => {
+                // No more input can be requested after the terminal event.
+                drop(to);
+                if from.fill_buf().map_err(host_error)?.is_empty() {
+                    return Ok(());
+                }
+                return Err(Diagnostic::tool("invalid response from Wasm JIT"));
+            }
             _ => return Err(Diagnostic::tool("invalid response from Wasm JIT")),
         }
     }

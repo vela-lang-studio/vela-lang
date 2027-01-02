@@ -10,11 +10,13 @@ use tempfile::TempDir;
 mod abi;
 #[path = "bootstrap_object/buffers.rs"]
 mod buffers;
+#[path = "support/child.rs"]
+mod child;
 #[path = "bootstrap_object/linking.rs"]
 mod linking;
 
 fn success(cmd: &mut Command) -> Vec<u8> {
-    let result = cmd.output().unwrap();
+    let result = child::output(cmd);
     assert!(result.status.success(), "{cmd:?}\n{result:?}");
     result.stdout
 }
@@ -35,11 +37,11 @@ impl Session {
     fn invoke(&self, exe: &str, input: &[u8]) -> Output {
         let path = self.path("input");
         fs::write(&path, input).unwrap();
-        Command::new(self.path(exe))
-            .env("PATH", "/nonexistent")
-            .stdin(Stdio::from(fs::File::open(path).unwrap()))
-            .output()
-            .unwrap()
+        child::output(
+            Command::new(self.path(exe))
+                .env("PATH", "/nonexistent")
+                .stdin(Stdio::from(fs::File::open(path).unwrap())),
+        )
     }
 
     fn bootstrap() -> Self {
