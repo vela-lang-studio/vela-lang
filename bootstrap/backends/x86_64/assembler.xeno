@@ -4,7 +4,8 @@
 // Slots 6..8 remember the last simple operand. Slot 9 selects fragment capture.
 // Slot 10 records the end of the last push from save_operand.
 // Slots 11..12 identify a vector borrow and the ModR/M byte of its load.
-// Slot 13 counts nested blocks. Slots 14..16 hold saved r13..r15 frame offsets.
+// Slot 13 counts nested blocks. Slots 14..16 pair r13..r15 with outer locals.
+// A positive distance is a candidate. A negative offset holds a saved register.
 // Signature offsets start at 16, so function labels start at 19.
 
 fn machine(out: &mut Vec<i64>, hex: str) {

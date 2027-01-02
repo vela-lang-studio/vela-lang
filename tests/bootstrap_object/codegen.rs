@@ -188,6 +188,7 @@ fn mutable_loop_words_need_no_frame_accesses_between_calls() {
             let mut first=20;
             let mut second=30;
             let mut third=40;
+            while first<x {first=first+1;}
             if x<2 {return first+second+third-89;}
             return 1;
         }
@@ -219,7 +220,7 @@ fn mutable_loop_words_need_no_frame_accesses_between_calls() {
         }
         "#,
     );
-    let basic = source.replace("while b>0 {a=a+b; c=c+a; b=b-delta(b);}", "");
+    let basic = source.replace("while b>0 {a=a+b; c=c+a; b=b-delta(b);}", "while b>0 {}");
     let control = session.object(&basic, "control.o");
     let accesses = |file: &Path| listing(file).matches("(%rbp)").count();
     assert_eq!(accesses(&object), accesses(&control));
@@ -233,6 +234,7 @@ fn operations_use_a_resident_local_directly_as_the_right_operand() {
             let mut index=0;
             let mut factor=3;
             let mut adjust=5;
+            while index<0 {index=index+1;}
             let mut v=vec::new();
             vec::push(&mut v,factor);
             let x=vec::get(&v,index);
@@ -338,6 +340,7 @@ fn far_owners_and_overflowing_register_sets_keep_their_frame_slots() {
             let mut d=x+3;
             let padding=[x;12];
             let mut e=x+4;
+            while a<x {a=a+1;}
             let mut v=vec::new();
             vec::push(&mut v,a);
             vec::push(&mut v,d);
@@ -349,6 +352,7 @@ fn far_owners_and_overflowing_register_sets_keep_their_frame_slots() {
             let padding=[x;14];
             let mut at=x+1;
             let mut past=x+2;
+            while at<x {at=at+1;}
             at=at+1;
             past=past+2;
             return padding[13]+at+past;
@@ -359,6 +363,36 @@ fn far_owners_and_overflowing_register_sets_keep_their_frame_slots() {
         source,
         "int main(void) {return run(2)!=34 || run(-2)!=2 || later(5)!=21;}",
     );
+}
+
+#[test]
+fn straight_line_mutation_and_conditional_loops_pay_no_register_save_cost() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn step(x:i64)->i64 {
+            let mut a=x;
+            let mut b=x+1;
+            let mut c=x+2;
+            if x<0 {while a<0 {a=a+1;}}
+            a=a+1; b=b+1; c=c+1;
+            return a-b+c;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) {return step(13)!=15 || step(-7)!=2;}",
+    );
+    let base = session.object(
+        r#"pub extern "C" fn step(x:i64)->i64 {return x;}"#,
+        "control.o",
+    );
+    for reg in ["%r13", "%r14", "%r15"] {
+        assert_eq!(
+            listing(&object).matches(reg).count(),
+            listing(&base).matches(reg).count()
+        );
+    }
 }
 
 #[test]
