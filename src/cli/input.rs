@@ -1,6 +1,6 @@
 use super::USAGE;
 use std::{fs, path::Path};
-use vela::project::{self, LockMode, Project};
+use vela::project::{self, Entry, LockMode, Project};
 
 pub enum Input<'a> {
     File { path: &'a str, source: String },
@@ -8,13 +8,18 @@ pub enum Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    pub fn open(path: &'a str, mode: LockMode) -> Result<Self, String> {
+    pub fn open(path: &'a str, mode: LockMode, entry: Entry) -> Result<Self, String> {
         let file = Path::new(path);
         if file.is_dir() {
-            return project::resolve(&file.join("Vela.toml"), mode).map(Self::Project);
+            return entry
+                .resolve(&file.join("Vela.toml"), mode)
+                .map(Self::Project);
         }
         if file.file_name() == Some("Vela.toml".as_ref()) {
-            return project::resolve(file, mode).map(Self::Project);
+            return entry.resolve(file, mode).map(Self::Project);
+        }
+        if entry == Entry::Library {
+            return Err("--lib requires a project directory or Vela.toml".into());
         }
         if mode != LockMode::Default {
             return Err("lock options require a project directory or Vela.toml".into());
@@ -31,6 +36,23 @@ impl<'a> Input<'a> {
         .map_err(|err| self.render(err))
     }
 
+    pub fn library(&self) -> Option<&project::Package> {
+        match self {
+            Self::Project(project) if project.app().is_library() => Some(project.app()),
+            _ => None,
+        }
+    }
+
+    pub fn require_application(&self) -> Result<(), String> {
+        if let Some(library) = self.library() {
+            return Err(format!(
+                "{}: an application with main is required. Build a library with --emit wasm or a C ABI target",
+                library.path.display()
+            ));
+        }
+        Ok(())
+    }
+
     pub fn render(&self, err: vela::Diagnostic) -> String {
         match self {
             Self::File { path, source } => err.render(path, source),
@@ -41,10 +63,12 @@ impl<'a> Input<'a> {
 
 pub fn init(args: &[String]) -> Result<(), String> {
     let (mut name, mut dir) = (None, None);
+    let mut library = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         match arg {
             "--name" if name.is_none() => name = Some(super::value(arg, &mut args)?),
+            "--lib" if !library => library = true,
             path if !path.starts_with('-') && dir.is_none() => dir = Some(Path::new(path)),
             _ => return Err(USAGE.into()),
         }
@@ -56,7 +80,12 @@ pub fn init(args: &[String]) -> Result<(), String> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .replace('-', "_");
-    project::init(root, name.unwrap_or(&fallback))?;
+    let name = name.unwrap_or(&fallback);
+    if library {
+        project::init_library(root, name)?;
+    } else {
+        project::init(root, name)?;
+    }
     project::resolve(&root.join("Vela.toml"), LockMode::Default)?;
     Ok(())
 }

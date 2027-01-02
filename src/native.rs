@@ -101,7 +101,7 @@ impl Program {
             && !self.functions.iter().any(|f| f.abi == Abi::ExportC)
         {
             return Err(Diagnostic::new(
-                0,
+                self.root_base,
                 "an object requires at least one exported C function",
             ));
         }

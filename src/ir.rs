@@ -541,6 +541,7 @@ pub struct WriteRange {
 #[derive(Debug)]
 pub struct Function {
     pub uses_aggregates: bool,
+    pub public: bool,
     pub abi: Abi,
     pub name: String,
     pub pos: usize,
