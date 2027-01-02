@@ -14,7 +14,7 @@ if ! "$1" "$2" "$3" < "$work/source" > "$work/Xeno.lean"; then
     cat "$work/Xeno.lean" >&2
     exit 1
 fi
-if (cd "$work" && ulimit -f 128 && timeout -k 1s 90s lean -DwarningAsError=true Xeno.lean) \
+if (cd "$work" && ulimit -f 128 && timeout -k 1s 30s lean -DwarningAsError=true Xeno.lean) \
     </dev/null > "$work/axioms" 2> "$work/errors"; then
     if [ ! -s "$work/errors" ]; then
         "$1" --check "$work/axioms" < "$work/source"
