@@ -18,15 +18,35 @@ fn success(out: Output) -> Vec<u8> {
 }
 
 fn run(cwd: &Path, exe: &Path, args: &[&str]) -> Output {
+    // Clearing HOME still allows the seed to discover the user's home directory.
+    let cache = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     Command::new(exe)
         .args(args)
         .current_dir(cwd)
         .env_clear()
         .env("PATH", "/nonexistent")
         .env("TMPDIR", std::env::temp_dir())
+        .env("XDG_CACHE_HOME", cache.path())
         .env("LEAN_NUM_THREADS", "1")
         .output()
         .unwrap()
+}
+
+#[test]
+fn isolated_tools_get_a_private_cache_home_that_is_removed_after_the_command() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = success(run(
+        temp.path(),
+        Path::new("/bin/sh"),
+        &[
+            "-c",
+            r#"test -d "$XDG_CACHE_HOME" && printf %s "$XDG_CACHE_HOME""#,
+        ],
+    ));
+    let cache = PathBuf::from(OsString::from_vec(bytes));
+    assert!(cache.starts_with(env!("CARGO_TARGET_TMPDIR")));
+    assert!(!cache.exists());
 }
 
 fn compile_driver(dir: &Path) -> PathBuf {
