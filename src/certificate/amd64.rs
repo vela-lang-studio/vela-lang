@@ -1,4 +1,4 @@
-use super::Call;
+use super::{Call, narrow};
 use crate::{Diagnostic, ir::*};
 
 const ARGUMENTS: [u8; 6] = [7, 6, 2, 1, 8, 9];
@@ -259,8 +259,12 @@ impl Emitter {
                 self.bytes.extend([0x4c, 0x89, 0xd0]);
                 self.extend(expr.ty);
             }
-            Kind::Int(n) if matches!(expr.ty, Ty::I64 | Ty::U64) => self.immediate(*n),
+            Kind::Int(n) if expr.ty.is_integer() => self.immediate(*n),
             Kind::Bool(value) => self.immediate(i64::from(*value)),
+            Kind::Cast(v) => {
+                self.expr(v)?;
+                self.cast(v.ty, expr.ty);
+            }
             Kind::Neg(v) | Kind::Not(v) => {
                 self.immediate(0);
                 self.binary(if v.ty == Ty::Bool { Op::Eq } else { Op::Sub }, v.ty, v)?;
@@ -314,8 +318,21 @@ impl Emitter {
     }
 
     fn extend(&mut self, ty: Ty) {
-        if ty == Ty::U8 {
-            self.bytes.extend([0x0f, 0xb6, 0xc0]); // movzx eax,al
+        match ty {
+            Ty::U8 => self.bytes.extend([0x0f, 0xb6, 0xc0]), // movzx eax,al
+            Ty::U16 => self.bytes.extend([0x0f, 0xb7, 0xc0]), // movzx eax,ax
+            _ => {}
+        }
+    }
+
+    fn cast(&mut self, source: Ty, target: Ty) {
+        if source.signed() != target.signed() {
+            self.bytes.extend([0x48, 0x85, 0xc0, 0x79, 2, 0x0f, 0x0b]); // test rax,rax; jns +2; ud2
+        }
+        if narrow(target) {
+            self.bytes.extend([0x49, 0x89, 0xc3]); // mov r11,rax
+            self.extend(target);
+            self.bytes.extend([0x4c, 0x39, 0xd8, 0x74, 2, 0x0f, 0x0b]); // cmp rax,r11; je +2; ud2
         }
     }
 
@@ -365,14 +382,15 @@ impl Emitter {
             }
             Op::Shl | Op::Shr => {
                 self.bytes
-                    .extend([0x49, 0x83, 0xfb, 64, 0x72, 2, 0x0f, 0x0b]); // cmp r11,64; jb +2; ud2
+                    .extend([0x49, 0x83, 0xfb, lhs.bits() as u8, 0x72, 2, 0x0f, 0x0b]); // cmp r11,width; jb +2; ud2
                 self.bytes.extend([0x51, 0x4c, 0x89, 0xd9]); // push rcx; mov rcx,r11
                 let opcode = match (op, lhs) {
                     (Op::Shl, _) => 0xe0,
-                    (_, Ty::U64) => 0xe8, // shr rax, cl
-                    _ => 0xf8,            // sar rax, cl
+                    (_, ty) if !ty.signed() => 0xe8, // shr rax, cl
+                    _ => 0xf8,                       // sar rax, cl
                 };
                 self.bytes.extend([0x48, 0xd3, opcode, 0x59]);
+                self.extend(lhs);
                 return Ok(());
             }
             Op::BitAnd | Op::BitOr | Op::BitXor => {

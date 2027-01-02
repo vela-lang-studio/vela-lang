@@ -224,8 +224,12 @@ fn uses_unsigned(f: &Function) -> bool {
     f.ret == Ty::U64 || f.locals[..f.params].iter().any(|p| p.ty == Ty::U64)
 }
 
+fn narrow(ty: Ty) -> bool {
+    matches!(ty, Ty::U8 | Ty::U16)
+}
+
 fn supports_word(f: &Function, ty: Ty) -> bool {
-    ty == Ty::I64 || (ty == Ty::U64 && uses_unsigned(f)) || (ty == Ty::U8 && f.ret == Ty::U8)
+    ty == Ty::I64 || (ty == Ty::U64 && uses_unsigned(f)) || (narrow(ty) && narrow(f.ret))
 }
 
 fn supports_scalar(f: &Function, ty: Ty) -> bool {
@@ -233,7 +237,7 @@ fn supports_scalar(f: &Function, ty: Ty) -> bool {
 }
 
 fn check_signature(function: &Function) -> Result<(), Diagnostic> {
-    if !matches!(function.ret, Ty::I64 | Ty::U64 | Ty::U8) || function.params > 6 {
+    if !supports_word(function, function.ret) || function.params > 6 {
         return Err(Diagnostic::new(
             function.pos,
             "unsupported certified function",
@@ -419,10 +423,19 @@ fn reflect_list(list: &[Expr], f: &Function) -> Result<String, Diagnostic> {
         .join(", "))
 }
 
-fn from_abi(ty: Ty, value: String) -> String {
-    match ty {
-        Ty::U8 => format!(".unary (.low .u8) ({value})"),
-        _ => value,
+fn format_type(ty: Ty) -> String {
+    if narrow(ty) {
+        format!("(.narrow .{})", ty.name())
+    } else {
+        format!(".{}", ty.name())
+    }
+}
+
+fn low_bits(ty: Ty, value: String) -> String {
+    if narrow(ty) {
+        format!(".unary (.low .{}) ({value})", ty.name())
+    } else {
+        value
     }
 }
 
@@ -435,15 +448,21 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
     }
     match &expr.kind {
         Kind::Local(id) if *id >= f.params => Ok(format!(".var {id}")),
-        Kind::Local(id) => Ok(from_abi(
+        Kind::Local(id) => Ok(low_bits(
             expr.ty,
             format!(".arg .{}", ["rdi", "rsi", "rdx", "rcx", "r8", "r9"][*id]),
         )),
-        Kind::Result => Ok(from_abi(expr.ty, ".result".into())),
-        Kind::Int(n) if expr.ty == Ty::I64 => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
-        Kind::Int(n) if expr.ty == Ty::U64 => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
+        Kind::Result => Ok(low_bits(expr.ty, ".result".into())),
+        Kind::Int(n) if expr.ty.signed() => Ok(format!(".lit (BitVec.ofInt 64 ({n}))")),
+        Kind::Int(n) if expr.ty.is_integer() => Ok(format!(".lit (BitVec.ofNat 64 {})", *n as u64)),
         Kind::Bool(value) => Ok(format!(".lit {}", u8::from(*value))),
-        Kind::Neg(v) if v.ty != Ty::U8 => {
+        Kind::Cast(v) if narrow(expr.ty) => Ok(format!(
+            ".unary (.cast {} {}) ({})",
+            format_type(v.ty),
+            format_type(expr.ty),
+            reflect(v, f)?
+        )),
+        Kind::Neg(v) if !narrow(v.ty) => {
             let arithmetic = if v.ty == Ty::U64 { "unsigned" } else { "arith" };
             Ok(format!(
                 ".bin (.{arithmetic} .sub) (.lit 0) ({})",
@@ -470,7 +489,17 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                 Op::BitXor => "logic .bxor",
                 Op::Eq => "cmp .eq",
                 Op::Ne => "cmp .ne",
-                _ if a.ty == Ty::U8 => {
+                Op::Shl | Op::Shr if narrow(a.ty) => {
+                    let shift = if *op == Op::Shl { "left" } else { "logical" };
+                    return Ok(low_bits(
+                        a.ty,
+                        format!(
+                            ".bin (.shift .{shift} (some .{})) ({left}) ({right})",
+                            a.ty.name()
+                        ),
+                    ));
+                }
+                _ if narrow(a.ty) => {
                     return Err(Diagnostic::new(
                         expr.pos,
                         "unsupported certified narrow operation",

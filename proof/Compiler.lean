@@ -171,10 +171,32 @@ def Division.unsigned (x y : Nat) (op : Division) : Option Word :=
       | .quot => x / y
       | .rem => x % y))
 
+-- A C caller only promises the low bits of a narrow INTEGER argument.
+inductive Narrow where
+  | u8 | u16
+
+def Narrow.bits : Narrow → Nat
+  | .u8 => 8
+  | .u16 => 16
+
+def Narrow.low (k : Narrow) (x : Word) : Word :=
+  BitVec.ofNat 64 (x.toNat % 2^k.bits)
+
+def shiftLimit : Option Narrow → Nat
+  | none => 64
+  | some k => k.bits
+
+@[simp] theorem fullShiftLimit : shiftLimit none = 64 := rfl
+
+theorem shiftLimitBound (k : Option Narrow) : shiftLimit k ≤ 64 := by
+  cases k with
+  | none => decide
+  | some k => cases k <;> decide
+
 inductive Op where
   | arith (op : Bin)
   | unsigned (op : Bin)
-  | shift (op : Shift)
+  | shift (op : Shift) (k : Option Narrow := none)
   | div (op : Division)
   | udiv (op : Division)
   | logic (op : Logic)
@@ -184,7 +206,7 @@ inductive Op where
 def Op.eval (x y : Word) : Op → Option Word
   | .div op => op.eval x.toInt y.toInt
   | .udiv op => op.unsigned x.toNat y.toNat
-  | .shift op => if y.toNat < 64 then some (op.eval x y.toNat) else none
+  | .shift op k => if y.toNat < shiftLimit k then some (op.eval x y.toNat) else none
   | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
   | .arith op => checked (op.math x.toInt y.toInt)
   | .unsigned op => op.unsigned x.toNat y.toNat
@@ -199,21 +221,53 @@ def update (env : Bindings α) (id : Nat) (value : α) : Bindings α :=
 def raised (slots : Bindings Nat) : Bindings Nat :=
   fun k => (slots k).map Nat.succ
 
--- A C caller only promises the low bits of a narrow INTEGER argument.
-inductive Narrow where
-  | u8
+inductive Format where
+  | i64 | u64 | narrow (k : Narrow)
 
-def Narrow.bits : Narrow → Nat
-  | .u8 => 8
+def Format.signed : Format → Bool
+  | .i64 => true
+  | _ => false
 
-def Narrow.low (k : Narrow) (x : Word) : Word :=
-  BitVec.ofNat 64 (x.toNat % 2^k.bits)
+def Format.bits : Format → Nat
+  | .narrow k => k.bits
+  | _ => 64
+
+def Format.read (t : Format) (v : Word) : Int :=
+  if t.signed then v.toInt else v.toNat
+
+def Format.min (t : Format) : Int := if t.signed then -2^(t.bits-1) else 0
+def Format.limit (t : Format) : Int := if t.signed then 2^(t.bits-1) else 2^t.bits
+
+def Format.cast (s t : Format) (x : Word) : Option Word :=
+  if t.min ≤ s.read x ∧ s.read x < t.limit then some x else none
+
+def Format.low (x : Word) : Format → Word
+  | .narrow k => k.low x
+  | _ => x
+
+-- A sign change cannot preserve a top-bit-set carrier. Other cases need an exact round trip.
+theorem Format.castTest (s t : Format) (x : Word) :
+    s.cast t x = if s.signed != t.signed ∧ x.toInt < 0 then none else
+      if t.low x = x then some x else none := by
+  have same : (t.min ≤ s.read x ∧ s.read x < t.limit) ↔
+      (¬(s.signed != t.signed ∧ x.toInt < 0) ∧ t.low x = x) := by
+    have bound := x.isLt
+    cases sh : s.signed <;> cases t
+    all_goals try rename_i k; cases k
+    all_goals simp only [Format.read, sh]
+    all_goals simp [Format.min, Format.limit, Format.signed, Format.bits,
+      Format.low, Narrow.low, Narrow.bits, BitVec.toNat_eq, BitVec.toInt_eq_toNat_cond]
+    all_goals (try split) <;> omega
+  simp only [Format.cast, same]
+  split <;> split <;> simp_all
 
 inductive Unary where
   | low (k : Narrow)
+  | cast (src dst : Format)
 
 def Unary.eval (x : Word) : Unary → Option Word
   | .low k => some (k.low x)
+  | .cast src dst => src.cast dst x
 
 inductive Expr where
   | var (id : Nat)
@@ -248,22 +302,22 @@ inductive Inst where
   | movabs (value : Word)
   | push | pop | saveRight
   | pushDX | cqo | idiv | zeroDX | div | mul | popDX
-  | cmpCount | jb | pushCX | setCX | shift (op : Shift) | popCX
+  | cmpCount (limit : Nat) | jb | pushCX | setCX | shift (op : Shift) | popCX
   | alu (op : Bin)
   | logic (op : Logic)
   | cmp | one | cmov (cc : CC) | cmovu (cc : UCC)
-  | jno | jae | ud2
+  | jno | jae | je | jns | ud2
   | saveResult | readResult | test | jnz
   | jz (bytes : Nat) | jump (bytes : Nat)
   | ret
 
 def Inst.width : Inst → Nat
   | .push | .pop | .ret | .pushCX | .popCX | .pushDX | .popDX => 1
-  | .popRight | .jb | .jno | .jae | .jnz | .ud2 | .cqo | .zeroDX => 2
-  | .extend .u8 => 3
+  | .popRight | .jb | .jno | .jae | .je | .jns | .jnz | .ud2 | .cqo | .zeroDX => 2
+  | .extend .u8 | .extend .u16 => 3
   | .loadArg _ | .saveRight | .saveResult | .readResult | .setCX | .logic _
   | .cmp | .test | .testRight | .alu .add | .alu .sub | .shift _ | .idiv | .div | .mul => 3
-  | .alu .mul | .cmpCount | .cmov _ | .cmovu _ => 4
+  | .alu .mul | .cmpCount _ | .cmov _ | .cmovu _ => 4
   | .jump _ | .dropStack => 5
   | .one | .zeroRight | .jz _ | .jnzFar _ => 6
   | .readStack _ | .writeStack _ => 8
@@ -273,8 +327,15 @@ def span : List Inst → Nat
   | [] => 0
   | i :: rest => i.width + span rest
 
+def Format.checkCode : Format → List Inst
+  | .narrow k => [.saveRight, .extend k, .cmp, .je, .ud2]
+  | _ => []
+
 def Unary.code : Unary → List Inst
   | .low k => [.extend k]
+  | .cast src dst =>
+    if src.signed != dst.signed then .test :: .jns :: .ud2 :: dst.checkCode
+    else dst.checkCode
 
 def Bin.unsignedCode : Bin → List Inst
   | .mul => [.pushDX, .mul, .popDX]
@@ -285,7 +346,7 @@ def Op.code : Op → List Inst
   | .div .rem => [.pushDX, .cqo, .idiv, .loadArg .rdx, .popDX]
   | .udiv .quot => [.pushDX, .zeroDX, .div, .popDX]
   | .udiv .rem => [.pushDX, .zeroDX, .div, .loadArg .rdx, .popDX]
-  | .shift op => [.cmpCount, .jb, .ud2, .pushCX, .setCX, .shift op, .popCX]
+  | .shift op k => [.cmpCount (shiftLimit k), .jb, .ud2, .pushCX, .setCX, .shift op, .popCX]
   | .logic op => [.logic op]
   | .arith op => [.alu op, .jno, .ud2]
   | .unsigned op => op.unsignedCode ++ [.jae, .ud2]
@@ -325,6 +386,7 @@ def displacement (a b c d : Nat) : Nat := a + 256 * (b + 256 * (c + 256 * d))
 def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | [] => some ⟨[], rfl⟩
   | 72 :: 184 :: a :: b :: c :: d :: e :: f :: g :: h :: t => prepend _ t (.movabs (littleEndian [a,b,c,d,e,f,g,h])) rfl (decodeSized t)
+  | 15 :: 183 :: 192 :: t => prepend _ t (.extend .u16) rfl (decodeSized t)
   | 15 :: 182 :: 192 :: t => prepend _ t (.extend .u8) rfl (decodeSized t)
   | 72 :: 137 :: 248 :: t => prepend _ t (.loadArg .rdi) rfl (decodeSized t)
   | 72 :: 137 :: 240 :: t => prepend _ t (.loadArg .rsi) rfl (decodeSized t)
@@ -355,7 +417,9 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 73 :: 247 :: 243 :: t => prepend _ t .div rfl (decodeSized t)
   | 73 :: 247 :: 251 :: t => prepend _ t .idiv rfl (decodeSized t)
   | 90 :: t => prepend _ t .popDX rfl (decodeSized t)
-  | 73 :: 131 :: 251 :: 64 :: t => prepend _ t .cmpCount rfl (decodeSized t)
+  | 73 :: 131 :: 251 :: 8 :: t => prepend _ t (.cmpCount 8) rfl (decodeSized t)
+  | 73 :: 131 :: 251 :: 16 :: t => prepend _ t (.cmpCount 16) rfl (decodeSized t)
+  | 73 :: 131 :: 251 :: 64 :: t => prepend _ t (.cmpCount 64) rfl (decodeSized t)
   | 114 :: 2 :: t => prepend _ t .jb rfl (decodeSized t)
   | 81 :: t => prepend _ t .pushCX rfl (decodeSized t)
   | 76 :: 137 :: 217 :: t => prepend _ t .setCX rfl (decodeSized t)
@@ -385,6 +449,8 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
     if d < 128 then prepend _ t (.jz (displacement a b c d)) rfl (decodeSized t) else none
   | 233 :: a :: b :: c :: d :: t =>
     if d < 128 then prepend _ t (.jump (displacement a b c d)) rfl (decodeSized t) else none
+  | 116 :: 2 :: t => prepend _ t .je rfl (decodeSized t)
+  | 121 :: 2 :: t => prepend _ t .jns rfl (decodeSized t)
   | 117 :: 2 :: t => prepend _ t .jnz rfl (decodeSized t)
   | 115 :: 2 :: t => prepend _ t .jae rfl (decodeSized t)
   | 113 :: 2 :: t => prepend _ t .jno rfl (decodeSized t)
@@ -435,8 +501,8 @@ theorem restoreCX (args : Inputs) (v : Word) :
   funext r
   cases r <;> rfl
 
-def countFlags (n : Word) : Flags :=
-  {flagsAfter (n - 64) (n.toInt - 64) with carry := decide (n.toNat < 64)}
+def countFlags (n : Word) (limit : Nat) : Flags :=
+  {flagsAfter (n - BitVec.ofNat 64 limit) (n.toInt - limit) with carry := decide (n.toNat < limit)}
 
 theorem divisionFits (x y : Word) (nz : y.toInt ≠ 0) :
     let q := x.toInt.tdiv y.toInt
@@ -530,7 +596,7 @@ def perform (s : CPU) : Inst → Except Stop CPU
       match s.stack with
       | [] => .error .invalid
       | v :: rest => .ok {s with args := setDX s.args v, stack := rest}
-    | .cmpCount => .ok {s with flags := countFlags s.r11}
+    | .cmpCount limit => .ok {s with flags := countFlags s.r11 limit}
     | .jb => .ok {s with skip := if s.flags.carry then 2 else 0}
     | .pushCX => .ok {s with stack := s.args .rcx :: s.stack}
     | .setCX => .ok {s with args := setCX s.args s.r11}
@@ -551,6 +617,8 @@ def perform (s : CPU) : Inst → Except Stop CPU
     | .saveResult => .ok {s with r10 := s.rax}
     | .readResult => .ok {s with rax := s.r10}
     | .test => .ok {s with flags := flagsAfter s.rax s.rax.toInt}
+    | .je => .ok {s with skip := if s.flags.zero then 2 else 0}
+    | .jns => .ok {s with skip := if s.flags.sign then 0 else 2}
     | .jnz => .ok {s with skip := if s.flags.zero then 0 else 2}
     | .jae => .ok {s with skip := if s.flags.carry then 0 else 2}
     | .jno => .ok {s with skip := if s.flags.overflow then 0 else 2}
@@ -606,7 +674,7 @@ theorem skippingPast (code : List Inst) (s : CPU) (past : Nat) :
   | cons i rest ih =>
     have pos : 0 < i.width := by
       cases i <;> simp [Inst.width]
-      split <;> decide
+      all_goals split <;> decide
     have nz : i.width + (span rest + past) ≠ 0 := by omega
     simp only [span, Nat.add_assoc, run, step, if_neg nz, if_pos (Nat.le_add_right _ _),
       Nat.add_sub_cancel_left, ih]
@@ -638,11 +706,42 @@ def Computed (s : CPU) (value : Option Word) (out : Except Stop CPU) : Prop :=
   | none => out = .error .trap
   | some v => ∃ scratch flags, out = .ok {s with rax := v, r11 := scratch, flags := flags, skip := 0}
 
+theorem checkFormat (t : Format) (s : CPU) (ready : s.skip = 0) :
+    Computed s (if t.low s.rax = s.rax then some s.rax else none) (run t.checkCode s) := by
+  cases t with
+  | i64 | u64 =>
+    simp only [Format.low, if_true]
+    exact ⟨s.r11, s.flags, by simp [Format.checkCode, run, ← ready]⟩
+  | narrow k =>
+    have flag : (subtractFlags (k.low s.rax) s.rax).zero = decide (k.low s.rax = s.rax) := by
+      change CC.holds _ .eq = _
+      rw [signedComparison]
+      simp [CC.eval, BitVec.toInt_inj]
+    rw [Format.low]
+    split
+    · rename_i same
+      rw [same] at flag
+      exact ⟨s.rax, subtractFlags s.rax s.rax, by
+        simp [Format.checkCode, run, step, ready, perform, Narrow.extendCorrect, flag, same,
+          Inst.width]⟩
+    · rename_i bad
+      simp [Format.checkCode, run, step, ready, perform, Narrow.extendCorrect, flag, bad, Computed]
+
 theorem unaryCorrect (op : Unary) (s : CPU) (ready : s.skip = 0) :
     Computed s (op.eval s.rax) (run op.code s) := by
   cases op with
   | low k =>
     exact ⟨s.r11, s.flags, by simp [Unary.code, run, step, perform, ready, Narrow.extendCorrect]⟩
+  | cast src dst =>
+    rw [Unary.eval, Format.castTest, Unary.code]
+    by_cases changed : src.signed != dst.signed
+    · by_cases neg : s.rax.toInt < 0
+      · simp [changed, neg, Computed, run, step, perform, ready, flagsAfter]
+      · have flag : (flagsAfter s.rax s.rax.toInt).sign = false := decide_eq_false neg
+        simp only [changed, neg, and_false, if_false, if_true, run, step, ready, perform, flag,
+          Bool.false_eq_true, Inst.width, Nat.le_refl, Nat.sub_self]
+        exact checkFormat dst {s with flags := flagsAfter s.rax s.rax.toInt, skip := 0} rfl
+    · simpa [changed] using checkFormat dst s ready
 
 theorem arithmetic (op : Bin) (s : CPU) (ready : s.skip = 0) :
     Computed s (checked (op.math s.rax.toInt s.r11.toInt)) (run [.alu op, .jno, .ud2] s) := by
@@ -767,14 +866,15 @@ theorem operation (op : Op) (s : CPU) (ready : s.skip = 0) :
       cases op <;> simp only [Op.eval, Division.eval, Op.code, Computed, run, step,
         perform, divide, ready, dx, signExtend, if_neg nz, if_neg good, checked, if_pos ok,
         restoreDX, if_true] <;> exact ⟨s.r11, s.flags, rfl⟩
-  | shift op =>
+  | shift op k =>
     rw [Op.eval]
     split
     · rename_i valid
       have rcx : setCX s.args s.r11 .rcx = s.r11 := rfl
-      exact ⟨s.r11, countFlags s.r11, by
+      have ok := Nat.lt_of_lt_of_le valid (shiftLimitBound k)
+      exact ⟨s.r11, countFlags s.r11 (shiftLimit k), by
         simp [Op.code, run, step, perform, ready, Inst.width, countFlags, valid, rcx, restoreCX,
-          shiftCorrect op _ _ valid]⟩
+          shiftCorrect op _ _ ok]⟩
     · rename_i bad
       simp [Op.code, Computed, run, step, perform, ready, Inst.width, countFlags, bad]
   | logic op =>
@@ -1453,10 +1553,23 @@ theorem spanBranch (yes no : List Inst) :
   omega
 
 theorem spanUnary (op : Unary) : span op.code ≤ 28 := by
-  cases op <;> rename_i k <;> cases k <;> decide
+  cases op with
+  | low k => cases k <;> decide
+  | cast src dst =>
+    have bound : span dst.checkCode ≤ 21 := by
+      cases dst
+      all_goals try rename_i k; cases k
+      all_goals decide
+    rw [Unary.code]
+    split
+    · simp only [span, Inst.width]
+      omega
+    · omega
 
 theorem spanOperation (op : Op) : span op.code ≤ 23 := by
-  cases op <;> rename_i kind <;> cases kind <;> decide
+  cases op with
+  | shift op k => simp [Op.code, span, Inst.width]
+  | _ => rename_i kind; cases kind <;> decide
 
 theorem spanExpression (e : Expr) (slots : Bindings Nat) :
     span (lower e slots) ≤ 28 * e.nodes := by

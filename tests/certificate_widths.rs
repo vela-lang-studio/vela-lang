@@ -42,3 +42,27 @@ fn byte_input_ignores_all_unused_register_bits() {
         "#,
     );
 }
+
+const BE16: &str = include_str!("../proof/examples/be16.vela");
+
+#[test]
+fn big_endian_fields_match_all_byte_pairs_with_dirty_high_bits() {
+    run_c(
+        &certify(BE16, None).unwrap().object,
+        r#"
+        #include <stdint.h>
+        uint16_t be16(uint8_t, uint8_t);
+        uint64_t dirty(uint64_t, uint64_t);
+        __asm__(".text\n dirty: jmp be16\n");
+        int main(void) {
+            for (uint64_t n = 0; n <= UINT16_MAX; n++) {
+                uint64_t hi = n / 256, lo = n % 256;
+                if (be16(hi, lo) != n) return 1;
+                if (dirty(hi | UINT64_C(0x800000000000ff00),
+                          lo | UINT64_C(0xffffffffffffff00)) != n) return 2;
+            }
+            return 0;
+        }
+        "#,
+    );
+}
