@@ -216,8 +216,13 @@ fn the_helper_obeys_the_same_signature_and_statement_limits() {
         (code.as_str(), "many()", "statement depth exceeds 256"),
         (
             "fn narrow(x:u8) -> i64 { return 1; }",
-            "narrow(u8(1))",
-            "parameters must be i64",
+            "narrow(i8(1))",
+            "expected u8, found i8",
+        ),
+        (
+            "fn flag(x:bool) -> i64 { return 1; }",
+            "flag(true)",
+            "certified parameters must be integers",
         ),
         (
             "fn seven(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64) -> i64 { return g; }",
@@ -227,8 +232,10 @@ fn the_helper_obeys_the_same_signature_and_statement_limits() {
     ] {
         let source =
             format!(r#"{declaration} pub extern "C" fn entry() -> i64 {{ return {call}; }}"#);
-        let err = certify(&source, Some(PROOF)).unwrap_err();
-        assert!(err.message.contains(expected), "{err:?}");
+        for proof in [None, Some(PROOF)] {
+            let err = certify(&source, proof).unwrap_err();
+            assert!(err.message.contains(expected), "{err:?}");
+        }
     }
 }
 
