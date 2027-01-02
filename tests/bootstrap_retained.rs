@@ -1,5 +1,6 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -160,6 +161,17 @@ impl Session {
         )
     }
 
+    fn confirm(&self, name: &str) {
+        let object = fs::read(self.path("successor.o")).unwrap();
+        let image = fs::read(self.path(name)).unwrap();
+        assert_eq!(xeno::check_linked_function(&object, &image).unwrap(), 121);
+        let digest = Sha256::digest(&image);
+        let report = checked(self.verify(name));
+        let summary =
+            format!("matched 121 linked function bytes\nlinked image sha256 {digest:x}\n");
+        assert!(report.ends_with(summary.as_bytes()), "{report:?}");
+    }
+
     fn reject(&self, command: &[&str], reason: &str) {
         let mut args = command.to_vec();
         args.extend(["-o", "bad"]);
@@ -173,6 +185,8 @@ impl Session {
     }
 
     fn reject_snapshot(&self, image: &[u8], reason: &str) {
+        let object = fs::read(self.path("successor.o")).unwrap();
+        assert!(xeno::check_linked_function(&object, image).is_err());
         fs::write(self.path("changed"), image).unwrap();
         let rejected = self.verify("changed");
         assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
@@ -255,8 +269,7 @@ fn rechecks_a_certified_function_in_a_native_xeno_client() {
         "successor.o",
     ]);
     assert_eq!(s.execute("kept"), b"42\n");
-    let report = checked(s.verify("kept"));
-    assert!(report.ends_with(b"matched 121 linked function bytes\n"));
+    s.confirm("kept");
 }
 
 #[test]
@@ -322,8 +335,7 @@ int main(void) {
     let mut archive = fs::read(s.path("archived")).unwrap();
     assert_eq!(archive, fs::read(s.path("direct")).unwrap());
     assert!(s.execute("archived").is_empty());
-    let report = checked(s.verify("archived"));
-    assert!(report.ends_with(b"matched 121 linked function bytes\n"));
+    s.confirm("archived");
     let list = checked(child::output(
         Command::new("nm")
             .args(["--format=posix", "-S", "--defined-only"])
@@ -442,5 +454,5 @@ __attribute__((weak)) int64_t successor(int64_t x) { return x - 1; }
         &["--keep-symbols", "client.o", "weak.o", "successor.o"],
     );
     assert_eq!(s.execute("strong"), b"42\n");
-    assert!(checked(s.verify("strong")).ends_with(b"matched 121 linked function bytes\n"));
+    s.confirm("strong");
 }
