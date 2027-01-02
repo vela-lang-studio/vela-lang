@@ -1,25 +1,44 @@
+// The frontend gives each backend i64 slots. A leading 1 terminates up to
+// seven bytes per slot, low byte first, independent of host byte order.
 fn c_byte(out: &mut Vec<i64>, b: i64) {
-    vec::push(out, b);
+    vec::push(out, 256 | b);
     return;
 }
 
-fn c_text(out: &mut Vec<i64>, word: str) {
-    let mut i = 0;
-    while i < text::len(word) {
-        vec::push(out, text::byte(word, i));
-        i = i + 1;
+fn c_text(out: &mut Vec<i64>, text: str) {
+    let mut start = 0;
+    let n = text::len(text);
+    while start < n {
+        let mut stop = start + 7;
+        if stop > n { stop = n; }
+        let mut word = 1;
+        let mut i = stop;
+        while i > start {
+            i = i - 1;
+            word = word << 8 | text::byte(text, i);
+        }
+        vec::push(out, word);
+        start = stop;
     }
     return;
 }
 
 fn c_number(out: &mut Vec<i64>, n: i64) {
     if n < 0 {
-        vec::push(out, 45);
-        c_number(out, -n);
+        c_byte(out, 45);
+        if n <= -10 { c_number(out, -(n / 10)); }
+        c_byte(out, 48 - n % 10);
         return;
     }
-    if n >= 10 { c_number(out, n / 10); }
-    vec::push(out, 48 + n % 10);
+    // Pack digits in reverse order and emit any more significant group first.
+    let mut rest = n / 10;
+    let mut word = 256 | (48 + n % 10);
+    while rest > 0 && word < (1 << 56) {
+        word = word << 8 | (48 + rest % 10);
+        rest = rest / 10;
+    }
+    if rest != 0 { c_number(out, rest); }
+    vec::push(out, word);
     return;
 }
 
@@ -28,7 +47,11 @@ pub fn build(input: Vec<i64>) -> Vec<u8> {
     let mut bytes = vec::new(u8);
     let mut i = vec::get(&out, 1);
     while i < vec::len(&out) {
-        vec::push(&mut bytes, u8(vec::get(&out, i)));
+        let mut word = vec::get(&out, i);
+        while word > 1 {
+            vec::push(&mut bytes, u8(word & 255));
+            word = word >> 8;
+        }
         i = i + 1;
     }
     return bytes;

@@ -101,3 +101,28 @@ fn a_late_type_error_reports_the_position_without_publishing_partial_c() {
         b"\n#error byte 50 return type mismatch (expected i64, found bool)\n"
     );
 }
+
+#[test]
+fn a_megabyte_of_checked_c_fits_in_a_twelve_mib_compiler_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer(dir);
+    compiler(dir, "c");
+    let input = format!(
+        "fn main()->i64 {{let mut i=0;{}return i;}}",
+        "i=i+1;".repeat(8000)
+    );
+    let expected = success(emit(dir, &mut Command::new(dir.join("c")), &input));
+    assert!(expected.len() > 1 << 20);
+    let file = dir.join("out.c");
+    let output = emit(
+        dir,
+        Command::new("prlimit")
+            .args(["--as=12582912", "--"])
+            .arg(dir.join("consumer"))
+            .arg(&file),
+        &input,
+    );
+    assert!(success(output).is_empty());
+    assert!(fs::read(file).unwrap() == expected);
+}
