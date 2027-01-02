@@ -80,6 +80,8 @@ scripts/bootstrap-toolchain.sh -o "$d/xeno"
 "$d/xeno" verify examples/verified/packed_frame.xeno --total
 ```
 
+该工具链的 [`test` 命令](docs/bootstrap-project-tests.md)能对同一份项目快照做验证、解释执行、JIT 或原生测试。
+
 也可以分别复验最小的原生和 C 编译器。
 
 ```sh

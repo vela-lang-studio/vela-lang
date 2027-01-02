@@ -1,10 +1,10 @@
 fn publish_image(out: &Vec<i64>) {
-    vm_execute(out, 0);
+    vm_execute(out, 0, true);
     return;
 }
 
-fn vm_execute(out: &Vec<i64>, skip_args: i64) {
-    let mut host = vm_host_state(skip_args);
+fn vm_execute(out: &Vec<i64>, skip_args: i64, stdin: bool) {
+    let mut host = vm_host_state(skip_args, stdin);
     let mut f = vec::get(out, 1);
     let mut pc = vec::get(out, f + 1);
     let mut values = vec::new();

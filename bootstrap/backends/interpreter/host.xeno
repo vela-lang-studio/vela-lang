@@ -3,12 +3,13 @@
 fn interpret_source(input: Vec<i64>, skip_args: i64) {
     check(skip_args >= 0 && skip_args <= env::count(), 0, "invalid argument offset");
     let image = compile_image(input);
-    vm_execute(&image, skip_args);
+    vm_execute(&image, skip_args, true);
     return;
 }
 
 // All guest stream operations are expressed in bytes or Xeno i64 values.
-fn vm_input_byte() -> i64 {
+fn vm_input_byte(state: &[i64]) -> i64 {
+    if state[2] == 0 { return -1; }
     return io::read();
 }
 
@@ -23,8 +24,8 @@ fn vm_output_number(n: i64, newline: bool) {
 }
 
 // Only a lock acquired by this guest may be released on its behalf.
-fn vm_host_state(skip_args: i64) -> [i64;2] {
-    return [skip_args, 0];
+fn vm_host_state(skip_args: i64, stdin: bool) -> [i64;3] {
+    return [skip_args, 0, vm_flag(stdin)];
 }
 
 fn vm_host_close(state: &[i64]) {

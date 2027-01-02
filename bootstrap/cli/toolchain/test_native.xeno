@@ -1,0 +1,22 @@
+// Stage the linked image while the diagnostic still names this test.
+fn driver_stage_binary(source: Vec<i64>, images: &mut Vec<u8>, offsets: &mut Vec<i64>) {
+    let object = native_object_with_exports(source, true, false, false, false);
+    let mut name = vec::new(u8);
+    link_text(&mut name, "test.o");
+    let mut inputs = vec::new(u8);
+    link_add(&mut inputs, &name, &object);
+    let output = vec::new(u8);
+    let image = link_build(&inputs, &output, false);
+    if vec::len(offsets) == 0 { vec::push(offsets, 0); }
+    link_copy(images, &image, link_span { start: 0, end: vec::len(&image) });
+    vec::push(offsets, vec::len(images));
+    return;
+}
+
+fn driver_test_binary(images: &Vec<u8>, offsets: &Vec<i64>, index: i64) -> Vec<u8> {
+    assert index >= 0 && index < vec::len(offsets) - 1;
+    let body = link_span { start: vec::get(offsets, index), end: vec::get(offsets, index + 1) };
+    let mut image = vec::new(u8);
+    link_copy(&mut image, images, body);
+    return image;
+}

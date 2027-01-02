@@ -3,3 +3,6 @@ verify.xeno
 jit.xeno
 linux_tools.xeno
 evidence.xeno
+test_native.xeno
+test.xeno
+report.xeno
