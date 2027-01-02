@@ -441,6 +441,7 @@ pub enum HostOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessMode {
     Path,
+    Files,
     Quiet,
     Image,
 }

@@ -80,6 +80,7 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "run") { return rt_process_run(); }
         if matches(s, member, "run_quiet") { return rt_process_run_quiet(); }
         if matches(s, member, "run_image") { return rt_process_run_image(); }
+        if matches(s, member, "run_files") { return rt_process_run_files(); }
     }
     if matches(s, name, "fs") {
         if matches(s, member, "lock") { return rt_fs_lock(); }

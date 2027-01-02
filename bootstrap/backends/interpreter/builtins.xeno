@@ -48,6 +48,7 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
         if matches(s, member, "run") { return 23; }
         if matches(s, member, "run_quiet") { return 24; }
         if matches(s, member, "run_image") { return 25; }
+        if matches(s, member, "run_files") { return 33; }
         if matches(s, member, "write_stderr") { return 26; }
         if matches(s, member, "image") { return 29; }
     }

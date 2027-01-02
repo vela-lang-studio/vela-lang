@@ -42,9 +42,10 @@ pub(super) fn call(
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
         ("process", "write_stderr") => (Host(HostOp::WriteStderr), &[bytes], Bool),
         ("process", "image") => (Host(HostOp::ProcessImage), &[buffer], Bool),
-        ("process", "run" | "run_quiet" | "run_image") => (
+        ("process", "run" | "run_quiet" | "run_image" | "run_files") => (
             Host(HostOp::ProcessRun(match name {
                 "run_image" => ProcessMode::Image,
+                "run_files" => ProcessMode::Files,
                 "run_quiet" => ProcessMode::Quiet,
                 _ => ProcessMode::Path,
             })),
