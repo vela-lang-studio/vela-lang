@@ -95,7 +95,7 @@ impl Parser<'_, '_> {
         self.functions[self.current].uses_aggregates = true;
         Ok(Expr {
             kind: Kind::View(Box::new(view)),
-            ty: Ty::Slice(Slice { item, exclusive }),
+            ty: Ty::Slice(Borrow { item, exclusive }),
             pos: at,
         })
     }

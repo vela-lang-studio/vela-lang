@@ -26,12 +26,12 @@ fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
         Ty::I64 => "int64_t",
         Ty::U64 => "uint64_t",
         Ty::Bool => "_Bool",
-        Ty::Vector => "vela_rt_vec",
+        Ty::Vector(_) => "vela_rt_vec",
         Ty::Str => "vela_rt_str",
         Ty::Slice(s) if s.exclusive => "struct vela_rt_mut_slice",
         Ty::Slice(_) => "struct vela_rt_slice",
-        Ty::Shared => "const vela_rt_vec *",
-        Ty::Exclusive => "vela_rt_vec *",
+        Ty::VectorRef(b) if b.exclusive => "vela_rt_vec *",
+        Ty::VectorRef(_) => "const vela_rt_vec *",
     }
     .into()
 }
@@ -114,7 +114,7 @@ impl Program {
                     .iter()
                     .map(|v| v.ty)
                     .chain([f.ret])
-                    .any(|ty| ty == Ty::Vector || ty.is_vector_borrow())
+                    .any(|ty| ty.is_owner() || ty.is_vector_borrow())
             {
                 return Err(Diagnostic::new(
                     f.pos,
@@ -218,7 +218,7 @@ impl Emitter<'_> {
         }
         // A return can jump past a nested declaration. Start every owner slot empty.
         for (id, local) in function.locals.iter().enumerate().skip(function.params) {
-            if local.ty == Ty::Vector {
+            if local.ty.is_owner() {
                 self.line(format_args!("vela_rt_vec vela_rt_v{id} = {{0}};"));
             }
         }
@@ -238,7 +238,7 @@ impl Emitter<'_> {
         // One epilogue checks the postconditions for every return, including early exits.
         self.line("vela_rt_return: ;");
         for (id, local) in function.locals.iter().enumerate().rev() {
-            if local.ty == Ty::Vector {
+            if local.ty.is_owner() {
                 self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
             }
         }
@@ -274,7 +274,7 @@ impl Emitter<'_> {
     fn block(&mut self, block: &Block) -> Result<(), Diagnostic> {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let(id, expr) if expr.ty == Ty::Vector => {
+                Stmt::Let(id, expr) if expr.ty.is_owner() => {
                     let value = self.expr(expr)?;
                     self.line(format_args!("vela_rt_v{id} = {value};"));
                 }
@@ -303,7 +303,7 @@ impl Emitter<'_> {
                 }
                 Stmt::Assign(id, expr) => {
                     let value = self.expr(expr)?;
-                    if expr.ty == Ty::Vector {
+                    if expr.ty.is_owner() {
                         self.line(format_args!("vela_rt_drop(&vela_rt_v{id});"));
                     }
                     self.line(format_args!("vela_rt_v{id} = {value};"));
@@ -421,6 +421,13 @@ impl Emitter<'_> {
             }
         };
         values.push(expr.pos.to_string());
+        if let Some(arg) = args.first()
+            && arg.ty.is_vector_borrow()
+            && arg.ty.sequence_element() != Ty::I64
+        {
+            let item = arg.ty.sequence_element();
+            return Ok(self.call(&format!("{name}_{item}"), &values, expr.ty));
+        }
         Ok(self.call(name, &values, expr.ty))
     }
 
@@ -471,7 +478,7 @@ impl Emitter<'_> {
                 let member = format!("{value}.{}", self.program.record(base.ty).c_field(*index));
                 self.read_field(member, expr.ty)
             }
-            Kind::Result if expr.ty == Ty::Shared => "&vela_rt_result".into(),
+            Kind::Result if expr.ty.is_vector_borrow() => "&vela_rt_result".into(),
             Kind::Result => "vela_rt_result".into(),
             Kind::Builtin(op, args) => self.builtin(*op, args, expr)?,
             Kind::Str(text) => {
@@ -483,7 +490,7 @@ impl Emitter<'_> {
                 write!(value, "\", {}}}", text.len()).unwrap();
                 value
             }
-            Kind::Borrow(id) if self.function.locals[*id].ty == Ty::Vector => {
+            Kind::Borrow(id) if self.function.locals[*id].ty.is_owner() => {
                 format!("&vela_rt_v{id}")
             }
             Kind::Borrow(id) => format!("vela_rt_v{id}"),
@@ -496,7 +503,7 @@ impl Emitter<'_> {
             Kind::Int(i64::MIN) => "INT64_MIN".into(),
             Kind::Int(n) => format!("INT64_C({n})"),
             Kind::Bool(b) => u8::from(*b).to_string(),
-            Kind::Local(id) if expr.ty == Ty::Vector => {
+            Kind::Local(id) if expr.ty.is_owner() => {
                 self.call("vela_rt_take", &[format!("&vela_rt_v{id}")], expr.ty)
             }
             Kind::Local(id) => format!("vela_rt_v{id}"),

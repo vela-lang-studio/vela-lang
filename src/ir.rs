@@ -3,14 +3,13 @@ use crate::Diagnostic;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
     Record(usize),
-    Vector,
-    Shared,
-    Exclusive,
+    Vector(Integer),
+    VectorRef(Borrow),
     Str,
     Unit,
     Int(Integer),
     Array(Array),
-    Slice(Slice),
+    Slice(Borrow),
     Bool,
 }
 
@@ -27,7 +26,7 @@ pub enum Integer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Slice {
+pub struct Borrow {
     pub item: Integer,
     pub exclusive: bool,
 }
@@ -127,30 +126,35 @@ impl Ty {
     }
 
     pub fn is_exclusive(self) -> bool {
-        matches!(
-            self,
-            Self::Exclusive
-                | Self::Slice(Slice {
-                    exclusive: true,
-                    ..
-                })
-        )
+        matches!(self, Self::Slice(b) | Self::VectorRef(b) if b.exclusive)
     }
 
     pub fn sequence_element(self) -> Self {
         match self {
-            Self::Slice(s) => Self::Int(s.item),
-            Self::Vector | Self::Shared | Self::Exclusive | Self::Str => Self::I64,
+            Self::Slice(b) | Self::VectorRef(b) => Self::Int(b.item),
+            Self::Vector(item) => Self::Int(item),
+            Self::Str => Self::I64,
             _ => unreachable!("expected a logical sequence"),
         }
     }
 
     pub fn is_borrow(self) -> bool {
-        self.is_vector_borrow() || matches!(self, Self::Slice(_))
+        matches!(self, Self::Slice(_) | Self::VectorRef(_))
     }
 
     pub fn is_vector_borrow(self) -> bool {
-        matches!(self, Self::Shared | Self::Exclusive)
+        matches!(self, Self::VectorRef(_))
+    }
+
+    pub fn is_owner(self) -> bool {
+        matches!(self, Self::Vector(_))
+    }
+
+    pub fn vector_item(self) -> Option<Integer> {
+        match self {
+            Self::Vector(item) | Self::VectorRef(Borrow { item, .. }) => Some(item),
+            _ => None,
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -158,9 +162,8 @@ impl Ty {
             Self::Record(_) => "struct",
             Self::Array(_) => "array",
             Self::Slice(_) => "slice",
-            Self::Vector => "Vec<i64>",
-            Self::Shared => "&Vec<i64>",
-            Self::Exclusive => "&mut Vec<i64>",
+            Self::Vector(_) => "Vec",
+            Self::VectorRef(_) => "&Vec",
             Self::Str => "str",
             Self::Unit => "()",
             Self::I8 => "i8",
@@ -179,6 +182,11 @@ impl Ty {
 impl std::fmt::Display for Ty {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Ty::Vector(item) => write!(out, "Vec<{}>", Ty::Int(*item)),
+            Ty::VectorRef(b) => {
+                let mode = if b.exclusive { "mut " } else { "" };
+                write!(out, "&{mode}Vec<{}>", Ty::Int(b.item))
+            }
             Ty::Slice(s) => {
                 let mode = if s.exclusive { "mut " } else { "" };
                 write!(out, "&{mode}[{}]", Ty::Int(s.item).name())
@@ -246,7 +254,7 @@ pub struct Block {
 impl Block {
     pub fn owned_vectors(&self) -> impl Iterator<Item = usize> + '_ {
         self.stmts.iter().filter_map(|stmt| match stmt {
-            Stmt::Let(id, expr) if expr.ty == Ty::Vector => Some(*id),
+            Stmt::Let(id, expr) if expr.ty.is_owner() => Some(*id),
             _ => None,
         })
     }
@@ -339,7 +347,10 @@ impl Expr {
     }
 
     pub fn require(&self, ty: Ty) -> Result<(), Diagnostic> {
-        if self.ty != ty && !(self.ty == Ty::Exclusive && ty == Ty::Shared) {
+        let shared = matches!((self.ty, ty),
+            (Ty::VectorRef(from), Ty::VectorRef(to)) if from.item == to.item && !to.exclusive
+        );
+        if self.ty != ty && !shared {
             return Err(Diagnostic::new(
                 self.pos,
                 format!("expected {ty}, found {}", self.ty),
@@ -570,35 +581,6 @@ pub enum Builtin {
     Read,
     Write,
     Println,
-}
-
-impl Builtin {
-    pub fn lookup(module: &str, name: &str, args: &[Expr]) -> Option<(Self, &'static [Ty], Ty)> {
-        use Builtin::*;
-        use Ty::*;
-        Some(match (module, name) {
-            ("vec", "new") => (VecNew, &[], Vector),
-            ("vec", "len") => (VecLen, &[Shared], Ty::I64),
-            ("vec", "get") => (VecGet, &[Shared, Ty::I64], Ty::I64),
-            ("vec", "set") => (VecSet, &[Exclusive, Ty::I64, Ty::I64], Unit),
-            ("vec", "push") => (VecPush, &[Exclusive, Ty::I64], Unit),
-            ("vec", "pop") => (VecPop, &[Exclusive], Ty::I64),
-            ("io", "print" | "println") => {
-                let ty = if args.first().is_some_and(|expr| expr.ty == Str) {
-                    &[Str]
-                } else {
-                    &[Ty::I64]
-                };
-                (if name == "print" { Print } else { Println }, ty, Unit)
-            }
-            ("text", "len") => (TextLen, &[Str], Ty::I64),
-            ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
-            ("io", "read") => (Read, &[], Ty::I64),
-            ("io", "write") => (Write, &[Ty::I64], Unit),
-
-            _ => return None,
-        })
-    }
 }
 
 impl Function {

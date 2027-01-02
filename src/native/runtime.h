@@ -42,8 +42,7 @@ static inline void vela_rt_print_str(vela_rt_str text, _Bool newline, size_t off
 }
 
 typedef struct {
-    // Keep array subscripts visible so C optimizers can distinguish adjacent stores.
-    int64_t (*data)[];
+    void *data;
     size_t len, cap;
 } vela_rt_vec;
 
@@ -66,32 +65,45 @@ static inline size_t vela_rt_vec_index(const vela_rt_vec *v, int64_t index, size
     return (size_t)index;
 }
 
-static inline int64_t vela_rt_vec_get(const vela_rt_vec *v, int64_t index, size_t offset) {
-    size_t i = vela_rt_vec_index(v, index, offset);
-    return (*v->data)[i];
+static inline void vela_rt_vec_grow(vela_rt_vec *v, size_t width, size_t offset) {
+    if (v->cap > SIZE_MAX / width / 2 || v->cap > INT64_MAX / 2)
+        vela_rt_fail(offset, "vector capacity overflow");
+    size_t cap = v->cap ? v->cap * 2 : 4;
+    void *data = realloc(v->data, cap * width);
+    if (!data) vela_rt_fail(offset, "vector allocation failed");
+    v->data = data;
+    v->cap = cap;
 }
 
-static inline void vela_rt_vec_set(vela_rt_vec *v, int64_t index, int64_t value, size_t offset) {
-    size_t i = vela_rt_vec_index(v, index, offset);
-    (*v->data)[i] = value;
+// All accesses to one allocation use the static element type of its owner.
+// Keep array subscripts visible so optimizers can distinguish adjacent stores.
+#define vela_rt_vector(T, suffix) \
+static inline T vela_rt_vec_get##suffix(const vela_rt_vec *v, int64_t i, size_t pos) { \
+    size_t at = vela_rt_vec_index(v, i, pos); \
+    return (*(const T (*)[])v->data)[at]; \
+} \
+static inline void vela_rt_vec_set##suffix(vela_rt_vec *v, int64_t i, T value, size_t pos) { \
+    size_t at = vela_rt_vec_index(v, i, pos); \
+    (*(T (*)[])v->data)[at] = value; \
+} \
+static inline T vela_rt_vec_pop##suffix(vela_rt_vec *v, size_t pos) { \
+    if (!v->len) vela_rt_fail(pos, "cannot pop an empty vector"); \
+    return (*(T (*)[])v->data)[--v->len]; \
+} \
+static inline void vela_rt_vec_push##suffix(vela_rt_vec *v, T value, size_t pos) { \
+    if (v->len == v->cap) vela_rt_vec_grow(v, sizeof(T), pos); \
+    (*(T (*)[])v->data)[v->len++] = value; \
 }
 
-static inline int64_t vela_rt_vec_pop(vela_rt_vec *v, size_t offset) {
-    if (!v->len) vela_rt_fail(offset, "cannot pop an empty vector");
-    return (*v->data)[--v->len];
-}
-
-static inline void vela_rt_vec_push(vela_rt_vec *v, int64_t value, size_t offset) {
-    if (v->len == v->cap) {
-        if (v->cap > SIZE_MAX / sizeof(**v->data) / 2) vela_rt_fail(offset, "vector capacity overflow");
-        size_t cap = v->cap ? v->cap * 2 : 4;
-        int64_t (*data)[] = realloc(v->data, cap * sizeof(**data));
-        if (!data) vela_rt_fail(offset, "vector allocation failed");
-        v->data = data;
-        v->cap = cap;
-    }
-    (*v->data)[v->len++] = value;
-}
+vela_rt_vector(int64_t, )
+vela_rt_vector(int8_t, _i8)
+vela_rt_vector(uint8_t, _u8)
+vela_rt_vector(int16_t, _i16)
+vela_rt_vector(uint16_t, _u16)
+vela_rt_vector(int32_t, _i32)
+vela_rt_vector(uint32_t, _u32)
+vela_rt_vector(uint64_t, _u64)
+#undef vela_rt_vector
 #endif
 
 static inline int64_t vela_rt_signed_shl(int64_t value, uint64_t count, unsigned width) {
