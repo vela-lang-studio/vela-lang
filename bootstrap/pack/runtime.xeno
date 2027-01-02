@@ -1,24 +1,37 @@
-// The first driver carries the assembled runtime and symbol offsets. Require
-// the exact same assembly source when reusing those bytes across generations.
-fn pack_runtime(out: &mut Vec<i64>, driver: bool) {
+// Assemble the repository source on every pack, including the first pack
+// performed by a driver carrying an older runtime for its own code generation.
+fn pack_hex(out: &mut Vec<i64>, n: i64, digits: i64) {
+    let mut i = digits;
+    while i > 0 {
+        i = i - 1;
+        vec::push(out, text::byte("0123456789abcdef", (n >> (i * 4)) & 15));
+    }
+    return;
+}
+
+fn pack_runtime(out: &mut Vec<i64>) {
     let mut path = vec::new();
     pkg_text(&mut path, "src/backends/x86_64/runtime.S");
     let assembly = pack_read(&path);
-    let digest = checksum_hex(host_bytes(&assembly, 0));
-    pkg_check(pkg_is(&digest, pkg_all(&digest), runtime_digest()),
-        "runtime source changed, reassemble before packing");
+    let mut symbols = vec::new();
+    let image = asm_runtime(&assembly, true, &mut symbols);
     pkg_text(out, "fn runtime_image() -> str { return \"");
-    pkg_text(out, runtime_image());
+    let mut i = 0;
+    while i < vec::len(&image) {
+        pack_hex(out, vec::get(&image, i), 2);
+        i = i + 1;
+    }
     pkg_text(out, "\"; }\n");
-    pkg_text(out, runtime_bindings());
-    if driver {
-        pkg_text(out, "fn runtime_digest() -> str { return \"");
-        pkg_text(out, runtime_digest());
-        pkg_text(out, "\"; }\nfn runtime_bindings() -> str { return ");
-        let mut bindings = vec::new();
-        pkg_text(&mut bindings, runtime_bindings());
-        pack_quoted(out, &bindings, pkg_all(&bindings));
+    i = 0;
+    while i < vec::len(&symbols) {
+        let address = vec::get(&symbols, i);
+        let name = pkg_span { start: i + 2, end: i + 2 + vec::get(&symbols, i + 1) };
+        pkg_text(out, "fn rt_");
+        pkg_append(out, &symbols, name);
+        pkg_text(out, "() -> i64 { return 0x");
+        pack_hex(out, address, 16);
         pkg_text(out, "; }\n");
+        i = name.end;
     }
     return;
 }

@@ -132,7 +132,7 @@ fn pack_selected(target: &Vec<i64>, entries: &Vec<i64>) -> Vec<i64> {
     let libraries = pack_read(&library_list);
     pack_libraries(&mut out, &libraries);
     let driver = pkg_is(target, pkg_all(target), "driver");
-    if driver || pkg_is(target, pkg_all(target), "native") { pack_runtime(&mut out, driver); }
+    if driver || pkg_is(target, pkg_all(target), "native") { pack_runtime(&mut out); }
     pack_models(&mut out, target);
     return out;
 }

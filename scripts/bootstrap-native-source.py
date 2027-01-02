@@ -2,7 +2,6 @@
 """Pack the initial Xeno compiler sources, including the selected fixed runtime."""
 
 import argparse
-import hashlib
 import re
 import sys
 from pathlib import Path
@@ -53,7 +52,7 @@ def emit_libraries(root):
         print('    return "";\n}')
 
 
-def emit_runtime(root, driver):
+def emit_runtime(root):
     assembly = (root / "src/backends/x86_64/runtime.S").read_bytes()
     with TemporaryDirectory() as work:
         (Path(work) / "runtime.S").write_bytes(assembly)
@@ -64,16 +63,10 @@ def emit_runtime(root, driver):
         symbols = check_output(["nm", "--defined-only", "-g", "runtime"], cwd=work, text=True)
 
     print(f'fn runtime_image() -> str {{ return "{image.hex()}"; }}')
-    bindings = []
     for line in sorted(symbols.splitlines()):
         offset, kind, name = line.split()
         if kind == "T" and not name.startswith("_"):
-            bindings.append(f"fn rt_{name}() -> i64 {{ return 0x{offset}; }}\n")
-    text = "".join(bindings)
-    print(text, end="")
-    if driver:
-        print(f'fn runtime_digest() -> str {{ return "{hashlib.sha256(assembly).hexdigest()}"; }}')
-        print(f'fn runtime_bindings() -> str {{ return {xeno_string(text.encode())}; }}')
+            print(f'fn rt_{name}() -> i64 {{ return 0x{offset}; }}')
 
 
 def emit_models(root, target):
@@ -106,7 +99,7 @@ def main():
     emit_sources(bootstrap, args.target)
     emit_libraries(root)
     if args.target in ("native", "driver"):
-        emit_runtime(root, args.target == "driver")
+        emit_runtime(root)
     emit_models(root, args.target)
 
 

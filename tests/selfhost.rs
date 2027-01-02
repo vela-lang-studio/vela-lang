@@ -462,7 +462,50 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
         fs::read(dir.join("modified.xeno")).unwrap()
             != fs::read(dir.join("repacked.xeno")).unwrap()
     );
-    fs::write(dir.join(assembly), "// different runtime\n").unwrap();
+    // A longer live instruction sequence also moves every later entry.
+    let runtime = fs::read_to_string(assembly).unwrap();
+    let changed = runtime.replacen(
+        "mov byte ptr [rsi], 10",
+        "mov byte ptr [rsi], 10\n    add byte ptr [rsi], 23",
+        1,
+    );
+    assert_ne!(runtime, changed);
+    fs::write(dir.join(assembly), &changed).unwrap();
+    packed("--driver", "reassembled.xeno");
+    packed("--native", "native-changed.xeno");
+    success(run(
+        dir,
+        &driver,
+        &["build", "reassembled.xeno", "-o", "changed"],
+    ));
+    let changed_driver = dir.join("changed");
+    fs::write(dir.join("sample.xeno"), "fn main()->i64{return 42;}").unwrap();
+    success(run(
+        dir,
+        &changed_driver,
+        &["build", "sample.xeno", "-o", "answer"],
+    ));
+    assert_eq!(success(run(dir, &dir.join("answer"), &[])), b"42!");
+    success(run(
+        dir,
+        &changed_driver,
+        &["pack", "--driver", "-o", "self.xeno"],
+    ));
+    assert!(
+        fs::read(dir.join("self.xeno")).unwrap() == fs::read(dir.join("reassembled.xeno")).unwrap()
+    );
+    let bad = changed.replacen("add byte ptr [rsi], 23", "unknown_opcode 1", 1);
+    let pos = bad.find("unknown_opcode").unwrap();
+    fs::write(dir.join(assembly), bad).unwrap();
+    let failure = run(dir, &driver, &["pack", "--driver", "-o", "stale.xeno"]);
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&failure.stdout).contains(&format!("runtime.S byte {pos}")),
+        "{failure:?}"
+    );
+    let failure = run(dir, &driver, &["bootstrap", "-o", "invalid-tools"]);
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(!dir.join("invalid-tools").exists());
     for opts in [
         &["--driver", "-o", "stale.xeno"][..],
         &["-o", "stale.xeno"],
