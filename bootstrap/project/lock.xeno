@@ -212,7 +212,7 @@ fn lock_versions(root: &Vec<i64>, data: &mut Vec<i64>, dirs: &mut Vec<i64>, name
     return listing;
 }
 
-fn lock_cached(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>,
+fn lock_cached(root: &Vec<i64>, origin: &Vec<i64>, pins: &Vec<i64>, data: &mut Vec<i64>,
     requests: &mut Vec<i64>, cache: &mut Vec<i64>) -> pkg_node {
     let mut i = 0;
     while i < pkg_count(cache) {
@@ -224,20 +224,33 @@ fn lock_cached(root: &Vec<i64>, origin: &Vec<i64>, data: &mut Vec<i64>,
     let manifest = pkg_file(&dir, "Xeno.toml");
     let source = pkg_file(&dir, "src/lib.xeno");
     let node = lock_package(&manifest, &source, origin, data, requests);
+    if node.checksum.start != 0 {
+        let previous = lock_find(data, pins, node.name);
+        if previous >= 0 {
+            let pin = pkg_at(pins, previous);
+            if lock_same(data, pin.origin, node.origin) && !lock_same(data, pin.checksum, node.checksum) {
+                pkg_fail_at("vendor checksum mismatch for ", data, node.origin);
+            }
+        }
+    }
     pkg_store_node(cache, node);
     return node;
 }
 
-// Return the greatest satisfying release strictly below the rejected version.
-fn lock_choose(data: &Vec<i64>, req: pkg_span, listing: pkg_span, upper: pkg_span) -> pkg_span {
-    let limit = pkg_try_version(data, upper, false);
+// After a preferred pin fails, try all other releases in descending order.
+// The pin may be below any of them, so do not use it as an upper bound.
+fn lock_choose(data: &Vec<i64>, req: pkg_span, listing: pkg_span, upper: pkg_span,
+    pin: pkg_span) -> pkg_span {
+    let mut limit = pkg_no_version();
+    if upper.end != 0 && !lock_same(data, pin, upper) { limit = pkg_try_version(data, upper, false); }
     let mut best = pkg_span { start: 0, end: 0 };
     let mut latest = pkg_no_version();
     let mut i = listing.start;
     while i < listing.end {
         let entry = lock_next(data, i);
         let candidate = pkg_try_version(data, entry, false);
-        if candidate.parts != 0 && (limit.parts == 0 || lock_compare(data, candidate, limit) < 0)
+        if candidate.parts != 0 && !lock_same(data, entry, pin)
+            && (limit.parts == 0 || lock_compare(data, candidate, limit) < 0)
             && (latest.parts == 0 || lock_compare(data, candidate, latest) > 0)
             && pkg_matches(data, req, data, candidate) {
             best = entry;
@@ -248,31 +261,46 @@ fn lock_choose(data: &Vec<i64>, req: pkg_span, listing: pkg_span, upper: pkg_spa
     return best;
 }
 
-// A choice records its first request, vendor listing, current version and
+// A choice records its first request, vendor listing, current version, pin and
 // names implicated by previous rejections. Store its size at both ends so
 // the next attempt can replay the prefix and a conflict can pop the suffix.
 fn lock_decide(choices: &mut Vec<i64>, edge: i64, listing: pkg_span,
-    selected: pkg_span, causes: &Vec<i64>) {
-    let size = 7 + vec::len(causes);
+    selected: pkg_span, pin: pkg_span, causes: &Vec<i64>) {
+    let size = 9 + vec::len(causes);
     vec::push(choices, size);
     vec::push(choices, edge);
     pkg_save_span(choices, listing);
     pkg_save_span(choices, selected);
+    pkg_save_span(choices, pin);
     pkg_append(choices, causes, pkg_all(causes));
     vec::push(choices, size);
     return;
 }
 
 fn lock_pick(data: &Vec<i64>, edge: i64, req: pkg_span, listing: pkg_span,
-    cursor: i64, choices: &mut Vec<i64>) -> pkg_span {
+    pin: pkg_span, cursor: i64, choices: &mut Vec<i64>) -> pkg_span {
     if cursor < vec::len(choices) {
         assert vec::get(choices, cursor + 1) == edge;
         return pkg_load_span(choices, cursor + 4);
     }
-    let selected = lock_choose(data, req, listing, pkg_span { start: 0, end: 0 });
+    let none = pkg_span { start: 0, end: 0 };
+    if pin.end != 0 {
+        let mut i = listing.start;
+        while i < listing.end {
+            let entry = lock_next(data, i);
+            if lock_same(data, entry, pin) {
+                let empty = vec::new();
+                lock_decide(choices, edge, listing, pin, pin, &empty);
+                return pin;
+            }
+            i = entry.end + 1;
+        }
+        pkg_fail_at("pinned vendor version is missing: ", data, pin);
+    }
+    let selected = lock_choose(data, req, listing, none, none);
     if selected.end != 0 {
         let empty = vec::new();
-        lock_decide(choices, edge, listing, selected, &empty);
+        lock_decide(choices, edge, listing, selected, none, &empty);
     }
     return selected;
 }
@@ -293,29 +321,36 @@ fn lock_cause(data: &Vec<i64>, causes: &mut Vec<i64>, name: pkg_span) {
 
 fn lock_retry(data: &Vec<i64>, requests: &Vec<i64>, choices: &mut Vec<i64>,
     causes: &mut Vec<i64>) -> bool {
-    while vec::len(choices) > 0 {
+    while vec::len(choices) > 1 {
         let end = vec::len(choices) - 1;
         let at = end + 1 - vec::get(choices, end);
         let edge = vec::get(choices, at + 1);
         let request = pkg_request_at(requests, edge);
         let listing = pkg_load_span(choices, at + 2);
         let upper = pkg_load_span(choices, at + 4);
+        let pin = pkg_load_span(choices, at + 6);
         let relevant = lock_contains(data, causes, request.name);
         if relevant {
-            let mut i = at + 6;
+            let mut i = at + 8;
             while i < end {
                 lock_cause(data, causes, pkg_load_span(choices, i));
                 i = i + 2;
             }
         }
         while vec::len(choices) > at { let n = vec::pop(choices); }
-        if relevant {
-            let lower = lock_choose(data, request.req, listing, upper);
+        if relevant && (pin.end == 0 || vec::get(choices, 0) == 0) {
+            let lower = lock_choose(data, request.req, listing, upper, pin);
             if lower.end != 0 {
-                lock_decide(choices, edge, listing, lower, causes);
+                lock_decide(choices, edge, listing, lower, pin, causes);
                 return true;
             }
         }
+    }
+    // Exhaust new choices first. Relax all old pins only after proving
+    // that they cannot coexist, retaining the same files and version lists.
+    if vec::get(choices, 0) != 0 {
+        vec::set(choices, 0, 0);
+        return true;
     }
     return false;
 }
@@ -375,12 +410,12 @@ fn lock_cycle(data: &Vec<i64>, requests: &Vec<i64>, choices: &mut Vec<i64>,
     return false;
 }
 
-fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
+fn lock_attempt(root: &Vec<i64>, pins: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
     cache: &mut Vec<i64>, dirs: &mut Vec<i64>, choices: &mut Vec<i64>, out: &mut Vec<i64>) -> bool {
     let app = pkg_at(cache, 0);
     let mut nodes = vec::new();
     pkg_store_node(&mut nodes, app);
-    let mut cursor = 0;
+    let mut cursor = 1;
     // Choose all immediate children in reverse name order before visiting
     // the first one. A negative stack entry marks its parent's completion.
     let mut stack = vec::new();
@@ -423,8 +458,21 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
                     }
                     pkg_append(&mut target, data, pin);
                 } else {
+                    let previous = lock_find(data, pins, request.name);
+                    let mut pin = pkg_span { start: 0, end: 0 };
+                    if previous >= 0 {
+                        let version = pkg_at(pins, previous).version;
+                        if lock_matches(data, request.req, version) {
+                            pin = version;
+                        } else {
+                            if vec::get(choices, 0) != 0 {
+                                return lock_conflict("incompatible pin", data, requests, choices,
+                                    &nodes, &parents, id, old, request.name);
+                            }
+                        }
+                    }
                     let listing = lock_versions(root, data, dirs, request.name);
-                    let selected = lock_pick(data, edge, request.req, listing, cursor, choices);
+                    let selected = lock_pick(data, edge, request.req, listing, pin, cursor, choices);
                     if selected.end == 0 {
                         return lock_conflict("no compatible vendor version", data, requests, choices,
                             &nodes, &parents, id, old, request.name);
@@ -445,7 +493,7 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
                         &nodes, &parents, id, old, request.name);
                 }
             } else {
-                child = lock_cached(root, &target, data, requests, cache);
+                child = lock_cached(root, &target, pins, data, requests, cache);
                 if !lock_same(data, request.name, child.name) {
                     pkg_fail_at("dependency package name mismatch for ", data, request.name);
                 }
@@ -465,10 +513,13 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
     return true;
 }
 
-fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool) -> Vec<i64> {
+fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool,
+    previous: &Vec<i64>, pins: &Vec<i64>) -> Vec<i64> {
     let mut entry = "src/main.xeno";
     if library { entry = "src/lib.xeno"; }
     let mut data = vec::new();
+    // Pinned spans index the original lock. New spans follow its bytes.
+    if pkg_count(pins) > 0 { pkg_append(&mut data, previous, pkg_all(previous)); }
     let mut cache = vec::new();
     let mut requests = vec::new();
     let mut origin = vec::new();
@@ -477,10 +528,12 @@ fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool) -> Vec<i64>
     let app = lock_package(manifest, &source, &origin, &mut data, &mut requests);
     pkg_store_node(&mut cache, app);
     let mut choices = vec::new();
+    // A nonzero first slot makes compatible pins mandatory on the first pass.
+    vec::push(&mut choices, pkg_count(pins));
     let mut dirs = vec::new();
     while true {
         let mut out = vec::new();
-        if lock_attempt(root, &mut data, &mut requests, &mut cache, &mut dirs, &mut choices, &mut out) {
+        if lock_attempt(root, pins, &mut data, &mut requests, &mut cache, &mut dirs, &mut choices, &mut out) {
             return out;
         }
     }
@@ -490,5 +543,6 @@ fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool) -> Vec<i64>
 fn project_lock(root: &Vec<i64>) -> Vec<i64> {
     let library = lock_library(root, false);
     let manifest = pkg_file(root, "Xeno.toml");
-    return lock_resolve(root, &manifest, library);
+    let empty = vec::new();
+    return lock_resolve(root, &manifest, library, &empty, &empty);
 }
