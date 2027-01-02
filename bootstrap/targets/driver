@@ -4,6 +4,7 @@ backends/header/sources
 project/sources
 project/checksum.xeno
 project/lock.xeno
+project/edit.xeno
 host/files.xeno
 pack/sources
 cli/sources
