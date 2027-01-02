@@ -79,15 +79,18 @@ fn cache_writes_never_replace_explicit_products_or_an_existing_file() {
     built(build(dir, &tool, &cache, &["-o", &destination]), false);
     assert_eq!(fs::metadata(&record).unwrap().len(), expected.len() as u64);
     assert!(fs::read(&record).unwrap() == expected);
-    for bytes in [
+    for (index, bytes) in [
         b"".as_slice(),
         b"ordinary file",
         b"unrelated application with its own data..."
             .repeat(31)
             .as_slice(),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         fs::write(&record, bytes).unwrap();
-        built(build(dir, &tool, &cache, &[]), false);
+        built(build(dir, &tool, &cache, &[]), index != 0);
         assert_eq!(fs::read(&record).unwrap(), bytes);
         assert!(fs::read(dir.join("demo/.xeno/answer")).unwrap() == expected);
     }
@@ -194,4 +197,95 @@ fn cached_elf_and_wasm_are_distinct_and_proofs_are_always_fresh() {
         b"42\n"
     );
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
+}
+
+#[test]
+fn a_corrupt_or_misplaced_record_is_preserved_and_the_next_build_can_reuse_fresh_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    let cache = dir.join("store");
+    built(build(dir, &tool, &cache, &[]), false);
+    let slot = one_record(&cache);
+    let product = project.join(".xeno/answer");
+    let original = fs::read(&product).unwrap();
+    let mut corrupt = fs::read(&slot).unwrap();
+    corrupt[0] ^= 1;
+    fs::write(&slot, &corrupt).unwrap();
+    built(build(dir, &tool, &cache, &[]), false);
+    assert!(fs::read(&slot).unwrap() == corrupt);
+    assert!(fs::read(&product).unwrap() == original);
+    built(build(dir, &tool, &cache, &[]), true);
+    let recovery = fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p != &slot)
+        .unwrap();
+    let good = fs::read(&recovery).unwrap();
+    fs::write(&slot, &good).unwrap();
+    let source = project.join("src/main.xeno");
+    let saved = fs::read(&source).unwrap();
+    fs::write(&source, "fn main()->i64{return 11;}").unwrap();
+    built(build(dir, &tool, &cache, &[]), false);
+    let other = fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p != &slot && p != &recovery)
+        .unwrap();
+    let moved = fs::read(other).unwrap();
+    fs::write(&recovery, &moved).unwrap();
+    fs::write(source, saved).unwrap();
+    built(build(dir, &tool, &cache, &[]), false);
+    assert!(fs::read(&slot).unwrap() == good && fs::read(&recovery).unwrap() == moved);
+    assert!(fs::read(&product).unwrap() == original);
+    built(build(dir, &tool, &cache, &[]), true);
+}
+
+#[test]
+fn private_cache_directories_must_be_separate_from_all_packages() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    fs::rename(project.join("scale"), dir.join("other")).unwrap();
+    for filename in ["Xeno.toml", "Xeno.lock"] {
+        let path = project.join(filename);
+        let old = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            old.replace("path:scale", "path:../other")
+                .replace("path = \"scale\"", "path = \"../other\""),
+        )
+        .unwrap();
+    }
+    let cache = dir.join("demo-extra");
+    built(build(dir, &tool, &cache, &[]), false);
+    let product = project.join(".xeno/answer");
+    fs::write(&product, b"old").unwrap();
+    let shared = dir.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o770)).unwrap();
+    symlink(&cache, dir.join("alias")).unwrap();
+    for bad in [
+        Path::new("relative").to_owned(),
+        dir.join("demo"),
+        dir.join("demo/.bad"),
+        dir.join("./other/sub"),
+        dir.join("demo-extra/../sibling"),
+        dir.join("alias/sub"),
+        dir.join("alias"),
+        shared,
+    ] {
+        let result = build(dir, &tool, &bad, &[]);
+        assert!(!result.status.success(), "{bad:?} {result:?}");
+        assert_eq!(fs::read(&product).unwrap(), b"old");
+    }
+    for path in ["demo/.bad", "other/sub", "sibling", "demo-extra/sub"] {
+        assert!(!dir.join(path).exists(), "{path}");
+    }
+    built(build(dir, &tool, &cache, &[]), true);
 }

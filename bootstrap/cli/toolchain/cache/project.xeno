@@ -1,4 +1,4 @@
-fn cache_directory(cwd: &Vec<u8>) -> Vec<u8> {
+fn cache_directory() -> Vec<u8> {
     let mut key = vec::new(u8);
     link_text(&mut key, "XENO_CACHE_DIR");
     let mut raw = vec::new(u8);
@@ -11,7 +11,7 @@ fn cache_directory(cwd: &Vec<u8>) -> Vec<u8> {
         pkg_check(!link_matches(&raw, link_span { start: start, end: end }, ".."), "cache path contains '..'");
         start = end + 1;
     }
-    return link_absolute(cwd, &raw);
+    return raw;
 }
 
 fn cache_separate(root: &Vec<i64>, lock: &Vec<i64>, dir: &Vec<u8>, cwd: &Vec<u8>) {
@@ -37,10 +37,11 @@ fn cache_lookup(input: &Vec<i64>, lock: &Vec<i64>, entry: &Vec<i64>, options: dr
     let platform = artifact_cache_platform(options.emit);
     if text::len(platform) == 0 || options.ffi != 0 || vec::len(lock) == 0 ||
         !host_suffix(entry, pkg_entry_source(false)) { return vec::new(u8); }
+    let raw = cache_directory();
+    if vec::len(&raw) == 0 { return raw; }
     let mut cwd = vec::new(u8);
     pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
-    let mut dir = cache_directory(&cwd);
-    if vec::len(&dir) == 0 { return dir; }
+    let mut dir = link_absolute(&cwd, &raw);
     let root = pkg_span { start: 0, end: vec::len(entry) - text::len(pkg_entry_source(false)) };
     let mut project = vec::new();
     pkg_append(&mut project, entry, root);

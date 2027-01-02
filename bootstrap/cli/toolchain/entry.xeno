@@ -19,8 +19,8 @@ fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entr
         return false;
     }
     if options.verified != 0 { driver_verify_source(&input, options, entry); }
-    let slot = cache_lookup(&input, lock, entry, options);
-    let cached = cache_read(&slot);
+    let mut slot = cache_lookup(&input, lock, entry, options);
+    let cached = cache_read(&mut slot);
     if vec::len(&cached) != 0 {
         driver_publish_build(path, &cached, options);
         return true;
