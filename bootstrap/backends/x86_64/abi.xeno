@@ -1,34 +1,88 @@
-// System V integer registers in order are rdi, rsi, rdx, rcx, r8, r9.
-// Spill them once. Stack parameters start just beyond the saved frame.
-fn system_offset(index: i64) -> i64 {
-    if index < 6 { return -8 * (index + 1); }
-    return 16 + (index - 6) * 8;
+// Slots 0..6 are the six integer registers. Stack slots start at 6.
+// Natural, integer-only records consume one or two consecutive registers
+// or go on the stack in full, leaving any unused registers available.
+fn system_slot(layout: &mut Vec<i64>, count: i64) -> i64 {
+    let mut cursor = 0;
+    if count > 2 || vec::get(layout, 0) + count > 6 { cursor = 1; }
+    let first = vec::get(layout, cursor);
+    vec::set(layout, cursor, first + count);
+    return first;
 }
 
-fn scalar_signature(functions: &Vec<i64>, f: i64) {
-    let name = vec::get(functions, f);
-    let ret = vec::get(functions, f + 1);
-    check(ret == 0 || is_integer(ret), name, "object ABI requires scalar results");
+// Both call directions share one map. Its header holds the next register,
+// next stack slot and total private argument words, followed by one slot
+// number per parameter in declaration order.
+fn system_layout(functions: &Vec<i64>, f: i64, result_words: i64) -> Vec<i64> {
+    let mut layout = vec::new();
+    let mut first = 0;
+    if result_words > 2 { first = 1; } // hidden result pointer in rdi
+    vec::push(&mut layout, first);
+    vec::push(&mut layout, 6);
+    vec::push(&mut layout, 0);
+    let mut total = 0;
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
-        check(is_integer(vec::get(functions, i + 1)), name, "object ABI requires scalar parameters");
+        let ty = vec::get(functions, i + 1);
+        check(!is_slice(ty), vec::get(functions, f), "object ABI does not support slices");
+        let count = words(functions, ty);
+        total = total + count;
+        let slot = system_slot(&mut layout, count);
+        vec::push(&mut layout, slot);
         i = i + 2;
     }
-    return;
+    check(8 * (total + result_words) + 64 <= 0x7fff_ffff, vec::get(functions, f), "native frame too large");
+    vec::set(&mut layout, 2, total);
+    return layout;
+}
+
+fn system_offset(slot: i64) -> i64 {
+    if slot < 6 { return -48 + 8 * slot; }
+    return 16 + (slot - 6) * 8;
+}
+
+fn record_words(functions: &Vec<i64>, ty: i64) -> i64 {
+    if is_record(ty) { return words(functions, ty); }
+    return 0;
 }
 
 fn export_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) {
-    scalar_signature(functions, f);
-    machine(out, "554889e55756525141504151"); // frame and six argument registers
+    let ret = vec::get(functions, f + 1);
+    let result_words = record_words(functions, ret);
+    let layout = system_layout(functions, f, result_words);
+    machine(out, "554889e54151415051525657"); // frame / push r9, r8, rcx, rdx, rsi, rdi
+    if result_words > 0 { reserve_result(out, result_words); }
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
-        machine(out, "488b85"); // mov rax, [rbp+offset]
-        dword(out, system_offset((i - first_parameter(f)) / 2));
-        extend(out, vec::get(functions, i + 1));
-        save_operand(out);
+        let ty = vec::get(functions, i + 1);
+        let offset = system_offset(vec::get(&layout, 3 + (i - first_parameter(f)) / 2));
+        if is_record(ty) {
+            machine(out, "488db5"); // lea rsi, [rbp+offset]
+            dword(out, offset);
+            push_copy(out, words(functions, ty));
+        } else {
+            machine(out, "488b85"); // mov rax, [rbp+offset]
+            dword(out, offset);
+            extend(out, ty);
+            save_operand(out);
+        }
         i = i + 2;
     }
     reference(out, 0xe8, 3 + f);
+    let result_offset = -48 - 8 * result_words;
+    if result_words > 2 {
+        machine(out, "488b7dd04889f8488db5"); // mov rdi, [rbp-48] / mov rax, rdi / lea rsi, [rbp+result]
+        dword(out, result_offset);
+        copy_bytes(out, layout_size(functions, ret)); // no rounded tail beyond the caller's buffer
+    } else {
+        if result_words > 0 {
+            machine(out, "488b85"); // mov rax, [rbp+result]
+            dword(out, result_offset);
+        }
+        if result_words == 2 {
+            machine(out, "488b95"); // mov rdx, [rbp+result+8]
+            dword(out, result_offset + 8);
+        }
+    }
     machine(out, "c9c3"); // leave / ret
     return;
 }
@@ -48,36 +102,55 @@ fn export_main(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     return;
 }
 
-// SysV argument registers are caller-saved. Stack arguments follow in
-// increasing order above the aligned stack pointer at the call site.
-fn pass_word(out: &mut Vec<i64>, index: i64) {
-    if index == 0 { machine(out, "4889c7"); } // mov rdi, rax
-    if index == 1 { machine(out, "4889c6"); } // mov rsi, rax
-    if index == 2 { machine(out, "4889c2"); } // mov rdx, rax
-    if index == 3 { machine(out, "4889c1"); } // mov rcx, rax
-    if index == 4 { machine(out, "4989c0"); } // mov r8, rax
-    if index == 5 { machine(out, "4989c1"); } // mov r9, rax
-    if index >= 6 { store_on_stack(out, 8, 8 * (index - 6)); }
-    return;
-}
-
-// Each used import has one private adapter. Internal calls to it use the
-// ordinary label chain. Only its final call needs a linker relocation.
+// Each used import has one private adapter. Stage arguments in contiguous
+// slots, then pop the first six into registers after all copies complete.
+// Only the final call needs a linker relocation.
 fn import_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) -> i64 {
-    scalar_signature(functions, f);
+    let ret = vec::get(functions, f + 1);
+    let result_words = record_words(functions, ret);
+    let layout = system_layout(functions, f, result_words);
     define(out, 3 + f);
     machine(out, "554889e54883e4f0"); // push rbp / mov rbp, rsp / and rsp,-16
-    let count = vec::get(functions, f + 3);
-    if count > 6 { reserve_result(out, round_up(count - 6, 2)); }
-    let mut i = 0;
-    while i < count {
-        machine(out, "488b85"); // mov rax, [rbp+offset]
-        dword(out, 16 + (count - i - 1) * 8);
-        pass_word(out, i);
-        i = i + 1;
+    let stack_words = vec::get(&layout, 1) - 6;
+    if stack_words > 0 { reserve_result(out, round_up(stack_words, 2)); }
+    machine(out, "31c0505050505050"); // clear all six register slots
+    let result_offset = 16 + 8 * vec::get(&layout, 2);
+    if result_words > 2 {
+        machine(out, "488d85"); // lea rax, [rbp+result]
+        dword(out, result_offset);
+        store_on_stack(out, 8, 0);
     }
+    let mut i = first_parameter(f);
+    let mut offset = result_offset;
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        let size = words(functions, ty) * 8;
+        offset = offset - size;
+        let dest = vec::get(&layout, 3 + (i - first_parameter(f)) / 2) * 8;
+        if is_record(ty) {
+            machine(out, "488db5"); // lea rsi, [rbp+offset]
+            dword(out, offset);
+            machine(out, "488dbc24"); // lea rdi, [rsp+dest]
+            dword(out, dest);
+            copy_bytes(out, size);
+        } else {
+            machine(out, "488b85"); // mov rax, [rbp+offset]
+            dword(out, offset);
+            store_on_stack(out, 8, dest);
+        }
+        i = i + 2;
+    }
+    machine(out, "5f5e5a5941584159"); // pop rdi, rsi, rdx, rcx, r8, r9
     let call = branch(out, 0xe8);
-    extend(out, vec::get(functions, f + 1));
+    if result_words == 0 { extend(out, ret); }
+    if result_words == 1 || result_words == 2 {
+        machine(out, "488985"); // mov [rbp+result], rax
+        dword(out, result_offset);
+    }
+    if result_words == 2 {
+        machine(out, "488995"); // mov [rbp+result+8], rdx
+        dword(out, result_offset + 8);
+    }
     machine(out, "c9c3"); // leave / ret
     return call;
 }
