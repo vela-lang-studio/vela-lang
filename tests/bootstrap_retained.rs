@@ -18,6 +18,7 @@ fn checked(output: Output) -> Vec<u8> {
 }
 
 fn run(dir: &Path, exe: &Path, args: &[&str]) -> Output {
+    let scratch = exe.parent().unwrap();
     child::output(
         Command::new(exe)
             .current_dir(dir)
@@ -25,7 +26,8 @@ fn run(dir: &Path, exe: &Path, args: &[&str]) -> Output {
             .env_clear()
             .env("PATH", "/nonexistent")
             .env("LEAN_NUM_THREADS", "1")
-            .env("TMPDIR", dir),
+            .env("TMPDIR", scratch)
+            .env("XENO_CACHE_DIR", scratch.join("cache")),
     )
 }
 
@@ -93,6 +95,27 @@ impl Session {
 
     fn execute(&self, name: &str) -> Vec<u8> {
         checked(run(self.0.path(), &self.path(name), &[]))
+    }
+
+    fn compile_c(&self, name: &str, source: &str) {
+        let input = format!("{name}.c");
+        let object = format!("{name}.o");
+        fs::write(self.path(&input), source).unwrap();
+        checked(child::output(
+            Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+                .current_dir(self.0.path())
+                .args([
+                    "-std=c11",
+                    "-O2",
+                    "-ffreestanding",
+                    "-fno-stack-protector",
+                    "-fno-asynchronous-unwind-tables",
+                    "-c",
+                    &input,
+                    "-o",
+                    &object,
+                ]),
+        ));
     }
 
     fn issue(&self) {
@@ -177,6 +200,22 @@ fn retention_changes_only_section_metadata_and_the_unloaded_tail() {
     assert!(kept.len() > plain.len());
     assert_eq!(&plain[58..64], &[0; 6]);
     assert_eq!(&kept[58..64], &[64, 0, 5, 0, 4, 0]);
+    let collision = run(
+        s.0.path(),
+        &s.path("xeno"),
+        &[
+            "link",
+            "--emit",
+            "exe",
+            "--keep-symbols",
+            "client.o",
+            "-o",
+            "plain",
+        ],
+    );
+    assert_eq!(collision.status.code(), Some(1));
+    assert_eq!(collision.stdout, b"#error project cannot create output\n");
+    assert_eq!(fs::read(s.path("plain")).unwrap(), plain);
 }
 
 const CLIENT: &str = r#"
@@ -255,8 +294,8 @@ fn keeps_the_option_local_to_static_applications() {
 fn retained_symbols_follow_archive_selection_and_keep_bss_out_of_the_file_mapping() {
     let s = Session::new(CLIENT);
     s.issue();
-    fs::write(
-        s.path("count.c"),
+    s.compile_c(
+        "count",
         r#"
 #include <stdint.h>
 extern int64_t successor(int64_t);
@@ -267,23 +306,7 @@ int main(void) {
     return retained_count[1023] != 42;
 }
 "#,
-    )
-    .unwrap();
-    checked(child::output(
-        Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-            .current_dir(s.0.path())
-            .args([
-                "-std=c11",
-                "-O2",
-                "-ffreestanding",
-                "-fno-stack-protector",
-                "-fno-asynchronous-unwind-tables",
-                "-c",
-                "count.c",
-                "-o",
-                "count.o",
-            ]),
-    ));
+    );
     // The unused member also defines main, so extracting it would fail.
     s.ok(&[
         "link",
@@ -296,10 +319,8 @@ int main(void) {
     ]);
     s.link("archived", &["count.o", "math.a", "--keep-symbols"]);
     s.link("direct", &["count.o", "successor.o", "--keep-symbols"]);
-    assert_eq!(
-        fs::read(s.path("archived")).unwrap(),
-        fs::read(s.path("direct")).unwrap()
-    );
+    let mut archive = fs::read(s.path("archived")).unwrap();
+    assert_eq!(archive, fs::read(s.path("direct")).unwrap());
     assert!(s.execute("archived").is_empty());
     let report = checked(s.verify("archived"));
     assert!(report.ends_with(b"matched 121 linked function bytes\n"));
@@ -309,8 +330,17 @@ int main(void) {
             .arg(s.path("archived")),
     ));
     let symbols = String::from_utf8(list).unwrap();
-    assert!(symbols.contains("retained_count B 1000 2000"), "{symbols}");
+    let load = 64 + 56;
+    let base = word(&archive, load + 16);
+    assert_eq!(word(&archive, load + 32), 0);
+    assert_eq!(word(&archive, load + 40), 8192);
+    assert!(
+        symbols.contains(&format!("retained_count B {base:x} 2000")),
+        "{symbols}"
+    );
     assert!(symbols.contains("successor T "), "{symbols}");
+    archive[load + 40] ^= 1;
+    s.reject_snapshot(&archive, "invalid retained ELF layout");
 }
 
 fn word(data: &[u8], at: usize) -> usize {
@@ -387,4 +417,30 @@ fn a_dynamic_link_cannot_use_the_static_layout() {
     assert_eq!(image[table + 4], 11);
     image[table + 4] = 2;
     s.reject_snapshot(&image, "invalid retained ELF layout");
+}
+
+#[test]
+fn the_retained_definition_follows_strong_over_weak_resolution() {
+    let s = Session::new(CLIENT);
+    s.issue();
+    s.compile_c(
+        "weak",
+        r#"
+#include <stdint.h>
+__attribute__((weak)) int64_t successor(int64_t x) { return x - 1; }
+"#,
+    );
+    s.link("weak", &["--keep-symbols", "client.o", "weak.o"]);
+    assert_eq!(s.execute("weak"), b"40\n");
+    s.reject_snapshot(
+        &fs::read(s.path("weak")).unwrap(),
+        "expected a defined strong ELF function",
+    );
+
+    s.link(
+        "strong",
+        &["--keep-symbols", "client.o", "weak.o", "successor.o"],
+    );
+    assert_eq!(s.execute("strong"), b"42\n");
+    assert!(checked(s.verify("strong")).ends_with(b"matched 121 linked function bytes\n"));
 }
