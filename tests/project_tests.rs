@@ -314,3 +314,33 @@ fn native_tests_run_temporary_elf_files_and_translate_traps_to_source_locations(
         "tests/probe.vela:2:12: error: assertion failed",
     );
 }
+
+#[test]
+fn test_only_accepts_project_inputs_and_rejects_invalid_modes_before_resolving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    vela::project::init(root, "app").unwrap();
+    fs::write(root.join("invalid.vela"), [0xff]).unwrap();
+    for file in ["src/main.vela", "invalid.vela", "absent.vela"] {
+        rejected(
+            root,
+            &["test", file],
+            "test requires a project directory or Vela.toml",
+        );
+    }
+    for options in [
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        ["--jit", "--native"],
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        ["--native", "--jit"],
+        ["--jit", "--jit"],
+        ["--total", "--total"],
+        ["--verified", "--verified"],
+        ["--lib", "--offline"],
+        ["--release", "--offline"],
+        ["--allow-ffi", "--offline"],
+    ] {
+        rejected(root, &["test", options[0], options[1]], "test option");
+    }
+    assert!(!root.join("Vela.lock").exists());
+}

@@ -47,11 +47,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     let mut build = build::Options::default();
     let mut tests = test::Options::default();
     let mut jit = false;
-    let mut entry = if command == "test" {
-        Entry::PreferLibrary
-    } else {
-        Entry::Auto
-    };
+    let mut entry = Entry::Auto;
     let mut mode = if command == "update" {
         LockMode::Update
     } else {
@@ -83,19 +79,21 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         }
     }
     let path = path.unwrap_or(".");
+    if command == "test" {
+        let manifest = input::manifest(Path::new(path))
+            .ok_or("test requires a project directory or Vela.toml")?;
+        return tests.run(&Entry::PreferLibrary.resolve(&manifest, mode)?);
+    }
     build.validate(path)?;
     evidence.validate(object.is_some(), path)?;
     if object.is_some() && (smt.is_some() || total) {
         return Err("--object cannot be combined with --emit-smt or --total".into());
     }
     let input = Input::open(path, mode, entry)?;
-    if matches!(command, "lock" | "tree" | "update" | "test") {
+    if matches!(command, "lock" | "tree" | "update") {
         let Input::Project(p) = &input else {
             return Err("expected a project directory or Vela.toml".into());
         };
-        if command == "test" {
-            return tests.run(p);
-        }
         if command == "tree" {
             for package in p.packages() {
                 let deps = if package.dependencies.is_empty() {
