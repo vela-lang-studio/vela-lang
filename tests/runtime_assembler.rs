@@ -417,6 +417,7 @@ fn invalid_instructions_refer_to_the_original_byte_even_after_macro_expansion() 
 fn invalid_operands_and_ambiguous_numbers_never_silently_change_the_encoding() {
     let asm = Assembler::new();
     for (line, reason) in [
+        (r"mov al,'\'", "expected single ASCII byte"),
         ("mov eax,010", "ambiguous integer"),
         ("mov eax,0x", "expected integer"),
         ("mov eax,0x100000000", "integer outside 32 bits"),
@@ -444,6 +445,9 @@ fn unresolved_or_ambiguous_names_and_incomplete_directives_fail_at_the_source() 
     let asm = Assembler::new();
     for (before, rest, message) in [
         ("", "rax: ret", "register used as symbol"),
+        ("", "rAx: ret\njmp rAx", "register used as symbol"),
+        ("", ".equ RAX,4\nmov rcx,RAX", "register used as symbol"),
+        ("", ".global R14D", "register used as symbol"),
         ("", ".equ rip, 1", "register used as symbol"),
         ("", ".global invalid.name", "invalid exported name"),
         (".global ", "lost", "undefined global"),
@@ -506,5 +510,21 @@ fn changing_frame_offsets_messages_and_optional_exports_recomputes_the_whole_ima
         compare(&asm, &source, object);
         let (names, _) = asm.image(&source, object);
         assert_eq!(names.contains("optional_trap"), object);
+    }
+}
+
+#[test]
+fn unsupported_conditional_branches_are_rejected_even_in_production_mode() {
+    let asm = Assembler::new();
+    for object in [false, true] {
+        for directive in [".else", ".elseif 1", ".ELSE", ".elseIf 1"] {
+            rejects(
+                &asm,
+                ".ifdef XENO_BOOTSTRAP_OBJECT\nret\n",
+                &format!("{directive}\nud2\n.endif\nret"),
+                "unsupported conditional branch",
+                object,
+            );
+        }
     }
 }

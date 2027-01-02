@@ -23,6 +23,15 @@ fn ra_gpr(s: &Vec<i64>, word: ra_word) -> i64 {
     return ra_index(s, word, "al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15");
 }
 
+// Intel register names are case insensitive, even when a label or
+// constant bearing the same spelling appears earlier in the source.
+fn ra_register_name(s: &Vec<i64>, word: ra_word) -> bool {
+    if word.end - word.start > 4 { return false; }
+    let lower = ra_lower(s, word);
+    let name = ra_word { start: 0, end: vec::len(&lower) };
+    return ra_gpr(&lower, name) >= 0 || ra_index(&lower, name, "rip eip ip ah ch dh bh") >= 0;
+}
+
 fn ra_number(s: &Vec<i64>, word: ra_word, pos: i64) -> i64 {
     let mut i = word.start;
     let mut base = 10;
@@ -125,7 +134,8 @@ fn ra_arg(s: &Vec<i64>, symbols: &Vec<i64>, word: ra_word, pos: i64) -> ra_opera
     }
     if ra_is(s, word, "'") {
         let b = ra_byte(s, word.end);
-        ra_check(b >= 32 && b < 127 && ra_byte(s, word.end + 1) == 39, pos, "expected single ASCII byte");
+        ra_check(b >= 32 && b < 127 && b != 92 && b != 39 &&
+            ra_byte(s, word.end + 1) == 39, pos, "expected single ASCII byte");
         return ra_value(2, 0, -1, b, word.end + 2);
     }
     return ra_value(2, 0, -1, ra_constant(s, symbols, word, pos), word.end);

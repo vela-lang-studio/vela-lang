@@ -13,8 +13,7 @@ fn ra_find(s: &Vec<i64>, symbols: &Vec<i64>, word: ra_word) -> i64 {
 fn ra_symbol(s: &Vec<i64>, symbols: &mut Vec<i64>, word: ra_word, value: i64, kind: i64, pos: i64) {
     let b = ra_byte(s, word.start);
     ra_check(ra_letter(b) || kind != 1 && b == 46 && word.end > word.start + 1, pos, "invalid symbol");
-    ra_check(ra_gpr(s, word) < 0 && ra_index(s, word, "rip eip ip ah ch dh bh") < 0,
-        pos, "register used as symbol");
+    ra_check(!ra_register_name(s, word), pos, "register used as symbol");
     if kind == 1 {
         let mut p = word.start;
         while p < word.end {

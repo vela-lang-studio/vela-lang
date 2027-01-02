@@ -104,6 +104,12 @@ fn ra_select(s: &Vec<i64>, object: bool, origins: &mut Vec<i64>) -> Vec<i64> {
         let first = p;
         let op = ra_token(s, p);
         p = ra_after_line(s, p);
+        if ra_byte(s, op.start) == 46 {
+            let directive = ra_lower(s, op);
+            let name = ra_word { start: 0, end: vec::len(&directive) };
+            ra_check(!ra_is(&directive, name, ".else") && !ra_is(&directive, name, ".elseif"),
+                op.start, "unsupported conditional branch");
+        }
         if ra_is(s, op, ".ifdef") {
             ra_check(conditional < 0, op.start, "nested conditional");
             let name = ra_token(s, op.end);

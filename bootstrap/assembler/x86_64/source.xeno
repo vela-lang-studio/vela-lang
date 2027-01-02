@@ -45,6 +45,18 @@ fn ra_token(s: &Vec<i64>, from: i64) -> ra_word {
     return ra_word { start: first, end: p };
 }
 
+fn ra_lower(s: &Vec<i64>, word: ra_word) -> Vec<i64> {
+    let mut lower = vec::new();
+    let mut p = word.start;
+    while p < word.end {
+        let mut b = vec::get(s, p);
+        if b >= 65 && b <= 90 { b = b + 32; }
+        vec::push(&mut lower, b);
+        p = p + 1;
+    }
+    return lower;
+}
+
 fn ra_same(s: &Vec<i64>, a: ra_word, b: ra_word) -> bool {
     let length = a.end - a.start;
     if length != b.end - b.start { return false; }
