@@ -254,3 +254,30 @@ fn bad_library_names_and_missing_symbols_never_replace_an_existing_file() {
     );
     assert_eq!(fs::read(output).unwrap(), b"old");
 }
+
+#[test]
+fn entry_objects_keep_main_and_relocations_for_the_host_linker() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("app.xeno"),
+        r#"
+        extern "C" fn answer(n:i64)->i64;
+        fn main()->i64 { return answer(21); }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("answer.c"),
+        "#include <stdint.h>\nint64_t answer(int64_t n) { return n*2; }",
+    )
+    .unwrap();
+    let args = ["build", "app.xeno", "--emit", "obj"];
+    fails(xeno(dir).args(args), "--allow-ffi");
+    ok(xeno(dir).args(args).arg("--allow-ffi"));
+    let file = ".xeno/app.o";
+    assert!(text(dir, "nm", &["--defined-only", file]).contains(" T main"));
+    assert!(text(dir, "readelf", &["-rW", file]).contains("answer"));
+    ok(cc(dir).args([file, "answer.c", "-o", "app"]));
+    assert_eq!(ok(&mut Command::new(dir.join("app"))).stdout, b"42\n");
+}

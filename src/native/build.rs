@@ -40,7 +40,10 @@ fn compile(
 ) -> io::Result<()> {
     let mut command = cc();
     command.args(["-std=c11", "-O3", "-c"]);
-    if matches!(target, NativeTarget::Object | NativeTarget::Shared) {
+    if matches!(
+        target,
+        NativeTarget::Object | NativeTarget::ApplicationObject | NativeTarget::Shared
+    ) {
         command.arg("-fPIC");
     }
     if target == NativeTarget::Freestanding {

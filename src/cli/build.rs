@@ -139,7 +139,7 @@ impl Options {
             Target::Wasm => (".wasm", Some("wasm")),
             Target::Native(NativeTarget::Executable) => ("", None),
             Target::Native(NativeTarget::Shared) => (".so", None),
-            Target::Native(NativeTarget::Object) => (".o", None),
+            Target::Native(NativeTarget::Object | NativeTarget::ApplicationObject) => (".o", None),
             Target::Native(NativeTarget::Freestanding) => (".bare.o", None),
             Target::C => (".c", None),
             // Library names such as stdint must not shadow C headers on the include path.
@@ -177,6 +177,11 @@ impl Options {
             }
             let bytes = match target {
                 Target::Native(native) => {
+                    let native = if native == NativeTarget::Object {
+                        program.object_target()
+                    } else {
+                        native
+                    };
                     return program
                         .build_native(native, out, &self.links)
                         .map_err(report);
