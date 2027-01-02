@@ -36,7 +36,7 @@ fn vm_push(heap: &mut Vec<i64>, v: i64, item: i64, pos: i64) {
     return;
 }
 
-fn vm_vector(heap: &mut Vec<i64>, kind: i64, v: i64, arg: i64, item: i64, pos: i64) -> i64 {
+fn vm_vector(program: &Vec<i64>, heap: &mut Vec<i64>, kind: i64, v: i64, arg: i64, item: i64, pos: i64) -> i64 {
     if kind == 7 { return vm_new_vector(heap, pos); }
     let data = vec::get(heap, v);
     let len = vec::get(heap, v + 1);
@@ -46,11 +46,11 @@ fn vm_vector(heap: &mut Vec<i64>, kind: i64, v: i64, arg: i64, item: i64, pos: i
         return 0;
     }
     if kind == 10 {
-        check(len != 0, pos, "cannot pop an empty vector");
+        source_check(program, len != 0, pos, "cannot pop an empty vector");
         vec::set(heap, v + 1, len - 1);
         return vec::get(heap, data + len - 1);
     }
-    check(arg >= 0 && arg < len, pos, "vector index out of bounds");
+    source_check(program, arg >= 0 && arg < len, pos, "vector index out of bounds");
     if kind == 11 { return vec::get(heap, data + arg); }
     assert kind == 12;
     vec::set(heap, data + arg, item);

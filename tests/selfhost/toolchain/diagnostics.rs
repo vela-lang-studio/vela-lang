@@ -287,3 +287,60 @@ fn interpreter_reports_the_exact_arithmetic_operator_after_guest_output() {
         );
     }
 }
+
+#[test]
+fn interpreter_bounds_checks_keep_the_locked_snapshot_after_the_program_replaces_a_dependency() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let app = root.join("app");
+    copy_project(Path::new("examples/offline"), &app);
+    let lock = fs::read(app.join("Xeno.lock")).unwrap();
+    fs::write(
+        app.join("src/main.xeno"),
+        "fn main()->i64 {
+            let path=env::arg(0);
+            let empty=vec::new(u8);
+            assert fs::publish(&path,&empty,false);
+            return scale::twice();
+        }",
+    )
+    .unwrap();
+    let name = "app/scale/src/lib.xeno";
+    let units = fs::read(app.join("vendor/units/1.2.0/src/lib.xeno")).unwrap();
+    let prefix = "fn len(a:&[i64])->i64{return a.len();}\r\npub fn twice()->i64 {\r\n let mut v=vec::new(); let mut a=[42];\r\n";
+    for (statement, column, message) in [
+        ("let x=vec::get(&v,0);", 9, "vector index out of bounds"),
+        ("let x=vec::pop(&mut v);", 9, "cannot pop an empty vector"),
+        ("vec::set(&mut v,0,1);", 3, "vector index out of bounds"),
+        ("let x=text::byte(\"\",0);", 9, "text index out of bounds"),
+        ("io::write(256);", 3, "byte out of range"),
+        ("let x=env::arg(1);", 9, "argument index out of bounds"),
+        ("let x=a[1];", 10, "array index out of bounds"),
+        ("a[1]=42;", 4, "array index out of bounds"),
+        ("let x=len(&a[..2]);", 15, "slice out of bounds"),
+        ("let x=len(&v[..1]);", 15, "slice out of bounds"),
+    ] {
+        let source = format!("{prefix}  {statement}\r\n return 28;\r\n}}");
+        fs::write(root.join(name), source).unwrap();
+        let out = run(
+            root,
+            &tool,
+            &["run", "app/Xeno.toml", "--locked", "--offline", "--", name],
+        );
+        assert_eq!(out.status.code(), Some(1), "{statement} {out:?}");
+        assert!(fs::read(root.join(name)).unwrap().is_empty());
+        assert_eq!(fs::read(app.join("Xeno.lock")).unwrap(), lock);
+        let byte = units.len() + 1 + prefix.len() + column - 1;
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {byte} {message}\n").as_bytes(),
+            "{statement}"
+        );
+        assert!(
+            out.stderr
+                .starts_with(format!("{name}:4:{column}\n").as_bytes()),
+            "{statement} {out:?}"
+        );
+    }
+}

@@ -124,7 +124,7 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
                 pc = pc + b;
             }
             if op == 15 {
-                let value = vm_builtin(out, &values, &mut heap, temps, pc, a, b, pos, &mut host);
+                let value = vm_builtin(program, out, &values, &mut heap, temps, pc, a, b, pos, &mut host);
                 if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
                 pc = pc + b;
             }
@@ -135,18 +135,18 @@ fn vm_execute_source(out: &Vec<i64>, skip_args: i64, stdin: bool, program: &Vec<
             }
             if op >= 17 && op <= 21 {
                 let ins = VmInstruction { op: op, pos: pos, id: id, a: a, b: b };
-                pc = pc + vm_sequence(out, &mut values, &mut heap, base, temps, pc, ins);
+                pc = pc + vm_sequence(program, out, &mut values, &mut heap, base, temps, pc, ins);
             }
             if op == 22 {
                 let range = vm_borrow(&values, &heap, base, a, b);
                 vec::set(&mut values, vm_slot(temps, id), range);
             }
             if op == 23 {
-                let range = vm_window(&values, temps, id, a, b, pos);
+                let range = vm_window(program, &values, temps, id, a, b, pos);
                 vec::set(&mut values, vm_slot(temps, id), range);
             }
             if op == 24 {
-                check((vec::get(&values, vm_slot(temps, id)) >> 32) <= a, pos, "slice out of bounds");
+                source_check(program, (vec::get(&values, vm_slot(temps, id)) >> 32) <= a, pos, "slice out of bounds");
             }
             if op == 25 {
                 let data = vm_storage(&mut values, &mut heap, vm_slot(temps, id), a, pos);
