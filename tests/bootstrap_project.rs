@@ -180,28 +180,33 @@ source = '.'
 dependencies = ['Aa', 'BB']
 "#;
     read(&mut input, "./Xeno.lock", lock.as_bytes());
-    read(
-        &mut input,
-        "./Xeno.toml",
-        b"[package]\nname='answer'\nversion='0.1.0'\n[dependencies]\nBB={path='b',version='2'}\nAa={path='a',version='1'}",
-    );
-    read(&mut input, "./src/main.xeno", b"app");
+    let mut sources = Vec::new();
+    read(&mut sources, "./src/main.xeno", b"app");
     for (dir, name, version) in [("b", "BB", 2), ("a", "Aa", 1)] {
         read(
-            &mut input,
+            &mut sources,
             &format!("./{dir}/Xeno.toml"),
             format!("[package]\nname='{name}'\nversion='{version}.0.0'").as_bytes(),
         );
         read(
-            &mut input,
+            &mut sources,
             &format!("./{dir}/src/lib.xeno"),
             name.as_bytes(),
         );
     }
-    assert_eq!(
-        bundle(&input).unwrap(),
-        b"#!xeno-project-v1\n3\nAa 2 0\nAa\nBB 2 0\nBB\nanswer 3 2 0 1\napp\n"
-    );
+    for deps in [
+        "BB={path='b',version='2'}\nAa={path='a',version='1'}",
+        "BB.version='2'\nAa.path='a'\nBB.path='b'\nAa.version='1'",
+    ] {
+        let mut files = input.clone();
+        let manifest = format!("[package]\nname='answer'\nversion='0.1.0'\n[dependencies]\n{deps}");
+        read(&mut files, "./Xeno.toml", manifest.as_bytes());
+        files.extend_from_slice(&sources);
+        assert_eq!(
+            bundle(&files).unwrap(),
+            b"#!xeno-project-v1\n3\nAa 2 0\nAa\nBB 2 0\nBB\nanswer 3 2 0 1\napp\n"
+        );
+    }
 }
 
 #[test]
@@ -517,6 +522,22 @@ fn reordered_tables_and_dependency_sections_preserve_the_same_manifest_identity(
         (format!("{dep}{id}"), true),
         (format!("{id}{dep}"), true),
         (
+            format!(
+                "dependencies = {{\n units = {{ # library\n path = 'units',\n version='0.1',\n }},\n}}\n{id}"
+            ),
+            true,
+        ),
+        (
+            format!("'package' = {{ name='app', # current\n version =\n'0.1.0', }}\n{dep}"),
+            true,
+        ),
+        (
+            format!(
+                "\u{feff}package . 'version' = '0.1.0' # release\r\n\"package\".name='app'\r\n{dep}"
+            ),
+            true,
+        ),
+        (
             format!("[dependencies]\nunits={{path='units'}}\n{id}"),
             true,
         ),
@@ -524,6 +545,24 @@ fn reordered_tables_and_dependency_sections_preserve_the_same_manifest_identity(
         (format!("{id}{dep}typo='ignored'\n"), false),
         (format!("{id}{dep}{dep}"), false),
         (format!("{id}name='app'\n{dep}"), false),
+        (
+            format!("package.name='app'\npackage.typo='0.1.0'\n{dep}"),
+            false,
+        ),
+        (
+            format!("package={{name='app',version='0.1.0',name='app'}}\n{dep}"),
+            false,
+        ),
+        (
+            format!("package={{version='0.1.0'}}\npackage.name='app'\n{dep}"),
+            false,
+        ),
+        (
+            format!("package.name='app'\npackage={{version='0.1.0'}}\n{dep}"),
+            false,
+        ),
+        (format!("unknown.table='bad'\n{id}{dep}"), false),
+        (format!("dependencies={{units.path='units'\n{id}"), false),
         (
             format!("{id}[dependencies]\nunits={{path='units', bad='ignored'}}\n"),
             false,

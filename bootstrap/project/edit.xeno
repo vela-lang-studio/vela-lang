@@ -64,26 +64,13 @@ fn edit_spec(out: &mut Vec<i64>, path: &Vec<i64>, requirement: &Vec<i64>) {
     return;
 }
 
-struct edit_location { insert: i64, item: pkg_span }
-
-fn edit_locate(manifest: &Vec<i64>, name: &Vec<i64>) -> edit_location {
+fn edit_locate(manifest: &Vec<i64>, name: &Vec<i64>, items: &mut Vec<i64>) -> pkg_span {
     pkg_check(pkg_name(name, pkg_all(name)), "invalid package name");
     pkg_check(pkg_utf8(manifest), "invalid UTF-8 in manifest");
     let mut requests = vec::new();
-    let identity = pkg_parse_manifest(manifest, &mut requests);
+    let identity = pkg_scan_manifest(manifest, &mut requests, name, items);
     let order = lock_order(manifest, &requests);
-    let mut item = pkg_span { start: 0, end: 0 };
-    let mut i = 0;
-    while i < vec::len(&order) {
-        let request = pkg_request_at(&requests, vec::get(&order, i));
-        if pkg_same(manifest, request.name, name, pkg_all(name)) {
-            item.start = request.name.start;
-            item.end = request.req.end;
-            if request.path.end > item.end { item.end = request.path.end; }
-        }
-        i = i + 1;
-    }
-    return edit_location { insert: identity.dependencies_end, item: item };
+    return identity.dependencies;
 }
 
 fn edit_line_start(manifest: &Vec<i64>, at: i64) -> i64 {
@@ -94,25 +81,35 @@ fn edit_line_start(manifest: &Vec<i64>, at: i64) -> i64 {
 }
 
 fn project_add(manifest: &Vec<i64>, name: &Vec<i64>, path: &Vec<i64>, requirement: &Vec<i64>) -> Vec<i64> {
-    let location = edit_locate(manifest, name);
-    pkg_check(location.item.end == 0, "direct dependency already exists");
+    let mut items = vec::new();
+    let insert = edit_locate(manifest, name, &mut items);
+    pkg_check(vec::len(&items) == 0, "direct dependency already exists");
     let newline = edit_newline(manifest);
     let n = vec::len(manifest);
-    let mut at = location.insert;
-    if at < 0 { at = n; }
-    if at < n { at = edit_line_start(manifest, at); }
     let mut out = vec::new();
+    let inline = insert.start >= 0 && pkg_byte(manifest, insert.start) == 123;
+    let mut at = insert.end;
+    if at < 0 { at = n; }
+    if !inline && at < n { at = edit_line_start(manifest, at); }
     pkg_append(&mut out, manifest, pkg_span { start: 0, end: at });
-    if pkg_byte(manifest, at - 1) != 10 { pkg_text(&mut out, newline); }
-    if location.insert < 0 {
-        pkg_text(&mut out, newline);
-        pkg_text(&mut out, "[dependencies]");
-        pkg_text(&mut out, newline);
+    if inline {
+        if at > insert.start + 1 { pkg_text(&mut out, ","); }
+        pkg_text(&mut out, " ");
+    } else {
+        if pkg_byte(manifest, at - 1) != 10 { pkg_text(&mut out, newline); }
+        if insert.end < 0 {
+            pkg_text(&mut out, newline);
+            pkg_text(&mut out, "[dependencies]");
+            pkg_text(&mut out, newline);
+        } else {
+            if pkg_byte(manifest, insert.start) == 46 { pkg_text(&mut out, "dependencies."); }
+        }
     }
     pkg_append(&mut out, name, pkg_all(name));
     pkg_text(&mut out, " = ");
     edit_spec(&mut out, path, requirement);
-    if at < n || pkg_byte(manifest, n - 1) == 10 { pkg_text(&mut out, newline); }
+    if inline { pkg_text(&mut out, " "); }
+    else { if at < n || pkg_byte(manifest, n - 1) == 10 { pkg_text(&mut out, newline); } }
     pkg_append(&mut out, manifest, pkg_span { start: at, end: n });
     return out;
 }
@@ -146,18 +143,43 @@ fn edit_notes(out: &mut Vec<i64>, manifest: &Vec<i64>, start: i64, stop: i64) {
     return;
 }
 
-fn project_remove(manifest: &Vec<i64>, name: &Vec<i64>) -> Vec<i64> {
-    let item = edit_locate(manifest, name).item;
-    pkg_check(item.end != 0, "no direct dependency with this name");
-    let start = edit_line_start(manifest, item.start);
+fn edit_extent(manifest: &Vec<i64>, item: pkg_span, inline: bool) -> pkg_span {
+    let mut end = item.end;
+    if inline {
+        let comma = pkg_trivia(manifest, end);
+        if pkg_byte(manifest, comma) == 44 { end = comma + 1; }
+        return pkg_span { start: item.start, end: end };
+    }
     let n = vec::len(manifest);
-    let mut stop = item.end;
-    while stop < n && vec::get(manifest, stop) != 10 { stop = stop + 1; }
-    if stop < n { stop = stop + 1; }
+    while end < n && vec::get(manifest, end) != 10 { end = end + 1; }
+    if end < n { end = end + 1; }
+    return pkg_span { start: edit_line_start(manifest, item.start), end: end };
+}
+
+fn project_remove(manifest: &Vec<i64>, name: &Vec<i64>) -> Vec<i64> {
+    let mut items = vec::new();
+    let insert = edit_locate(manifest, name, &mut items);
+    pkg_check(vec::len(&items) != 0, "no direct dependency with this name");
+    let inline = insert.start >= 0 && pkg_byte(manifest, insert.start) == 123;
+    let n = vec::len(manifest);
     let mut out = vec::new();
-    pkg_append(&mut out, manifest, pkg_span { start: 0, end: start });
+    let mut stop = 0;
+    let mut i = 0;
+    while i < vec::len(&items) {
+        let item = edit_extent(manifest, pkg_load_span(&items, i), inline);
+        pkg_append(&mut out, manifest, pkg_span { start: stop, end: item.start });
+        stop = item.end;
+        vec::set(&mut items, i, item.start);
+        vec::set(&mut items, i + 1, stop);
+        i = i + 2;
+    }
     pkg_append(&mut out, manifest, pkg_span { start: stop, end: n });
-    edit_notes(&mut out, manifest, start, stop);
+    i = 0;
+    while i < vec::len(&items) {
+        let item = pkg_load_span(&items, i);
+        edit_notes(&mut out, manifest, item.start, item.end);
+        i = i + 2;
+    }
     return out;
 }
 
