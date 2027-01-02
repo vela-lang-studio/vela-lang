@@ -91,6 +91,13 @@ fn driver_interpret(stop: i64, skip: i64) {
 fn main() {
     if env::count() != 0 {
         let command = driver_arg(0);
+        if driver_is(&command, "bootstrap") && env::count() >= 2 {
+            let mode = driver_arg(1);
+            if driver_is(&mode, "--replay-core") {
+                driver_replay_core();
+                return;
+            }
+        }
         if driver_is(&command, "test") {
             driver_test();
             return;
@@ -104,6 +111,7 @@ fn main() {
             return;
         }
         if driver_is(&command, "--help") || driver_is(&command, "-h") {
+            io::println("xeno bootstrap --replay-core [--lean PATH] -o NEW_DIRECTORY");
             io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm|c [-o FILE]");
             io::println("xeno build [input] [--lib] --emit freestanding [--cc PATH] [-o FILE]");
             io::println("xeno build [input] --release [--cc PATH] [--allow-ffi --link FILE ...] [-o FILE]");

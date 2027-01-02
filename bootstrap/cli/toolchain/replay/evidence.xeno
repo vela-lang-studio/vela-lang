@@ -1,0 +1,142 @@
+fn replay_export(body: &Vec<i64>) -> Vec<i64> {
+    let mut source = vec::new();
+    pkg_text(&mut source, "pub extern \"C\" ");
+    pkg_append(&mut source, body, pkg_all(body));
+    return source;
+}
+
+fn replay_check(source: &Vec<i64>, object: &Vec<u8>, proof_file: str, spec_file: str,
+                first: str, second: str, borrow: bool, lean: i64) -> Vec<i64> {
+    let mut dir = vec::new();
+    pkg_text(&mut dir, "proof");
+    let proof = pkg_file(&dir, proof_file);
+    let bytes = host_bytes(&proof, 0);
+    let mut theorem = certificate::reflect(source, object, &bytes, false);
+    if borrow {
+        let model = pkg_file(&dir, "Borrow.lean");
+        let header = "import Std\n";
+        pkg_check(pkg_prefix(&model, 0, header), "unexpected borrow model imports");
+        pkg_append(&mut theorem, &model, pkg_span {start: text::len(header), end: vec::len(&model)});
+    }
+    let spec = pkg_file(&dir, spec_file);
+    pkg_append(&mut theorem, &spec, pkg_all(&spec));
+    let program = host_bytes(&theorem, 0);
+    let report = driver_lean(lean, &program);
+    certificate::audit_extended(&report, first, second);
+    return theorem;
+}
+
+fn driver_replay_core() {
+    let usage = "expected bootstrap --replay-core [--lean PATH] -o NEW_DIRECTORY";
+    let count = env::count();
+    pkg_check(count == 4 || count == 6, usage);
+    let mut lean = -1;
+    if count == 6 {
+        let option = driver_arg(2);
+        let path = driver_arg(3);
+        pkg_check(driver_is(&option, "--lean") && pkg_byte(&path, 0) == 47, usage);
+        lean = 3;
+    }
+    let root = driver_bootstrap_root(count - 2);
+    driver_new_directory(&root);
+    let mut dir = vec::new();
+    pkg_text(&mut dir, "bootstrap");
+    let region = pkg_file(&dir, "linker/region.xeno");
+    let address = pkg_file(&dir, "linker/elf64/address.xeno");
+    let loan = pkg_file(&dir, "frontend/loan.xeno");
+    let mut calls = vec::new();
+    let mut labels = vec::new();
+    let caller = replay_caller(&root, &region, &address, &loan, &mut calls, &mut labels);
+    let one = replay_export(&region);
+    let two = replay_export(&address);
+    let three = replay_export(&loan);
+    let ranges = certificate::candidate(&one);
+    let offsets = certificate::candidate(&two);
+    let policy = certificate::candidate(&three);
+    let mut inputs = vec::new(u8);
+    replay_add(&mut inputs, "xeno.o", &caller);
+    replay_add(&mut inputs, "region.o", &ranges);
+    replay_add(&mut inputs, "address.o", &offsets);
+    replay_add(&mut inputs, "loan.o", &policy);
+    let links = vec::new();
+    let path = pkg_join(&root, "xeno");
+    let output = host_bytes(&path, 0);
+    let image = driver_link_bytes(inputs, &links, &output, emit_exe(), false, true);
+
+    let region_size = link_check_function(&ranges, &image);
+    let address_size = link_check_function(&offsets, &image);
+    let loan_size = link_check_function(&policy, &image);
+    replay_callers(&caller, &image, &calls, &labels);
+    let region_spec = replay_check(&one, &ranges, "LinkRegion.lean", "LinkRegionSpec.lean",
+        "Xeno.regionResult", "", false, lean);
+    let address_spec = replay_check(&two, &offsets, "LinkAddress.lean", "LinkAddressSpec.lean",
+        "Xeno.addressResult", "Xeno.bssSymbol", false, lean);
+    let loan_spec = replay_check(&three, &policy, "LoanAction.lean", "LoanActionSpec.lean",
+        "Xeno.loanResult", "Borrow.loanDecision", true, lean);
+
+    replay_source(&root, "RegionSpec.lean", &region_spec);
+    replay_source(&root, "AddressSpec.lean", &address_spec);
+    replay_source(&root, "LoanSpec.lean", &loan_spec);
+    replay_object(&root, "xeno.o", &caller);
+    replay_object(&root, "region.o", &ranges);
+    replay_object(&root, "address.o", &offsets);
+    replay_object(&root, "loan.o", &policy);
+    pkg_check(fs::create(&output, &image, true), "cannot create replay compiler");
+    let digest = checksum_hex(image);
+    replay_result("link_region_end", region_size);
+    replay_result("link_address", address_size);
+    replay_result("loan_action", loan_size);
+    io::print("linked image sha256 ");
+    driver_print(&digest);
+    io::println("");
+    return;
+}
+
+fn replay_result(name: str, size: i64) {
+    io::print(name);
+    io::print(": ");
+    io::print(size);
+    io::println(" linked bytes");
+    return;
+}
+
+fn replay_add(inputs: &mut Vec<u8>, file: str, object: &Vec<u8>) {
+    let mut name = vec::new(u8);
+    link_text(&mut name, file);
+    link_add(inputs, &name, object);
+    return;
+}
+
+fn replay_source(root: &Vec<i64>, file: str, text: &Vec<i64>) {
+    let path = pkg_join(root, file);
+    host_create(&path, text);
+    return;
+}
+
+fn replay_object(root: &Vec<i64>, file: str, object: &Vec<u8>) {
+    let path = pkg_join(root, file);
+    let name = host_bytes(&path, 0);
+    pkg_check(fs::create(&name, object, false), "cannot create replay object");
+    return;
+}
+
+// Each independent front end and both address users must reach the right
+// definition. A second call in another function cannot replace a lost one.
+fn replay_callers(caller: &Vec<u8>, image: &Vec<u8>, calls: &Vec<i64>, labels: &Vec<i64>) {
+    let code = link_replay_text(caller, image);
+    let region = link_check_calls(caller, image, code, calls, "link_region_end", 3, 1, 0);
+    let address = link_check_calls(caller, image, code, calls, "link_address", 2, 2, 0);
+    let loan = link_check_calls(caller, image, code, calls, "loan_action", 3, 1, 6);
+    let bad = "unexpected certified caller";
+    link_check(native_caller(labels, calls, "xeno::link_region", region.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "xeno::link_relocate_section", address.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "xeno::link_retain", address.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "loans::decide", loan.adapter) == loan.entry, bad);
+    link_check(native_caller(labels, calls, "xeno::access", loan.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "interpreter::access", loan.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "wasm::access", loan.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "verify::access", loan.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "certificate::access", loan.entry) >= 0, bad);
+    link_check(native_caller(labels, calls, "c::access", loan.entry) >= 0, bad);
+    return;
+}

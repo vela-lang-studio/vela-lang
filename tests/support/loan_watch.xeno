@@ -1,0 +1,71 @@
+// Observe the final expression of main, starting at the eighth temporary.
+// Stop recording at the first conflict, even if parsing continues.
+fn watching(state: &Vec<i64>) -> bool {
+    return locals_start(state) == 53 && vec::len(state) == 86 &&
+        vec::get(state, 1) >= 0x8_0000_0000 && vec::get(state, 8) < 0;
+}
+
+fn snapshot(state: &Vec<i64>) {
+    io::println(vec::get(state, 6));
+    let mut i = locals_start(state);
+    while i < vec::len(state) {
+        let mark = vec::get(state, i + 4);
+        io::println(mark);
+        if mark == 0 { io::println(-1); }
+        else { io::println(vec::get(state, i + 6)); }
+        i = i + local_size();
+    }
+    return;
+}
+
+fn access(state: &mut Vec<i64>, i: i64, pos: i64, exclusive: bool, hold: i64) {
+    let watch = watching(state);
+    actual_access(state, i, pos, exclusive, hold);
+    if watch {
+        io::println(pos);
+        io::println(i);
+        if exclusive { io::println(1); } else { io::println(0); }
+        io::println(hold);
+        if vec::get(state, 8) < 0 { snapshot(state); }
+    }
+    return;
+}
+
+fn release_loans(state: &mut Vec<i64>, first: i64) {
+    actual_release_loans(state, first);
+    if watching(state) {
+        io::println(-first);
+        snapshot(state);
+    }
+    return;
+}
+
+// Synthetic upper bound. A zero type consumes no temporary and the last
+// nonzero type may use every low bit. Repeated errors keep the first byte.
+fn last_mark() {
+    let types = type_table();
+    let mut s = vec::new();
+    while vec::len(&s) < 20 { vec::push(&mut s, 0); }
+    vec::set(&mut s, 1, 0x7fff_fffe_0000_0000);
+    vec::set(&mut s, 5, 20);
+    vec::set(&mut s, 6, -1);
+    vec::set(&mut s, 8, -1);
+    push_local(&types, &mut s, 0, vector_type(14, 0), true, -1);
+    assert fresh(&mut s, 0) == 0;
+    let last = fresh(&mut s, 0xffff_ffff);
+    assert last == 0x7fff_ffff_ffff_ffff;
+    access(&mut s, 20, 7, true, last);
+    assert vec::get(&s, 6) == 20 && vec::get(&s, 24) == -last && vec::get(&s, 26) == -1;
+    access(&mut s, 20, 8, false, 0);
+    access(&mut s, 20, 9, true, 0);
+    assert vec::get(&s, 8) == 32;
+    release_loans(&mut s, last);
+    assert vec::get(&s, 6) == -1 && vec::get(&s, 24) == 0;
+    return;
+}
+
+fn main() {
+    last_mark();
+    compile_source(read_source());
+    return;
+}

@@ -17,3 +17,14 @@ pub fn reflect(input: &Vec<i64>, object: &Vec<u8>, proof: &Vec<u8>, automatic: b
 pub fn audit(input: &Vec<i64>, report: &Vec<u8>) -> Vec<i64> {
     return certificate_report(source_copy(input), report);
 }
+
+// Trusted compiler specifications may append one or two named corollaries.
+// They use the same strict allowlist and exact end-of-report check.
+pub fn audit_extended(report: &Vec<u8>, first: str, second: str) {
+    let data = certificate_text(report);
+    let base = checked_report(&data, 0, theorem_name(0));
+    let mut end = checked_report(&data, base, first);
+    if text::len(second) > 0 { end = checked_report(&data, end, second); }
+    check(end == vec::len(&data), 0, "extra Lean output");
+    return;
+}

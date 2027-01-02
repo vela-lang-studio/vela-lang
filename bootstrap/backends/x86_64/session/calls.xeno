@@ -1,0 +1,104 @@
+// Only the replay build requests this log. Use the same markers as an
+// in-memory build session, so an E8 byte in literal data is never a call.
+fn native_traced_object(input: Vec<i64>, calls: &mut Vec<i64>, labels: &mut Vec<i64>) -> Vec<u8> {
+    let mut functions = type_table();
+    vec::set(&mut functions, 6, 1);
+    let source = declared_source(input, &mut functions);
+    let mut out = vec::new();
+    zero_until(&mut out, 10);
+    vec::set(&mut out, 9, 1);
+    let entry = checked_bodies(&mut out, &source, &functions, true);
+    check(entry >= 0, 0, "an executable requires main");
+    vec::set(&mut out, 9, 0);
+
+    let code = vec::get(&out, 3);
+    let identity = vec::new();
+    let mut i = code;
+    while i < vec::len(&out) {
+        let marker = vec::get(&out, i);
+        if marker > 255 {
+            if (marker & 3) == 1 {
+                vec::push(calls, i - code - 1);
+                vec::push(calls, (marker - 256) >> 2);
+            }
+            resolve_fragment(&mut out, i, marker, 0, &identity);
+            i = i + 3;
+        }
+        i = i + 1;
+    }
+    native_body_labels(&source, &functions, &out, labels);
+    end_program(&mut out, &functions, entry);
+
+    // Import adapters now have final labels. Each pair is an instruction
+    // offset and a target offset, both relative to the start of .text.
+    let mut j = 1;
+    while j < vec::len(calls) {
+        let target = vec::get(&out, 3 + vec::get(calls, j));
+        assert target >= code;
+        vec::set(calls, j, target - code);
+        j = j + 2;
+    }
+    return native_object_bytes(&out);
+}
+
+// Record the body intervals before any adapters are appended. Each row
+// holds the next row, the start in .text and the qualified package name.
+// The last row supplies the end of the final body.
+fn native_body_labels(s: &Vec<i64>, functions: &Vec<i64>, out: &Vec<i64>, labels: &mut Vec<i64>) {
+    let code = vec::get(out, 3);
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if abi(functions, f) != 1 {
+            let row = vec::len(labels);
+            vec::push(labels, 0);
+            vec::push(labels, vec::get(out, 3 + f) - code);
+            let module = namespace(functions, f);
+            if module > 0 && !standard_module(module) {
+                let mut i = module + 2;
+                while vec::get(functions, i) >= 0 {
+                    vec::push(labels, vec::get(functions, i));
+                    i = i + 1;
+                }
+                vec::push(labels, 58);
+                vec::push(labels, 58);
+                i = vec::get(functions, f);
+                let stop = end(s, i);
+                while i < stop {
+                    vec::push(labels, byte(s, i));
+                    i = i + 1;
+                }
+            }
+            let next = vec::len(labels);
+            vec::set(labels, row, next);
+        }
+        f = next_function(functions, f);
+    }
+    vec::push(labels, 0);
+    vec::push(labels, vec::len(out) - code);
+    return;
+}
+
+// Return the body start only for a single matching call in this function.
+fn native_caller(labels: &Vec<i64>, calls: &Vec<i64>, name: str, destination: i64) -> i64 {
+    let mut row = 0;
+    while vec::get(labels, row) != 0 {
+        let next = vec::get(labels, row);
+        if next - row == text::len(name) + 2 && starts_with(labels, row + 2, name) {
+            let start = vec::get(labels, row + 1);
+            let stop = vec::get(labels, next + 1);
+            let mut found = -1;
+            let mut i = 0;
+            while i < vec::len(calls) && vec::get(calls, i) < stop {
+                let site = vec::get(calls, i);
+                if site >= start && site + 5 <= stop && vec::get(calls, i + 1) == destination {
+                    if found >= 0 { return -1; }
+                    found = start;
+                }
+                i = i + 2;
+            }
+            return found;
+        }
+        row = next;
+    }
+    return -1;
+}

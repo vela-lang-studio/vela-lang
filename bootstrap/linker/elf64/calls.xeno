@@ -1,0 +1,69 @@
+// The replay caller has a single executable section. Its main definition
+// anchors the placement, independently of the retained import definitions.
+struct link_call_text {
+    source: link_elf, linked: link_elf, section: i64,
+    input: link_span, output: link_span
+}
+
+fn link_call_symbol(data: &Vec<u8>, elf: link_elf, name: str) -> link_symbol {
+    let mut found = 0;
+    let mut i = link_function_globals(data, elf);
+    while i < elf.symbols.end {
+        let symbol = link_symbol_at(data, elf, i);
+        if link_matches(data, symbol.name, name) {
+            link_check(found == 0, "ambiguous replay symbol");
+            found = i;
+        }
+        i = i + 24;
+    }
+    link_check(found != 0, "missing replay symbol");
+    return link_symbol_at(data, elf, found);
+}
+
+fn link_replay_text(caller: &Vec<u8>, image: &Vec<u8>) -> link_call_text {
+    let source = link_object(caller, link_span { start: 0, end: vec::len(caller) });
+    let linked = link_read_elf(image, link_span { start: 0, end: vec::len(image) }, 3, 2);
+    link_check_retained(image, linked);
+    let local = link_call_symbol(caller, source, "main");
+    let entry = link_call_symbol(image, linked, "main");
+    let before = link_function_bytes(caller, source, local);
+    let after = link_function_bytes(image, linked, entry);
+    let input = link_contents(caller, source.image, link_section(source.sections, local.section));
+    let section = link_contents(image, linked.image, link_section(linked.sections, entry.section));
+    link_check(before.start == input.start + local.value && after.start == entry.value &&
+        local.size == entry.size, "unexpected replay entry");
+    let output = link_region(section, after.start - section.start - local.value, input.end - input.start);
+    return link_call_text { source: source, linked: linked, section: local.section, input: input, output: output };
+}
+
+// Only a unique PLT32 import with the expected name may supply this call.
+fn link_import_site(data: &Vec<u8>, code: link_call_text, name: str) -> i64 {
+    let elf = code.source;
+    let mut p = elf.sections.start;
+    let mut site = -1;
+    while p < elf.sections.end {
+        if link_read(data, p + 4, 4) == 4 && link_read(data, p + 44, 4) == code.section {
+            let rels = link_contents(data, elf.image, p);
+            link_check(link_read(data, p + 56, 8) == 24 && (rels.end - rels.start) % 24 == 0 &&
+                link_section(elf.sections, link_read(data, p + 40, 4)) == elf.symbol_table,
+                "invalid replay relocation table");
+            let mut i = rels.start;
+            while i < rels.end {
+                let index = link_read(data, i + 12, 4);
+                let slot = link_region(elf.symbols, index * 24, 24);
+                let symbol = link_symbol_at(data, elf, slot.start);
+                if link_matches(data, symbol.name, name) {
+                    let offset = link_read(data, i, 8);
+                    link_check(site < 0 && symbol.section == 0 && symbol.info == 0x12 &&
+                        link_call_relocation(link_read(data, i + 8, 4)) && link_read(data, i + 16, 8) == -4 &&
+                        offset > 0, "unexpected replay import");
+                    site = offset - 1;
+                }
+                i = i + 24;
+            }
+        }
+        p = p + 64;
+    }
+    link_check(site >= 0, "missing replay import");
+    return site;
+}
