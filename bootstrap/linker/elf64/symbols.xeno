@@ -14,8 +14,18 @@ fn link_symbol_at(data: &Vec<u8>, elf: link_elf, pos: i64) -> link_symbol {
     let count = (elf.sections.end - elf.sections.start) / 64;
     link_check(section < count || section == 0xfff1 || section == 0xfff2, "invalid ELF section index");
     let name = link_string(data, elf.strings, link_read(data, pos, 4));
-    return link_symbol { name: name, info: info, binding: (info >> 4) & 15, section: section,
-                         value: link_read(data, pos + 8, 8), size: link_read(data, pos + 16, 8) };
+    let binding = (info >> 4) & 15;
+    link_check(binding == 0 || name.start < name.end, "empty ELF symbol name");
+    let value = link_read(data, pos + 8, 8);
+    if (info & 15) == 2 && section > 0 && section < count {
+        let p = link_section(elf.sections, section);
+        let mut base = 0;
+        if link_read(data, elf.image.start + 16, 2) == 3 { base = link_read(data, p + 16, 8); }
+        link_check((link_read(data, p + 8, 8) & 6) == 6 && base >= 0 && value >= base &&
+                   value - base < link_read(data, p + 32, 8), "invalid ELF function section");
+    }
+    return link_symbol { name: name, info: info, binding: binding, section: section,
+                         value: value, size: link_read(data, pos + 16, 8) };
 }
 
 // Collect each indexed definition as (name start, end, relative member offset).
@@ -29,7 +39,6 @@ fn link_index_definitions(data: &Vec<u8>, image: link_span, offsets: &mut Vec<i6
         let section = symbol.section;
         if section != 0 && (binding == 1 || binding == 2 || binding == 10) {
             let name = symbol.name;
-            link_check(name.start < name.end, "empty ELF symbol name");
             if binding == 1 && section != 0xfff2 {
                 link_unique(strong, data, name, "duplicate strong archive symbol");
             }

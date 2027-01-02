@@ -164,6 +164,8 @@ fn malformed_table_and_member_extents_fail_before_an_archive_is_written() {
         (16, vec![3], "relocatable"),
         (18, vec![183], "relocatable"),
         (40, vec![255; 8], "invalid link input range"),
+        (60, vec![0; 2], "unsupported ELF section table"),
+        (sections + 4, vec![1], "invalid ELF null section"),
         (text + 24, vec![255; 8], "invalid link input range"),
         (symbols + 32, vec![255; 8], "invalid link input range"),
         (symbols + 40, vec![255; 4], "invalid ELF section index"),

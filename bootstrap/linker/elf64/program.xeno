@@ -1,3 +1,30 @@
+fn link_align(n: i64, align: i64) -> i64 {
+    if align == 0 { return n; }
+    link_check(align > 0 && align <= link_page_size() && (align & (align - 1)) == 0, "unsupported ELF alignment");
+    return (n + align - 1) & -align;
+}
+
+// Reserve space for the largest supported program header table before
+// assigning addresses. A static executable leaves the interpreter slot zero.
+fn link_pie_headers() -> i64 {
+    return 7 * 56;
+}
+
+fn link_text_start() -> i64 {
+    return link_align(64 + link_pie_headers() + text::len(link_loader_name()) + 1, 64);
+}
+
+fn link_interpreter(out: &mut Vec<u8>) -> link_span {
+    let start = 64 + link_pie_headers();
+    let name = link_loader_name();
+    let mut i = 0;
+    while i < text::len(name) {
+        vec::set(out, start + i, u8(text::byte(name, i)));
+        i = i + 1;
+    }
+    return link_span { start: start, end: start + i + 1 };
+}
+
 fn link_header(out: &mut Vec<u8>, entry: i64, segments: i64) {
     link_set(out, 0, 0x010102464c457f, 8);
     link_set(out, 16, 3, 2); // ET_DYN
@@ -22,5 +49,24 @@ fn link_segment(out: &mut Vec<u8>, index: i64, kind: i64, flags: i64, start: i64
     link_set(out, p + 32, size, 8);
     link_set(out, p + 40, memory, 8);
     link_set(out, p + 48, align, 8);
+    return;
+}
+
+fn link_static_program(out: &mut Vec<u8>, data: &Vec<u8>, units: &Vec<i64>, placements: &Vec<i64>,
+                       globals: &Vec<i64>, entry: i64) {
+    let size = vec::len(out);
+    let bss = link_align(size, link_page_size());
+    let memory = vec::get(placements, 0);
+    link_check(bss + memory <= 0x7fff_ffff, "linked program too large");
+    link_relocate(out, data, units, placements, globals, bss);
+    link_segment(out, 0, 1, 5, 0, size, size, link_page_size());
+    let mut stack = 1;
+    if memory > 0 {
+        link_fill(out, bss);
+        link_segment(out, 1, 1, 6, bss, 0, memory, link_page_size());
+        stack = 2;
+    }
+    link_header(out, entry, stack + 1);
+    link_segment(out, stack, 0x6474e551, 6, 0, 0, 0, 16);
     return;
 }
