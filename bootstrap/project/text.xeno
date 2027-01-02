@@ -1,5 +1,5 @@
 // The two host operations supply file bytes and vendor digests.
-// Every span excludes its end and refers to the unmodified input bytes.
+// A span excludes its end and refers to the byte vector passed alongside it.
 struct pkg_span { start: i64, end: i64 }
 
 fn pkg_check(ok: bool, reason: str) {
@@ -16,7 +16,15 @@ fn pkg_fail_at(reason: str, bytes: &Vec<i64>, span: pkg_span) {
     io::print(reason);
     let mut i = span.start;
     while i < span.end {
-        io::write(vec::get(bytes, i));
+        let b = vec::get(bytes, i);
+        if b < 32 || b == 92 || b == 127 {
+            let hex = "0123456789abcdef";
+            io::print("\\x");
+            io::write(text::byte(hex, b / 16));
+            io::write(text::byte(hex, b % 16));
+        } else {
+            io::write(b);
+        }
         i = i + 1;
     }
     io::write(10);

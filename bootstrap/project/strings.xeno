@@ -1,0 +1,135 @@
+// Payloads index the decoded bytes, while after always indexes the original
+// document. Reserve offset zero for absent fields, including in empty tables.
+struct pkg_token { span: pkg_span, after: i64 }
+
+fn pkg_values() -> Vec<i64> {
+    let mut values = vec::new();
+    vec::push(&mut values, 0);
+    return values;
+}
+
+fn pkg_hex_digit(b: i64) -> i64 {
+    if pkg_digit(b) { return b - 48; }
+    if b >= 65 && b <= 70 { return b - 55; }
+    if b >= 97 && b <= 102 { return b - 87; }
+    pkg_check(false, "expected hexadecimal digit in string escape");
+    return 0;
+}
+
+fn pkg_scalar(out: &mut Vec<i64>, code: i64) {
+    pkg_check(code <= 1114111 && (code < 55296 || code > 57343), "invalid Unicode scalar in string escape");
+    pkg_check(code != 0, "NUL in project string");
+    if code < 128 {
+        vec::push(out, code);
+        return;
+    }
+    if code < 2048 {
+        vec::push(out, 192 + code / 64);
+    } else {
+        if code < 65536 {
+            vec::push(out, 224 + code / 4096);
+        } else {
+            vec::push(out, 240 + code / 262144);
+            vec::push(out, 128 + code / 4096 % 64);
+        }
+        vec::push(out, 128 + code / 64 % 64);
+    }
+    vec::push(out, 128 + code % 64);
+    return;
+}
+
+fn pkg_escape(s: &Vec<i64>, at: i64, out: &mut Vec<i64>) -> i64 {
+    let b = pkg_byte(s, at);
+    if b == 120 || b == 117 || b == 85 {
+        let mut digits = 2;
+        if b == 117 { digits = 4; }
+        if b == 85 { digits = 8; }
+        let mut code = 0;
+        let mut i = at + 1;
+        while i <= at + digits {
+            code = code * 16 + pkg_hex_digit(pkg_byte(s, i));
+            i = i + 1;
+        }
+        pkg_scalar(out, code);
+        return i;
+    }
+    let letters = "btnfre\"\\";
+    let mut i = 0;
+    while i < text::len(letters) && text::byte(letters, i) != b { i = i + 1; }
+    pkg_check(i < text::len(letters), "invalid string escape");
+    let bytes = [8, 9, 10, 12, 13, 27, 34, 92];
+    vec::push(out, bytes[i]);
+    return at + 1;
+}
+
+fn pkg_triple(s: &Vec<i64>, at: i64) -> bool {
+    let quote = pkg_byte(s, at);
+    return pkg_quote(quote) && pkg_byte(s, at + 1) == quote && pkg_byte(s, at + 2) == quote;
+}
+
+fn pkg_continuation(s: &Vec<i64>, at: i64) -> i64 {
+    let mut i = pkg_space(s, at);
+    let mut next = pkg_newline(s, i);
+    pkg_check(next > i, "expected a newline in string continuation");
+    while next > i {
+        i = pkg_space(s, next);
+        next = pkg_newline(s, i);
+    }
+    return i;
+}
+
+fn pkg_quoted(s: &Vec<i64>, at: i64, out: &mut Vec<i64>) -> pkg_token {
+    let quote = pkg_byte(s, at);
+    pkg_check(pkg_quote(quote), "expected quoted string");
+    let start = vec::len(out);
+    let multiline = pkg_triple(s, at);
+    let mut i = at + 1;
+    if multiline { i = pkg_newline(s, at + 3); }
+    while pkg_byte(s, i) != quote || multiline && !pkg_triple(s, i) {
+        let b = pkg_byte(s, i);
+        if quote == 34 && b == 92 {
+            let next = pkg_byte(s, i + 1);
+            if multiline && (next == 32 || next == 9 || next == 10 || next == 13) {
+                i = pkg_continuation(s, i + 1);
+            } else {
+                i = pkg_escape(s, i + 1, out);
+            }
+        } else {
+            if multiline && (b == 10 || b == 13) {
+                let end = pkg_newline(s, i);
+                pkg_append(out, s, pkg_span { start: i, end: end });
+                i = end;
+            } else {
+                pkg_check(b == 9 || b >= 32 && b != 127, "invalid or unterminated string");
+                vec::push(out, b);
+                i = i + 1;
+            }
+        }
+    }
+    i = i + 1;
+    if multiline {
+        i = i + 2;
+        // A run of four or five quotes ends with three delimiters.
+        let limit = i + 2;
+        while i < limit && pkg_byte(s, i) == quote {
+            vec::push(out, quote);
+            i = i + 1;
+        }
+    }
+    return pkg_token { span: pkg_span { start: start, end: vec::len(out) }, after: i };
+}
+
+fn pkg_key(s: &Vec<i64>, at: i64, out: &mut Vec<i64>) -> pkg_token {
+    if pkg_quote(pkg_byte(s, at)) {
+        pkg_check(!pkg_triple(s, at), "multiline strings cannot be keys");
+        return pkg_quoted(s, at, out);
+    }
+    let start = vec::len(out);
+    let mut i = at;
+    while pkg_letter(pkg_byte(s, i)) || pkg_digit(pkg_byte(s, i)) {
+        vec::push(out, vec::get(s, i));
+        i = i + 1;
+    }
+    pkg_check(i != at, "expected a key");
+    return pkg_token { span: pkg_span { start: start, end: vec::len(out) }, after: i };
+}
