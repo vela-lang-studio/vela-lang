@@ -35,12 +35,12 @@ fn main() -> i64 {
 
 **近期进展与下一步**
 
-- [x] 链接器的 [BSS 基址换算](docs/bootstrap-verified-address.md)已接入机器码复验构建。核对了 569 字节指令和两处调用。
 - [x] 自举工具能[直接验证三份标准库源码](docs/bootstrap-parity.md#已修复的入口问题)。四款工具各重放 1,386 条标准库查询。
 - [x] [256 语句样本](docs/lean-replay-cost.md)的 Lean 重放耗时中位数下降 20.0%。证书检查仍限时 30 秒。
+- [x] [越界反例](docs/bootstrap-counterexamples.md#越界时的下标和长度)显示失败处的下标、长度和动态参数开头至多四项。候选值来自求解器，实际执行可能不同。
 - [ ] 将借用冲突判定接入机器码复验构建，核对实际调用和借用规则。
-- [ ] 让越界反例显示失败的下标、长度和动态参数的开头几项。
 - [ ] 缩短优化构建中生成和编译整数除法、取余代码的时间，复测含链接的完整耗时。
+- [ ] 扩展解释器、验证和 JIT 的文件与行列定位，保留现有字节诊断协议。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 

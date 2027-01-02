@@ -22,6 +22,16 @@ fn self_hosted_counterexamples() {
     unknown(work.path());
 }
 
+#[test]
+fn indexed_counterexamples_use_the_first_failing_access() {
+    let work = verifier("verify");
+    access(work.path());
+    writes(work.path());
+    indexed_values(work.path());
+    repeated_operand(work.path());
+    earlier_failure(work.path());
+}
+
 fn scalar(dir: &Path) {
     let source = "fn main(){return;}
         fn successor(x:i64)->i64 ensures result>x; {return x+1;}";
@@ -186,6 +196,10 @@ fn fixed_arrays(dir: &Path) {
 fn compare_inputs(dir: &Path, source: &str, msg: &str) -> String {
     let seed = xeno::compile(source).unwrap().verify().unwrap_err();
     assert_eq!(seed.message, msg);
+    replay_model(dir, source, msg).0
+}
+
+fn replay_model(dir: &Path, source: &str, msg: &str) -> (String, usize) {
     let full = emit(dir, source);
     let answers = replay(dir, &full);
     let query = inspect(dir, &answers);
@@ -194,7 +208,7 @@ fn compare_inputs(dir: &Path, source: &str, msg: &str) -> String {
     let model = replay(dir, &query);
     refused(diagnose(dir, &model), msg);
     refused(super::total(dir, source), msg);
-    model
+    (model, query.matches("(get-value ").count())
 }
 
 fn aggregate_budget(dir: &Path) {
@@ -225,4 +239,250 @@ fn aggregate_budget(dir: &Path) {
         };
         refused(output, &format!("{fields}, flag=true{omitted})"));
     }
+}
+
+fn access(dir: &Path) {
+    let source = "fn main(){
+        let mut xs=vec::new();
+        vec::push(&mut xs,7);
+        let mut positions=vec::new();
+        vec::push(&mut positions,1);
+        let bad=vec::get(&xs,vec::pop(&mut positions));
+        let later=vec::get(&positions,-2);
+        return;
+    }";
+    let model = compare_access(dir, source, "vector", "main() [index=1, length=1]", 2);
+    let pos = source.find("vec::get").unwrap();
+    let (prefix, terms) = model.split_once("((").unwrap();
+    let (index, size) = terms.split_once("\n").unwrap();
+    for wrong in [
+        model.replacen("sat\n", "unsat\n", 1),
+        model.replacen("#x0000000000000001", "#x0000000000000000", 1),
+        model.replace("#x0000000000000001", "#xffffffffffffffff"),
+        model.replacen("#x0000000000000001", "#x00000001", 1),
+        format!("{prefix}{size}(({index}\n"),
+        format!("{prefix}(({index}\n"),
+        format!("{model}extra\n"),
+    ] {
+        let out = diagnose(dir, &wrong);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {pos} invalid z3 counterexample\n").as_bytes()
+        );
+    }
+}
+
+fn compare_access(dir: &Path, source: &str, kind: &str, expected: &str, terms: usize) -> String {
+    let seed = xeno::compile(source).unwrap().verify().unwrap_err();
+    assert_eq!(
+        seed.message,
+        format!("{kind} index out of bounds obligation counterexample in {expected}")
+    );
+    let message = format!("{kind} index obligation counterexample in {expected}");
+    let (model, count) = replay_model(dir, source, &message);
+    assert_eq!(count, terms);
+    model
+}
+
+fn writes(dir: &Path) {
+    let source = "fn main(){return;}
+        fn set(i:i64) requires i==3; {
+            let mut xs=vec::new(u16);
+            vec::push(&mut xs,u16(7));
+            vec::push(&mut xs,u16(8));
+            let last=vec::pop(&mut xs);
+            vec::set(&mut xs,i-1,last);
+            return;
+        }";
+    compare_access(dir, source, "vector", "set(i=3) [index=2, length=1]", 3);
+}
+
+fn indexed_values(dir: &Path) {
+    let source = "fn main(){
+        let a=[u16(42);5];
+        let value=(&a[2..4])[2];
+        return;
+    }";
+    compare_access(dir, source, "array", "main() [index=2, length=2]", 2);
+    let source = "struct Frame {data:[u8;3]}
+        fn main(){
+            let mut f=Frame{data:[u8(1);3]};
+            f.data[4294967296]=u8(2);
+            return;
+        }";
+    compare_access(
+        dir,
+        source,
+        "array",
+        "main() [index=4294967296, length=3]",
+        2,
+    );
+    let source = r#"fn main(){let x=text::byte("é\0",-9223372036854775808);return;}"#;
+    compare_access(
+        dir,
+        source,
+        "text",
+        "main() [index=-9223372036854775808, length=3]",
+        2,
+    );
+}
+
+fn repeated_operand(dir: &Path) {
+    let source = "fn main(){
+        let xs=vec::new();
+        let value=vec::get(&xs,vec::len(&xs));
+        return;
+    }";
+    let model = compare_access(dir, source, "vector", "main() [index=0, length=0]", 1);
+    let (_, value) = model.split_once("((").unwrap();
+    let extra = format!(
+        "{model}(({}",
+        value.replace("#x0000000000000000", "#x0000000000000001")
+    );
+    refused(diagnose(dir, &extra), "invalid z3 counterexample");
+    let source = "fn main(){return;}
+        fn pick(i:i64) requires i==3; {
+            let xs=vec::new();
+            let value=vec::get(&xs,i);
+            return;
+        }";
+    compare_access(dir, source, "vector", "pick(i=3) [index=3, length=0]", 2);
+}
+
+fn earlier_failure(dir: &Path) {
+    let source = "fn main(){assert false;let xs=[1,2];let bad=xs[3];return;}";
+    let full = emit(dir, source);
+    let answers = replay(dir, &full);
+    let query = inspect(dir, &answers);
+    assert!(!query.contains("(get-value "));
+    let out = diagnose(dir, &replay(dir, &query));
+    refused(out, "assertion obligation counterexample in main()\n");
+    let query = inspect(dir, "sat\nunsat\nunknown\n");
+    assert!(query.ends_with("(get-info :reason-unknown)\n"));
+    assert!(!query.contains("(get-value "));
+    let timeout = "sat\nunsat\nunknown\n(:reason-unknown \"timeout\")\n";
+    refused(diagnose(dir, timeout), "solver timeout");
+}
+
+#[test]
+fn sequence_counterexamples_show_the_original_input() {
+    let work = verifier("verify");
+    entry_vectors(work.path());
+    entry_slice(work.path());
+    entry_text(work.path());
+    mixed_inputs(work.path());
+    truncated_inputs(work.path());
+}
+
+fn entry_vectors(dir: &Path) {
+    let source = "fn main(){return;}
+        fn take(xs:&mut Vec<i16>, i:i64)
+            requires vec::len(xs)==2;
+            requires vec::get(xs,0)==i16(-32768);
+            requires vec::get(xs,1)==i16(42);
+            requires i==1;
+        {
+            let last=vec::pop(xs);
+            let bad=vec::get(xs,i);
+            return;
+        }";
+    compare_access(
+        dir,
+        source,
+        "vector",
+        "take(len(xs)=2, xs[0]=-32768, xs[1]=42, i=1) [index=1, length=1]",
+        7,
+    );
+    let source = "fn main(){return;}
+        fn empty(xs:&Vec<u8>) requires vec::len(xs)==0; {
+            let bad=vec::get(xs,vec::len(xs));
+            return;
+        }";
+    compare_access(
+        dir,
+        source,
+        "vector",
+        "empty(len(xs)=0) [index=0, length=0]",
+        5,
+    );
+}
+
+fn entry_slice(dir: &Path) {
+    let source = "fn main(){return;}
+        fn store(xs:&mut [u64], i:i64) requires xs.len()==5 && i==9000;
+            requires xs[0]==~u64(0) && xs[1]==u64(1) && xs[2]==u64(2) && xs[3]==u64(3);
+        { xs[i]=u64(4); return; }";
+    let model = compare_access(
+        dir,
+        source,
+        "array",
+        "store(len(xs)=5, xs[0]=18446744073709551615, xs[1]=1, xs[2]=2, xs[3]=3, i=9000) [index=9000, length=5]",
+        6,
+    );
+    for size in ["#x0000000000002001", "#xffffffffffffffff"] {
+        let wrong = model.replacen("#x0000000000000005", size, 1);
+        refused(diagnose(dir, &wrong), "invalid z3 counterexample");
+    }
+}
+
+fn entry_text(dir: &Path) {
+    let source = "fn main(){return;}
+        fn inspect(s:str) requires text::len(s)==2;
+            requires text::byte(s,0)==195 && text::byte(s,1)==169;
+        { let bad=text::byte(s,2); return; }";
+    let model = compare_access(
+        dir,
+        source,
+        "text",
+        "inspect(len(s)=2, byte(s, 0)=195, byte(s, 1)=169) [index=2, length=2]",
+        6,
+    );
+    for wrong in [
+        model.replacen("#x00000000000000c3", "#x0000000000000100", 1),
+        model.replacen("text_byte", "select", 1),
+        model.replacen("#xffffffffffffffff", "#x0000000000000000", 1),
+        model.replacen("#x0000000000000003)", "#x0000000000000002)", 1),
+    ] {
+        assert_ne!(wrong, model);
+        refused(diagnose(dir, &wrong), "invalid z3 counterexample");
+    }
+}
+
+fn mixed_inputs(dir: &Path) {
+    let source = "struct Packet { name:u8, items:[i16;2] }
+        fn main(){return;}
+        fn probe(a:bool, s:str, p:Packet, xs:&Vec<u64>, ys:&[i8], b:i64)
+            requires a && b==5;
+            requires text::len(s)==2;
+            requires text::byte(s,0)==195 && text::byte(s,1)==169;
+            requires p.name==u8(9) && p.items[0]==i16(-77) && p.items[1]==i16(45);
+            requires vec::len(xs)==1 && vec::get(xs,0)==~u64(0);
+            requires ys.len()==1 && ys[0]==i8(-128);
+        {assert false;return;}";
+    let expected = concat!(
+        "assertion obligation counterexample in probe(a=true, len(s)=2, byte(s, 0)=195, ",
+        "byte(s, 1)=169, p.name=9, p.items[0]=-77, p.items[1]=45, len(xs)=1, ",
+        "xs[0]=18446744073709551615, len(ys)=1, ys[0]=-128, b=5)"
+    );
+    let model = compare_inputs(dir, source, expected);
+    let (last, _) = model.rsplit_once("(((_ extract 7 0)").unwrap();
+    refused(diagnose(dir, last), "invalid z3 counterexample");
+}
+
+fn truncated_inputs(dir: &Path) {
+    let source = "fn main(){return;}
+        fn capped(xs:[u8;65536], v:&Vec<i64>, flag:bool, ys:&[u16], s:str)
+            requires vec::len(v)==1 && vec::get(v,0)==-9;
+            requires flag && ys.len()==0 && text::len(s)==1 && text::byte(s,0)==65;
+        {assert false;return;}";
+    let query = inspect(dir, &replay(dir, &emit(dir, source)));
+    assert_eq!(query.matches("(get-value ").count(), 64 + 3 * 5 + 1);
+    let suffix = concat!(
+        "len(v)=1, v[0]=-9, flag=true, len(ys)=0, len(s)=1, byte(s, 0)=65, ",
+        "... (additional fields or elements omitted))"
+    );
+    let seed = xeno::compile(source).unwrap().verify().unwrap_err();
+    assert!(seed.message.ends_with(suffix), "{seed:?}");
+    refused(diagnose(dir, &replay(dir, &query)), suffix);
 }
