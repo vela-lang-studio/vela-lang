@@ -16,10 +16,15 @@ fn ok(dir: &Path, args: &[&str]) -> Output {
     out
 }
 
+fn report_text(out: &Output) -> String {
+    // A displayed path can mix host separators with slashes from the manifest.
+    String::from_utf8_lossy(&out.stderr).replace('\\', "/")
+}
+
 fn rejected(dir: &Path, args: &[&str], reason: &str) -> Output {
     let out = vela(dir, args);
     assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
-    let report = String::from_utf8_lossy(&out.stderr);
+    let report = report_text(&out);
     assert!(
         report.contains(reason) && !report.contains(" passed"),
         "{report}"
@@ -47,7 +52,7 @@ fn a_library_test_calls_the_public_package_through_its_existing_lock() {
     .unwrap();
     let out = ok(root, &["test", "calc", "--locked", "--offline"]);
     assert_eq!(out.stdout, b"42\n");
-    let report = String::from_utf8_lossy(&out.stderr);
+    let report = report_text(&out);
     assert!(
         report.contains("tests/answer.vela") && report.contains("1 passed"),
         "{report}"
@@ -155,7 +160,7 @@ fn each_sorted_test_has_an_independent_main_and_all_compile_before_execution() {
     .unwrap();
     let out = ok(&app, &["test", "--locked"]);
     assert_eq!(out.stdout, b"11\n22\n");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("2 passed"));
+    assert!(report_text(&out).contains("2 passed"));
 }
 
 #[test]
@@ -182,11 +187,11 @@ fn verified_tests_check_even_uncalled_helpers_before_running_any_test() {
         "tests/b.vela:2:22: error: assertion obligation counterexample",
     );
     assert!(out.stdout.is_empty(), "{out:?}");
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("ok "));
+    assert!(!report_text(&out).contains("ok "));
     fs::write(&last, "fn main() { assert true; return; }").unwrap();
     let out = ok(&calc, &args);
     assert_eq!(out.stdout, b"7\n");
-    let report = String::from_utf8_lossy(&out.stderr);
+    let report = report_text(&out);
     assert!(
         report.contains("partial correctness") && report.contains("2 passed"),
         "{report}"
@@ -215,7 +220,7 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
     assert_eq!(ok(&calc, &["test", "--verified"]).stdout, b"42\n");
     let args = ["test", "--locked", "--total"];
     let out = rejected(&calc, &args, "missing loop decreases");
-    let report = String::from_utf8_lossy(&out.stderr);
+    let report = report_text(&out);
     assert!(
         out.stdout.is_empty()
             && report.contains("dep/src/lib.vela")
@@ -225,7 +230,7 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
     fs::write(&dep, "fn unused() { while false decreases 0; {} return; }").unwrap();
     let out = ok(&calc, &args);
     assert_eq!(out.stdout, b"42\n");
-    let report = String::from_utf8_lossy(&out.stderr);
+    let report = report_text(&out);
     assert!(
         report.contains("total correctness")
             && report.contains("calc/src/lib.vela")
@@ -260,7 +265,7 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
             args,
             "calc/src/lib.vela:2:12: error: assertion failed",
         );
-        let report = String::from_utf8_lossy(&out.stderr);
+        let report = report_text(&out);
         assert!(
             report.contains("tests/a.vela") && !report.contains("tests/b.vela"),
             "{report}"
@@ -275,7 +280,7 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("Node.js Wasm JIT"),
+        out.stdout.is_empty() && report_text(&out).contains("Node.js Wasm JIT"),
         "{out:?}"
     );
 }
@@ -308,7 +313,7 @@ fn failed_output_points_to_the_test_entry_or_explicit_write() {
                 .output()
                 .unwrap();
             assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
-            let report = String::from_utf8_lossy(&out.stderr);
+            let report = report_text(&out);
             assert!(
                 report.contains(&format!("{}:{location}: error:", test.display()))
                     && !report.contains(" passed"),
