@@ -175,3 +175,22 @@ fn both_compilers_create_only_the_requested_directory() {
         assert_eq!(out.stdout, b"42\n");
     }
 }
+
+#[path = "../support/process.rs"]
+mod process;
+
+#[test]
+fn both_compilers_run_explicit_tools_with_raw_environment_and_launch_status() {
+    for format in [Format::Elf, Format::C] {
+        let session = Session::bootstrap(format);
+        let compile = |dir: &std::path::Path, source: &str| {
+            session.compile_program(source);
+            let mut cmd = Command::new(session.work.path().join("program"));
+            cmd.current_dir(dir);
+            vec![cmd]
+        };
+        process::check_status(compile);
+        process::check_handles(compile);
+        process::check_exchange(compile);
+    }
+}

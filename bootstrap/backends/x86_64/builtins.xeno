@@ -81,9 +81,10 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         vector_access(out, s, member, element_type(type_of(vec::get(args, 0))), name);
         return;
     }
-    if matches(s, name, "env") || matches(s, name, "fs") {
+    if matches(s, name, "env") || matches(s, name, "fs") || matches(s, name, "process") {
         check(vec::get(out, 4) != 1, name, "host operations require an executable");
-        let state = matches(s, name, "env") || matches(s, member, "lock") || matches(s, member, "unlock");
+        let state = matches(s, name, "env") || matches(s, name, "process") ||
+            matches(s, member, "lock") || matches(s, member, "unlock");
         if vec::get(out, 4) == 2 && state { vec::set(out, 5, 1); }
         if matches(s, member, "unlock") {
             runtime_branch(out, 0xe8, rt_fs_unlock());
@@ -98,6 +99,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         machine(out, "5fb9"); // pop rdi / mov ecx, pos
         dword(out, name);
         let mut target = rt_arg();
+        if matches(s, name, "process") { target = rt_process_run(); }
         if matches(s, member, "lock") { target = rt_fs_lock(); }
         if matches(s, member, "read") { target = rt_fs_read(); }
         if matches(s, member, "list") { target = rt_fs_list(); }

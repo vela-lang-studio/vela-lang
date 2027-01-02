@@ -31,8 +31,10 @@ fn c_linkage() -> bool {
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
     // Slot zero keeps the executable entry. Sequence declarations follow.
     vec::push(out, entry);
-    if vec::get(functions, 5) != 0 { io::println("#define xeno_rt_files 1"); }
+    let host = vec::get(functions, 5);
+    if (host & 1) != 0 { io::println("#define xeno_rt_files 1"); }
     io::println("#include <runtime.h>");
+    if (host & 2) != 0 { io::println("#include <process.h>"); }
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
         write_record(out, s, functions, ty);
@@ -65,7 +67,12 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
 
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     if entry < 0 { return; }
-    io::print("int main(int argc,char **argv){xeno_rt_args(argc,argv);");
+    if (vec::get(functions, 5) & 2) != 0 {
+        io::print("int main(int argc,char **argv,char **envp){xeno_rt_environment=envp;");
+    } else {
+        io::print("int main(int argc,char **argv){");
+    }
+    io::print("xeno_rt_args(argc,argv);");
     if vec::get(functions, entry + 1) == 14 {
         io::print("xeno_rt_print_i64(");
         function_name(functions, entry);
