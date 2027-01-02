@@ -1,13 +1,41 @@
 use super::{run, verifier};
 use std::{fs, path::Path, process::Command};
 
+#[path = "artifacts.rs"]
+mod artifacts;
+
+const EXAMPLES: &[(&str, bool)] = &[
+    ("successor", false),
+    ("swap", false),
+    ("maximum", false),
+    ("magnitude", false),
+    ("checked_octet", false),
+    ("be16", false),
+    ("field_sum", false),
+    ("cap_size", false),
+    ("window_end", false),
+    ("advance_by", true),
+    ("batch_remainder", true),
+    ("quota_grant", true),
+    ("tail_room", false),
+    ("remaining", false),
+    ("framed_size", false),
+    ("wide_echo", false),
+];
+
 fn reflect(dir: &Path, name: &str) {
     let source = fs::read_to_string(format!("proof/examples/{name}.xeno")).unwrap();
     let proof = fs::read_to_string(format!("proof/examples/{name}.lean")).unwrap();
     let expected = xeno::certify(&source, Some(&proof)).unwrap();
     fs::write(dir.join("input.xeno"), source).unwrap();
     fs::write(dir.join("hand.lean"), proof).unwrap();
-    fs::write(dir.join("actual.o"), &expected.object).unwrap();
+    let candidate = run(Command::new(dir.join("certificate"))
+        .current_dir(dir)
+        .env("PATH", "/nonexistent")
+        .arg("--object")
+        .stdin(fs::File::open(dir.join("input.xeno")).unwrap()));
+    assert_eq!(candidate.stdout, expected.object);
+    fs::write(dir.join("actual.o"), candidate.stdout).unwrap();
     let actual = run(Command::new(dir.join("certificate"))
         .current_dir(dir)
         .env("PATH", "/nonexistent")
@@ -27,7 +55,15 @@ fn reflect(dir: &Path, name: &str) {
 fn self_hosted_reflection_matches_the_checked_machine_code_theorem() {
     let work = verifier("certificate");
     reflect(work.path(), "successor");
-    replay(work.path());
+    let built = build(work.path());
+    assert!(
+        built.status.success() && built.stderr.is_empty(),
+        "{built:?}"
+    );
+    assert_eq!(
+        built.stdout,
+        fs::read(work.path().join("actual.o")).unwrap()
+    );
     rejects_untrusted_axioms(work.path());
     source_and_object_are_bound(work.path());
     model_selection(work.path());
@@ -43,10 +79,13 @@ fn check(dir: &Path) -> std::process::Output {
         .unwrap()
 }
 
-fn replay(dir: &Path) {
-    let ok = check(dir);
-    assert!(ok.status.success() && ok.stderr.is_empty(), "{ok:?}");
-    assert_eq!(ok.stdout, b"checked Lean machine code certificate\n");
+fn build(dir: &Path) -> std::process::Output {
+    Command::new("bootstrap/verification/certificate/build.sh")
+        .arg(dir.join("certificate"))
+        .arg(dir.join("hand.lean"))
+        .stdin(fs::File::open(dir.join("input.xeno")).unwrap())
+        .output()
+        .unwrap()
 }
 
 fn rejection(dir: &Path, reason: &str) {
@@ -81,7 +120,13 @@ fn source_and_object_are_bound(dir: &Path) {
     rejection(dir, "Lean certificate rejected");
     fs::write(&object, bytes).unwrap();
     fs::write(dir.join("hand.lean"), "by sorry").unwrap();
-    rejection(dir, "unsupported proof syntax");
+    let rejected = build(dir);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "{rejected:?}");
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("unsupported proof syntax"),
+        "{rejected:?}"
+    );
 }
 
 fn rejects_untrusted_axioms(dir: &Path) {
@@ -133,24 +178,7 @@ fn model_selection(dir: &Path) {
             .output()
             .unwrap()
     };
-    for (name, counted) in [
-        ("successor", false),
-        ("swap", false),
-        ("maximum", false),
-        ("magnitude", false),
-        ("checked_octet", false),
-        ("be16", false),
-        ("field_sum", false),
-        ("cap_size", false),
-        ("window_end", false),
-        ("advance_by", true),
-        ("batch_remainder", true),
-        ("quota_grant", true),
-        ("tail_room", false),
-        ("remaining", false),
-        ("framed_size", false),
-        ("wide_echo", false),
-    ] {
+    for &(name, counted) in EXAMPLES {
         let source = fs::read_to_string(format!("proof/examples/{name}.xeno")).unwrap();
         let out = invoke(&source);
         if counted {

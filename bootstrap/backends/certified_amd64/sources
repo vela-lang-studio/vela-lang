@@ -1,1 +1,6 @@
+bytes.xeno
 elf.xeno
+operations.xeno
+control.xeno
+calls.xeno
+encode.xeno

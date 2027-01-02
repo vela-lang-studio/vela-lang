@@ -5,36 +5,27 @@ fn elf_zeros(data: &mut Vec<u8>, size: i64) {
     return;
 }
 
-fn elf_put(data: &mut Vec<u8>, start: i64, n: i64, value: i64) {
-    let mut i = 0;
-    while i < n {
-        vec::set(data, start + i, u8((value >> (8 * i)) & 255));
-        i = i + 1;
-    }
-    return;
-}
-
 fn elf_section(data: &mut Vec<u8>, base: i64, name: i64, kind: i64, flags: i64,
     offset: i64, size: i64, align: i64) {
-    elf_put(data, base, 4, name);
-    elf_put(data, base + 4, 4, kind);
-    elf_put(data, base + 8, 8, flags);
-    elf_put(data, base + 24, 8, offset);
-    elf_put(data, base + 32, 8, size);
-    elf_put(data, base + 48, 8, align);
+    set_little(data, base, 4, name);
+    set_little(data, base + 4, 4, kind);
+    set_little(data, base + 8, 8, flags);
+    set_little(data, base + 24, 8, offset);
+    set_little(data, base + 32, 8, size);
+    set_little(data, base + 48, 8, align);
     return;
 }
 
 fn certificate_object(out: &Vec<i64>, code: &Vec<u8>) -> Vec<u8> {
     let mut data = vec::new(u8);
     elf_zeros(&mut data, 64);
-    elf_put(&mut data, 0, 7, 0x010102464c457f);
-    elf_put(&mut data, 16, 4, 0x003e0001);
-    elf_put(&mut data, 20, 4, 1);
-    elf_put(&mut data, 52, 2, 64);
-    elf_put(&mut data, 58, 2, 64);
-    elf_put(&mut data, 60, 2, 6);
-    elf_put(&mut data, 62, 2, 3);
+    set_little(&mut data, 0, 7, 0x010102464c457f);
+    set_little(&mut data, 16, 4, 0x003e0001);
+    set_little(&mut data, 20, 4, 1);
+    set_little(&mut data, 52, 2, 64);
+    set_little(&mut data, 58, 2, 64);
+    set_little(&mut data, 60, 2, 6);
+    set_little(&mut data, 62, 2, 3);
     let mut i = 0;
     while i < vec::len(code) {
         vec::push(&mut data, vec::get(code, i));
@@ -64,19 +55,19 @@ fn certificate_object(out: &Vec<i64>, code: &Vec<u8>) -> Vec<u8> {
     let symbols = ((vec::len(&data) + 7) / 8) * 8;
     let sections = symbols + 48;
     elf_zeros(&mut data, sections + 384);
-    elf_put(&mut data, 40, 8, sections);
-    elf_put(&mut data, symbols + 24, 4, text::len(names));
-    elf_put(&mut data, symbols + 28, 1, 0x12);
-    elf_put(&mut data, symbols + 30, 2, 1);
-    elf_put(&mut data, symbols + 40, 8, vec::len(code));
+    set_little(&mut data, 40, 8, sections);
+    set_little(&mut data, symbols + 24, 4, text::len(names));
+    set_little(&mut data, symbols + 28, 1, 0x12);
+    set_little(&mut data, symbols + 30, 2, 1);
+    set_little(&mut data, symbols + 40, 8, vec::len(code));
     elf_section(&mut data, sections + 64, 1, 1, 6, 64, vec::len(code), 16);
     elf_section(&mut data, sections + 128, 7, 2, 0, symbols, 48, 8);
     elf_section(&mut data, sections + 192, 15, 3, 0, strings, size, 1);
     elf_section(&mut data, sections + 256, 23, 1, 0, strings, 0, 1);
     elf_section(&mut data, sections + 320, 39, 1, 0, digest, 32, 1);
-    elf_put(&mut data, sections + 168, 4, 3);
-    elf_put(&mut data, sections + 172, 4, 1);
-    elf_put(&mut data, sections + 184, 8, 24);
+    set_little(&mut data, sections + 168, 4, 3);
+    set_little(&mut data, sections + 172, 4, 1);
+    set_little(&mut data, sections + 184, 8, 24);
     return data;
 }
 

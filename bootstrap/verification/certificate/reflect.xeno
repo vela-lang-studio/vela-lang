@@ -16,12 +16,13 @@ fn lean_integer(term: &mut Vec<i64>, value: i64) {
 }
 
 fn lean_argument(slot: i64) -> str {
-    if slot == 0 { return ".arg .rdi"; }
-    if slot == 1 { return ".arg .rsi"; }
-    if slot == 2 { return ".arg .rdx"; }
-    if slot == 3 { return ".arg .rcx"; }
-    if slot == 4 { return ".arg .r8"; }
-    assert slot == 5;
+    let reg = argument_register(slot);
+    if reg == 7 { return ".arg .rdi"; }
+    if reg == 6 { return ".arg .rsi"; }
+    if reg == 2 { return ".arg .rdx"; }
+    if reg == 1 { return ".arg .rcx"; }
+    if reg == 8 { return ".arg .r8"; }
+    assert reg == 9;
     return ".arg .r9";
 }
 
