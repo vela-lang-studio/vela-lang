@@ -75,6 +75,21 @@ fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id:
             trap(out, pos, "integer overflow");
         }
         declare(out, id);
+        if width(type_of(id)) == 64 {
+            // Leave constant divisors to the C optimizer, including after inlining.
+            c_text(out, "!__builtin_constant_p(");
+            temp(out, b);
+            c_text(out, ")&&(((uint64_t)");
+            temp(out, a);
+            c_text(out, "|(uint64_t)");
+            temp(out, b);
+            c_text(out, ")>>32)==0?(uint32_t)");
+            temp(out, a);
+            c_byte(out, byte(s, pos));
+            c_text(out, "(uint32_t)");
+            temp(out, b);
+            c_text(out, ":");
+        }
         temp(out, a);
         c_byte(out, byte(s, pos));
         temp(out, b);

@@ -79,6 +79,15 @@ fn comparison(s: &Vec<i64>, pos: i64, ty: i64) -> i64 {
 fn divide(out: &mut Vec<i64>, ty: i64, pos: i64, remainder: bool) {
     machine(out, "4885c9"); // test rcx, rcx
     trap(out, 0x84, pos, rt_zero());
+    let mut done = 0;
+    if width(ty) == 64 {
+        // Only nonnegative inputs with both upper halves zero can take div ecx.
+        machine(out, "4889c24809ca48c1ea20"); // mov rdx, rax / or rdx, rcx / shr rdx, 32
+        let wide = branch(out, 0x85);
+        machine(out, "31d2f7f1"); // xor edx, edx / div ecx
+        done = branch(out, 0xe9);
+        patch_here(out, wide);
+    }
     if is_signed(ty) {
         machine(out, "4883f9ff"); // cmp rcx, -1
         let safe = branch(out, 0x85);
@@ -91,6 +100,7 @@ fn divide(out: &mut Vec<i64>, ty: i64, pos: i64, remainder: bool) {
     } else {
         machine(out, "31d248f7f1"); // xor edx, edx / div rcx
     }
+    if done != 0 { patch_here(out, done); }
     if remainder { machine(out, "4889d0"); } // mov rax, rdx
     return;
 }
