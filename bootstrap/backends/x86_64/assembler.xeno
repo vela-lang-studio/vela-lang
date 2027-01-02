@@ -1,7 +1,8 @@
 // Before the ELF bytes, out holds the image start, return label, argument
 // words and runtime start. Function labels use 3 + the signature offset,
 // leaving the type table's reserved slots available for file metadata.
-// Slots 6..8 hold the last positive i64 immediate. Slot 9 selects fragment capture.
+// Slots 6..8 remember the last simple operand. Slot 9 selects fragment capture.
+// Slot 10 records the end of the last push from save_operand.
 // Signature offsets start at 16.
 
 fn machine(out: &mut Vec<i64>, hex: str) {

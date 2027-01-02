@@ -84,6 +84,7 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
         }
     } else {
         slot(out, state, i, 0x8b); // mov rax, [rbp+offset]
+        remember_operand(out, id, -1);
     }
     return;
 }

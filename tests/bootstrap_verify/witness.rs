@@ -16,6 +16,9 @@ fn self_hosted_counterexamples() {
     let work = verifier("verify");
     scalar(work.path());
     decode(work.path());
+    nested_fields(work.path());
+    fixed_arrays(work.path());
+    aggregate_budget(work.path());
     unknown(work.path());
 }
 
@@ -109,5 +112,117 @@ fn unknown(dir: &Path) {
         ),
     ] {
         refused(diagnose(dir, response), reason);
+    }
+}
+
+fn nested_fields(dir: &Path) {
+    let source = "struct Inner { code: i8, size: u16, limit: u64 }
+        struct Packet { tag: u8, inner: Inner, delta: i64 }
+        fn main(){ return; }
+        fn before(x:i16) { assert x==x; return; }
+        fn probe(flag:bool, item:Packet, after:i32)
+            requires flag;
+            requires item.tag==u8(37);
+            requires item.inner.code==i8(-128);
+            requires item.inner.size==u16(65535);
+            requires item.inner.limit==~u64(0);
+            requires item.delta == -9223372036854775808;
+            requires after==i32(-97);
+        { assert false; return; }";
+    let msg = concat!(
+        "assertion obligation counterexample in probe(flag=true, item.tag=37, ",
+        "item.inner.code=-128, item.inner.size=65535, item.inner.limit=18446744073709551615, ",
+        "item.delta=-9223372036854775808, after=-97)"
+    );
+    let model = compare_inputs(dir, source, msg);
+    let pos = source.find("false").unwrap();
+    for wrong in [
+        model.replacen("sat\n", "unsat\n", 1),
+        model.replacen("#x0000000000000008", "#x0000000000000009", 1),
+        model.replacen("extract 7 0", "extract 8 0", 1),
+        model.replacen("(e", "(f", 1),
+        model.replacen(" #x80))", " #x0080))", 1),
+        model.replacen(" #xffff))", " #xffgx))", 1),
+        model[..model.find(" #xffff))").unwrap()].to_owned(),
+        format!("{model}extra\n"),
+    ] {
+        assert_ne!(wrong, model);
+        let out = diagnose(dir, &wrong);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("\n#error byte {pos} invalid z3 counterexample\n").as_bytes()
+        );
+    }
+}
+
+fn fixed_arrays(dir: &Path) {
+    let source = "struct Window { before:u8, values:[i16;3], after:u32 }
+        struct Frame { tag:i8, inner:Window, tail:u64 }
+        fn main(){return;}
+        fn read(xs:[i32;2], frame:Frame)
+            requires xs[0]==i32(-2147483648) && xs[1]==i32(31);
+            requires frame.tag==i8(-5) && frame.inner.before==u8(255);
+            requires frame.inner.values[0]==i16(-32768);
+            requires frame.inner.values[1]==i16(7);
+            requires frame.inner.values[2]==i16(-1);
+            requires frame.inner.after==u32(4294967295);
+            requires frame.tail==u64(11);
+        {
+            let mut copy=frame;
+            copy.inner.values[1]=i16(9);
+            assert copy.inner.values[1]==frame.inner.values[1];
+            return;
+        }";
+    let msg = concat!(
+        "assertion obligation counterexample in read(xs[0]=-2147483648, xs[1]=31, ",
+        "frame.tag=-5, frame.inner.before=255, frame.inner.values[0]=-32768, ",
+        "frame.inner.values[1]=7, frame.inner.values[2]=-1, frame.inner.after=4294967295, ",
+        "frame.tail=11)"
+    );
+    compare_inputs(dir, source, msg);
+}
+
+fn compare_inputs(dir: &Path, source: &str, msg: &str) -> String {
+    let seed = xeno::compile(source).unwrap().verify().unwrap_err();
+    assert_eq!(seed.message, msg);
+    let full = emit(dir, source);
+    let answers = replay(dir, &full);
+    let query = inspect(dir, &answers);
+    let (prefix, _) = query.split_once("(get-value ").unwrap();
+    assert!(full.starts_with(prefix) && prefix.ends_with("(check-sat)\n"));
+    let model = replay(dir, &query);
+    refused(diagnose(dir, &model), msg);
+    refused(super::total(dir, source), msg);
+    model
+}
+
+fn aggregate_budget(dir: &Path) {
+    for (n, fields) in [
+        (62, ", p.a=7, p.b=-8"),
+        (63, ", p.a=7"),
+        (64, ""),
+        (65, ""),
+        (65536, ""),
+    ] {
+        let source = format!(
+            "struct Pair {{ a:u8, b:i8 }}
+             fn capped(xs:[u8;{n}], p:Pair, flag:bool)
+                 requires p.a==u8(7) && p.b==i8(-8) && flag;
+             {{ assert false; return; }}
+             fn main(){{return;}}"
+        );
+        let full = emit(dir, &source);
+        let answers = replay(dir, &full);
+        let query = inspect(dir, &answers);
+        assert_eq!(query.matches("(get-value ").count(), 65);
+        let model = replay(dir, &query);
+        let output = diagnose(dir, &model);
+        let omitted = if n > 62 {
+            ", ... (additional fields or elements omitted)"
+        } else {
+            ""
+        };
+        refused(output, &format!("{fields}, flag=true{omitted})"));
     }
 }

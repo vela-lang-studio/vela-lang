@@ -1,4 +1,5 @@
 files.xeno
+diagnostics.xeno
 options.xeno
 evidence_options.xeno
 link.xeno
@@ -7,5 +8,6 @@ pack.xeno
 init.xeno
 edit.xeno
 bootstrap.xeno
+rebuild.xeno
 session.xeno
 driver.xeno

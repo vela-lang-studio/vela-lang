@@ -24,11 +24,11 @@ fn find_field(s: &Vec<i64>, types: &Vec<i64>, head: i64, name: i64) -> i64 {
 }
 
 fn member(s: &Vec<i64>, types: &Vec<i64>, ty: i64, name: i64) -> i64 {
-    check(is_record(ty), name, "expected a struct before field access");
+    source_check(s, is_record(ty), name, "expected a struct before field access");
     let head = name_bucket(s, name, ty + 7, first_field(types, ty));
     let i = find_field(s, types, head, name);
     if i < 0 {
-        error_prefix(name);
+        source_prefix(s, name);
         io::print("unknown field '");
         write_name(s, vec::get(types, ty + 4));
         io::print(".");
@@ -64,19 +64,19 @@ fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64, rea
 
 fn vector_item(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     let item = integer_type(s, cursor(state));
-    check(item != 0, cursor(state), "expected an integer vector element type");
+    source_check(s, item != 0, cursor(state), "expected an integer vector element type");
     step(s, state);
     return item;
 }
 
 fn imported_record(s: &Vec<i64>, types: &Vec<i64>, name: i64, member: i64) -> i64 {
     let owner = source_module(types, name);
-    check(owner >= 0, name, "not a direct dependency");
+    source_check(s, owner >= 0, name, "not a direct dependency");
     let module = imported_module(s, types, owner, name);
-    check(module > 0, name, "not a direct dependency");
+    source_check(s, module > 0, name, "not a direct dependency");
     let ty = find_record(s, types, module, member);
     if ty == 0 || vec::get(types, ty + 3) == 0 {
-        error_prefix(name);
+        source_prefix(s, name);
         if ty == 0 { io::print("unknown "); }
         io::print("struct '");
         write_name(s, name);
@@ -91,7 +91,7 @@ fn imported_record(s: &Vec<i64>, types: &Vec<i64>, name: i64, member: i64) -> i6
 fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if eat(s, state, "[") {
         let element = integer_type(s, cursor(state));
-        check(element != 0, cursor(state), "expected an integer array element type");
+        source_check(s, element != 0, cursor(state), "expected an integer array element type");
         step(s, state);
         expect(s, state, ";");
         let ty = array_type(s, state, element);
@@ -104,7 +104,7 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
             let exclusive = eat(s, state, "mut");
             if eat(s, state, "[") {
                 let item = integer_type(s, cursor(state));
-                check(item != 0, cursor(state), "expected an integer slice element type");
+                source_check(s, item != 0, cursor(state), "expected an integer slice element type");
                 step(s, state);
                 expect(s, state, "]");
                 return slice_type(item, exclusive);
@@ -138,7 +138,7 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if eat(s, state, "str") { return 3; }
     if eat(s, state, "bool") { return 2; }
     let ty = record_type(s, types, pos);
-    check(ty != 0, pos, "expected type");
+    source_check(s, ty != 0, pos, "expected type");
     step(s, state);
     return ty;
 }
@@ -187,8 +187,8 @@ fn write_kind(ty: i64) {
     return;
 }
 
-fn wrong_kind(actual: i64, wanted: i64, pos: i64, reason: str) {
-    error_prefix(pos);
+fn wrong_kind(s: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
+    source_prefix(s, pos);
     if text::len(reason) > 0 {
         io::print(reason);
         io::print(" (");
@@ -203,8 +203,8 @@ fn wrong_kind(actual: i64, wanted: i64, pos: i64, reason: str) {
     return;
 }
 
-fn require_kind(actual: i64, wanted: i64, pos: i64) {
-    if actual != wanted { wrong_kind(actual, wanted, pos, ""); }
+fn require_kind(s: &Vec<i64>, actual: i64, wanted: i64, pos: i64) {
+    if actual != wanted { wrong_kind(s, actual, wanted, pos, ""); }
     return;
 }
 
@@ -227,10 +227,10 @@ fn write_record_name(s: &Vec<i64>, types: &Vec<i64>, ty: i64, caller: i64) {
 fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
     if accepts(actual, wanted) { return; }
     if is_indexed(actual) || is_indexed(wanted) || is_vector(actual) || is_vector(wanted) {
-        require_kind(actual, wanted, pos);
+        require_kind(s, actual, wanted, pos);
     }
     if is_record(actual) && is_record(wanted) {
-        error_prefix(pos);
+        source_prefix(s, pos);
         io::print("expected ");
         let caller = source_module(types, pos);
         write_record_name(s, types, wanted, caller);
@@ -239,7 +239,7 @@ fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i
         io::println("");
         assert false;
     }
-    wrong_kind(actual, wanted, pos, reason);
+    wrong_kind(s, actual, wanted, pos, reason);
     return;
 }
 
@@ -247,7 +247,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
     let name = ident(s, state);
     expect(s, state, "{");
     let ty = vec::len(types);
-    check(is_record(ty), name, "type table too large");
+    source_check(s, is_record(ty), name, "type table too large");
     vec::push(types, 0);
     vec::push(types, 1);
     vec::push(types, 1);
@@ -263,22 +263,22 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
     while more && !matches(s, cursor(state), "}") {
         let field = ident(s, state);
         let head = name_bucket(s, field, ty + 7, first_field(types, ty));
-        check(find_field(s, types, head, field) < 0, field, "duplicate field");
+        source_check(s, find_field(s, types, head, field) < 0, field, "duplicate field");
         expect(s, state, ":");
         let pos = cursor(state);
         let item = parse_type(s, types, state);
-        check(has_layout(item), pos, "expected an integer or struct field");
+        source_check(s, has_layout(item), pos, "expected an integer or struct field");
         if is_record(item) {
-            check(!public || vec::get(types, item + 3) != 0, pos, "public field uses a private struct");
+            source_check(s, !public || vec::get(types, item + 3) != 0, pos, "public field uses a private struct");
             let nested = vec::get(types, item + 2) + 1;
             if nested > depth { depth = nested; }
-            check(depth <= 64, pos, "struct nesting limit exceeded");
+            source_check(s, depth <= 64, pos, "struct nesting limit exceeded");
         }
         let a = alignment(types, item);
         if a > align { align = a; }
         let offset = round_up(size, a);
         size = offset + layout_size(types, item);
-        check(size <= 65536, pos, "struct layout exceeds 65536 bytes");
+        source_check(s, size <= 65536, pos, "struct layout exceeds 65536 bytes");
         let next = vec::len(types);
         let previous = vec::get(types, head);
         vec::set(types, head, next);
@@ -290,8 +290,8 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
         more = eat(s, state, ",");
     }
     expect(s, state, "}");
-    check(count > 0, name, "an empty struct has no C layout");
-    check(record_type(s, types, name) == 0, name, "duplicate struct");
+    source_check(s, count > 0, name, "an empty struct has no C layout");
+    source_check(s, record_type(s, types, name) == 0, name, "duplicate struct");
     vec::set(types, ty, round_up(size, align));
     vec::set(types, ty + 1, align);
     vec::set(types, ty + 2, depth);
