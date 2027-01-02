@@ -434,6 +434,8 @@ pub enum HostOp {
     ReadFile,
     ListDir,
     CreateFile,
+    CreateDir,
+    CurrentDir,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

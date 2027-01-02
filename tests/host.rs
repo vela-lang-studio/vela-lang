@@ -17,7 +17,7 @@ fn run_os(dir: &Path, source: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Vec
     let mut results = vec![
         Command::new(xeno)
             .arg("run")
-            .arg(&input)
+            .arg("program.xeno")
             .arg("--")
             .args(args)
             .current_dir(dir)
@@ -27,11 +27,12 @@ fn run_os(dir: &Path, source: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Vec
     for (name, flags) in [("direct", &[][..]), ("optimized", &["--release"][..])] {
         let exe = dir.join(name);
         let built = Command::new(xeno)
+            .current_dir(dir)
             .arg("build")
-            .arg(&input)
+            .arg("program.xeno")
             .args(flags)
             .arg("-o")
-            .arg(&exe)
+            .arg(name)
             .output()
             .unwrap();
         assert!(built.status.success(), "{built:?}");
@@ -411,4 +412,90 @@ fn run_preserves_raw_program_arguments_but_validates_compiler_flags() {
             "{out:?}"
         );
     }
+}
+
+#[test]
+fn cwd_reports_raw_absolute_bytes_and_replaces_the_output() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(std::ffi::OsStr::from_bytes(b"dir\xff"));
+    fs::create_dir(&path).unwrap();
+    for o in run(
+        &path,
+        "fn main() {
+        let mut name=vec::new(u8);
+        vec::push(&mut name,u8(99));
+        assert fs::cwd(&mut name);
+        let mut i=0;
+        while i<vec::len(&name) {
+            io::write(i64(vec::get(&name,i)));
+            i=i+1;
+        }
+        return;
+    }",
+        &[],
+    ) {
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(
+            o.stdout,
+            path.canonicalize().unwrap().as_os_str().as_bytes()
+        );
+    }
+    assert!(compile("fn main() {let v=vec::new(u8);assert fs::cwd(&v);return;}").is_err());
+}
+
+#[test]
+fn mkdir_is_single_level_private_and_never_follows_a_symlink() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("real")).unwrap();
+    symlink("real", root.join("link")).unwrap();
+    fs::write(root.join("present"), b"keep").unwrap();
+    let src = "fn main()->i64 {
+        let mut i=0;
+        while i<env::count() {
+            let path=env::arg(i);
+            assert !fs::mkdir(&path);
+            i=i+1;
+        }
+        let mut name=vec::new(u8);
+        vec::push(&mut name,u8(97));
+        while !fs::mkdir(&name) {
+            assert vec::len(&name)<3;
+            vec::push(&mut name,u8(97));
+        }
+        assert !fs::mkdir(&name);
+        vec::push(&mut name,u8(0));
+        assert !fs::mkdir(&name);
+        return 42;
+    }";
+    for o in run(
+        root,
+        src,
+        &[
+            "",
+            "/",
+            "missing/dir",
+            "link/new",
+            "a/",
+            "present",
+            "real",
+            "link",
+            "..",
+            ".",
+            &"x".repeat(4096),
+        ],
+    ) {
+        assert!(o.status.success(), "{o:?}");
+        assert_eq!(o.stdout, b"42\n");
+    }
+    for name in ["a", "aa", "aaa"] {
+        let meta = fs::metadata(root.join(name)).unwrap();
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o077, 0);
+    }
+    assert!(!root.join("real/new").exists());
+    assert_eq!(fs::read(root.join("present")).unwrap(), b"keep");
+    assert!(compile("fn main() {let v=vec::new();assert fs::mkdir(&v);return;}").is_err());
 }

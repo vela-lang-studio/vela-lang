@@ -523,6 +523,92 @@ fs_list:
     pop rbx
     ret
 
+# getcwd returns a zero-terminated absolute path. Reuse argv's byte copy.
+.global fs_cwd
+fs_cwd:
+    push rdi
+    push rcx
+    sub rsp, 4096
+    mov rdi, rsp
+    mov esi, 4096
+    mov eax, 79
+    syscall
+    test rax, rax
+    jle .Lcwd_failed
+    cmp byte ptr [rsp], '/'
+    jne .Lcwd_failed
+    mov rsi, rsp
+    mov rcx, [rsp + 4096]
+    call .Largument_copy
+    mov [rsp], rax
+    mov rax, [rsp + 4104]
+    call vec_drop
+    mov rdx, [rsp + 4104]
+    mov rax, [rsp]
+    mov [rdx], rax
+    mov eax, 1
+    jmp .Lcwd_return
+.Lcwd_failed:
+    xor eax, eax
+.Lcwd_return:
+    add rsp, 4112
+    ret
+
+# Open the parent once. rdi = path slot, rsi = caller's PATH_MAX buffer.
+# Return the directory fd in rax (negative on failure) and leaf name in r14.
+.Lparent:
+    call .Lpath
+    test rax, rax
+    jz .Lparent_failed
+    lea r14, [rsi + rax]
+    cmp byte ptr [r14 - 1], '/'
+    je .Lparent_failed
+    lea rdi, [rip + .Ldot]
+.Lparent_scan:
+    cmp r14, rsi
+    je .Lparent_open
+    cmp byte ptr [r14 - 1], '/'
+    je .Lparent_split
+    dec r14
+    jmp .Lparent_scan
+.Lparent_split:
+    mov byte ptr [r14 - 1], 0
+    mov rdi, rsi
+    cmp byte ptr [rsi], 0
+    jne .Lparent_open
+    lea rdi, [rip + .Lroot]
+.Lparent_open:
+    mov esi, 0x10000        # O_DIRECTORY
+    jmp .Lopen
+.Lparent_failed:
+    mov rax, -1
+    ret
+
+.global fs_mkdir
+fs_mkdir:
+    push r14
+    sub rsp, 4096
+    mov rsi, rsp
+    call .Lparent
+    test rax, rax
+    js .Lmkdir_result
+    mov rdi, rax
+    mov rsi, r14
+    mov edx, 0x1c0          # 0700
+    mov eax, 258            # mkdirat
+    syscall
+    mov r14, rax
+    mov eax, 3
+    syscall
+    mov rax, r14
+.Lmkdir_result:
+    test rax, rax
+    sete al
+    movzx eax, al
+    add rsp, 4096
+    pop r14
+    ret
+
 # Create a new regular file. Keep the inode anonymous until the write and fsync
 # succeed, then link it relative to the very same opened parent directory.
 # rdi = path slot, rsi = data slot, rdx = executable.
@@ -540,29 +626,7 @@ fs_create:
 .Lcreate_path:
     sub rsp, 4096
     mov rsi, rsp
-    call .Lpath
-    test rax, rax
-    jz .Lcreate_failed
-    lea r14, [rsp + rax]
-    cmp byte ptr [r14 - 1], '/'
-    je .Lcreate_failed
-    lea rdi, [rip + .Ldot]
-.Lcreate_parent:
-    cmp r14, rsp
-    je .Lcreate_dir
-    cmp byte ptr [r14 - 1], '/'
-    je .Lcreate_split
-    dec r14
-    jmp .Lcreate_parent
-.Lcreate_split:
-    mov byte ptr [r14 - 1], 0
-    mov rdi, rsp
-    cmp byte ptr [rsp], 0
-    jne .Lcreate_dir
-    lea rdi, [rip + .Lroot]
-.Lcreate_dir:
-    mov esi, 0x10000        # O_DIRECTORY
-    call .Lopen
+    call .Lparent
     test rax, rax
     js .Lcreate_failed
     mov r13, rax

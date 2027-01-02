@@ -1,6 +1,49 @@
 use std::path::Path;
 
 #[test]
+fn each_compiler_source_is_selected_by_a_target_and_only_once_per_build() {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn sources(dir: &Path, files: &mut BTreeSet<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                sources(&path, files);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "xeno") {
+                files.insert(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("bootstrap");
+    let mut unused = BTreeSet::new();
+    sources(&root, &mut unused);
+    for target in fs::read_dir(root.join("targets")).unwrap() {
+        let target = target.unwrap().path();
+        let mut used = BTreeSet::new();
+        let mut select = |file: PathBuf| {
+            assert!(file.is_file(), "{target:?} selects missing {file:?}");
+            assert!(used.insert(file.clone()), "{target:?} repeats {file:?}");
+            unused.remove(&file);
+        };
+        for path in fs::read_to_string(&target).unwrap().lines() {
+            let item = root.join(path);
+            if item.ends_with("sources") {
+                for name in fs::read_to_string(&item).unwrap().lines() {
+                    select(item.parent().unwrap().join(name));
+                }
+            } else {
+                select(item);
+            }
+        }
+    }
+    assert!(unused.is_empty(), "unselected compiler files: {unused:?}");
+}
+
+#[test]
 fn compiler_stages_and_output_formats_have_independent_source_roots() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for stage in [

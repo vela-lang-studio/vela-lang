@@ -411,6 +411,14 @@ impl Emitter<'_> {
                     "host operations require an executable",
                 ));
             }
+            Builtin::Host(HostOp::CurrentDir) => {
+                *self.files = true;
+                "xeno_rt_fs_cwd"
+            }
+            Builtin::Host(HostOp::CreateDir) => {
+                *self.files = true;
+                "xeno_rt_fs_mkdir"
+            }
             Builtin::Host(HostOp::CreateFile) => {
                 *self.files = true;
                 "xeno_rt_fs_create"

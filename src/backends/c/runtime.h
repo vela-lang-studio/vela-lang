@@ -139,20 +139,48 @@ static inline int xeno_rt_open(const char *path, int flags) {
     return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof how);
 }
 
-static inline _Bool xeno_rt_fs_create(const xeno_rt_vec *path, const xeno_rt_vec *data,
-                                           _Bool executable, size_t pos) {
-    (void)pos;
-    char name[4096];
-    if (!xeno_rt_path(path, name)) return 0;
+static inline int xeno_rt_parent(const xeno_rt_vec *path, char name[4096], const char **entry) {
+    if (!xeno_rt_path(path, name)) return -1;
     size_t leaf = path->len;
     while (leaf && name[leaf-1] != '/') --leaf;
-    if (leaf == path->len) return 0;
+    if (leaf == path->len) return -1;
+    *entry = name + leaf;
     const char *parent = ".";
     if (leaf) {
         name[leaf-1] = 0;
         parent = leaf == 1 ? "/" : name;
     }
-    int dir = xeno_rt_open(parent, O_DIRECTORY);
+    return xeno_rt_open(parent, O_DIRECTORY);
+}
+
+static inline _Bool xeno_rt_fs_cwd(xeno_rt_vec *out, size_t pos) {
+    char name[4096];
+    if (!getcwd(name, sizeof name) || name[0] != '/') return 0;
+    xeno_rt_vec v = {0};
+    const unsigned char *p = (const unsigned char *)name;
+    while (*p) xeno_rt_vec_push_u8(&v, *p++, pos);
+    xeno_rt_drop(out);
+    *out = v;
+    return 1;
+}
+
+static inline _Bool xeno_rt_fs_mkdir(const xeno_rt_vec *path, size_t pos) {
+    (void)pos;
+    char name[4096];
+    const char *entry;
+    int dir = xeno_rt_parent(path, name, &entry);
+    if (dir < 0) return 0;
+    _Bool ok = mkdirat(dir, entry, 0700) == 0;
+    close(dir);
+    return ok;
+}
+
+static inline _Bool xeno_rt_fs_create(const xeno_rt_vec *path, const xeno_rt_vec *data,
+                                      _Bool executable, size_t pos) {
+    (void)pos;
+    char name[4096];
+    const char *entry;
+    int dir = xeno_rt_parent(path, name, &entry);
     if (dir < 0) return 0;
     struct open_how how = {
         .flags = O_TMPFILE | O_WRONLY | O_CLOEXEC,
@@ -170,7 +198,7 @@ static inline _Bool xeno_rt_fs_create(const xeno_rt_vec *path, const xeno_rt_vec
             at += (size_t)n;
         }
         if (at == data->len && fsync(fd) == 0)
-            ok = linkat(fd, "", dir, name + leaf, AT_EMPTY_PATH) == 0;
+            ok = linkat(fd, "", dir, entry, AT_EMPTY_PATH) == 0;
         close(fd);
     }
     close(dir);

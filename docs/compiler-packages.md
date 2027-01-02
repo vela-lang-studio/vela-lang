@@ -20,7 +20,7 @@
 
 `compile` 和 `Project::compile` 经绑定、类型与所有权检查后返回完整 `Program`。`verify`、`verify_total` 和解释器都在这个类型上工作。每个应用和依赖函数都是验证根。开发 ELF 的缓存命中可能只检查一个包的签名。[绑定计划](../src/frontend/bind.rs)此时只借出 `LinkInput` 及分组，[项目层](../src/project/elf.rs)决定复用规则，[直接后端](../src/backends/x86_64/fragment.rs)解码并重定位每个片段。链接输入不能取得完整程序引用。
 
-自举实现没有复制 Rust 的整棵结构化 IR。[公共源码清单](../bootstrap/sources)确定前端和类型表的顺序。每个自举后端的 `sources` 只列本目录的文件，新增实现时应同时提供受支持语义和超出范围的拒绝测试。项目驱动选入[命令入口](../bootstrap/cli/sources)、[项目加载器](../bootstrap/project/sources)和实际需要的生成器。打包过程不再搜索源码注释。变更目录要同时核对构建脚本、运行时汇编、测试夹具和现行示例。指定旧提交的历史复现实验使用当时的文件树。
+自举实现没有复制 Rust 的整棵结构化 IR。[公共源码清单](../bootstrap/sources)确定前端和类型表的顺序。[自举打包器](bootstrap-pack.md)从[目标清单](../bootstrap/targets)选择各包。每个自举后端的 `sources` 只列本目录的文件，新增实现时应同时提供受支持语义和超出范围的拒绝测试。项目驱动选入[命令入口](../bootstrap/cli/sources)、[文件适配](../bootstrap/host)、[打包器](../bootstrap/pack)、[项目加载器](../bootstrap/project/sources)和实际需要的生成器。打包过程不再搜索源码注释。变更目录要同时核对构建脚本、运行时汇编、测试夹具和现行示例。指定旧提交的历史复现实验使用当时的文件树。
 
 ## 验收
 
@@ -33,4 +33,10 @@ cargo test --offline --locked --test packaging --test incremental
 cargo test --offline --locked --test selfhost --test bootstrap_object --test bootstrap_library --test bootstrap_verify
 ```
 
-[自举项目驱动](bootstrap-driver.md)说明如何只用二代编译器检查项目和生成目标文件。
+[自举项目驱动](bootstrap-driver.md)说明如何只用二代编译器检查项目和生成目标文件。另见[可重定位对象](bootstrap-object.md)和[库与头文件](bootstrap-libraries.md)的跨代校验。
+
+## 为交叉编译留出余地
+
+[V17、V18](requirements.md)约束设计、编码和合并复查。编译器和构建工具在主机上运行。以后可由构建计划单独指定产物面向的平台，将布局、调用约定、指令集、对象格式、运行时和链接输入交给对应的语义查询、后端与链接器。新增前端规则避免从编译器进程的指针宽度、字节序推断目标布局。构建结束与运行目标程序保持分离。
+
+将来支持多目标时，机器码缓存和证明证据应区分目标与 ABI，不能直接沿用另一平台的结果。目前保留现有 Linux x86-64 与 Wasm 路径。`bootstrap/targets` 仅选择编译器源码组合。每次增加平台相关代码，复查平台常量的归属、宿主 I/O 与目标产物的分离和受影响的验证范围。当前不引入新平台、命令参数或空的后端接口。

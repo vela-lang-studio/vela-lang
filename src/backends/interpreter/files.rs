@@ -24,6 +24,14 @@ fn open(path: &[u8], flags: OFlags) -> Option<File> {
     Some(File::from(fd))
 }
 
+pub fn cwd() -> Option<Vec<i64>> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::current_dir().ok()?;
+    let bytes = dir.as_os_str().as_bytes();
+    (dir.is_absolute() && bytes.len() < 4096)
+        .then(|| bytes.iter().copied().map(i64::from).collect())
+}
+
 pub fn read(path: &[i64]) -> Option<Vec<i64>> {
     let mut file = open(&path_bytes(path)?, OFlags::RDONLY)?;
     if !file.metadata().ok()?.is_file() {
@@ -34,18 +42,28 @@ pub fn read(path: &[i64]) -> Option<Vec<i64>> {
     Some(bytes.into_iter().map(i64::from).collect())
 }
 
-// Link a completed anonymous file into the directory used for its creation.
-// The final path component is never opened or followed.
-pub fn create(path: &[i64], bytes: &[i64], executable: bool) -> Option<()> {
-    let path = path_bytes(path)?;
+fn parent_dir(path: &[u8]) -> Option<(File, &[u8])> {
     let (parent, name) = match path.iter().rposition(|b| *b == b'/') {
-        None => (b".".as_slice(), path.as_slice()),
+        None => (b".".as_slice(), path),
         Some(i) => (&path[..i.max(1)], &path[i + 1..]),
     };
     if name.is_empty() || name == b"." || name == b".." {
         return None;
     }
-    let dir = open(parent, OFlags::DIRECTORY)?;
+    Some((open(parent, OFlags::DIRECTORY)?, name))
+}
+
+pub fn mkdir(path: &[i64]) -> Option<()> {
+    let path = path_bytes(path)?;
+    let (dir, name) = parent_dir(&path)?;
+    rustix::fs::mkdirat(&dir, name, Mode::RWXU).ok()
+}
+
+// Link a completed anonymous file into the directory used for its creation.
+// The final path component is never opened or followed.
+pub fn create(path: &[i64], bytes: &[i64], executable: bool) -> Option<()> {
+    let path = path_bytes(path)?;
+    let (dir, name) = parent_dir(&path)?;
     let mode = if executable {
         Mode::RWXU
     } else {
