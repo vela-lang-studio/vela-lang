@@ -59,7 +59,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 
 只有全部检查通过才发布对象和可选的 `.lean` 文件。双输出预检证明的父目录和名称，证明只允许独占新建。显式 `-o` 还预检对象的父目录和名称，再创建证明，最后独占创建对象。[默认构建](bootstrap-output.md)先发布对象，再创建证明，以免旧对象无法替换时留下新证明。每个名称单独发布。写入中断、权限变化或并发写者可能只留下第一份文件，应检查命令状态。输出目录须可读写。
 
-统一工具还能用 [`bootstrap --replay-core`](bootstrap-replay-core.md) 构建含三个受证函数的编译器，核对调用方、对象、最终程序和附加定理。普通自举仍然不依赖 Lean。
+统一工具还能用 [`bootstrap --replay-core`](bootstrap-replay-core.md) 构建含三个受证函数的编译器，核对调用方、对象、最终程序和附加定理，包括[槽链表](bootstrap-loan-chain.md)和[六处借用调用](bootstrap-loan-adapter.md)。普通自举仍然不依赖 Lean。
 
 ## 包和入口
 

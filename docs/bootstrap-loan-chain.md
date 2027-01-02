@@ -47,6 +47,8 @@ cargo test --offline --locked --test bootstrap_loan --test ownership \
 cargo test --offline --locked --test selfhost -- toolchain::borrow
 ```
 
+用统一工具执行 [`bootstrap --replay-core`](bootstrap-replay-core.md) 会直接重放并写出 `LoanChainSpec.lean`，其中包含三条基础和八条通用定理报告。下面的独立脚本还会使用测试输入。
+
 另可用已有自举驱动 `$driver` 与种子 `$seed` 复验[实际链接与重建](../scripts/bootstrap-verified-core.py)。`$work` 指向尚未创建的证据目录。脚本准备的 `LoanSpec.lean` 需继续拼接并单独重放。以下命令覆盖通用证明与固定实例。包含动态观察值的等式由上面的 Cargo 测试生成并检查。
 
 ```sh
@@ -68,4 +70,4 @@ lean -DwarningAsError=true "$work/LoanChain.lean"
 
 模型针对非采集阶段、固定局部表和给定编号片段，源字节是每次请求的标签。它没有证明解析器一定产生这种片段，也未覆盖契约收集或计数器恢复、错误参数的提前释放、首错编码和后续错误恢复。多个语法、类型或所有权错误的报告顺序仍可能不同。逻辑中的内存和步数检查用于排除错误模型结果，生产代码没有新增检查。
 
-沿用[机器码证书](certificates.md)的可信假设。调用方生成、导入适配器、真实寄存器传递、链接装载、向量内存和 Rust 种子均未获得完整证明。调用位置、程序输出和观察值属于有限实测。更一般的所有权、分支与循环结论见[借用和移动](bootstrap-borrow-safety.md)。
+沿用[机器码证书](certificates.md)的可信假设。[借用调用](bootstrap-loan-adapter.md)另证明特定片段的寄存器、导入适配器与栈操作。调用方生成、链接装载、向量内存和 Rust 种子仍待证明。调用位置、程序输出和观察值属于有限实测。更一般的所有权、分支与循环结论见[借用和移动](bootstrap-borrow-safety.md)。
