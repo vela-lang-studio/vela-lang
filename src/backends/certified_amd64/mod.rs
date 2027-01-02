@@ -210,7 +210,7 @@ theorem object_correct : {scope}Preserves subject text{next} := {translated}"
         )
     };
     let mut lean = format!(
-        "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\n{stack_measure}def text : List Nat := {text:?}\n\n{theorem}\n\nend Xeno\n",
+        "{model}\n{extra}\n{suffix}def subject : {scope}Function := ⟨[{pre}], {term}, [{post}]⟩\n{stack_measure}def text : List Nat := instructionBytes{text:?}\n\n{theorem}\n\nend Xeno\n",
         model = include_str!("../../../proof/Compiler.lean")
     );
     lean::check(&mut lean, loop_pos.is_some())?;

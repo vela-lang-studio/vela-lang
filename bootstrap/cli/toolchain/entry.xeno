@@ -74,6 +74,9 @@ fn driver_interpret(stop: i64, skip: i64) {
     let options = driver_options_for(&mut links, stop);
     let mut entry = vec::new();
     let input = driver_source(options, false, &mut entry);
+    if host_suffix(&entry, pkg_entry_source(true)) {
+        pkg_fail_at("run requires an application with main, found library ", &entry, pkg_all(&entry));
+    }
     if options.engine == engine_jit() {
         pkg_check(skip == env::count(), "JIT does not support program arguments");
         driver_jit(input, options);

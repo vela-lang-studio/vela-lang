@@ -9,6 +9,7 @@ frontend/libraries.xeno
 ir/temporaries.xeno
 frontend/calls.xeno
 ir/locals.xeno
+frontend/loan.xeno
 frontend/borrows.xeno
 frontend/expressions.xeno
 frontend/literals.xeno
