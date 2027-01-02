@@ -4,6 +4,8 @@
 
 在 `db537a1` 上重跑，三款工具的[嵌套编译](bootstrap-compact-vm.md)和帮助输出都已通过。相同输入得到相同的九种交付产物。`--version` 和[链接后函数复验](bootstrap-linked-function.md)也已合入。完整编译器仍有宿主操作、资源预算和受证语义等限制。
 
+在 `0a72f5e` 上，已有工具可用 [`bootstrap --rebuild`](bootstrap-rebuild.md) 直接从检出的模块重建三代，逐项检查项目、目标文件和映像。四种启动入口均通过另一次默认构建和独立执行。这项复验只需 Xeno 与本机操作系统。
+
 ## 安装后的验收
 
 在仓库根目录执行。已有三份安装文件时可以直接运行最后一行。首次生成工具的依赖见[统一工具链](bootstrap-toolchain.md)。本次构建、临时目录和缓存均放在 iSCSI。
