@@ -1,20 +1,25 @@
 // State starts with cursor, temporary counter, expression budget, predicate mode,
-// root offset, end of the name index, newest borrowed local, next entry value,
-// first ownership error, newest vector owner and current namespace.
+// root offset, first local, newest borrowed local, next entry value,
+// first ownership error, newest vector owner, current namespace and local bucket start.
+// The function name index follows this header, then local buckets and bindings.
 // Modes are -2 for a proof-only range, -1 for old, 0 in code, 1 in other
 // contracts and 2 + twice the return type for postconditions. Add 1 during collection.
-fn buckets_start() -> i64 {
-    return 11;
-}
-
 fn init_bindings(s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, f: i64) {
     let stop = function_stop(s, functions, f);
     let mut buckets = 8;
     while buckets < (stop - vec::get(functions, f)) / 16 {
         buckets = buckets * 2;
     }
-    let start = buckets_start() + buckets;
-    vec::push(state, start);
+    let base = vec::len(state);
+    let start = base + buckets;
+    vec::set(state, 0, vec::get(functions, f + 2));
+    let mut i = 1;
+    while i < 5 { vec::set(state, i, 0); i = i + 1; }
+    vec::set(state, 5, start);
+    i = 6;
+    while i < 10 { vec::set(state, i, -1); i = i + 1; }
+    vec::set(state, 10, namespace(functions, f));
+    vec::set(state, 11, base);
     while vec::len(state) < start {
         vec::push(state, -1);
     }
@@ -26,18 +31,21 @@ fn locals_start(state: &Vec<i64>) -> i64 {
 }
 
 fn bucket(s: &Vec<i64>, state: &Vec<i64>, name: i64) -> i64 {
-    return name_bucket(s, name, buckets_start(), locals_start(state));
+    return name_bucket(s, name, vec::get(state, 11), locals_start(state));
 }
 
 fn name_bucket(s: &Vec<i64>, name: i64, start: i64, stop: i64) -> i64 {
-    let mask = stop - start - 1;
+    return start + name_hash(s, name, 31, stop - start - 1);
+}
+
+fn name_hash(s: &Vec<i64>, name: i64, factor: i64, mask: i64) -> i64 {
     let mut hash = 0;
     let mut i = name;
     while letter(byte(s, i)) || digit(byte(s, i)) {
-        hash = (hash * 31 + byte(s, i)) & mask;
+        hash = (hash * factor + byte(s, i)) & mask;
         i = i + 1;
     }
-    return start + hash;
+    return hash;
 }
 
 // Local slots: name, type, mutability, moved, loan, previous bucket and loan,
