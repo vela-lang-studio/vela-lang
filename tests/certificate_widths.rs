@@ -125,3 +125,18 @@ fn narrowing_requires_a_proven_range_and_traps_outside_it() {
         "{error:?}"
     );
 }
+
+#[test]
+fn checked_narrowing_has_a_manual_proof_and_an_independent_counterexample() {
+    let proof = include_str!("../proof/examples/checked_octet.lean");
+    let cert = certify(OCTET, Some(proof)).unwrap();
+    replay(
+        &cert.lean,
+        include_str!("../proof/examples/checked_octet_scope.lean"),
+        &[
+            "Vela.object_correct",
+            "Vela.checkedOctetRejectsOverflow",
+            "Vela.cannotIgnoreUpperByte",
+        ],
+    );
+}
