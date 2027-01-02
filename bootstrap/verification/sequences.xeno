@@ -4,10 +4,11 @@ fn mark_sequence(out: &mut Vec<i64>, feature: i64) {
     return;
 }
 
-fn proof_sequence(out: &mut Vec<i64>, ty: i64) -> bool {
+fn proof_data(out: &mut Vec<i64>, ty: i64) -> bool {
     if ty == 3 { mark_sequence(out, 1); return true; }
     if is_vector(ty) { mark_sequence(out, 2); return true; }
     if is_indexed(ty) { mark_sequence(out, 4); return true; }
+    if is_record(ty) { mark_sequence(out, 8); return true; }
     return false;
 }
 

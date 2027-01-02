@@ -12,21 +12,33 @@ fn pack_entry(rows: &Vec<i64>, row: pkg_span) -> tool_entry {
     let executable = pkg_span { start: start, end: i };
     let package = pkg_span { start: i + 1, end: row.end };
     let base = vec::new();
-    let first = pack_path(&base, rows, executable);
+    if pkg_is(rows, executable, "-") {
+        pkg_check(!pkg_is(rows, target, "driver"), "driver needs a compiler entry");
+    } else {
+        let first = pack_path(&base, rows, executable);
+        pkg_check(host_suffix(&first, ".xeno"), "expected executable entry file");
+    }
     let second = pack_path(&base, rows, package);
-    pkg_check(host_suffix(&first, ".xeno") && (host_suffix(&second, ".xeno") || pkg_is(&second, host_filename(&second), "sources")), "expected compiler entry files");
+    pkg_check(host_suffix(&second, ".xeno") || pkg_is(&second, host_filename(&second), "sources"), "expected compiler entry files");
     return tool_entry { target: target, executable: executable, package: package };
 }
 
 fn pack_module(rows: &Vec<i64>, entry: tool_entry, target: &Vec<i64>) -> Vec<i64> {
+    let mut entries = vec::new();
+    if pkg_is(rows, entry.executable, "-") {
+        pkg_append(&mut entries, rows, entry.package);
+        let group = pack_plan(&entries);
+        let mut source = vec::new();
+        pack_files(&mut source, &group);
+        pack_models(&mut source, target);
+        return source;
+    }
     let files = pack_list(target);
     let mut replaced = false;
-    let mut entries = vec::new();
     let mut i = 0;
     while i < vec::len(&files) {
         let item = pack_line(&files, i);
         if pkg_same(&files, item, rows, entry.executable) {
-            pkg_check(!replaced, "repeated compiler entry");
             pkg_append(&mut entries, rows, entry.package);
             replaced = true;
         } else {
@@ -36,5 +48,6 @@ fn pack_module(rows: &Vec<i64>, entry: tool_entry, target: &Vec<i64>) -> Vec<i64
         i = pack_next(&files, item);
     }
     pkg_check(replaced, "compiler entry absent from target");
-    return pack_selected(target, &entries);
+    let selected = pack_plan(&entries);
+    return pack_selected(target, &selected);
 }

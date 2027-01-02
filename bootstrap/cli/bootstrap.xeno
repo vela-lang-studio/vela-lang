@@ -23,7 +23,10 @@ fn driver_package(dir: &Vec<i64>, manifest: &Vec<i64>, sources: &Vec<i64>, span:
 fn driver_bootstrap() {
     pkg_check(env::count() == 3, "bootstrap requires -o NEW_DIRECTORY");
     let option = driver_arg(1);
-    let root = driver_arg(2);
+    let mut root = driver_arg(2);
+    while vec::len(&root) > 1 && vec::get(&root, vec::len(&root) - 1) == 47 {
+        let ignored = vec::pop(&mut root);
+    }
     pkg_check(driver_is(&option, "-o") && pkg_byte(&root, 0) != 45, "bootstrap requires -o NEW_DIRECTORY");
     let mut path = vec::new();
     pkg_text(&mut path, "bootstrap/toolchain");

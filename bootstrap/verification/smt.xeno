@@ -24,6 +24,11 @@ fn sort(smt: &mut Vec<i64>, ty: i64) {
 }
 
 fn arbitrary(smt: &mut Vec<i64>, ty: i64) -> i64 {
+    if is_record(ty) {
+        let id = symbol(smt, ty);
+        arbitrary_elements(smt, id);
+        return id;
+    }
     if is_array(ty) {
         let id = define(smt, ty);
         bit_literal(smt, 14, array_count(ty));

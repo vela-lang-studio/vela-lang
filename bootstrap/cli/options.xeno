@@ -2,7 +2,7 @@
 // current project and a negative output checks the program without publishing.
 struct driver_options {
     input: i64, output: i64, locked: i64, library: i64, emit: i64, ffi: i64,
-    verified: i64, total: i64, solver: i64, smt: i64
+    verified: i64, total: i64, solver: i64, smt: i64, jit: i64, node: i64
 }
 
 fn driver_is(value: &Vec<i64>, word: str) -> bool {
@@ -37,6 +37,11 @@ fn driver_option(arg: &Vec<i64>, options: driver_options, compiler: bool) -> dri
         next.locked = 1;
         return next;
     }
+    if driver_is(arg, "--jit") {
+        pkg_check(next.jit == 0, "duplicate --jit option");
+        next.jit = 1;
+        return next;
+    }
     if driver_is(arg, "--verified") {
         pkg_check(next.verified == 0, "duplicate --verified option");
         next.verified = 1;
@@ -61,18 +66,40 @@ fn driver_option(arg: &Vec<i64>, options: driver_options, compiler: bool) -> dri
     return next;
 }
 
-fn driver_proof_option(arg: &Vec<i64>, index: i64, options: driver_options, build: bool, verify: bool) -> driver_options {
+fn driver_value(arg: &Vec<i64>, index: i64, options: driver_options, links: &mut Vec<i64>,
+                build: bool, verify: bool) -> driver_options {
     let value = driver_arg(index);
     pkg_check(pkg_byte(&value, 0) != 45, "missing option value");
     let mut next = options;
+    if driver_is(arg, "--node") {
+        pkg_check(next.node < 0 && pkg_byte(&value, 0) == 47, "expected one absolute node path");
+        next.node = index;
+        return next;
+    }
     if driver_is(arg, "--solver") {
         pkg_check((build || verify) && next.solver < 0, "unexpected --solver option");
         next.solver = index;
-    } else {
+        return next;
+    }
+    if driver_is(arg, "--emit-smt") {
         pkg_check(verify && next.smt < 0, "unexpected --emit-smt option");
         driver_output(&value);
         next.smt = index;
+        return next;
     }
+    pkg_check(build, "expected a build option");
+    if driver_is(arg, "-o") {
+        pkg_check(next.output < 0, "expected a single build output");
+        driver_output(&value);
+        next.output = index;
+        return next;
+    }
+    if driver_is(arg, "--link") {
+        vec::push(links, index);
+        return next;
+    }
+    pkg_check(driver_is(arg, "--emit") && next.emit < 0, "invalid --emit option");
+    next.emit = driver_build_format(&value);
     return next;
 }
 
@@ -83,44 +110,28 @@ fn driver_options_for(links: &mut Vec<i64>, stop: i64) -> driver_options {
     let compiler = build || verify || driver_is(&command, "check");
     let mut options = driver_options {
         input: -1, output: -1, locked: 0, library: 0, emit: -1, ffi: 0,
-        verified: 0, total: 0, solver: -1, smt: -1
+        verified: 0, total: 0, solver: -1, smt: -1, jit: 0, node: -1
     };
     let mut i = 1;
     while i < stop {
         let arg = driver_arg(i);
-        if driver_is(&arg, "-o") || driver_is(&arg, "--emit") || driver_is(&arg, "--link") {
+        if driver_is(&arg, "-o") || driver_is(&arg, "--emit") || driver_is(&arg, "--link")
+            || driver_is(&arg, "--solver") || driver_is(&arg, "--emit-smt") || driver_is(&arg, "--node") {
             i = i + 1;
-            pkg_check(build && i < stop, "expected a build option value");
-            let value = driver_arg(i);
-            pkg_check(pkg_byte(&value, 0) != 45, "missing option value");
-            if driver_is(&arg, "-o") {
-                pkg_check(options.output < 0, "expected a single build output");
-                driver_output(&value);
-                options.output = i;
-            } else {
-                if driver_is(&arg, "--link") {
-                    vec::push(links, i);
-                } else {
-                    pkg_check(options.emit < 0, "duplicate --emit option");
-                    options.emit = driver_build_format(&value);
-                }
-            }
+            pkg_check(i < stop, "missing option value");
+            options = driver_value(&arg, i, options, links, build, verify);
         } else {
-            if driver_is(&arg, "--solver") || driver_is(&arg, "--emit-smt") {
-                i = i + 1;
-                pkg_check(i < stop, "missing proof option value");
-                options = driver_proof_option(&arg, i, options, build, verify);
+            if pkg_byte(&arg, 0) == 45 {
+                options = driver_option(&arg, options, compiler);
             } else {
-                if pkg_byte(&arg, 0) == 45 {
-                    options = driver_option(&arg, options, compiler);
-                } else {
-                    pkg_check(options.input < 0, "expected a single input");
-                    options.input = i;
-                }
+                pkg_check(options.input < 0, "expected a single input");
+                options.input = i;
             }
         }
         i = i + 1;
     }
+    pkg_check(options.jit == 0 || driver_is(&command, "run"), "--jit requires run");
+    pkg_check(options.node < 0 || options.jit != 0, "--node requires --jit");
     pkg_check(!build || options.output >= 0, "build requires -o FILE");
     pkg_check(build || options.ffi == 0, "--allow-ffi requires build");
     pkg_check(build || options.verified == 0, "--verified requires build");

@@ -24,6 +24,7 @@ def paths(file):
 
 
 def emit_sources(bootstrap, target):
+    selected = set()
     for entry in paths(bootstrap / "targets" / target):
         item = bootstrap / entry
         sources = [item]
@@ -32,6 +33,9 @@ def emit_sources(bootstrap, target):
         for source in sources:
             if source.suffix != ".xeno":
                 raise ValueError(f"expected a Xeno source file: {source}")
+            if source in selected:
+                raise ValueError(f"repeated compiler entry {source}")
+            selected.add(source)
             # Preserve physical CRLFs and byte positions within each file.
             print(source.read_bytes().decode("utf-8"))
 
@@ -76,7 +80,7 @@ def emit_models(root, target):
     data = (root / "bootstrap/models").read_bytes().decode("utf-8").replace("\r\n", "\n")
     for line in data.removesuffix("\n").split("\n"):
         match = re.fullmatch(
-            r"([a-z][a-z0-9_]*) ([A-Za-z_][A-Za-z0-9_]*) ([A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*\.(?:lean|smt2))", line
+            r"([a-z][a-z0-9_]*) ([A-Za-z_][A-Za-z0-9_]*) ([A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*\.(?:lean|smt2|cjs))", line
         )
         if not match:
             raise ValueError("invalid model entry")

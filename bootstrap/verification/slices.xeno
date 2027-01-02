@@ -1,6 +1,11 @@
 fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
-    if vec::len(fields) != 0 { unsupported(out); }
-    emit_local(out, state, binding, id);
+    if vec::len(fields) != 0 {
+        let index = (binding - locals_start(state)) / local_size();
+        record_step(out, 0x10006, vec::get(state, binding), id, index, 0);
+        vec::push(out, array_region(fields));
+    } else {
+        emit_local(out, state, binding, id);
+    }
     return;
 }
 

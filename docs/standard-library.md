@@ -24,6 +24,8 @@
 
 [`env` 和 `fs`](host.md)使用 `Vec<u8>` 保留原始字节。`env::count()` 和 `env::arg(i)` 忽略程序名。`fs::read` 和 `fs::list` 只在成功后更新缓冲区。`fs::create` 独占创建文件。`fs::cwd` 和 `fs::mkdir` 处理工作目录和单层目录创建。`fs::lock`、`fs::unlock` 协调访问，`fs::replace` 按预期旧字节替换普通文件。Linux x86-64 应用可从解释器、直接 ELF、优化原生路径和[两种自举编译器](bootstrap-driver.md)使用。契约与可移植的 Wasm 子集不包含宿主文件状态。
 
+[子进程](process.md)使用 `process::run` 和 `process::run_quiet` 传递显式工具路径、原始参数和二进制输入。前者继承标准错误，后者在标准错误非空时拒绝接收结果。两者都等待直接子进程退出。程序权限、环境、等待时间和内存用量由宿主管理。
+
 ## 数值与对齐
 
 [数值库](../std/math.xeno)和[内存对齐](../std/mem.xeno)用 Xeno 编写，参数和返回值均为 `i64`。在单文件和项目中直接使用模块名。无需额外依赖或宿主库。完整用例见[对齐一个数据区](../examples/verified/alignment.xeno)。

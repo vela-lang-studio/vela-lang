@@ -30,6 +30,7 @@ fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, star
         let op = proof_step(out, i);
         if op.kind == 6 { note_effect(&mut effects, proof_slot(op.a), false); }
         if op.kind >= 22 && op.kind <= 24 { note_effect(&mut effects, op.a, op.kind == 24); }
+        if op.kind == 0x10003 || op.kind == 0x10005 { note_effect(&mut effects, op.a, false); }
         if op.kind == 29 { note_effect(&mut effects, op.a, true); }
         if op.kind == 12 || op.kind == 16 {
             let mut j = 0;

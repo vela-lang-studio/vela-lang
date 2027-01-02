@@ -83,7 +83,7 @@ fn freshen_slot(smt: &mut Vec<i64>, state: &mut Vec<i64>, slot: i64, keep_length
         read_element(smt, original);
         smt_line(smt, "))");
     } else {
-        if keep_length {
+        if keep_length && (is_slice(type_of(original)) || is_vector(type_of(original))) {
             let length = sequence_length(smt, original);
             value_id = with_length(smt, unknown, length);
         }

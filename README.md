@@ -83,7 +83,7 @@ scripts/bootstrap-native.sh --cross
 
 ## 文档
 
-[编译器分包与依赖方向](docs/compiler-packages.md) · [参数与文件](docs/host.md) · [自举依赖解析](docs/bootstrap-lock.md) · [自举 C ABI](docs/bootstrap-cabi.md) · [自举向量切片](docs/bootstrap-vector-windows.md)
+[编译器分包与依赖方向](docs/compiler-packages.md) · [参数与文件](docs/host.md) · [子进程](docs/process.md) · [自举依赖解析](docs/bootstrap-lock.md) · [自举 C ABI](docs/bootstrap-cabi.md) · [自举向量切片](docs/bootstrap-vector-windows.md)
 
 [核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [定宽整数](docs/integers.md) · [结构体和布局](docs/records.md) · [定长数组](docs/arrays.md) · [整数向量](docs/typed-vectors.md) · [切片](docs/slices.md) · [向量窗口](docs/vector-windows.md) · [项目构建](docs/packages.md) · [项目测试](docs/project-tests.md) · [独立开发库](docs/project-libraries.md) · [添加与移除离线依赖](docs/project-deps.md) · [增量构建](docs/incremental.md) · [直接 ELF](docs/fast.md) · [开发构建的整数与向量](docs/fast-integers.md) · [优化与 C ABI](docs/native.md) · [C 缓冲区](docs/c-buffers.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [字节序](docs/bytes.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [序列契约](docs/heap-proof.md) · [入口值](docs/entry-values.md) · [写入范围](docs/write-ranges.md) · [机器码证书](docs/certificates.md) · [本地调用证明](docs/certificate-calls.md) · [分支证明及栈上界](docs/certificate-joins.md) · [循环与回跳证明](docs/certificate-loops.md) · [多个局部的更新](docs/certificate-state.md) · [循环内分支](docs/certificate-branches.md) · [指令数上界](docs/certificate-steps.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 

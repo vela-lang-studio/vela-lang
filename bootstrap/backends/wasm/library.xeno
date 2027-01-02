@@ -1,3 +1,7 @@
 pub fn build(input: Vec<i64>) -> Vec<i64> {
     return compile_wasm(input);
 }
+
+pub fn for_execution(input: Vec<i64>, info: &mut Vec<i64>) -> Vec<i64> {
+    return wasm_program(input, info);
+}
