@@ -50,7 +50,7 @@ fn begin_object(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i
 
     vec::push(out, 0);
     // A function's label at 3+f is followed by its external symbol's
-    // value, size and string table offset. Ordinary functions stay local.
+    // value, size, string offset and import site. Ordinary functions stay local.
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
         if f == entry || abi(functions, f) != 0 {
@@ -78,7 +78,10 @@ fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let code = vec::get(out, 3);
     let mut f = vec::get(functions, 0);
     while f < vec::len(functions) {
-        check(abi(functions, f) != 1, vec::get(functions, f), "object imports are unsupported");
+        if abi(functions, f) == 1 && vec::get(out, 3 + f) < 0 {
+            let site = import_function(out, functions, f);
+            vec::set(out, 7 + f, site - code);
+        }
         if f == entry || abi(functions, f) == 2 {
             let start = vec::len(out);
             if f == entry { export_main(out, functions, f); } else { export_function(out, functions, f); }
@@ -94,18 +97,32 @@ fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     zero_until(out, symbols + 24);
     f = vec::get(functions, 0);
     while f < vec::len(functions) {
-        if f == entry || abi(functions, f) == 2 {
+        if f == entry || abi(functions, f) == 2 || vec::get(out, 7 + f) != 0 {
             let name = vec::get(out, 6 + f);
             let value = vec::get(out, 4 + f);
             let size = vec::get(out, 5 + f);
             dword(out, name);
-            dword(out, 0x00010012); // global function defined in section 1
+            // STB_GLOBAL | STT_FUNC. Imports have section index SHN_UNDEF.
+            if abi(functions, f) == 1 { dword(out, 0x12); } else { dword(out, 0x00010012); }
             qword(out, value);
             qword(out, size);
         }
         f = next_function(functions, f);
     }
 
+    let relocations = vec::len(out);
+    let mut symbol = 1;
+    f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        let site = vec::get(out, 7 + f);
+        if site != 0 {
+            qword(out, site);
+            qword(out, (symbol << 32) | 4); // R_X86_64_PLT32
+            qword(out, -4); // the PC points just past the displacement
+        }
+        if f == entry || abi(functions, f) == 2 || site != 0 { symbol = symbol + 1; }
+        f = next_function(functions, f);
+    }
     let strings = vec::len(out);
     vec::push(out, 0);
     let code_name = table_name(out, strings, ".text");
@@ -113,17 +130,26 @@ fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     let str_name = table_name(out, strings, ".strtab");
     let sh_name = table_name(out, strings, ".shstrtab");
     let stack_name = table_name(out, strings, ".note.GNU-stack");
+    let mut sections = 6;
+    let mut rel_name = 0;
+    if relocations != strings {
+        rel_name = table_name(out, strings, ".rela.text");
+        sections = 7;
+    }
     let string_size = vec::len(out) - strings;
     align_file(out, 8);
     let headers = vec::len(out);
     set_dword(out, h + 40, headers - h);
-    set_dword(out, h + 60, 6 + (4 << 16));
+    set_dword(out, h + 60, sections + (4 << 16));
     zero_until(out, headers + 64);
     object_section(out, code_name, 1, 6, code, code_size, 0, 0, 16, 0);
-    object_section(out, sym_name, 2, 0, symbols, strings - symbols, 3, 1, 8, 24);
+    object_section(out, sym_name, 2, 0, symbols, relocations - symbols, 3, 1, 8, 24);
     object_section(out, str_name, 3, 0, h + 64, code - h - 64, 0, 0, 1, 0);
     object_section(out, sh_name, 3, 0, strings, string_size, 0, 0, 1, 0);
     object_section(out, stack_name, 1, 0, headers, 0, 0, 0, 1, 0);
+    if relocations != strings {
+        object_section(out, rel_name, 4, 64, relocations, strings - relocations, 2, 1, 8, 24);
+    }
     check(vec::len(out) - h <= 0x7fffffff, 0, "object exceeds the 2 GiB relative-address range");
     return;
 }
