@@ -22,6 +22,14 @@ pub(super) fn variable(args: &[Value]) -> bool {
     true
 }
 
+pub(super) fn image(out: &Value) -> bool {
+    let Ok(bytes) = std::fs::read("/proc/self/exe") else {
+        return false;
+    };
+    *out.vector().borrow_mut() = bytes.into_iter().map(i64::from).collect();
+    true
+}
+
 pub(super) fn write_stderr(arg: &Value) -> bool {
     let bytes = arg.elements().iter().map(|&n| n as u8).collect::<Vec<_>>();
     let mut pending = bytes.as_slice();

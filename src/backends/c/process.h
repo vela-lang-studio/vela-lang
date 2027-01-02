@@ -113,6 +113,20 @@ static inline long xeno_rt_capture(long fd, xeno_rt_vec *out, size_t pos) {
     return result;
 }
 
+static inline _Bool xeno_rt_process_image(xeno_rt_vec *out, size_t pos) {
+    long fd = xeno_rt_sys(2, (long)"/proc/self/exe", 0x80000, 0, 0); // open(O_CLOEXEC)
+    if (fd < 0) return 0;
+    xeno_rt_vec bytes = {0};
+    long status = xeno_rt_capture(fd, &bytes, pos);
+    if (xeno_rt_sys(3, fd, 0, 0, 0) < 0 || status < 0) {
+        xeno_rt_drop(&bytes);
+        return 0;
+    }
+    xeno_rt_drop(out);
+    *out = bytes;
+    return 1;
+}
+
 static inline long xeno_rt_memfd(void) {
     return xeno_rt_sys(319, (long)"xeno", 1, 0, 0); // memfd_create(MFD_CLOEXEC)
 }

@@ -82,3 +82,26 @@ fn vm_from_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>, pos: i64) {
     }
     return;
 }
+
+// The running host may exceed the whole guest heap. Reserve a complete
+// block before replacing the caller's bytes, and charge failed reads too.
+fn vm_image_bytes(heap: &mut Vec<i64>, v: i64, bytes: &Vec<u8>, pos: i64) -> bool {
+    let count = vec::len(bytes);
+    let remaining = vec::get(heap, 0);
+    if count > remaining {
+        vm_work(heap, remaining, pos);
+        return false;
+    }
+    let current = vec::get(heap, v);
+    if count > vm_capacity(heap, current) {
+        let block = vm_try_alloc(heap, count);
+        if block == 0 {
+            vm_work(heap, count, pos);
+            return false;
+        }
+        vm_free(heap, current);
+        vec::set(heap, v, block);
+    }
+    vm_from_bytes(heap, v, bytes, pos);
+    return true;
+}

@@ -428,6 +428,10 @@ impl Emitter<'_> {
                 self.runtime.process = true;
                 "xeno_rt_process_write_stderr"
             }
+            Builtin::Host(HostOp::ProcessImage) => {
+                self.runtime.process = true;
+                "xeno_rt_process_image"
+            }
             Builtin::Host(HostOp::ProcessRun(mode)) => {
                 self.runtime.process = true;
                 match mode {

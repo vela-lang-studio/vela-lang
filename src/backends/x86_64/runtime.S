@@ -530,6 +530,13 @@ failure slice_bounds, "slice out of bounds"
 
 # Read into a temporary mapping. Only replace the caller's owner on success.
 # rdi = path slot, rsi = output slot, rcx = source position.
+.Lself_path:
+    .asciz "/proc/self/exe"
+.global process_image
+process_image:
+    mov rsi, rdi
+    mov edx, -1
+    jmp .Lread_open
 .global fs_read
 fs_read:
     xor edx, edx
@@ -546,6 +553,15 @@ fs_list:
     push 0                  # temporary vector
     mov r14, rsi
     mov r15, rcx
+    cmp ebx, -1
+    jne .Lread_path
+    xor ebx, ebx
+    lea rdi, [rip + .Lself_path]
+    mov esi, 0x80000        # O_RDONLY | O_CLOEXEC
+    mov eax, 2              # open fixed image link
+    syscall
+    jmp .Lread_fd
+.Lread_path:
     sub rsp, 4096
     mov rsi, rsp
     call .Lpath
@@ -555,6 +571,7 @@ fs_list:
     mov esi, ebx
     call .Lopen
     add rsp, 4096
+.Lread_fd:
     test rax, rax
     js .Lread_failed
     mov r13, rax

@@ -49,6 +49,11 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
         return 0;
     }
     if matches(s, name, "process") {
+        if matches(s, member, "image") {
+            check(n == 1, name, "invalid arguments");
+            require_kind(type_of(vec::get(args, 0)), vector_type(9, 2), first_pos);
+            return 2;
+        }
         if matches(s, member, "write_stderr") {
             check(n == 1, name, "invalid arguments");
             shared_bytes(type_of(vec::get(args, 0)), first_pos);
