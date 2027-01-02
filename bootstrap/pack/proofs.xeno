@@ -1,20 +1,39 @@
-fn pack_model(out: &mut Vec<i64>, name: str, file: str) {
-    let mut path = vec::new();
-    pkg_text(&mut path, file);
-    let source = pack_read(&path);
-    pkg_text(out, "fn lean_");
-    pkg_text(out, name);
-    pkg_text(out, "() -> str { return ");
-    pack_quoted(out, &source, pkg_all(&source));
-    pkg_text(out, "; }\n");
-    return;
+// A model row associates a target with a string function and a repository file.
+fn pack_word(data: &Vec<i64>, start: i64, end: i64, target: bool) -> pkg_span {
+    let mut i = start;
+    while i < end && vec::get(data, i) != 32 {
+        let b = vec::get(data, i);
+        let mut letter = pkg_letter(b);
+        if target { letter = b >= 97 && b <= 122 || i > start && b == 95; }
+        pkg_check(letter || i > start && pkg_digit(b), "invalid model identifier");
+        i = i + 1;
+    }
+    pkg_check(i > start && i < end, "invalid model entry");
+    return pkg_span {start: start, end: i};
 }
 
-fn pack_models(out: &mut Vec<i64>) {
-    pack_model(out, "model", "proof/Compiler.lean");
-    pack_model(out, "loop", "proof/Loop.lean");
-    pack_model(out, "steps", "proof/Steps.lean");
-    pack_model(out, "prefix", "proof/Prefix.lean");
-    pack_model(out, "calls", "proof/Calls.lean");
+fn pack_models(out: &mut Vec<i64>, target: &Vec<i64>) {
+    let mut file = vec::new();
+    pkg_text(&mut file, "bootstrap/models");
+    let rows = pack_read(&file);
+    pkg_check(vec::len(&rows) > 0, "empty model list");
+    let base = vec::new();
+    let mut i = 0;
+    while i < vec::len(&rows) {
+        let row = pack_line(&rows, i);
+        let owner = pack_word(&rows, i, row.end, true);
+        let name = pack_word(&rows, owner.end + 1, row.end, false);
+        let path = pack_path(&base, &rows, pkg_span { start: name.end + 1, end: row.end });
+        pkg_check(host_suffix(&path, ".lean") || host_suffix(&path, ".smt2"), "invalid model path");
+        if pkg_same(&rows, owner, target, pkg_all(target)) {
+            let source = pack_read(&path);
+            pkg_text(out, "fn ");
+            pkg_append(out, &rows, name);
+            pkg_text(out, "() -> str { return ");
+            pack_quoted(out, &source, pkg_all(&source));
+            pkg_text(out, "; }\n");
+        }
+        i = pack_next(&rows, row);
+    }
     return;
 }

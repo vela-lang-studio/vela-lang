@@ -1,0 +1,99 @@
+// Use a raw string delimiter longer than any sequence of hashes after a
+// quotation mark in the proof. Only the model's inputProof interprets it.
+fn proof_hashes(proof: &Vec<i64>) -> i64 {
+    let mut count = 1;
+    let mut i = 0;
+    while i < vec::len(proof) {
+        if vec::get(proof, i) == 34 {
+            let mut j = i + 1;
+            while byte(proof, j) == 35 { j = j + 1; }
+            if j - i > count { count = j - i; }
+            i = j;
+        } else {
+            i = i + 1;
+        }
+    }
+    return count;
+}
+
+fn print_hashes(n: i64) {
+    let mut i = 0;
+    while i < n { io::write(35); i = i + 1; }
+    return;
+}
+
+fn print_lean(data: &Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(data) {
+        io::write(vec::get(data, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn print_user_contract(plan: CertificatePlan, proof: &Vec<i64>) {
+    let hashes = proof_hashes(proof);
+    io::print("\ntheorem user_contract : ");
+    io::print(model_scope(plan));
+    io::print("Meets subject");
+    io::print(model_tail(plan));
+    io::print(" := inputProof r");
+    print_hashes(hashes);
+    io::write(34);
+    print_lean(proof);
+    io::write(34);
+    print_hashes(hashes);
+    io::print("\n\n");
+    return;
+}
+
+// A translation theorem is independent of the source-level SMT result.
+// Only a proof of Meets can be linked into the stronger Certified theorem.
+fn emit_theorem(plan: CertificatePlan, subject: &Vec<i64>, code: &Vec<u8>, proof: &Vec<i64>, automatic: bool) {
+    let scope = model_scope(plan);
+    io::println(lean_model());
+    if plan.head >= 0 {
+        io::println(lean_loop());
+        io::print(lean_steps());
+    }
+    if plan.call >= 0 {
+        io::println(lean_prefix());
+        io::print(lean_calls());
+    }
+    io::write(10);
+    print_lean(subject);
+    io::print("def text : List Nat := [");
+    let mut i = 0;
+    while i < vec::len(code) {
+        if i > 0 { io::print(", "); }
+        io::print(i64(vec::get(code, i)));
+        i = i + 1;
+    }
+    io::print("]\n\n");
+    if !automatic { print_user_contract(plan, proof); }
+    io::print("set_option maxRecDepth 16384 in\ntheorem object_correct : ");
+    io::print(scope);
+    if automatic {
+        io::print("Preserves subject text");
+        io::print(model_tail(plan));
+        io::print(" := ");
+    } else {
+        io::print("Certified subject text");
+        io::print(model_tail(plan));
+        io::print(" :=\n  ");
+        io::print(scope);
+        io::print("link (");
+    }
+    io::print(scope);
+    io::print(model_translation(plan));
+    io::print(" subject text (by rfl)");
+    if !automatic { io::print(") user_contract"); }
+    io::print("\n\nend Xeno\n");
+    i = 0;
+    while i < theorem_count(plan.head >= 0) {
+        io::print("#print axioms ");
+        io::println(theorem_name(i));
+        i = i + 1;
+    }
+    return;
+}

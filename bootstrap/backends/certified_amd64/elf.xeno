@@ -1,0 +1,101 @@
+// Reconstruct the complete canonical ELF around the supplied text. Lean
+// checks the text itself against the machine model by definitional equality.
+fn elf_zeros(data: &mut Vec<u8>, size: i64) {
+    while vec::len(data) < size { vec::push(data, u8(0)); }
+    return;
+}
+
+fn elf_section(data: &mut Vec<u8>, base: i64, name: i64, kind: i64, flags: i64,
+    offset: i64, size: i64, align: i64) {
+    set_little(data, base, 4, name);
+    set_little(data, base + 4, 4, kind);
+    set_little(data, base + 8, 8, flags);
+    set_little(data, base + 24, 8, offset);
+    set_little(data, base + 32, 8, size);
+    set_little(data, base + 48, 8, align);
+    return;
+}
+
+fn certificate_object(out: &Vec<i64>, code: &Vec<u8>) -> Vec<u8> {
+    let mut data = vec::new(u8);
+    elf_zeros(&mut data, 64);
+    set_little(&mut data, 0, 7, 0x010102464c457f);
+    set_little(&mut data, 16, 4, 0x003e0001);
+    set_little(&mut data, 20, 4, 1);
+    set_little(&mut data, 52, 2, 64);
+    set_little(&mut data, 58, 2, 64);
+    set_little(&mut data, 60, 2, 6);
+    set_little(&mut data, 62, 2, 3);
+    let mut i = 0;
+    while i < vec::len(code) {
+        vec::push(&mut data, vec::get(code, i));
+        i = i + 1;
+    }
+    let digest = vec::len(&data);
+    let source = vec::get(out, 2);
+    i = source;
+    while i < source + 32 {
+        vec::push(&mut data, u8(vec::get(out, i)));
+        i = i + 1;
+    }
+    let strings = vec::len(&data);
+    let names = "\0.text\0.symtab\0.strtab\0.note.GNU-stack\0.xeno.source\0";
+    i = 0;
+    while i < text::len(names) {
+        vec::push(&mut data, u8(text::byte(names, i)));
+        i = i + 1;
+    }
+    i = source + 32;
+    while vec::get(out, i) != 0 {
+        vec::push(&mut data, u8(vec::get(out, i)));
+        i = i + 1;
+    }
+    vec::push(&mut data, u8(0));
+    let size = vec::len(&data) - strings;
+    let symbols = ((vec::len(&data) + 7) / 8) * 8;
+    let sections = symbols + 48;
+    elf_zeros(&mut data, sections + 384);
+    set_little(&mut data, 40, 8, sections);
+    set_little(&mut data, symbols + 24, 4, text::len(names));
+    set_little(&mut data, symbols + 28, 1, 0x12);
+    set_little(&mut data, symbols + 30, 2, 1);
+    set_little(&mut data, symbols + 40, 8, vec::len(code));
+    elf_section(&mut data, sections + 64, 1, 1, 6, 64, vec::len(code), 16);
+    elf_section(&mut data, sections + 128, 7, 2, 0, symbols, 48, 8);
+    elf_section(&mut data, sections + 192, 15, 3, 0, strings, size, 1);
+    elf_section(&mut data, sections + 256, 23, 1, 0, strings, 0, 1);
+    elf_section(&mut data, sections + 320, 39, 1, 0, digest, 32, 1);
+    set_little(&mut data, sections + 168, 4, 3);
+    set_little(&mut data, sections + 172, 4, 1);
+    set_little(&mut data, sections + 184, 8, 24);
+    return data;
+}
+
+fn certified_text(out: &Vec<i64>, data: Vec<u8>) -> Vec<u8> {
+    let n = vec::len(&data);
+    let message = "certified object mismatch";
+    check(n >= 64 + 384, 0, message);
+    // Only use the proposed size to make a bounded copy. Offsets, sizes,
+    // padding and every other byte are covered by the comparison below.
+    let mut size = 0;
+    let mut i = 0;
+    while i < 8 {
+        size = size | (i64(vec::get(&data, n - 384 + 96 + i)) << (8 * i));
+        i = i + 1;
+    }
+    check(size > 0 && size <= n - 384 - 64, 0, message);
+    let mut code = vec::new(u8);
+    i = 0;
+    while i < size {
+        vec::push(&mut code, vec::get(&data, 64 + i));
+        i = i + 1;
+    }
+    let expected = certificate_object(out, &code);
+    check(vec::len(&expected) == n, 0, message);
+    i = 0;
+    while i < n {
+        check(vec::get(&expected, i) == vec::get(&data, i), 0, message);
+        i = i + 1;
+    }
+    return code;
+}
