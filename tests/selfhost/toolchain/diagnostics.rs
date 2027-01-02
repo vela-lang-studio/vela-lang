@@ -378,3 +378,42 @@ fn interpreter_identifies_the_unsupported_import_or_missing_entry_in_an_abi_decl
         );
     }
 }
+
+#[test]
+fn interpreter_limits_identify_the_rejected_instruction_or_call_site() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let tool = tools(root);
+    let check = |source: &str, at: usize, location: &str, output: &str, limit: &str| {
+        fs::write(root.join("limits.xeno"), source).unwrap();
+        let out = run(root, &tool, &["run", "limits.xeno"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            out.stdout,
+            format!("{output}\n#error byte {at} interpreter {limit} limit exceeded\n").as_bytes()
+        );
+        assert!(
+            out.stderr
+                .starts_with(format!("limits.xeno:{location}\n").as_bytes()),
+            "{out:?}"
+        );
+    };
+    for (count, limit) in [(0, "stack"), (800, "memory")] {
+        let mut source = String::from("fn again()->i64 {");
+        for i in 0..count {
+            source.push_str(&format!("let x{i}={i};"));
+        }
+        source.push_str("\n return again();}\nfn main()->i64{return again();}");
+        check(&source, source.find("again();").unwrap(), "2:9", "", limit);
+    }
+    let exhausted = "fn main(){let mut i=0;while i<111109{i=i+1;}
+        io::write(65);io::write(66);io::write(67);io::write(68);io::write(69);io::write(70);
+        io::write(71);return;}";
+    check(
+        exhausted,
+        exhausted.rfind("io::write").unwrap(),
+        "3:9",
+        "ABCDEF",
+        "instruction",
+    );
+}
