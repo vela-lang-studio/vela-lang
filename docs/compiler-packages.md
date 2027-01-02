@@ -34,3 +34,9 @@ cargo test --offline --locked --test selfhost --test bootstrap_object --test boo
 ```
 
 [自举项目驱动](bootstrap-driver.md)说明如何只用二代编译器检查项目和生成目标文件。另见[可重定位对象](bootstrap-object.md)和[库与头文件](bootstrap-libraries.md)的跨代校验。
+
+## 为交叉编译留出余地
+
+[V17](requirements.md)只约束设计。编译器和构建工具在主机上运行。以后可由构建计划单独指定产物面向的平台，将布局、调用约定、指令集、对象格式、运行时和链接输入交给对应的语义查询、后端与链接器。新增前端规则避免从编译器进程的指针宽度、字节序推断目标布局。构建结束与运行目标程序保持分离。
+
+将来支持多目标时，机器码缓存和证明证据应区分目标与 ABI，不能直接沿用另一平台的结果。目前保留现有 Linux x86-64 与 Wasm 路径。`bootstrap/targets` 仅选择编译器源码组合。此次没有增加配置、选项或平台实现。
