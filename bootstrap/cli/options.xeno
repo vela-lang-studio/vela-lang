@@ -1,6 +1,6 @@
 // Input and output refer to argument indices. A negative input selects the
 // current project and a negative output checks the program without publishing.
-struct driver_options { input: i64, output: i64, locked: i64 }
+struct driver_options { input: i64, output: i64, locked: i64, library: i64, emit: i64 }
 
 fn driver_is(value: &Vec<i64>, word: str) -> bool {
     return pkg_is(value, pkg_all(value), word);
@@ -27,34 +27,50 @@ fn driver_output(path: &Vec<i64>) {
     return;
 }
 
-fn driver_options_for(build: bool) -> driver_options {
-    let mut input = -1;
-    let mut output = -1;
-    let mut locked = 0;
+fn driver_option(arg: &Vec<i64>, options: driver_options, compiler: bool) -> driver_options {
+    let mut next = options;
+    if driver_is(arg, "--locked") {
+        pkg_check(next.locked == 0, "duplicate --locked option");
+        next.locked = 1;
+        return next;
+    }
+    if driver_is(arg, "--lib") {
+        pkg_check(compiler && next.library == 0, "unexpected --lib option");
+        next.library = 1;
+        return next;
+    }
+    pkg_check(driver_is(arg, "--offline"), "unsupported option");
+    return next;
+}
+
+fn driver_options_for(build: bool, compiler: bool) -> driver_options {
+    let mut options = driver_options { input: -1, output: -1, locked: 0, library: 0, emit: 0 };
     let mut i = 1;
     while i < env::count() {
         let arg = driver_arg(i);
-        if driver_is(&arg, "-o") {
+        if driver_is(&arg, "-o") || driver_is(&arg, "--emit") {
             i = i + 1;
-            pkg_check(build && output < 0 && i < env::count(), "expected a single build output");
-            let path = driver_arg(i);
-            pkg_check(pkg_byte(&path, 0) != 45, "missing value for -o");
-            driver_output(&path);
-            output = i;
-        } else {
-            if driver_is(&arg, "--locked") {
-                pkg_check(locked == 0, "duplicate --locked option");
-                locked = 1;
+            pkg_check(build && i < env::count(), "expected a build option value");
+            let value = driver_arg(i);
+            pkg_check(pkg_byte(&value, 0) != 45, "missing option value");
+            if driver_is(&arg, "-o") {
+                pkg_check(options.output < 0, "expected a single build output");
+                driver_output(&value);
+                options.output = i;
             } else {
-                if !driver_is(&arg, "--offline") {
-                    pkg_check(pkg_byte(&arg, 0) != 45, "unsupported option");
-                    pkg_check(input < 0, "expected a single input");
-                    input = i;
-                }
+                pkg_check(options.emit == 0 && driver_is(&value, "obj"), "unsupported or duplicate --emit option");
+                options.emit = 1;
+            }
+        } else {
+            if pkg_byte(&arg, 0) == 45 {
+                options = driver_option(&arg, options, compiler);
+            } else {
+                pkg_check(options.input < 0, "expected a single input");
+                options.input = i;
             }
         }
         i = i + 1;
     }
-    pkg_check(!build || output >= 0, "build requires -o FILE");
-    return driver_options { input: input, output: output, locked: locked };
+    pkg_check(!build || options.output >= 0, "build requires -o FILE");
+    return options;
 }

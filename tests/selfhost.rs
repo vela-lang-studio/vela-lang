@@ -223,3 +223,71 @@ fn a_second_generation_driver_resolves_then_reopens_an_offline_graph() {
     success(run(&root, &driver, &["check"]));
     assert_eq!(fs::read(&path).unwrap(), expected);
 }
+
+#[test]
+fn the_driver_builds_distinct_application_and_library_objects_for_the_linker() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = compile_driver(dir);
+    let root = dir.join("dual");
+    copy_project(Path::new("examples/offline"), &root);
+    let library = root.join("src/lib.xeno");
+    fs::write(&library, "pub fn answer()->i64 {return 42;}").unwrap();
+    success(run(&root, &driver, &["check", "--lib", "--locked"]));
+    for args in [
+        &["build", "--lib", "-o", "bad"][..],
+        &["build", "--lib", "--emit", "obj", "-o", "bad"],
+        &["build", "--emit", "obj", "--emit", "obj", "-o", "bad"],
+        &["build", "--lib", "--lib", "-o", "bad"],
+        &["build", "src/main.xeno", "--lib", "-o", "bad"],
+        &["tree", "--lib"],
+        &["check", "--emit", "obj"],
+    ] {
+        assert!(!run(&root, &driver, args).status.success(), "{args:?}");
+        assert!(!root.join("bad").exists());
+    }
+    fs::write(&library, include_str!("../examples/ffi/math.xeno")).unwrap();
+    success(run(
+        &root,
+        &driver,
+        &["build", "--locked", "--lib", "--emit", "obj", "-o", "lib.o"],
+    ));
+    success(run(
+        &root,
+        &driver,
+        &["build", "--offline", "--emit", "obj", "-o", "app.o"],
+    ));
+    for item in ["app.o", "lib.o"] {
+        let p = root.join(item);
+        let data = fs::read(&p).unwrap();
+        assert!(data.starts_with(b"\x7fELF"));
+        assert_eq!(&data[16..18], &[1, 0]);
+        assert_eq!(p.metadata().unwrap().permissions().mode() & 0o111, 0);
+    }
+    for (format, name, object) in [
+        ("exe", "demo", "app.o"),
+        ("shared", "libmath.so", "lib.o"),
+        ("static", "libmath.a", "lib.o"),
+    ] {
+        success(
+            Command::new(env!("CARGO_BIN_EXE_xeno"))
+                .args(["link", "--emit", format, "-o", name, object])
+                .current_dir(&root)
+                .output()
+                .unwrap(),
+        );
+    }
+    assert_eq!(success(run(&root, &root.join("demo"), &[])), b"42\n");
+    fs::write(root.join("client.c"),"#include <stdint.h>\nint64_t v_add(int64_t,int64_t);\nint main(void){return v_add(39,3)!=42;}\n").unwrap();
+    for lib in ["libmath.a", "libmath.so"] {
+        success(
+            Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+                .args(["client.c", lib, "-Wl,-rpath,$ORIGIN", "-o", "client"])
+                .current_dir(&root)
+                .output()
+                .unwrap(),
+        );
+        success(run(&root, &root.join("client"), &[]));
+    }
+}
