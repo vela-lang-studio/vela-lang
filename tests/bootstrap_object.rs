@@ -12,6 +12,8 @@ mod abi;
 mod buffers;
 #[path = "support/child.rs"]
 mod child;
+#[path = "bootstrap_object/codegen.rs"]
+mod codegen;
 #[path = "bootstrap_object/division.rs"]
 mod division;
 #[path = "support/linked_image.rs"]
