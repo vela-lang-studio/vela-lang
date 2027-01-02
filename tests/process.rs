@@ -117,3 +117,20 @@ fn process_is_a_host_call_with_two_shared_arguments_and_an_exclusive_result() {
     let valid = "fn process(a:&Vec<u8>, b:&mut Vec<u8>)->i64 {return process::run(a,a,b);} fn main(){return;}";
     xeno::compile(valid).unwrap();
 }
+
+#[test]
+fn process_does_not_reserve_additional_c_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let c = xeno::compile(process::ABI_NAMES)
+        .unwrap()
+        .emit_c(xeno::NativeTarget::Executable)
+        .unwrap();
+    fs::write(dir.join("program.c"), c).unwrap();
+    ok(
+        Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .current_dir(dir)
+            .args(["-std=c11", "-pedantic-errors", "program.c", "-o", "program"]),
+    );
+    assert_eq!(ok(&mut Command::new(dir.join("program"))), b"42\n");
+}
