@@ -44,6 +44,7 @@ fn six_linked_callers_receive_the_certified_result_above_their_unchanged_frame()
             .unwrap(),
     );
     proof.push_str(include_str!("../proof/LoanActionSpec.lean"));
+    proof.push_str(include_str!("../proof/PrivateABI.lean"));
     proof.push_str(include_str!("../proof/LoanAdapter.lean"));
     proof.push_str(include_str!("../proof/LoanSites.lean"));
     proof.push_str(std::str::from_utf8(&image).unwrap());

@@ -1,4 +1,5 @@
 namespace Borrow.Adapter
+open Xeno.ABI
 
 example : continuation linked.entry forward = linked.entry + 26 ∧
     continuation linked.bridge adapter = linked.bridge + 74 ∧
@@ -33,6 +34,6 @@ example (s : State) (ra : Xeno.Word) : call ra (fun _ => none) s = none := by
 
 example (s : State) (ra : Xeno.Word) (wrong : Reply) (h : wrong.pc ≠ ra) :
     call ra (fun _ => some wrong) s = none := by
-  simp [call, push, h]
+  simp [call, push, resume, h]
 
 end Borrow.Adapter

@@ -17,7 +17,7 @@ scripts/bootstrap-verified-core.py "$X" --address --loan -o "$d"
 scripts/bootstrap-loan-adapter.py "$d" > "$out/Image.lean"
 scripts/bootstrap-loan-adapter.py "$d/rebuilt" > "$out/Rebuilt.lean"
 cmp "$out/Image.lean" "$out/Rebuilt.lean"
-cat "$d/LoanSpec.lean" proof/LoanAdapter.lean proof/LoanSites.lean \
+cat "$d/LoanSpec.lean" proof/PrivateABI.lean proof/LoanAdapter.lean proof/LoanSites.lean \
     "$out/Image.lean" proof/LoanAdapterSpec.lean > "$out/Linked.lean"
 lean -DwarningAsError=true "$out/Linked.lean"
 ```
@@ -26,7 +26,7 @@ lean -DwarningAsError=true "$out/Linked.lean"
 
 ## 两层转发的保证
 
-[LoanAdapter.lean](../proof/LoanAdapter.lean)将栈表示为从 `RSP` 起的一列 64 位字，`RSP` 以字节计。不同调用的 `CALL` 都把实际后继地址入栈。被调函数必须返回该地址。调用模型把未返回、错误返回地址、无效栈槽和错误目标排除在成功结论之外。
+[共用调用约定](../proof/PrivateABI.lean)和[借用转发](../proof/LoanAdapter.lean)将栈表示为从 `RSP` 起的一列 64 位字，`RSP` 以字节计。不同调用的 `CALL` 都把实际后继地址入栈。被调函数必须返回该地址。调用模型把未返回、错误返回地址、无效栈槽和错误目标排除在成功结论之外。
 
 | 指令片段 | 栈和寄存器的关系 |
 | --- | --- |

@@ -1,6 +1,7 @@
 
 namespace Borrow.Adapter
-open Xeno
+open Xeno hiding Op finish
+open Xeno.ABI
 
 structure Site where
   pc : Nat
@@ -154,7 +155,7 @@ theorem siteCall (i : Image) (s : Site) (target : s.target = some i.entry)
       omega
   obtain ⟨v, ret, ok⟩ := delivery n pad (word (n + 56)) (word s.next) (preparedCPU f cpu) f.locals room
   refine ⟨v, ?_, ok⟩
-  unfold runSite call
+  unfold runSite call resume
   rw [target, if_neg (fun h => h rfl), siteArguments n (by omega) f pad cpu]
   simp [push, show ¬ n + 8 < 8 by omega]
   erw [ret]
