@@ -1,7 +1,5 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-#[path = "support/axioms.rs"]
-mod axioms;
 #[path = "support/child.rs"]
 mod child;
 use std::{
@@ -229,25 +227,6 @@ fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() 
             format!("xeno: byte {pos}: {message}\n").as_bytes()
         );
     }
-}
-
-#[test]
-fn bounded_i64_arithmetic_has_checked_range_proofs() {
-    let output = Command::new("lean")
-        .args(["-DwarningAsError=true", "proof/BoundedArithmetic.lean"])
-        .output()
-        .unwrap();
-    axioms::check(
-        output,
-        &[
-            "Xeno.BoundedArithmetic.literal",
-            "Xeno.BoundedArithmetic.quotient",
-            "Xeno.BoundedArithmetic.remainder",
-            "Xeno.BoundedArithmetic.mask",
-            "Xeno.BoundedArithmetic.addSub",
-            "Xeno.BoundedArithmetic.counterexamples",
-        ],
-    );
 }
 
 #[test]

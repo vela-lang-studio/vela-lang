@@ -20,6 +20,25 @@ fn word_division_preserves_signed_and_unsigned_results() {
     );
 }
 
+#[test]
+fn bounded_i64_arithmetic_has_checked_range_proofs() {
+    let output = Command::new("lean")
+        .args(["-DwarningAsError=true", "proof/BoundedArithmetic.lean"])
+        .output()
+        .unwrap();
+    axioms::check(
+        output,
+        &[
+            "Xeno.BoundedArithmetic.literal",
+            "Xeno.BoundedArithmetic.quotient",
+            "Xeno.BoundedArithmetic.remainder",
+            "Xeno.BoundedArithmetic.mask",
+            "Xeno.BoundedArithmetic.addSub",
+            "Xeno.BoundedArithmetic.counterexamples",
+        ],
+    );
+}
+
 pub(super) fn check(session: &Session) {
     let source = r#"
         fn operand() -> i64 {
