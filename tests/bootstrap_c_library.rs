@@ -62,8 +62,20 @@ fn emit(dir: &Path, command: &mut Command, source: &str) -> Output {
     child::output(command.env_clear().stdin(fs::File::open(input).unwrap()))
 }
 
+fn compile_and_run(dir: &Path, client: Option<&str>) -> Vec<u8> {
+    let mut cc = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    cc.args(["-std=c11", "-Isrc/backends/c"])
+        .arg(dir.join("out.c"));
+    if let Some(path) = client {
+        cc.arg("-iquote").arg(dir).arg(path);
+    }
+    let program = dir.join("program");
+    success(cc.arg("-o").arg(&program).output().unwrap());
+    success(child::output(Command::new(program).env_clear()))
+}
+
 #[test]
-fn a_locked_consumer_receives_the_streaming_compilers_exact_c_bytes() {
+fn a_locked_consumer_receives_the_same_c_bytes_as_the_streaming_compiler() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     consumer(dir);
@@ -71,6 +83,8 @@ fn a_locked_consumer_receives_the_streaming_compilers_exact_c_bytes() {
     let dep = "pub fn read(xs:&[u8])->i64 {return i64(xs[0]);}";
     let root = r#"fn main()->i64 {
         let xs=[u8(42),u8(1)];
+        assert -9223372036854775807 == -9223372036854775808 + 1;
+        assert u64(0xffff_ffff_ffff_ffff) == ~u64(0);
         io::println("汉字\0\"");
         return dep::read(&xs[..]);
     }"#;
@@ -84,6 +98,22 @@ fn a_locked_consumer_receives_the_streaming_compilers_exact_c_bytes() {
     let output = emit(dir, Command::new(dir.join("consumer")).arg(&file), &input);
     assert!(success(output).is_empty());
     assert_eq!(fs::read(&file).unwrap(), expected);
+    assert_eq!(compile_and_run(dir, None), "汉字\0\"\n42\n".as_bytes());
+}
+
+#[test]
+fn a_library_frame_retains_c_callbacks_and_array_layouts() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer(dir);
+    let source = include_str!("../examples/ffi/arrays.xeno");
+    let frame = format!("#!xeno-library-v1\n1\nnet {} 0\n{source}\n", source.len());
+    let file = dir.join("out.c");
+    let output = emit(dir, Command::new(dir.join("consumer")).arg(&file), &frame);
+    assert!(success(output).is_empty());
+    let header = xeno::compile(source).unwrap().c_header();
+    fs::write(dir.join("arrays.h"), header).unwrap();
+    assert!(compile_and_run(dir, Some("examples/ffi/arrays.c")).is_empty());
 }
 
 #[test]
