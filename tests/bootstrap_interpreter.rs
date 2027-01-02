@@ -39,6 +39,192 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
     );
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "bootstrap_project/stages.rs"]
+mod stages;
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn both_second_generations_execute_checked_bytecode_without_external_tools() {
+    let overflow = "fn main()->i64 {return 9223372036854775807+1;}";
+    let error = format!(
+        "\n#error byte {} integer overflow\n",
+        overflow.find('+').unwrap()
+    );
+    stages::generations(&packed(), &[
+        (include_bytes!("../examples/integers.xeno"),0,b"42\n"),
+        (b"fn main()->i64 {return math::clamp(46, 0, 42);}",0,b"42\n"),
+        (b"fn main()->i64 {let n=u64(0xffffffffffffffff); return i64(n / u64(0x600000000000000));}",0,b"42\n"),
+        (overflow.as_bytes(),1,error.as_bytes()),
+    ]);
+}
+
+#[test]
+fn bitwise_and_shift_semantics_use_the_left_operand_width() {
+    let vm = interpreter();
+    same(&vm, include_str!("../examples/integers.xeno"));
+    for (ty, bits) in [
+        ("u8", 8),
+        ("i8", 8),
+        ("u16", 16),
+        ("i16", 16),
+        ("u32", 32),
+        ("i32", 32),
+        ("u64", 64),
+        ("i64", 64),
+    ] {
+        let msb = format!("({ty}(1)<<{})", bits - 1);
+        let expected = if ty.starts_with('u') { 1 } else { -1 };
+        same(
+            &vm,
+            &format!(
+                "fn main()->i64 {{
+            let high={msb}; assert (high<<1)=={ty}(0);
+            assert (~{ty}(0)^high)==~high;
+            assert (high|{ty}(2))&high==high;
+            assert i64(high>>{})=={expected};
+            return i64((~high)&{ty}(42));
+        }}",
+                bits - 1
+            ),
+        );
+        for n in [-1, bits] {
+            seed_failure(&vm, &format!("fn main() {{let x={ty}(1)>>{n}; return;}}"));
+        }
+    }
+}
+
+#[test]
+fn unsigned_high_bits_are_values_in_comparisons_arithmetic_and_casts() {
+    let vm = interpreter();
+    let declaration = "let high=u64(0x8000000000000000); let top=u64(0xffffffffffffffff);";
+    same(
+        &vm,
+        &format!(
+            "fn main()->i64 {{{declaration}
+        assert top>high && high>u64(0) && u64(12)<top;
+        assert high>=high && high<=top && top!=high;
+        assert top-high==u64(0x7fffffffffffffff);
+        assert high+u64(0x7fffffffffffffff)==top;
+        assert top/u64(3)==u64(0x5555555555555555);
+        assert top%high==u64(0x7fffffffffffffff);
+        assert u64(0x4000000000000000)*u64(2)==high;
+        return i64((top-u64(42))%u64(100));
+    }}"
+        ),
+    );
+    for expression in [
+        "top+u64(1)",
+        "high+high",
+        "high-top",
+        "top*u64(2)",
+        "top/u64(0)",
+        "top%u64(0)",
+        "-top",
+        "u64(-1)",
+        "i64(high)",
+        "i8(top)",
+    ] {
+        seed_failure(
+            &vm,
+            &format!("fn main() {{{declaration} let x={expression}; return;}}"),
+        );
+    }
+}
+
+#[test]
+fn narrow_arithmetic_and_checked_casts_preserve_signed_ranges() {
+    let vm = interpreter();
+    for (ty, lo, hi) in [
+        ("i8", -128_i64, 127_i64),
+        ("u8", 0, 255),
+        ("i16", -32768, 32767),
+        ("u16", 0, 65535),
+        ("i32", -2147483648, 2147483647),
+        ("u32", 0, 4294967295),
+    ] {
+        same(
+            &vm,
+            &format!("fn main()->i64 {{return i64({ty}({hi})+{ty}({lo}));}}"),
+        );
+        for expression in [
+            format!("{ty}({})", hi + 1),
+            format!("{ty}({})", lo - 1),
+            format!("{ty}({hi})+{ty}(1)"),
+            format!("{ty}({lo})-{ty}(1)"),
+            format!("{ty}({hi})*{ty}({hi})"),
+        ] {
+            seed_failure(
+                &vm,
+                &format!("fn main()->i64 {{return i64({expression});}}"),
+            );
+        }
+        if lo < 0 {
+            for op in ["/", "%"] {
+                seed_failure(
+                    &vm,
+                    &format!("fn main()->i64 {{return i64({ty}({lo}){op}{ty}(-1));}}"),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn deep_recursion_and_wide_frames_fail_at_the_guest_call_site() {
+    let vm = interpreter();
+    for (count, reason) in [(0, "stack"), (800, "memory")] {
+        let mut source = String::from("fn again()->i64 {");
+        for n in 0..count {
+            source.push_str(&format!("let x{n}={n};"));
+        }
+        source.push_str("return again();}fn main()->i64{return again();}");
+        let at = source.find("again();").unwrap();
+        let out = native_run::execute(&vm, true, source.as_bytes());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("\n#error byte {at} interpreter {reason} limit exceeded\n")
+        );
+    }
+}
+
+#[test]
+fn contracts_guard_calls_and_keep_old_values_through_return() {
+    let vm = interpreter();
+    same(&vm, "fn inc(x:i64)->i64 requires x>=0; ensures result==old(x)+1; decreases 1/0; {
+        if x==0 {return 1;} return x+1;
+    } fn main()->i64 {let mut i=0; while i<42 invariant i<=42; decreases 1/0; {i=inc(i);} assert i==42; return i;}");
+    for source in [
+        "fn main(){assert 2<1; return;}",
+        "fn main()->i64 requires false; {return 42;}",
+        "fn main()->i64 ensures result==1; {return 42;}",
+        "fn main(){let mut x=0;while x<1 invariant x==0; {x=1;}return;}",
+        "fn f(x:i64)->i64 requires x>0; ensures result==old(1/x); {return 1;} fn main()->i64{return f(0);}",
+        "fn f(x:i64)->i64 ensures result==old(1/x); {return 1;} fn main()->i64{return f(0);}",
+    ] {
+        seed_failure(&vm, source);
+    }
+}
+
+#[test]
+fn nested_and_recursive_calls_keep_their_arguments_and_return_to_the_right_expression() {
+    let vm = interpreter();
+    for source in [
+        "fn main()->i64 {return plus(twice(8),twice(13));}
+         fn plus(x:i64,y:i64)->i64{return x+y;} fn twice(x:i64)->i64{return x*2;}",
+        "fn main()->i64 {return fib(9)+8;}
+         fn fib(n:i64)->i64 {if n<2 {return n;} return fib(n-1)+fib(n-2);}",
+        "fn nop(){return;} fn main()->i64 {nop();return 42;}",
+        "fn even(n:i64)->bool {return n==0 || odd(n-1);}
+         fn odd(n:i64)->bool {return n!=0 && even(n-1);}
+         fn main()->i64 {if even(12){return 42;} return 0;}",
+    ] {
+        same(&vm, source);
+    }
+}
+
 #[test]
 fn loops_reenter_the_condition_and_preserve_only_live_bindings() {
     let vm = interpreter();

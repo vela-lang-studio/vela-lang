@@ -3,14 +3,21 @@ fn vm_slot(temps: i64, id: i64) -> i64 {
     return temps + (id >> 32);
 }
 
-fn publish_image(out: &Vec<i64>) {
-    let f = vec::get(out, 1);
-    let mut pc = vec::get(out, f + 1);
-    let temps = vec::get(out, f + 3);
+fn vm_enter(out: &Vec<i64>, values: &mut Vec<i64>, f: i64, pos: i64) -> i64 {
+    let temps = vec::len(values) + vec::get(out, f + 3);
     let size = 1 + temps + vec::get(out, f + 4);
-    check(size <= 262144, vec::get(out, f), "interpreter memory limit exceeded");
+    check(size <= 262144, pos, "interpreter memory limit exceeded");
+    while vec::len(values) < size { vec::push(values, 0); }
+    return temps;
+}
+
+fn publish_image(out: &Vec<i64>) {
+    let mut f = vec::get(out, 1);
+    let mut pc = vec::get(out, f + 1);
     let mut values = vec::new();
-    while vec::len(&values) < size { vec::push(&mut values, 0); }
+    let mut calls = vec::new();
+    let mut base = 0;
+    let mut temps = vm_enter(out, &mut values, f, vec::get(out, f));
     let mut steps = 0;
     while true {
         let op = vec::get(out, pc);
@@ -24,19 +31,29 @@ fn publish_image(out: &Vec<i64>) {
         if op == 1 { vec::set(&mut values, vm_slot(temps, id), a); }
         if op == 2 {
             let value = vec::get(&values, vm_slot(temps, a));
-            vec::set(&mut values, 0, value);
+            vec::set(&mut values, base, value);
         }
         if op == 3 { pc = vec::get(out, f + 2); }
         if op == 4 {
-            if a == 14 { io::println(vec::get(&values, 0)); }
-            return;
+            let value = vec::get(&values, base);
+            if vec::len(&calls) == 0 {
+                if a == 14 { io::println(value); }
+                return;
+            }
+            while vec::len(&values) > base { let released = vec::pop(&mut values); }
+            let destination = vec::pop(&mut calls);
+            pc = vec::pop(&mut calls);
+            base = vec::pop(&mut calls);
+            f = vec::pop(&mut calls);
+            temps = base + vec::get(out, f + 3);
+            if destination != 0 { vec::set(&mut values, vm_slot(temps, destination), value); }
         }
         if op == 5 {
             let value = vec::get(&values, vm_slot(temps, b));
-            vec::set(&mut values, a, value);
+            vec::set(&mut values, base + a, value);
         }
         if op == 6 {
-            let value = vec::get(&values, a);
+            let value = vec::get(&values, base + a);
             vec::set(&mut values, vm_slot(temps, id), value);
         }
         if op == 7 || op == 8 {
@@ -48,11 +65,42 @@ fn publish_image(out: &Vec<i64>) {
             let value = vec::get(&values, vm_slot(temps, a));
             vec::set(&mut values, vm_slot(temps, id), value);
         }
+        if op == 11 {
+            // Save caller state explicitly. Guest recursion never consumes
+            // the interpreter's own call stack.
+            check(vec::len(&calls) < 4 * 191, pos, "interpreter stack limit exceeded");
+            vec::push(&mut calls, f);
+            vec::push(&mut calls, base);
+            vec::push(&mut calls, pc + b);
+            vec::push(&mut calls, id);
+            base = vec::len(&values);
+            f = a;
+            let next = vm_enter(out, &mut values, f, pos);
+            let mut i = 0;
+            while i < b {
+                let value = vec::get(&values, vm_slot(temps, vec::get(out, pc + i)));
+                vec::set(&mut values, base + 1 + i, value);
+                i = i + 1;
+            }
+            temps = next;
+            pc = vec::get(out, f + 1);
+        }
+        if op == 12 {
+            check(vec::get(&values, vm_slot(temps, a)) != 0, pos, vm_failure(b));
+        }
+        if op == 13 {
+            let value = vec::get(&values, vm_slot(temps, a));
+            vec::set(&mut values, vm_slot(temps, id), vm_cast(value, type_of(a), type_of(id), pos));
+        }
         if op >= 32 {
             let mut left = 0;
-            if a != -1 { left = vec::get(&values, vm_slot(temps, a)); }
+            let mut ty = type_of(b);
+            if a != -1 {
+                left = vec::get(&values, vm_slot(temps, a));
+                ty = type_of(a);
+            }
             let right = vec::get(&values, vm_slot(temps, b));
-            let value = vm_binary(op, left, right, pos);
+            let value = vm_binary(op, left, right, ty, pos);
             vec::set(&mut values, vm_slot(temps, id), value);
         }
     }

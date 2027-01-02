@@ -45,3 +45,21 @@ fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
     end_if(out, done);
     return;
 }
+
+fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    vm_emit(out, 6, -1, id, 0, 0);
+    return;
+}
+
+fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
+    vm_emit(out, 12, pos, 0, condition, kind);
+    return;
+}
+
+fn vm_failure(kind: i64) -> str {
+    if kind == 0 { return "assertion failed"; }
+    if kind == 1 { return "precondition failed"; }
+    if kind == 2 { return "postcondition failed"; }
+    assert kind == 3;
+    return "loop invariant failed";
+}
