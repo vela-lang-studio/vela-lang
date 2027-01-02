@@ -39,6 +39,68 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
     );
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn heap_reuses_dropped_vectors_and_reports_growth_limits_at_push() {
+    let vm = interpreter();
+    let transient = b"fn main()->i64 {
+        let mut i=0;
+        while i<42000 {
+            let mut v=vec::new();
+            vec::push(&mut v,1);vec::push(&mut v,2);vec::push(&mut v,3);
+            i=i+1;
+        }
+        return i;
+    }";
+    let out = native_run::execute(&vm, true, transient);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42000\n");
+    let source = "fn main(){let mut v=vec::new();while true{vec::push(&mut v,0);}return;}";
+    let at = source.find("vec::push").unwrap();
+    let out = native_run::execute(&vm, true, source.as_bytes());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("\n#error byte {at} interpreter heap limit exceeded\n")
+    );
+}
+
+#[test]
+fn vectors_keep_ownership_and_checked_borrows_across_calls() {
+    let vm = interpreter();
+    stream_input(include_str!("../examples/bytes.xeno"), b"\0Xeno\xff!\n");
+    for ty in ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64"] {
+        let source = format!(
+            "fn bump(values:&mut Vec<{ty}>) requires vec::len(values)>0;
+            ensures vec::get(values,0)==old(vec::get(values,0))+{ty}(2);
+            {{let n=vec::get(values,0);vec::set(values,0,n+{ty}(2));return;}}
+            fn moved(v:Vec<{ty}>)->Vec<{ty}> {{return v;}}
+            fn main()->i64 {{
+                let mut v=vec::new({ty});
+                let mut i=0;
+                while i<40 {{vec::push(&mut v,{ty}(40));i=i+1;}}
+                v=moved(v);
+                bump(&mut v);
+                let last=vec::pop(&mut v);
+                assert last=={ty}(40);
+                assert vec::len(&v)==39;
+                return i64(vec::get(&v,0));
+            }}"
+        );
+        same(&vm, &source);
+    }
+    for body in [
+        "return vec::pop(&mut v);",
+        "return vec::get(&v,-1);",
+        "vec::set(&mut v,0,1);return 1;",
+    ] {
+        seed_failure(
+            &vm,
+            &format!("fn main()->i64 {{let mut v=vec::new();{body}}}"),
+        );
+    }
+}
+
 fn stream_input(source: &str, input: &[u8]) {
     let driver = format!(
         "fn main() {{
@@ -59,7 +121,8 @@ fn stream_input(source: &str, input: &[u8]) {
         .unwrap();
     let mut actual = Vec::new();
     let stream = [source.as_bytes(), input].concat();
-    vm.run(&mut stream.as_slice(), &mut actual).unwrap();
+    vm.run(&mut stream.as_slice(), &mut actual)
+        .unwrap_or_else(|err| panic!("{err:?} {}", String::from_utf8_lossy(&actual)));
     assert_eq!(actual, expected);
 }
 
@@ -109,6 +172,7 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     );
     stages::generations(&packed(), &[
         (include_bytes!("../examples/integers.xeno"),0,b"42\n"),
+        (b"fn move(v:Vec<u8>)->Vec<u8>{return v;} fn main()->i64 {let mut v=vec::new(u8);vec::push(&mut v,u8(42));v=move(v);return i64(vec::pop(&mut v));}",0,b"42\n"),
         (br#"fn main(){io::print("A\0");io::write(255);io::println(io::read());return;}"#,0,b"A\0\xff-1\n"),
         (b"fn main()->i64 {return math::clamp(46, 0, 42);}",0,b"42\n"),
         (b"fn main()->i64 {let n=u64(0xffffffffffffffff); return i64(n / u64(0x600000000000000));}",0,b"42\n"),

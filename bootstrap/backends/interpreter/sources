@@ -4,4 +4,6 @@ integers.xeno
 flow.xeno
 host.xeno
 builtins.xeno
+heap.xeno
+vectors.xeno
 unsupported.xeno

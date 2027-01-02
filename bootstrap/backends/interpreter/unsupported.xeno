@@ -19,4 +19,3 @@ fn emit_repeat(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, item: i64) { vm_un
 fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) { vm_unsupported(out); return; }
 fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) { vm_unsupported(out); return; }
 fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) { vm_unsupported(out); return; }
-fn emit_drop(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) { vm_unsupported(out); return; }

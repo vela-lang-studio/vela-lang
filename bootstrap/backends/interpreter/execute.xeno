@@ -16,6 +16,7 @@ fn publish_image(out: &Vec<i64>) {
     let mut pc = vec::get(out, f + 1);
     let mut values = vec::new();
     let mut calls = vec::new();
+    let mut heap = vm_heap();
     let mut base = 0;
     let mut temps = vm_enter(out, &mut values, f, vec::get(out, f));
     let mut steps = 0;
@@ -55,6 +56,7 @@ fn publish_image(out: &Vec<i64>) {
         if op == 6 {
             let value = vec::get(&values, base + a);
             vec::set(&mut values, vm_slot(temps, id), value);
+            if is_owner(type_of(id)) { vec::set(&mut values, base + a, 0); }
         }
         if op == 7 || op == 8 {
             let value = vec::get(&values, vm_slot(temps, a));
@@ -97,9 +99,13 @@ fn publish_image(out: &Vec<i64>) {
             pc = pc + a;
         }
         if op == 15 {
-            let value = vm_builtin(out, &values, temps, pc, a, pos);
+            let value = vm_builtin(out, &values, &mut heap, temps, pc, a, b, pos);
             if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
             pc = pc + b;
+        }
+        if op == 16 {
+            vm_drop_vector(&mut heap, vec::get(&values, base + a));
+            vec::set(&mut values, base + a, 0);
         }
         if op < 0 {
             let mut left = 0;
