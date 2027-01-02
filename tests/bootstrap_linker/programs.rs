@@ -159,3 +159,45 @@ fn rela_offsets_symbol_links_and_displacements_must_fit_their_actual_target() {
         s.reject_image("exe", &["bad.o", "host.o"], reason);
     }
 }
+
+#[test]
+fn data_objects_cannot_satisfy_function_calls() {
+    let s = Session::bootstrap();
+    s.c_object("data.o", "long answer;");
+    s.c_object(
+        "client.o",
+        "long answer(void); int main(void) { return answer()!=42; }",
+    );
+    s.xeno_object(
+        "program.o",
+        r#"extern "C" fn answer()->i64;fn main()->i64{return answer();}"#,
+    );
+    for caller in ["program.o", "client.o"] {
+        s.reject_image("exe", &[caller, "data.o"], "expected function 'answer'");
+        s.reject_image("exe", &["data.o", caller], "expected function 'answer'");
+    }
+}
+
+#[test]
+fn exported_functions_must_start_inside_executable_sections() {
+    let s = Session::bootstrap();
+    s.xeno_object("entry.o", "fn main()->i64{return 42;}");
+    let original = fs::read(s.path("entry.o")).unwrap();
+    let word = |i: usize| u64::from_le_bytes(original[i..i + 8].try_into().unwrap());
+    let first = word(40) as usize;
+    let text = first + 64;
+    let symbols = first + 128;
+    let main = word(symbols + 24) as usize + 24;
+    let mut end = word(text + 32).to_le_bytes().to_vec();
+    end.extend_from_slice(&0_u64.to_le_bytes());
+    for (at, change, reason) in [
+        (text + 8, vec![2], "invalid ELF function section"),
+        (main + 8, end, "invalid ELF function section"),
+        (main, vec![0; 4], "empty ELF symbol name"),
+    ] {
+        let mut bytes = original.clone();
+        bytes[at..at + change.len()].copy_from_slice(&change);
+        fs::write(s.path("bad.o"), bytes).unwrap();
+        s.reject_image("exe", &["bad.o"], reason);
+    }
+}
