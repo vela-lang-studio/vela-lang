@@ -44,8 +44,13 @@ fn main() {
     if driver_is(&command, "--help") || driver_is(&command, "-h") {
         io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header] [--allow-ffi] -o FILE");
         io::println("xeno check [file.xeno | project] [--lib] [--locked] [--offline]");
+        io::println("xeno init [directory] [--name NAME] [--lib]");
         io::println("xeno pack [--TARGET] -o FILE.xeno");
         io::println("xeno lock|tree [project] [--locked] [--offline]");
+        return;
+    }
+    if driver_is(&command, "init") {
+        driver_init();
         return;
     }
     if driver_is(&command, "pack") {

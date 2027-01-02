@@ -6,5 +6,6 @@ project/checksum.xeno
 project/lock.xeno
 project/edit.xeno
 host/files.xeno
+host/dirs.xeno
 pack/sources
 cli/sources

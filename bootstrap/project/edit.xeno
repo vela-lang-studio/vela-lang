@@ -19,6 +19,11 @@ fn project_init_source(library: bool) -> Vec<i64> {
     return out;
 }
 
+fn project_init_lock(root: &Vec<i64>, manifest: &Vec<i64>, source: &Vec<i64>) -> Vec<i64> {
+    let empty = vec::new();
+    return lock_from_source(root, manifest, source, &empty, &empty);
+}
+
 fn edit_newline(manifest: &Vec<i64>) -> str {
     let mut i = 0;
     while i < vec::len(manifest) {

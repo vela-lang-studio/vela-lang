@@ -1,0 +1,22 @@
+// Use raw host bytes. Only project and package names require valid UTF-8.
+fn host_cwd() -> Vec<i64> {
+    let mut dir = vec::new(u8);
+    pkg_check(fs::cwd(&mut dir), "cannot read current directory");
+    return host_values(&dir);
+}
+
+fn host_create_dirs(path: &Vec<i64>) {
+    let mut prefix = vec::new(u8);
+    let mut i = 0;
+    while i < vec::len(path) {
+        let b = vec::get(path, i);
+        vec::push(&mut prefix, u8(b));
+        i = i + 1;
+        if b != 47 && (i == vec::len(path) || vec::get(path, i) == 47) {
+            // The caller will open and check the complete directory. An existing
+            // prefix is normal, and no intermediate symlink may be traversed.
+            let created = fs::mkdir(&prefix);
+        }
+    }
+    return;
+}
