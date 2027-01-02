@@ -199,6 +199,6 @@ fn compare(dir: &Path, name: &str, counted: bool) {
     assert!(reflected.status.success() && reflected.stderr.is_empty());
     assert!(reflected.stdout.starts_with(&candidate));
     let lean = std::str::from_utf8(&reflected.stdout[candidate.len()..]).unwrap();
-    let text = format!("def text : List Nat := [{}, ", changed[64]);
+    let text = format!("def text : List Nat := instructionBytes[{}, ", changed[64]);
     assert_eq!(lean.matches(&text).count(), 2);
 }

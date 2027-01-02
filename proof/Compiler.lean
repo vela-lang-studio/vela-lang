@@ -244,6 +244,51 @@ def Format.low (x : Word) : Format → Word
   | .narrow k => k.low x
   | _ => x
 
+-- Abstract the width once so the arithmetic checks do not split into
+-- separate copies for each source, target and sign combination.
+private theorem Narrow.bounds (k : Narrow) :
+    0 < 2^(k.bits-1) ∧ 2^k.bits = 2 * 2^(k.bits-1) ∧
+    2^k.bits ≤ 2^63 ∧ 2^64 % 2^k.bits = 0 := by
+  cases k <;> decide
+
+theorem Narrow.range (k : Narrow) (x : Word) :
+    (Format.narrow k).min ≤ (k.low x).toInt ∧ (k.low x).toInt < (Format.narrow k).limit := by
+  obtain ⟨pos, twice, small, _⟩ := k.bounds
+  have raw := Nat.mod_lt x.toNat (show 0 < 2^k.bits by omega)
+  cases s : k.signed <;> simp [Format.min, Format.limit, Format.signed, Format.bits, s,
+    Narrow.low, BitVec.toInt_eq_toNat_cond]
+  all_goals (repeat' split) <;> omega
+
+theorem Narrow.inRange (k : Narrow) (x : Word) :
+    k.low x = x ↔ (Format.narrow k).min ≤ x.toInt ∧ x.toInt < (Format.narrow k).limit := by
+  constructor
+  · intro h
+    simpa only [h] using k.range x
+  intro within
+  obtain ⟨pos, twice, small, divides⟩ := k.bounds
+  have bound := x.isLt
+  have signed := BitVec.toInt_eq_toNat_cond x
+  apply BitVec.eq_of_toNat_eq
+  unfold Narrow.low
+  rw [BitVec.toNat_ofNat]
+  cases s : k.signed <;> simp [Format.min, Format.limit, Format.signed, Format.bits, s] at within
+  · have fits : x.toNat < 2^k.bits := by split at signed <;> omega
+    simp [s, Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt bound]
+  · split at signed
+    · have fits : x.toNat < 2^k.bits := by omega
+      have below : x.toNat < 2^(k.bits-1) := by omega
+      simp [s, Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt bound, Nat.not_le.mpr below]
+    · -- Add one narrow modulus before subtracting the full one, in Nat.
+      let low := x.toNat + 2^k.bits - 2^64
+      have fits : low < 2^k.bits := by unfold low; omega
+      have hi : 2^(k.bits-1) ≤ low := by unfold low; omega
+      have eq : x.toNat + 2^k.bits = low + 2^64 := by unfold low; omega
+      have rem := congrArg (fun n => n % 2^k.bits) eq
+      simp only [Nat.add_mod_right] at rem
+      rw [Nat.add_mod, divides, Nat.add_zero, Nat.mod_mod, Nat.mod_eq_of_lt fits] at rem
+      have sum : low + (2^64 - 2^k.bits) = x.toNat := by omega
+      simp [s, rem, hi, sum, Nat.mod_eq_of_lt bound]
+
 -- A sign change cannot preserve a top-bit-set carrier. Other cases need an exact round trip.
 theorem Format.castTest (s t : Format) (x : Word) :
     s.cast t x = if s.signed != t.signed ∧ x.toInt < 0 then none else
@@ -251,20 +296,21 @@ theorem Format.castTest (s t : Format) (x : Word) :
   have same : (t.min ≤ s.read x ∧ s.read x < t.limit) ↔
       (¬(s.signed != t.signed ∧ x.toInt < 0) ∧ t.low x = x) := by
     have bound := x.isLt
-    cases sh : s.signed <;> cases t
-    all_goals try rename_i k; cases k
-    all_goals simp only [Format.read, sh]
-    all_goals simp [Format.min, Format.limit, Format.signed, Format.bits,
-      Format.low, Narrow.low, Narrow.bits, Narrow.signed, BitVec.toNat_eq, BitVec.toInt_eq_toNat_cond]
-    all_goals (repeat' split) <;> omega
+    have signed := BitVec.toInt_eq_toNat_cond x
+    cases t
+    case narrow k =>
+      rw [Format.low, k.inRange]
+      obtain ⟨_, twice, small, _⟩ := k.bounds
+      cases sh : s.signed <;> cases th : k.signed <;>
+        simp only [Format.read, sh] <;>
+        simp [Format.min, Format.limit, Format.signed, Format.bits, th] <;>
+        split at signed <;> omega
+    all_goals cases sh : s.signed <;>
+      simp only [Format.read, sh] <;>
+      simp [Format.min, Format.limit, Format.signed, Format.bits, Format.low] <;>
+      split at signed <;> omega
   simp only [Format.castSpec, same]
   split <;> split <;> simp_all
-
-theorem Narrow.range (k : Narrow) (x : Word) :
-    (Format.narrow k).min ≤ (k.low x).toInt ∧ (k.low x).toInt < (Format.narrow k).limit := by
-  cases k <;> simp [Format.min, Format.limit, Format.signed, Format.bits, Narrow.signed,
-    Narrow.low, Narrow.bits, BitVec.toInt_eq_toNat_cond]
-  all_goals (repeat' split) <;> omega
 
 theorem Narrow.widen (k : Narrow) (x : Word) :
     Format.cast (.narrow k) .i64 (k.low x) = some (k.low x) := by
@@ -274,22 +320,6 @@ theorem Narrow.widen (k : Narrow) (x : Word) :
   · simp [Format.min, Format.signed, h] at bound
     simp [Format.signed, h, Format.low, bound.1]
   · simp [Format.signed, h, Format.low]
-
-theorem Narrow.inRange (k : Narrow) (x : Word) :
-    k.low x = x ↔ (Format.narrow k).min ≤ x.toInt ∧ x.toInt < (Format.narrow k).limit := by
-  constructor
-  · intro h
-    simpa only [h] using k.range x
-  · intro h
-    have pass : Format.cast .i64 (.narrow k) x = some x := by
-      rw [Format.castSpec]
-      exact if_pos h
-    rw [Format.castTest] at pass
-    split at pass
-    · contradiction
-    split at pass
-    · assumption
-    · contradiction
 
 def Narrow.remainder (k : Narrow) (x y : Int) : Option Word :=
   if y = 0 then none else
@@ -740,14 +770,17 @@ theorem sequence (i j : List Inst) (s : CPU) :
     | ok t => exact ih t
     | error => rfl
 
+private theorem Inst.widthPositive (i : Inst) : 0 < i.width := by
+  cases i <;> first
+    | exact Nat.succ_pos _
+    | rename_i k; cases k <;> exact Nat.succ_pos _
+
 theorem skippingPast (code : List Inst) (s : CPU) (past : Nat) :
     run code {s with skip := span code + past} = .ok {s with skip := past} := by
   induction code with
   | nil => simp [run, span]
   | cons i rest ih =>
-    have pos : 0 < i.width := by
-      cases i <;> simp [Inst.width]
-      all_goals split <;> decide
+    have pos := i.widthPositive
     have nz : i.width + (span rest + past) ≠ 0 := by omega
     simp only [span, Nat.add_assoc, run, step, if_neg nz, if_pos (Nat.le_add_right _ _),
       Nat.add_sub_cancel_left, ih]
@@ -1810,7 +1843,9 @@ theorem pushesSpan (code : List Inst) : pushes code ≤ span code := by
   | nil => exact Nat.le_refl 0
   | cons i rest ih =>
     apply Nat.add_le_add _ ih
-    cases i <;> simp [Inst.pushed, Inst.width]
+    have atMostOne : i.pushed ≤ 1 := by
+      cases i <;> first | exact Nat.zero_le _ | exact Nat.le_refl _
+    exact Nat.le_trans atMostOne i.widthPositive
 
 theorem performPushes (s t : CPU) (i : Inst) (ok : perform s i = .ok t) :
     t.stack.length ≤ s.stack.length + i.pushed := by
@@ -1921,6 +1956,18 @@ theorem link {f : Function} {text : List Nat} (code : Preserves f text)
   refine ⟨v, ?_, post⟩
   rw [code.2.2]
   simp only [meaning, entry, body, post, if_true, observation]
+
+-- These decimal numerals are bytes extracted from the object. Construct
+-- the same List Nat without resolving OfNat at every instruction byte.
+open Lean Elab Term in
+elab "instructionBytes[" bytes:num,* "]" : term => do
+  let nat := Lean.mkConst `Nat
+  let cons := mkApp (Lean.mkConst `List.cons [.zero]) nat
+  let mut result := mkApp (Lean.mkConst `List.nil [.zero]) nat
+  for b in bytes.getElems.reverse do
+    if b.getNat > 255 then throwError "invalid instruction byte"
+    result := mkApp2 cons (mkRawNatLit b.getNat) result
+  return result
 
 -- Keep proof input in a single term. Command syntax and arbitrary tactic code
 -- must not be able to replace the generated subject, target or theorem.
