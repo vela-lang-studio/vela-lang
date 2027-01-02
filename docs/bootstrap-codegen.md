@@ -76,3 +76,9 @@ python3 benchmarks/bootstrap_codegen_check.py "$before/xeno" "$after/xeno"
     taskset -c 4 python3 benchmarks/bootstrap_division.py "$before" "$after" run --samples 16
 )
 ```
+
+## 合流复验
+
+在 `fd54844` 上用 `353ad9f` 的普通自举工具升级。新版本从 1,675,264 缩至 1,585,152 字节，摘要前缀 `4fa3707bac72`。GCC 和 Clang 优化工具重建的直接程序逐字节相同，会话第二轮复用了 2,392 个函数。对照原工具重跑 6,480 组八种整数输入，1,503 次陷阱的位置和原因一致。四包项目的九份交付物在三种工具之间相同。
+
+[链接器复验构建](bootstrap-verified-core.md)随调用方布局变化，`0x182b24` 处的直接调用到达 `0x182b50`。新旧两次合流所用受证范围检查的 897 字节相同。种子和普通工具均重新检查最终映像，完整复验程序的摘要前缀为 `cb47b1eff46a`。此结果只覆盖受证对象内的函数，调用方的优化仍依赖差分测试。
