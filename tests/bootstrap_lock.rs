@@ -199,3 +199,38 @@ fn a_library_root_uses_its_library_source_and_a_dual_root_prefers_main() {
         assert_eq!(tree, b"units 0.1.0\n");
     }
 }
+
+#[test]
+fn a_later_constraint_can_reselect_a_shared_vendor_release_without_reopening_the_prefix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    fs::write(root.join("Xeno.toml"), "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\ntweak={path='tweak'}\nscale={path='scale'}").unwrap();
+    package(root, "scale", "scale", "1.0.0", "units='1'");
+    package(root, "tweak", "tweak", "1.0.0", "units='=1.1.0'");
+    for v in ["1.1.0", "1.9.0"] {
+        package(root, &format!("vendor/units/{v}"), "units", v, "");
+    }
+    let mut input = fixture::file_sequence(
+        root,
+        &[
+            "Xeno.toml",
+            "src/main.xeno",
+            "scale/Xeno.toml",
+            "scale/src/lib.xeno",
+        ],
+    );
+    fixture::read(&mut input, "./vendor/units", b"1.1.0\x001.9.0\x00");
+    vendor(&mut input, root, "units", "1.9.0");
+    for path in ["tweak/Xeno.toml", "tweak/src/lib.xeno"] {
+        fixture::read(
+            &mut input,
+            &format!("./{path}"),
+            &fs::read(root.join(path)).unwrap(),
+        );
+    }
+    vendor(&mut input, root, "units", "1.1.0");
+    let lock = run_app("project_lock", input).unwrap();
+    project::resolve(&root.join("Xeno.toml"), LockMode::Default).unwrap();
+    assert_eq!(lock, fs::read(root.join("Xeno.lock")).unwrap());
+}
