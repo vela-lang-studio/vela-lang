@@ -1,0 +1,52 @@
+fn checked_report(data: &Vec<i64>, at: i64, name: str) -> i64 {
+    let invalid = "unexpected Lean axiom report";
+    check(byte(data, at) == 39 && starts_with(data, at + 1, name), 0, invalid);
+    let mut i = at + 1 + text::len(name);
+    check(starts_with(data, i, "' "), 0, invalid);
+    i = i + 2;
+    let empty = "does not depend on any axioms\n";
+    if starts_with(data, i, empty) { return i + text::len(empty); }
+    let header = "depends on axioms: [";
+    check(starts_with(data, i, header), 0, invalid);
+    i = i + text::len(header);
+    while i < vec::len(data) {
+        let mut allowed = "propext";
+        if starts_with(data, i, "Quot.sound") { allowed = "Quot.sound"; }
+        if starts_with(data, i, "Classical.choice") { allowed = "Classical.choice"; }
+        check(starts_with(data, i, allowed), 0, "unapproved Lean axiom");
+        i = i + text::len(allowed);
+        if starts_with(data, i, "]\n") { return i + 2; }
+        check(starts_with(data, i, ", "), 0, invalid);
+        i = i + 2;
+    }
+    error(0, invalid, "");
+    return i;
+}
+
+fn theorem_count(counted: bool) -> i64 {
+    if counted { return 5; }
+    return 1;
+}
+
+fn theorem_name(index: i64) -> str {
+    if index == 0 { return "Xeno.object_correct"; }
+    if index == 1 { return "Xeno.Loop.countCorrect"; }
+    if index == 2 { return "Xeno.Loop.countBound"; }
+    if index == 3 { return "Xeno.Loop.returnWithCount"; }
+    assert index == 4;
+    return "Xeno.Loop.countStable";
+}
+
+fn check_axioms(counted: bool, data: &Vec<i64>) {
+    let mut i = 0;
+    let mut index = 0;
+    while index < theorem_count(counted) {
+        i = checked_report(data, i, theorem_name(index));
+        index = index + 1;
+    }
+    check(i == vec::len(data), 0, "extra Lean output");
+    io::print("checked Lean axiom reports for ");
+    io::print(index);
+    if index == 1 { io::println(" theorem"); } else { io::println(" theorems"); }
+    return;
+}
