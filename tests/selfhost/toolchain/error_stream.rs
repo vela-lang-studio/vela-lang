@@ -67,5 +67,9 @@ fn the_seed_keeps_binary_errors_out_of_the_program_result() {
 fn the_rebuilt_tool_keeps_binary_errors_out_of_the_program_result() {
     let work = tempfile::tempdir().unwrap();
     let compiler = tools(work.path());
-    check_stream(&compiler, work.path(), &["run", "native", "optimized"]);
+    check_stream(
+        &compiler,
+        work.path(),
+        &["run", "native", "optimized", "jit"],
+    );
 }
