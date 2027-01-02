@@ -1,0 +1,18 @@
+struct link_file { path: link_span, name: link_span, data: link_span }
+
+// A file carries two little-endian lengths followed by name and data.
+fn link_add(inputs: &mut Vec<u8>, name: &Vec<u8>, data: &Vec<u8>) {
+    link_put(inputs, vec::len(name), 8);
+    link_put(inputs, vec::len(data), 8);
+    link_copy(inputs, name, link_span { start: 0, end: vec::len(name) });
+    link_copy(inputs, data, link_span { start: 0, end: vec::len(data) });
+    return;
+}
+
+fn link_input(inputs: &Vec<u8>, at: i64) -> link_file {
+    let all = link_span { start: 0, end: vec::len(inputs) };
+    let header = link_region(all, at, 16);
+    let name = link_region(all, header.end, link_read(inputs, at, 8));
+    let data = link_region(all, name.end, link_read(inputs, at + 8, 8));
+    return link_file { path: name, name: link_basename(inputs, name), data: data };
+}

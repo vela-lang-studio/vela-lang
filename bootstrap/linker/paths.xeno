@@ -1,0 +1,203 @@
+// Host input names are byte ranges independent of the target file format.
+fn link_basename(data: &Vec<u8>, path: link_span) -> link_span {
+    let mut base = path.end;
+    while base > path.start && link_byte(data, base - 1) != 47 { base = base - 1; }
+    return link_span { start: base, end: path.end };
+}
+
+fn link_suffix(data: &Vec<u8>, name: link_span, suffix: str) -> bool {
+    let first = name.end - text::len(suffix);
+    return first > name.start && link_matches(data, link_span { start: first, end: name.end }, suffix);
+}
+
+// Encoding is checked at the binary input seam too, since callers may
+// assemble the inputs without going through a command-line parser.
+fn link_valid_name(data: &Vec<u8>, name: link_span) -> bool {
+    let mut i = name.start;
+    while i < name.end {
+        let mut c = link_byte(data, i);
+        i = i + 1;
+        if c < 32 || c == 127 { return false; }
+        if c >= 128 {
+            if c < 194 || c > 244 { return false; }
+            let mut count = 1;
+            let mut min = 160; // exclude the two-byte C1 controls as well
+            if c >= 224 { count = 2; min = 2048; }
+            if c >= 240 { count = 3; min = 65536; }
+            c = c & (63 >> count);
+            while count > 0 {
+                if i == name.end { return false; }
+                let b = link_byte(data, i);
+                if b < 128 || b > 191 { return false; }
+                c = (c << 6) | (b & 63);
+                count = count - 1;
+                i = i + 1;
+            }
+            if c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) { return false; }
+        }
+    }
+    return name.start < name.end;
+}
+
+fn link_library_name(data: &Vec<u8>, name: link_span) {
+    link_check(link_valid_name(data, name), "invalid shared library name");
+    let mut i = name.start;
+    while i < name.end {
+        let c = link_byte(data, i);
+        link_check(c != 36 && c != 58 && c != 47, "invalid shared library name");
+        i = i + 1;
+    }
+    return;
+}
+
+// Accept both unversioned libraries and numeric SONAME suffixes.
+fn link_is_library(data: &Vec<u8>, name: link_span) -> bool {
+    let mut i = name.end;
+    while i > name.start {
+        let c = link_byte(data, i - 1);
+        if c < 48 || c > 57 { return link_suffix(data, link_span { start: name.start, end: i }, ".so"); }
+        while i > name.start && link_byte(data, i - 1) >= 48 && link_byte(data, i - 1) <= 57 { i = i - 1; }
+        if i == name.start || link_byte(data, i - 1) != 46 { return false; }
+        i = i - 1;
+    }
+    return false;
+}
+
+// Compare lexical directory components only. The file-reading layer owns
+// path resolution. A leading parent in the output must also be shared.
+fn link_directory(data: &Vec<u8>, dir: link_span) -> Vec<i64> {
+    let mut parts = vec::new();
+    let mut i = dir.start;
+    while i < dir.end {
+        let start = i;
+        while i < dir.end && link_byte(data, i) != 47 { i = i + 1; }
+        let piece = link_span { start: start, end: i };
+        if i > start && !link_matches(data, piece, ".") {
+            let n = vec::len(&parts);
+            if link_matches(data, piece, "..") && n > 0 && !link_matches(data, link_part(&parts, n - 2), "..") {
+                let last = vec::pop(&mut parts);
+                let first = vec::pop(&mut parts);
+            } else {
+                vec::push(&mut parts, start);
+                vec::push(&mut parts, i);
+            }
+        }
+        i = i + 1;
+    }
+    return parts;
+}
+
+// Derive names for comparison and RUNPATH after reading the original
+// argument. This is lexical and must not bypass filesystem checks.
+fn link_absolute(cwd: &Vec<u8>, path: &Vec<u8>) -> Vec<u8> {
+    link_check(vec::len(path) > 0, "missing link path");
+    let mut joined = vec::new(u8);
+    if link_byte(path, 0) != 47 {
+        link_check(vec::len(cwd) > 0 && link_byte(cwd, 0) == 47, "expected absolute working directory");
+        link_copy(&mut joined, cwd, link_span { start: 0, end: vec::len(cwd) });
+        vec::push(&mut joined, u8(47));
+    }
+    link_copy(&mut joined, path, link_span { start: 0, end: vec::len(path) });
+    let parts = link_directory(&joined, link_span { start: 0, end: vec::len(&joined) });
+    let mut out = vec::new(u8);
+    let mut i = 0;
+    while i < vec::len(&parts) {
+        let part = link_part(&parts, i);
+        if !link_matches(&joined, part, "..") {
+            vec::push(&mut out, u8(47));
+            link_copy(&mut out, &joined, part);
+        }
+        i = i + 2;
+    }
+    if vec::len(&out) == 0 { vec::push(&mut out, u8(47)); }
+    return out;
+}
+
+// Each library is found in the first matching directory of the ordered
+// RUNPATH. Return all earlier candidates as NUL-terminated absolute paths
+// so callers can check directory entries, including dangling symlinks.
+fn link_shadows(inputs: &Vec<u8>) -> Vec<u8> {
+    let mut dirs = vec::new();
+    let mut checks = vec::new(u8);
+    let mut at = 0;
+    while at < vec::len(inputs) {
+        let file = link_input(inputs, at);
+        if link_is_library(inputs, file.name) {
+            let dir = link_span { start: file.path.start, end: file.name.start };
+            link_check(dir.start < dir.end && link_byte(inputs, dir.start) == 47, "expected absolute library path");
+            let mut i = 0;
+            while i < vec::len(&dirs) && !link_equal(inputs, link_part(&dirs, i), dir) {
+                link_copy(&mut checks, inputs, link_part(&dirs, i));
+                link_copy(&mut checks, inputs, file.name);
+                vec::push(&mut checks, u8(0));
+                i = i + 2;
+            }
+            if i == vec::len(&dirs) {
+                vec::push(&mut dirs, dir.start);
+                vec::push(&mut dirs, dir.end);
+            }
+        }
+        at = file.data.end;
+    }
+    return checks;
+}
+
+fn link_relative(data: &Vec<u8>, dir: link_span, output: &Vec<u8>, base: &Vec<i64>) -> Vec<u8> {
+    link_check((link_byte(data, dir.start) == 47) == (link_byte(output, 0) == 47),
+               "mixed absolute and relative library paths");
+    let parts = link_directory(data, dir);
+    let mut common = 0;
+    while common < vec::len(base) && common < vec::len(&parts) &&
+          link_same_bytes(output, link_part(base, common), data, link_part(&parts, common)) {
+        common = common + 2;
+    }
+    let mut path = vec::new(u8);
+    link_text(&mut path, "$ORIGIN");
+    let mut i = common;
+    while i < vec::len(base) {
+        link_check(!link_matches(output, link_part(base, i), ".."), "unknown parent of library output");
+        link_text(&mut path, "/..");
+        i = i + 2;
+    }
+    i = common;
+    while i < vec::len(&parts) {
+        let part = link_part(&parts, i);
+        link_library_name(data, part);
+        vec::push(&mut path, u8(47));
+        link_copy(&mut path, data, part);
+        i = i + 2;
+    }
+    return path;
+}
+
+fn link_add_directory(out: &mut Vec<u8>, path: &Vec<u8>) {
+    let mut i = 0;
+    while i < vec::len(out) {
+        let first = i;
+        while i < vec::len(out) && link_byte(out, i) != 58 { i = i + 1; }
+        if link_same_bytes(out, link_span { start: first, end: i }, path, link_span { start: 0, end: vec::len(path) }) {
+            return;
+        }
+        i = i + 1;
+    }
+    if vec::len(out) > 0 { vec::push(out, u8(58)); }
+    link_copy(out, path, link_span { start: 0, end: vec::len(path) });
+    return;
+}
+
+fn link_runpath(data: &Vec<u8>, libraries: &Vec<i64>, output: &Vec<u8>) -> Vec<u8> {
+    let name = link_basename(output, link_span { start: 0, end: vec::len(output) });
+    link_check(name.start < name.end, "missing output filename");
+    let base = link_directory(output, link_span { start: 0, end: name.start });
+    let mut paths = vec::new(u8);
+    let mut i = 0;
+    while i < vec::len(libraries) {
+        let file = link_part(libraries, i + 1);
+        link_check(!link_same_bytes(output, name, data, file), "duplicate shared library name");
+        let dir = link_span { start: vec::get(libraries, i), end: file.start };
+        let path = link_relative(data, dir, output, &base);
+        link_add_directory(&mut paths, &path);
+        i = i + 3;
+    }
+    return paths;
+}

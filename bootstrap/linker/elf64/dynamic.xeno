@@ -1,0 +1,192 @@
+struct link_dynamic_tables {
+    text: link_span,
+    symbols: link_span,
+    strings: link_span,
+    hash: link_span,
+    dynamic: link_span,
+    relocations: link_span,
+    got: link_span,
+    interpreter: link_span,
+    bss: link_span
+}
+
+fn link_string_add(out: &mut Vec<u8>, data: &Vec<u8>, name: link_span) -> i64 {
+    let start = vec::len(out);
+    link_copy(out, data, name);
+    vec::push(out, u8(0));
+    return start;
+}
+
+fn link_dynsym(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, names: &mut Vec<u8>, imports: &mut Vec<i64>) {
+    let mut i = link_first_name();
+    let first = vec::len(out);
+    link_fill(out, first + 24);
+    while i < vec::len(globals) {
+        let global = link_global_at(globals, i);
+        let info = global.info;
+        let visibility = (info >> 8) & 3;
+        if visibility == 0 || visibility == 3 {
+            let name = global.name;
+            let value = global.address;
+            link_check(value > 0 && (info & 15) == 2, "only function exports are supported");
+            let index = link_string_add(names, data, name);
+            let id = (vec::len(out) - first) / 24;
+            link_put(out, index, 4);
+            link_put(out, info, 2);
+            if info > 0xffff {
+                link_put(out, 0, 2); // SHN_UNDEF
+                link_put(out, 0, 8);
+                link_put(out, 0, 8);
+                vec::push(imports, value);
+                vec::push(imports, id);
+            } else {
+                link_put(out, 1, 2); // .text
+                link_put(out, value, 8);
+                link_put(out, global.size, 8);
+            }
+        }
+        i = global.next;
+    }
+
+    return;
+}
+
+// System V dynamic lookup uses 32-bit buckets followed by a chain for
+// every symbol. The links are symbol table indices, never file offsets.
+fn link_elf_hash(data: &Vec<u8>, at: i64) -> i64 {
+    let mut h = 0;
+    let mut i = at;
+    while link_byte(data, i) != 0 {
+        h = (h << 4) + link_byte(data, i);
+        h = (h ^ ((h & 0xf000_0000) >> 24)) & 0x0fff_ffff;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn link_hash_table(out: &mut Vec<u8>, symbols: link_span, strings: i64) {
+    let count = (symbols.end - symbols.start) / 24;
+    let buckets = count;
+    link_put(out, buckets, 4);
+    link_put(out, count, 4);
+    let table = vec::len(out);
+    let chain = table + buckets * 4;
+    link_fill(out, chain + count * 4);
+    let mut i = 1;
+    while i < count {
+        let name = link_read(out, symbols.start + i * 24, 4);
+        let bucket = table + (link_elf_hash(out, strings + name) % buckets) * 4;
+        let head = link_read(out, bucket, 4);
+        link_set(out, chain + i * 4, head, 4);
+        link_set(out, bucket, i, 4);
+        i = i + 1;
+    }
+    return;
+}
+
+fn link_tag(out: &mut Vec<u8>, tag: i64, value: i64) {
+    link_put(out, tag, 8);
+    link_put(out, value, 8);
+    return;
+}
+
+fn link_tables(out: &mut Vec<u8>, data: &Vec<u8>, globals: &Vec<i64>, libraries: &Vec<i64>,
+               output: &Vec<u8>, memory: i64, shared: bool) -> link_dynamic_tables {
+    let mut names = vec::new(u8);
+    vec::push(&mut names, u8(0));
+    let mut interpreter = link_span { start: 0, end: 0 };
+    let mut library = 0;
+    if shared {
+        let soname = link_basename(output, link_span { start: 0, end: vec::len(output) });
+        link_library_name(output, soname);
+        library = link_string_add(&mut names, output, soname);
+    } else {
+        interpreter = link_interpreter(out);
+    }
+    let mut needed = vec::new();
+    let mut i = 0;
+    while i < vec::len(libraries) {
+        let name = link_span { start: vec::get(libraries, i + 1), end: vec::get(libraries, i + 2) };
+        let offset = link_string_add(&mut names, data, name);
+        vec::push(&mut needed, offset);
+        i = i + 3;
+    }
+    let mut runpath = 0;
+    if vec::len(libraries) != 0 {
+        let path = link_runpath(data, libraries, output);
+        runpath = link_string_add(&mut names, &path, link_span { start: 0, end: vec::len(&path) });
+    }
+    let text = link_span { start: 512, end: vec::len(out) };
+    let first = link_align(text.end, 8);
+    link_fill(out, first);
+    let mut imports = vec::new();
+    link_dynsym(out, data, globals, &mut names, &mut imports);
+    let symbols = link_span { start: first, end: vec::len(out) };
+    let count = vec::len(&imports) / 2;
+    link_check(!shared || symbols.end - first > (1 + count) * 24, "no exported symbols");
+    let strings = link_span { start: symbols.end, end: symbols.end + vec::len(&names) };
+    link_copy(out, &names, link_span { start: 0, end: vec::len(&names) });
+    let buckets = link_align(strings.end, 4);
+    link_fill(out, buckets);
+    link_hash_table(out, symbols, strings.start);
+    let hash = link_span { start: buckets, end: vec::len(out) };
+    let rel = link_align(hash.end, 8);
+    link_fill(out, rel);
+    let relocations = link_span { start: rel, end: rel + count * 24 };
+
+    let writable = link_align(relocations.end, 4096);
+    let got = link_span { start: writable, end: writable + count * 8 };
+    i = 0;
+    while i < count {
+        link_bind_import(out, vec::get(&imports, i * 2), writable + i * 8, vec::get(&imports, i * 2 + 1));
+        i = i + 1;
+    }
+    link_fill(out, got.end);
+    i = 0;
+    while i < vec::len(&needed) {
+        link_tag(out, 1, vec::get(&needed, i)); // DT_NEEDED
+        i = i + 1;
+    }
+    if runpath != 0 { link_tag(out, 29, runpath); } // DT_RUNPATH
+    if shared { link_tag(out, 14, library); } // DT_SONAME
+    link_tag(out, 4, hash.start); // DT_HASH
+    link_tag(out, 5, strings.start); // DT_STRTAB
+    link_tag(out, 6, symbols.start); // DT_SYMTAB
+    link_tag(out, 10, strings.end - strings.start); // DT_STRSZ
+    link_tag(out, 11, 24); // DT_SYMENT
+    if count != 0 {
+        link_tag(out, 7, rel); // DT_RELA
+        link_tag(out, 8, count * 24); // DT_RELASZ
+        link_tag(out, 9, 24); // DT_RELAENT
+    }
+    if !shared { link_tag(out, 0x6fff_fffb, 0x0800_0000); } // DF_1_PIE
+    link_tag(out, 0, 0);
+    let dynamic = link_span { start: got.end, end: vec::len(out) };
+    let bss = link_align(dynamic.end, 4096);
+    link_check(bss + memory <= 0x7fff_ffff, "linked program too large");
+    return link_dynamic_tables { text: text, symbols: symbols, strings: strings, hash: hash,
+        relocations: relocations, got: got, interpreter: interpreter, dynamic: dynamic,
+        bss: link_span { start: bss, end: bss + memory } };
+}
+
+fn link_dynamic_segments(out: &mut Vec<u8>, tables: link_dynamic_tables, entry: i64) {
+    let rw = tables.got.start;
+    let size = tables.dynamic.end - rw;
+    let dynamic_size = tables.dynamic.end - tables.dynamic.start;
+    let mut load = 0;
+    if entry != 0 {
+        let interp = tables.interpreter;
+        let n = interp.end - interp.start;
+        link_segment(out, 0, 6, 4, 64, 7 * 56, 7 * 56, 8); // PT_PHDR
+        link_segment(out, 1, 3, 4, interp.start, n, n, 1); // PT_INTERP
+        load = 2;
+    }
+    link_header(out, entry, load + 5);
+    let rx = tables.relocations.end;
+    link_segment(out, load, 1, 5, 0, rx, rx, 4096); // PT_LOAD RX
+    link_segment(out, load + 1, 1, 6, rw, size, tables.bss.end - rw, 4096); // PT_LOAD RW
+    link_segment(out, load + 2, 2, 6, tables.dynamic.start, dynamic_size, dynamic_size, 8); // PT_DYNAMIC
+    link_segment(out, load + 3, 0x6474e552, 4, rw, size, tables.bss.start - rw, 1); // PT_GNU_RELRO
+    link_segment(out, load + 4, 0x6474e551, 6, 0, 0, 0, 16); // PT_GNU_STACK
+    return;
+}

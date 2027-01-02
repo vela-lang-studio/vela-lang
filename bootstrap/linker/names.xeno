@@ -1,0 +1,67 @@
+// Names stay in the original input buffer. Each bucket points to a chain
+// of (previous, start, end) entries. Callers may append data to each entry.
+fn link_first_name() -> i64 {
+    return 257;
+}
+
+fn link_names() -> Vec<i64> {
+    let mut heads = vec::new();
+    while vec::len(&heads) < link_first_name() { vec::push(&mut heads, 0); }
+    return heads;
+}
+
+fn link_equal(data: &Vec<u8>, a: link_span, b: link_span) -> bool {
+    return link_same_bytes(data, a, data, b);
+}
+
+fn link_bucket(data: &Vec<u8>, name: link_span) -> i64 {
+    let mut h = 0;
+    let mut i = name.start;
+    while i < name.end {
+        h = (h * 31 + link_byte(data, i)) % link_first_name();
+        i = i + 1;
+    }
+    return h;
+}
+
+fn link_reject_name(data: &Vec<u8>, name: link_span, message: str) {
+    io::print("#error link ");
+    io::print(message);
+    io::print(" '");
+    let mut i = name.start;
+    while i < name.end {
+        let b = link_byte(data, i);
+        if b < 32 || b == 127 { io::write(63); } else { io::write(b); }
+        i = i + 1;
+    }
+    io::println("'");
+    assert false;
+    return;
+}
+
+fn link_find(names: &Vec<i64>, data: &Vec<u8>, name: link_span) -> i64 {
+    let mut p = vec::get(names, link_bucket(data, name));
+    while p != 0 {
+        let prior = link_part(names, p + 1);
+        if link_equal(data, prior, name) { return p; }
+        p = vec::get(names, p);
+    }
+    return 0;
+}
+
+fn link_insert(names: &mut Vec<i64>, data: &Vec<u8>, name: link_span) {
+    let bucket = link_bucket(data, name);
+    let head = vec::get(names, bucket);
+    let next = vec::len(names);
+    vec::set(names, bucket, next);
+    vec::push(names, head);
+    vec::push(names, name.start);
+    vec::push(names, name.end);
+    return;
+}
+
+fn link_unique(names: &mut Vec<i64>, data: &Vec<u8>, name: link_span, reason: str) {
+    if link_find(names, data, name) != 0 { link_reject_name(data, name, reason); }
+    link_insert(names, data, name);
+    return;
+}
