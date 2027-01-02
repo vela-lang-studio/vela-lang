@@ -37,7 +37,7 @@ fn publish_image(out: &Vec<i64>) {
         if op == 4 {
             let value = vec::get(&values, base);
             if vec::len(&calls) == 0 {
-                if a == 14 { io::println(value); }
+                if a == 14 { vm_output_number(value, true); }
                 return;
             }
             while vec::len(&values) > base { let released = vec::pop(&mut values); }
@@ -92,7 +92,16 @@ fn publish_image(out: &Vec<i64>) {
             let value = vec::get(&values, vm_slot(temps, a));
             vec::set(&mut values, vm_slot(temps, id), vm_cast(value, type_of(a), type_of(id), pos));
         }
-        if op >= 32 {
+        if op == 14 {
+            vec::set(&mut values, vm_slot(temps, id), pc);
+            pc = pc + a;
+        }
+        if op == 15 {
+            let value = vm_builtin(out, &values, temps, pc, a, pos);
+            if type_of(id) != 0 { vec::set(&mut values, vm_slot(temps, id), value); }
+            pc = pc + b;
+        }
+        if op < 0 {
             let mut left = 0;
             let mut ty = type_of(b);
             if a != -1 {
@@ -100,7 +109,7 @@ fn publish_image(out: &Vec<i64>) {
                 ty = type_of(a);
             }
             let right = vec::get(&values, vm_slot(temps, b));
-            let value = vm_binary(op, left, right, ty, pos);
+            let value = vm_binary(-op, left, right, ty, pos);
             vec::set(&mut values, vm_slot(temps, id), value);
         }
     }

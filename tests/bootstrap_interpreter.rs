@@ -39,6 +39,62 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
     );
 }
 
+fn stream_input(source: &str, input: &[u8]) {
+    let driver = format!(
+        "fn main() {{
+        let mut source=vec::new();
+        while vec::len(&source)<{} {{vec::push(&mut source,io::read());}}
+        compile_source(source);
+        return;
+    }}",
+        source.len()
+    );
+    let vm =
+        xeno::compile(&packed().replace(include_str!("../bootstrap/cli/stream.xeno"), &driver))
+            .unwrap();
+    let mut expected = Vec::new();
+    xeno::compile(source)
+        .unwrap()
+        .run(&mut &input[..], &mut expected)
+        .unwrap();
+    let mut actual = Vec::new();
+    let stream = [source.as_bytes(), input].concat();
+    vm.run(&mut stream.as_slice(), &mut actual).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn guest_stdin_is_distinct_from_the_checked_source() {
+    stream_input(
+        "fn main()->i64 {io::write(io::read());io::write(io::read());return io::read();}",
+        b"\0\xff",
+    );
+}
+
+#[test]
+fn text_and_byte_io_handle_utf8_zero_bytes_and_eof() {
+    let vm = interpreter();
+    for source in [
+        r#"fn main()->i64 {
+              let s="A\0β"; io::print(s); io::println(text::len(s));
+              io::write(text::byte(s,2)); io::write(text::byte(s,3));
+              return io::read();
+        }"#,
+        r#"fn echo(x:str)->str {io::print(-42);return x;}
+           fn main(){io::println(echo(" hello\tλ")); io::write(255);return;}"#,
+    ] {
+        same(&vm, source);
+    }
+    for source in [
+        "fn main(){io::write(256);return;}",
+        "fn main(){io::write(-1);return;}",
+        r#"fn main()->i64{return text::byte("A",-1);}"#,
+        r#"fn main()->i64{return text::byte("β",2);}"#,
+    ] {
+        seed_failure(&vm, source);
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[path = "bootstrap_project/stages.rs"]
 mod stages;
@@ -53,6 +109,7 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     );
     stages::generations(&packed(), &[
         (include_bytes!("../examples/integers.xeno"),0,b"42\n"),
+        (br#"fn main(){io::print("A\0");io::write(255);io::println(io::read());return;}"#,0,b"A\0\xff-1\n"),
         (b"fn main()->i64 {return math::clamp(46, 0, 42);}",0,b"42\n"),
         (b"fn main()->i64 {let n=u64(0xffffffffffffffff); return i64(n / u64(0x600000000000000));}",0,b"42\n"),
         (overflow.as_bytes(),1,error.as_bytes()),
@@ -324,11 +381,6 @@ fn local_writes_and_expression_order_match_the_seed() {
         "fn main()->i64 {let x=8;let mut y=5; y=x*y; return y+6/3;}",
         "fn main()->i64 {let x=-16;return -x+(-9%7)-3;}",
     ] {
-        let mut expected = vec![];
-        xeno::compile(source)
-            .unwrap()
-            .run(&mut &b""[..], &mut expected)
-            .unwrap();
-        assert_eq!(run(&vm, source).unwrap(), expected, "{source}");
+        same(&vm, source);
     }
 }

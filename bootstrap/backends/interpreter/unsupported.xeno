@@ -4,9 +4,7 @@ fn vm_unsupported(out: &Vec<i64>) {
     return;
 }
 
-fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) { vm_unsupported(out); return; }
 fn reserve_result(out: &mut Vec<i64>, count: i64) { vm_unsupported(out); return; }
-fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) { vm_unsupported(out); return; }
 fn emit_update(out: &mut Vec<i64>, types: &Vec<i64>, state: &Vec<i64>, i: i64, fields: &Vec<i64>, index: i64, id: i64) { vm_unsupported(out); return; }
 fn emit_bounds(out: &mut Vec<i64>, ty: i64, base: i64, index: i64, pos: i64) { vm_unsupported(out); return; }
 fn emit_local_index(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, index: i64, id: i64) { vm_unsupported(out); return; }

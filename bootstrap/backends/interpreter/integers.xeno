@@ -2,7 +2,7 @@
 fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
     let mut op = byte(s, pos);
     if end(s, pos) == pos + 2 { op = op | (byte(s, pos + 1) << 8); }
-    vm_emit(out, op, pos, id, a, b);
+    vm_emit(out, -op, pos, id, a, b);
     return;
 }
 
@@ -38,7 +38,7 @@ fn vm_arithmetic(op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
 fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
     let mut op = 33;
     if is_integer(type_of(id)) { op = 126; }
-    vm_emit(out, op, -1, id, -1, operand);
+    vm_emit(out, -op, -1, id, -1, operand);
     return;
 }
 

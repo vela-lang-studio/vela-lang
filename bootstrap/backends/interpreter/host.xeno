@@ -1,0 +1,14 @@
+// All guest stream operations are expressed in bytes or Xeno i64 values.
+fn vm_input_byte() -> i64 {
+    return io::read();
+}
+
+fn vm_output_byte(byte: i64) {
+    io::write(byte);
+    return;
+}
+
+fn vm_output_number(n: i64, newline: bool) {
+    if newline { io::println(n); } else { io::print(n); }
+    return;
+}

@@ -94,6 +94,11 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
 
 fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: i64, pos: i64) {
     vm_emit(out, 11, pos, id, f, vec::len(args));
+    vm_append(out, args, pos);
+    return;
+}
+
+fn vm_append(out: &mut Vec<i64>, args: &Vec<i64>, pos: i64) {
     check(vec::len(out) + vec::len(args) <= 1048576, pos, "interpreter program limit exceeded");
     let mut i = 0;
     while i < vec::len(args) {

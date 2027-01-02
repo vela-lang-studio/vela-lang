@@ -2,4 +2,6 @@ program.xeno
 execute.xeno
 integers.xeno
 flow.xeno
+host.xeno
+builtins.xeno
 unsupported.xeno
