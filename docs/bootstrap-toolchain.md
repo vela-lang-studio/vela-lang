@@ -61,6 +61,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 | --- | --- | --- |
 | [驱动](../bootstrap/cli/toolchain) | 原生编译、项目管理、链接和重建 | 选择命令、读取快照、执行宿主工具和发布结果 |
 | [解释器](bootstrap-interpreter.md) | 从标准输入读取源码并执行 | 接收源码和参数起点，标准输入留给程序 |
+| [C](bootstrap-c-library.md) | 流式写出使用运行时头文件的 C11 | 返回缓冲字节，可为应用和库嵌入运行时代码 |
 | [Wasm](bootstrap-wasm.md) | 生成模块字节 | 向构建命令返回模块，向 JIT 同时给出入口位置和输入需求 |
 | [即时编译](bootstrap-jit.md) | 仅作为库使用 | 执行随包内嵌的运行器，检查事件与退出状态 |
 | [验证](bootstrap-verification.md) | 生成并逐项回放 SMT 查询 | 对同一份输入执行生成与检查，独立于宿主的进程选项 |
@@ -68,7 +69,7 @@ lean -DwarningAsError=true "$d/auto.lean"
 
 每个包的私有名字互相隔离。共享前端按同一份源码清单组装到需要它的包，源码只有一处维护，但程序中存在多份专门化的前端。各后端通过编译期选择的函数实现配合前端。当前没有运行时插件加载或跨包消除重复机器码。
 
-[源码选择](../bootstrap/pack/modules.xeno)先展开 `sources` 并检查每个相对路径的唯一性。[入口替换](../bootstrap/pack/toolchain.xeno)只替换目标中恰好出现一次的文件，替换后重新检查。标准库和[资源清单](../bootstrap/models)按需嵌入，构建后的程序不依赖用户项目中的脚本。新建目录前先准备全部源码和清单。输出必须是新目录，父目录须存在。磁盘写入中断可能留下部分目录，不能据此认定构建成功。
+[源码选择](../bootstrap/pack/modules.xeno)先展开 `sources` 并检查每个相对路径的唯一性。[入口替换](../bootstrap/pack/toolchain.xeno)只替换目标中恰好出现一次的文件，替换后重新检查。标准库和[资源清单](../bootstrap/models)及 [C 头文件清单](../bootstrap/headers)按需嵌入，构建后的程序不依赖用户项目中的脚本。新建目录前先准备全部源码和清单。输出必须是新目录，父目录须存在。磁盘写入中断可能留下部分目录，不能据此认定构建成功。
 
 ## 检查与信任范围
 
@@ -80,6 +81,8 @@ lean -DwarningAsError=true "$d/auto.lean"
 - [独立链接](bootstrap-linker.md)、[依赖编辑](bootstrap-edits.md)、`check`、`pack` 继续由同一份原生驱动实现。暂不提供所有种子选项和增量缓存。执行和产物目标的选择分开，未增加跨平台原生编译选项。
 
 ## 可复现证据
+
+在 `f0b6df3` 上，加入自举 C 后端后的七包项目完成原生自举和 [GCC、Clang 两条 C 重建](bootstrap-c-library.md#证据和限制)。发射 C 不需要宿主 C 编译器。升级时可用上一个版本的驱动 `pack --driver` 打包新版最小驱动并编译，再由新版驱动 `bootstrap` 嵌入新增资源。
 
 在 `3ab4810` 上，包含项目测试命令的六包源码为 1,306,615 字节。三代及保留对象重链所得程序均为 1,429,504 字节，SHA-256 为 `5e9146a837b2d38b320423d1949567879faec9cc737843d32391684c26562b9b`。另用末代重建一次，结果相同。
 

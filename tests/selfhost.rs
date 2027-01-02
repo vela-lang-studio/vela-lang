@@ -403,6 +403,25 @@ fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
     ] {
         packed(mode, name);
     }
+    let model_list = dir.join("bootstrap/models");
+    let saved = fs::read_to_string(&model_list).unwrap();
+    for extra in [
+        "verify utf8_model proof/Loop.lean",
+        "verify duplicate src/verification/utf8.smt2",
+    ] {
+        fs::write(&model_list, format!("{saved}{extra}\n")).unwrap();
+        let failed = run(dir, &driver, &["pack", "--verify", "-o", "duplicate.xeno"]);
+        assert!(!failed.status.success() && !dir.join("duplicate.xeno").exists());
+        assert!(
+            !Command::new(&pack)
+                .arg("--verify")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    fs::write(&model_list, saved).unwrap();
     let verification = fs::read_to_string(dir.join("verification.xeno")).unwrap();
     assert!(verification.contains("fn utf8_model() -> str"));
     assert!(verification.contains("(define-sort Text"));
