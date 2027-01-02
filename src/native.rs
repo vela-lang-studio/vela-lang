@@ -8,8 +8,16 @@ mod records;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTarget {
     Executable,
+    ApplicationObject,
+    Shared,
     Object,
     Freestanding,
+}
+
+impl NativeTarget {
+    pub fn links(self) -> bool {
+        matches!(self, Self::Executable | Self::Shared)
+    }
 }
 
 fn c_type(program: &Program, ty: Ty) -> std::borrow::Cow<'_, str> {
@@ -81,6 +89,14 @@ fn signature(program: &Program, id: usize, function: &Function) -> String {
 }
 
 impl Program {
+    pub fn object_target(&self) -> NativeTarget {
+        if self.main.is_some() {
+            NativeTarget::ApplicationObject
+        } else {
+            NativeTarget::Object
+        }
+    }
+
     fn c_buffers(&self) -> bool {
         self.functions.iter().any(|f| {
             f.abi != Abi::Xeno
@@ -122,9 +138,11 @@ impl Program {
                 ));
             }
         }
-        if target != NativeTarget::Executable
-            && !self.functions.iter().any(|f| f.abi == Abi::ExportC)
-        {
+        let executable = matches!(
+            target,
+            NativeTarget::Executable | NativeTarget::ApplicationObject
+        );
+        if !executable && !self.functions.iter().any(|f| f.abi == Abi::ExportC) {
             return Err(Diagnostic::new(
                 self.root_base,
                 "an object requires at least one exported C function",
@@ -169,7 +187,7 @@ impl Program {
             emitter.function()?;
             out.push_str("}\n");
         }
-        if target == NativeTarget::Executable {
+        if executable {
             let id = self.entry()?;
             out.push_str("\nint main(void) {\n");
             if self.functions[id].ret == Ty::I64 {
