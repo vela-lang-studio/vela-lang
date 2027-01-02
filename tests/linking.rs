@@ -553,3 +553,131 @@ fn declared_soname_must_resolve_to_the_selected_library_in_its_own_directory() {
     );
     run_isolated(&dir.join("app"));
 }
+
+#[test]
+fn colliding_library_names_and_first_directory_shadowing_are_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for sub in ["a", "b"] {
+        fs::create_dir(dir.join(sub)).unwrap();
+    }
+    fs::write(dir.join("client.c"), "int main(void) { return 0; }").unwrap();
+    let link = || {
+        let mut command = xeno(dir);
+        command.args(["link", "--emit", "exe", "client.c", "-o", "app"]);
+        command
+    };
+    let first = "a/libpart.so";
+    let second = "b/libpart.so";
+    c_library(dir, first, "int a(void) {return 1;}", Some("libpart.so"));
+    c_library(dir, second, "int b(void) {return 2;}", Some("libpart.so"));
+    fails(link().args([first, second]), "conflicting shared library");
+    fails(
+        xeno(dir).args([
+            "link",
+            "--emit",
+            "shared",
+            "client.c",
+            first,
+            "-o",
+            "libpart.so",
+        ]),
+        "conflicting shared library",
+    );
+    c_library(dir, "b/libother.so", "int both(void) {return 3;}", None);
+    c_library(dir, "a/libother.so", "int both(void) {return 4;}", None);
+    fails(link().args([first, "b/libother.so"]), "shadowed");
+    assert!(!dir.join("app").exists());
+    fs::remove_file(dir.join("a/libother.so")).unwrap();
+    ok(link().args([first, "b/libother.so"]));
+    let info = dynamic(dir, "app");
+    assert!(info.contains("[$ORIGIN/a:$ORIGIN/b]"), "{info}");
+    run_isolated(&dir.join("app"));
+}
+
+#[test]
+fn duplicate_dynamic_symbol_providers_cannot_silently_change_a_call_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    c_library(dir, "liba.so", "int answer(void) { return 1; }", None);
+    c_library(dir, "libb.so", "int answer(void) { return 2; }", None);
+    fs::write(
+        dir.join("client.c"),
+        "int answer(void); int main(void) { return answer(); }",
+    )
+    .unwrap();
+    fs::write(dir.join("app"), b"keep").unwrap();
+    fails(
+        xeno(dir).args([
+            "link", "--emit", "exe", "client.c", "liba.so", "libb.so", "-o", "app",
+        ]),
+        "conflicting dynamic symbol 'answer'",
+    );
+    assert_eq!(fs::read(dir.join("app")).unwrap(), b"keep");
+    fs::write(
+        dir.join("api.xeno"),
+        r#"pub extern "C" fn answer()->i32 { return i32(42); }"#,
+    )
+    .unwrap();
+    fails(
+        xeno(dir).args([
+            "build",
+            "api.xeno",
+            "--emit",
+            "shared",
+            "--allow-ffi",
+            "--link",
+            "liba.so",
+            "-o",
+            "libapi.so",
+        ]),
+        "conflicting dynamic symbol 'answer'",
+    );
+    assert!(!dir.join("libapi.so").exists());
+}
+
+#[test]
+fn a_broken_dependency_cannot_defer_missing_symbols_to_a_library_client() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    c_library(
+        dir,
+        "libbroken.so",
+        "int unknown_impl(void); int dep(void) { return unknown_impl(); }",
+        None,
+    );
+    fs::write(
+        dir.join("outer.c"),
+        "int dep(void); int outer(void) { return dep(); }",
+    )
+    .unwrap();
+    fails(
+        xeno(dir).args([
+            "link",
+            "--emit",
+            "shared",
+            "outer.c",
+            "libbroken.so",
+            "-o",
+            "libouter.so",
+        ]),
+        "unknown_impl",
+    );
+    assert!(!dir.join("libouter.so").exists());
+}
+
+#[test]
+fn ambient_paths_cannot_silently_become_loader_search_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("calc.xeno"), ADD).unwrap();
+    fs::write(dir.join("main.c"), "int main(void) { return 0; }").unwrap();
+    for args in [
+        &["build", "calc.xeno", "--emit", "shared", "-o", "libapi.so"][..],
+        &["link", "--emit", "exe", "main.c", "-o", "app"],
+    ] {
+        ok(xeno(dir).env("LD_RUN_PATH", "/rejected").args(args));
+        let info = dynamic(dir, args.last().unwrap());
+        assert!(!info.contains("/rejected"), "{info}");
+    }
+}

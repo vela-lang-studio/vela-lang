@@ -1,5 +1,6 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub(super) fn is_library(path: &Path) -> bool {
@@ -35,16 +36,18 @@ fn runpath(origin: &Path, directory: &Path) -> io::Result<String> {
     Ok(relative)
 }
 
-fn soname(input: &Path) -> io::Result<Option<String>> {
+fn metadata(input: &Path) -> io::Result<String> {
     let metadata = Command::new("readelf")
         .env("LC_ALL", "C")
-        .arg("-dW")
+        .args(["-dW", "--dyn-syms"])
         .arg(input)
         .output()
         .map_err(|e| io::Error::other(format!("cannot run readelf: {e}")))?;
-    let table = String::from_utf8_lossy(&metadata.stdout);
+    let table = String::from_utf8(metadata.stdout)
+        .map_err(|_| io::Error::other("non-UTF-8 shared library metadata"))?;
     if !metadata.status.success()
         || !metadata.stderr.is_empty()
+        || !table.contains("Symbol table '.dynsym'")
         || !table
             .lines()
             .any(|line| line.split_whitespace().nth(1) == Some("(STRTAB)"))
@@ -55,6 +58,10 @@ fn soname(input: &Path) -> io::Result<Option<String>> {
             String::from_utf8_lossy(&metadata.stderr).trim()
         )));
     }
+    Ok(table)
+}
+
+fn soname(table: &str) -> io::Result<Option<String>> {
     table
         .lines()
         .find(|line| line.split_whitespace().nth(1) == Some("(SONAME)"))
@@ -67,43 +74,126 @@ fn soname(input: &Path) -> io::Result<Option<String>> {
         .transpose()
 }
 
-pub(super) fn dependency(
-    command: &mut Command,
-    output: &Path,
-    input: &Path,
-    stage: &Path,
-) -> io::Result<()> {
-    let origin = output.parent().unwrap().canonicalize()?;
-    let path = runpath(&origin, input.parent().unwrap())?;
-    command
-        .args(["-Wl,--enable-new-dtags", "-Xlinker"])
-        .arg(format!("--rpath={path}"))
-        .arg("-Wl,--push-state,--no-as-needed");
-    if let Some(name) = soname(input)? {
-        if super::library_name(Path::new(&name)).ok() != Some(name.as_str())
-            || !super::same_file(input, &input.with_file_name(&name)).unwrap_or(false)
+pub(super) struct Dependencies<'a> {
+    origin: &'a Path,
+    stage: &'a Path,
+    names: BTreeSet<String>,
+    directories: Vec<PathBuf>,
+    symbols: BTreeMap<String, PathBuf>,
+}
+
+impl<'a> Dependencies<'a> {
+    pub(super) fn new(origin: &'a Path, output: &Path, stage: &'a Path) -> Self {
+        let names = output
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        Self {
+            origin,
+            stage,
+            names,
+            directories: Vec::new(),
+            symbols: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn add(&mut self, command: &mut Command, input: &Path) -> io::Result<()> {
+        let file = super::library_name(input)?;
+        let table = metadata(input)?;
+        let id = soname(&table)?;
+        let name = id.as_deref().unwrap_or(file);
+        if super::library_name(Path::new(name)).ok() != Some(name)
+            || !super::same_file(input, &input.with_file_name(name)).unwrap_or(false)
         {
             return Err(io::Error::other(format!(
                 "SONAME {name:?} does not resolve to {}",
                 input.display()
             )));
         }
-        command.arg(input);
-    } else {
-        // Passing a pathname to ld for a file without a SONAME would bake that path into DT_NEEDED.
-        let name = super::library_name(input)?;
-        let lookup = stage.join("libs");
-        std::fs::create_dir_all(&lookup)?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(input, lookup.join(name))?;
-        #[cfg(not(unix))]
-        std::fs::copy(input, lookup.join(name))?;
-        command
-            .arg("-L")
-            .arg(lookup)
-            .arg("-Xlinker")
-            .arg(format!("-l:{name}"));
+        if self.names.contains(name) || self.names.contains(file) {
+            return Err(io::Error::other(format!(
+                "conflicting shared library {file:?} with SONAME {name:?}"
+            )));
+        }
+        self.names.insert(name.to_owned());
+        self.names.insert(file.to_owned());
+        let directory = input.parent().unwrap();
+        for prior in self
+            .directories
+            .iter()
+            .take_while(|d| d.as_path() != directory)
+        {
+            let candidate = prior.join(name);
+            if candidate.try_exists()? && !super::same_file(&candidate, input)? {
+                return Err(io::Error::other(format!(
+                    "{} is shadowed by {}",
+                    input.display(),
+                    candidate.display()
+                )));
+            }
+        }
+        if !self.directories.iter().any(|d| d == directory) {
+            let path = runpath(self.origin, directory)?;
+            self.directories.push(directory.to_owned());
+            command
+                .args(["-Wl,--enable-new-dtags", "-Xlinker"])
+                .arg(format!("--rpath={path}"));
+        }
+        self.check_symbols(&table, input)?;
+        command.arg("-Wl,--push-state,--no-as-needed");
+        if id.is_some() {
+            command.arg(input);
+        } else {
+            // An explicit path without a SONAME would otherwise become a non-relocatable DT_NEEDED.
+            let lookup = self.stage.join("libs");
+            std::fs::create_dir_all(&lookup)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(input, lookup.join(name))?;
+            #[cfg(not(unix))]
+            std::fs::copy(input, lookup.join(name))?;
+            command
+                .arg("-L")
+                .arg(lookup)
+                .arg("-Xlinker")
+                .arg(format!("-l:{name}"));
+        }
+        command.arg("-Wl,--pop-state");
+        Ok(())
     }
-    command.arg("-Wl,--pop-state");
-    Ok(())
+
+    fn check_symbols(&mut self, table: &str, path: &Path) -> io::Result<()> {
+        for line in table.lines() {
+            // Dynamic symbol columns are index, value, size, type, binding, visibility, section, name.
+            let mut fields = line.split_whitespace().skip(4);
+            if !matches!(fields.next(), Some("GLOBAL" | "WEAK" | "UNIQUE"))
+                || !matches!(fields.next(), Some("DEFAULT" | "PROTECTED"))
+                || matches!(fields.next(), None | Some("UND" | "ABS"))
+            {
+                continue;
+            }
+            let Some(name) = fields.next() else { continue };
+            let symbol = name.split_once('@').map_or(name, |(base, _)| base);
+            let owner = self
+                .symbols
+                .entry(symbol.to_owned())
+                .or_insert_with(|| path.to_owned());
+            if owner != path {
+                return Err(io::Error::other(format!(
+                    "conflicting dynamic symbol '{symbol}' in {} and {}",
+                    owner.display(),
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate(&mut self, artifact: &Path) -> io::Result<()> {
+        if !self.directories.is_empty() {
+            self.check_symbols(&metadata(artifact)?, artifact)?;
+        }
+        Ok(())
+    }
 }

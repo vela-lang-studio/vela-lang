@@ -163,12 +163,13 @@ fn produce(
         return Err(io::Error::other("output must be a regular file"));
     }
     let existing_output = output.try_exists()?;
-    let dir = tempfile::tempdir_in(
-        output
-            .parent()
-            .ok_or_else(|| io::Error::other("invalid output path"))?,
-    )?;
+    let parent = output
+        .parent()
+        .ok_or_else(|| io::Error::other("invalid output path"))?
+        .canonicalize()?;
+    let dir = tempfile::tempdir_in(&parent)?;
     let mut command = cc();
+    command.env_remove("LD_RUN_PATH");
     if let Some((program, source)) = source {
         let unit = dir.path().join("program.c");
         let object = dir.path().join("program.o");
@@ -190,11 +191,12 @@ fn produce(
         command
             .args([
                 "-shared",
-                "-Wl,-z,defs,-z,text,-Bsymbolic-functions",
+                "-Wl,-z,defs,-z,text,-Bsymbolic-functions,--no-allow-shlib-undefined",
                 "-Xlinker",
             ])
             .arg(format!("--soname={name}"));
     }
+    let mut dependencies = dynamic::Dependencies::new(&parent, &output, dir.path());
     let header = dir.path().join("api.h");
     for (i, path) in link.iter().enumerate() {
         // Absolute paths cannot become compiler options or response files.
@@ -224,7 +226,7 @@ fn produce(
                 command.arg(input);
             }
             _ if dynamic::is_library(&input) => {
-                dynamic::dependency(&mut command, &output, &input, dir.path())?;
+                dependencies.add(&mut command, &input)?;
             }
             _ => {
                 return Err(io::Error::other(format!(
@@ -236,5 +238,6 @@ fn produce(
     }
     let binary = dir.path().join("artifact");
     run(&mut command, "linker", &binary)?;
+    dependencies.validate(&binary)?;
     fs::rename(binary, output)
 }
