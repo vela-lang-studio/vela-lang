@@ -4,6 +4,7 @@ fn emit_object() -> i64 { return 1; }
 fn emit_header() -> i64 { return 2; }
 fn emit_archive() -> i64 { return 3; }
 fn emit_shared() -> i64 { return 4; }
+fn emit_bare() -> i64 { return 8; }
 
 fn driver_format(name: &Vec<i64>, linking: bool) -> i64 {
     if driver_is(name, "shared") { return emit_shared(); }

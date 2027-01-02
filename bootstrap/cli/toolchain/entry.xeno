@@ -1,8 +1,14 @@
+fn driver_compiler_path(options: driver_options) -> Vec<u8> {
+    if options.cc < 0 { return vec::new(u8); }
+    return env::arg(options.cc);
+}
+
 fn emit_wasm() -> i64 { return 5; }
 fn emit_c() -> i64 { return 7; }
 
 fn driver_build_format(name: &Vec<i64>) -> i64 {
     if driver_is(name, "certified-obj") { return emit_certified(); }
+    if driver_is(name, "freestanding") { return emit_bare(); }
     if driver_is(name, "c") { return emit_c(); }
     if driver_is(name, "wasm") { return emit_wasm(); }
     return driver_format(name, false);
@@ -11,6 +17,11 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
 fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entry: &Vec<i64>) -> Vec<u8> {
     if driver_certified(options) { return driver_certified_object(&input, options); }
     if options.verified != 0 { driver_verify_source(&input, options, entry); }
+    if options.emit == emit_bare() {
+        let cc = driver_compiler_path(options);
+        let source = c::freestanding(input);
+        return driver_cc_compile(&cc, &source, true);
+    }
     if options.emit == emit_c() {
         return c::translation_unit(input, options.ffi != 0);
     }
@@ -67,6 +78,7 @@ fn main() {
         }
         if driver_is(&command, "--help") || driver_is(&command, "-h") {
             io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm|c -o FILE");
+            io::println("xeno build [input] [--lib] --emit freestanding [--cc PATH] -o FILE");
             io::println("xeno verify [file.xeno | project] [--lib] [--locked] [--total] [--solver PATH] [--emit-smt FILE]");
             io::println("xeno build [input] [--verified | --total] [--solver PATH] -o FILE");
             io::println("xeno build FILE --emit certified-obj [--proof FILE | --solver PATH] [--lean PATH] [--emit-lean FILE.lean] -o NEW.o");

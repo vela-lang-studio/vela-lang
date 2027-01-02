@@ -4,7 +4,7 @@ struct evidence_options { object: i64, proof: i64, theorem: i64, lean: i64 }
 // current project and a negative output checks the program without publishing.
 struct driver_options {
     input: i64, output: i64, locked: i64, library: i64, emit: i64, ffi: i64,
-    verified: i64, total: i64, solver: i64, smt: i64, engine: i64, node: i64,
+    verified: i64, total: i64, solver: i64, smt: i64, engine: i64, node: i64, cc: i64,
     evidence: evidence_options
 }
 
@@ -99,6 +99,11 @@ fn driver_value(arg: &Vec<i64>, index: i64, options: driver_options, links: &mut
         return next;
     }
     pkg_check(build, "expected a build option");
+    if driver_is(arg, "--cc") {
+        pkg_check(next.cc < 0 && pkg_byte(&value, 0) == 47, "expected one absolute C compiler path");
+        next.cc = index;
+        return next;
+    }
     if driver_is(arg, "-o") {
         pkg_check(next.output < 0, "expected a single build output");
         driver_output(&value);
@@ -122,13 +127,13 @@ fn driver_options_for(links: &mut Vec<i64>, stop: i64) -> driver_options {
     let compiler = build || verify || driver_is(&command, "check");
     let mut options = driver_options {
         input: -1, output: -1, locked: 0, library: 0, emit: -1, ffi: 0,
-        verified: 0, total: 0, solver: -1, smt: -1, engine: 0, node: -1,
+        verified: 0, total: 0, solver: -1, smt: -1, engine: 0, node: -1, cc: -1,
         evidence: evidence_options { object: -1, proof: -1, theorem: -1, lean: -1 }
     };
     let mut i = 1;
     while i < stop {
         let arg = driver_arg(i);
-        if evidence_arg(&arg) || driver_is(&arg, "-o") || driver_is(&arg, "--emit") || driver_is(&arg, "--link")
+        if evidence_arg(&arg) || driver_is(&arg, "--cc") || driver_is(&arg, "-o") || driver_is(&arg, "--emit") || driver_is(&arg, "--link")
             || driver_is(&arg, "--solver") || driver_is(&arg, "--emit-smt") || driver_is(&arg, "--node") {
             i = i + 1;
             pkg_check(i < stop, "missing option value");
@@ -155,6 +160,7 @@ fn driver_options_for(links: &mut Vec<i64>, stop: i64) -> driver_options {
     pkg_check(options.solver < 0 || verify || options.verified != 0 || driver_certified(options), "--solver requires verification");
     pkg_check(options.verified == 0 || options.ffi == 0, "cannot verify foreign code");
     if options.emit < 0 { options.emit = emit_exe(); }
+    pkg_check(options.cc < 0 || options.emit == emit_bare(), "--cc requires freestanding object output");
     if vec::len(links) > 0 {
         pkg_check(options.ffi != 0, "link inputs require --allow-ffi");
         pkg_check(options.emit == emit_exe() || options.emit == emit_shared(), "cannot link this output format");

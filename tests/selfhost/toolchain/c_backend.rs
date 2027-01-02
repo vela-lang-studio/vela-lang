@@ -177,3 +177,147 @@ fn c_output_cannot_skip_entry_checks_contracts_or_link_input_validation() {
     success(run(dir, &compiler, &[&base[..], &["--allow-ffi"]].concat()));
     assert_eq!(linked(dir, &["result.c", "host.c"]), b"42\n");
 }
+
+#[test]
+fn a_checked_freestanding_build_links_to_a_truly_standalone_caller() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let solver = executable("z3");
+    let cc = executable(&std::env::var("CC").unwrap_or_else(|_| "cc".into()));
+    let source = r#"pub extern "C" fn v_add(x:i64,y:i64)->i64
+        requires 0<=x && x<=100 && 0<=y && y<=100;
+        ensures result==x+y;
+        {return x+y;}"#;
+    fs::write(dir.join("add.xeno"), source).unwrap();
+    success(run(dir, &compiler, &["init", "--lib", "calc"]));
+    fs::write(dir.join("calc/src/main.xeno"), "fn main(){return;}").unwrap();
+    fs::write(dir.join("calc/src/lib.xeno"), source).unwrap();
+    let args = [
+        "--emit",
+        "freestanding",
+        "--total",
+        "--solver",
+        solver.to_str().unwrap(),
+    ];
+    for input in [
+        &["build", "add.xeno"][..],
+        &[
+            "build",
+            "calc",
+            "--lib",
+            "--locked",
+            "--cc",
+            cc.to_str().unwrap(),
+        ],
+    ] {
+        let object = dir.join("add.o");
+        let command = [input, &args, &["-o", "add.o"]].concat();
+        let report = success(run(dir, &compiler, &command));
+        assert!(String::from_utf8_lossy(&report).contains("total correctness"));
+        assert!(success(Command::new("nm").arg("-u").arg(&object).output().unwrap()).is_empty());
+        let binary = dir.join("bare");
+        success(
+            Command::new(&cc)
+                .args(["-nostdlib", "-static", "examples/ffi/entry_x86_64_linux.s"])
+                .arg(&object)
+                .arg("-o")
+                .arg(&binary)
+                .output()
+                .unwrap(),
+        );
+        assert!(success(run(dir, &binary, &[])).is_empty());
+        fs::remove_file(object).unwrap();
+    }
+}
+
+#[test]
+fn failed_proofs_and_unsuitable_inputs_never_reach_the_freestanding_compiler() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let cc = dir.join("cc wrapper");
+    let solver = executable("z3");
+    fs::write(&cc, "#!/bin/sh\n: > launched\nprintf 'not an object'\n").unwrap();
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o700)).unwrap();
+    let base = [
+        "build",
+        "entry.xeno",
+        "--emit",
+        "freestanding",
+        "--cc",
+        cc.to_str().unwrap(),
+        "-o",
+        "result.o",
+    ];
+    let source = dir.join("entry.xeno");
+    let entry = r#"pub extern "C" fn f()->i64 {return 42;}"#;
+    for (input, extra) in [
+        ("fn main(){return;}", &[][..]),
+        (
+            r#"extern "C" fn ext();pub extern "C" fn f(){return;}"#,
+            &["--allow-ffi"],
+        ),
+        (
+            r#"pub extern "C" fn f(){return;}fn g(){io::println("no");return;}"#,
+            &[],
+        ),
+        (
+            r#"pub extern "C" fn f()->i64 ensures result==1;{return 2;}"#,
+            &["--total", "--solver", solver.to_str().unwrap()],
+        ),
+        (entry, &["--allow-ffi", "--link", "file.o"]),
+        (entry, &["--cc", "/usr/bin/cc"]),
+    ] {
+        fs::write(&source, input).unwrap();
+        let result = run(dir, &compiler, &[&base[..], extra].concat());
+        assert!(
+            !result.status.success()
+                && !dir.join("launched").exists()
+                && !dir.join("result.o").exists(),
+            "{input} {result:?}"
+        );
+    }
+    for args in [
+        &[
+            "build",
+            "entry.xeno",
+            "--cc",
+            "/usr/bin/cc",
+            "-o",
+            "result.o",
+        ][..],
+        &[
+            "build",
+            "entry.xeno",
+            "--emit",
+            "freestanding",
+            "--cc",
+            "cc",
+            "-o",
+            "result.o",
+        ],
+        &[
+            "build",
+            "entry.xeno",
+            "--cc",
+            "/usr/bin/cc",
+            "--emit",
+            "c",
+            "-o",
+            "result.o",
+        ],
+        &["check", "entry.xeno", "--cc", "/usr/bin/cc"],
+    ] {
+        assert!(
+            !run(dir, &compiler, args).status.success() && !dir.join("result.o").exists(),
+            "{args:?}"
+        );
+    }
+    let failed = run(dir, &compiler, &base);
+    assert!(
+        !failed.status.success() && dir.join("launched").exists() && !dir.join("result.o").exists(),
+        "{failed:?}"
+    );
+}
