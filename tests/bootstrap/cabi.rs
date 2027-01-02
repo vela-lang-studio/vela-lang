@@ -46,16 +46,29 @@ fn self_hosted_c_links_with_host_code() {
     shared_math(&session);
     scalar_calls(&session);
     checked_exports(&session);
+    record_calls(&session);
     super::modules::c_symbols(&session);
     reject_invalid_declarations(&session);
 }
 
-// Use the seed's independently generated header only in the C client.
+// The object must build independently. Also check its declarations against
+// the header used by the external client in the same translation unit.
 fn link_client(session: &Session, source: &str, client: &str) {
     let generated = emit(session, source);
     let dir = session.work.path();
     let header = xeno::compile(source).unwrap().c_header();
-    fs::write(dir.join("client.c"), format!("{header}\n{client}")).unwrap();
+    fs::write(dir.join("api.h"), &header).unwrap();
+    fs::write(
+        dir.join("client.c"),
+        format!("#include \"api.h\"\n{client}"),
+    )
+    .unwrap();
+    invoke(
+        compiler()
+            .args(["-Isrc/native", "-fsyntax-only", "-include"])
+            .arg(dir.join("api.h"))
+            .arg(&generated),
+    );
     invoke(
         compiler()
             .args(["-Isrc/native", "-fPIC", "-c"])
@@ -71,6 +84,92 @@ fn link_client(session: &Session, source: &str, client: &str) {
             .arg("-o")
             .arg(dir.join("program")),
     );
+}
+
+fn link_example(session: &Session, name: &str) {
+    let source = fs::read_to_string(format!("examples/ffi/{name}.xeno")).unwrap();
+    let client = fs::read_to_string(format!("examples/ffi/{name}.c")).unwrap();
+    let body = client
+        .strip_prefix(&format!("#include \"{name}.h\""))
+        .unwrap();
+    link_client(session, &source, body);
+    expect_output(session, b"");
+}
+
+fn record_calls(session: &Session) {
+    for (source, reason) in [
+        (
+            r#"struct Hidden{x:i64} extern "C" fn consume(a:Hidden);"#,
+            "C ABI requires a public struct",
+        ),
+        (
+            r#"struct Hidden{x:i64} pub extern "C" fn export(a:Hidden){return;}"#,
+            "public signature uses a private struct",
+        ),
+        (
+            r#"pub struct switch{x:i64} extern "C" fn load()->switch;"#,
+            "reserved C symbol",
+        ),
+        (
+            r#"pub struct Inner{printf:u8} pub struct Outer{a:Inner} extern "C" fn load()->Outer;"#,
+            "reserved C symbol",
+        ),
+    ] {
+        session.reject_at_seed_offset(source, reason);
+    }
+    for name in ["records", "arrays", "header"] {
+        link_example(session, name);
+    }
+    // A public tag may look like a hidden tag or a field number.
+    let src = r#"struct Hidden { x:u8 }
+        pub struct r16 { m23:[u8;4096] }
+        pub extern "C" fn echo_page(value:r16)->r16 {
+            let id = Hidden{x:u8(42)};
+            let mut copy=value;
+            copy.m23[4095]=id.x;
+            return copy;
+        }"#;
+    link_client(
+        session,
+        src,
+        r#"
+        int main(void){
+            struct r16 before={{0}};
+            for(size_t i=0;i<4096;i++) before.m23[i]=(uint8_t)i;
+            struct r16 after=echo_page(before);
+            for(size_t i=0;i<4095;i++) if(after.m23[i]!=(uint8_t)i) return 1;
+            return after.m23[4095]!=42 || before.m23[4095]!=255;
+        }
+    "#,
+    );
+    expect_output(session, b"");
+    reject_stale_header(session);
+}
+
+fn reject_stale_header(session: &Session) {
+    let src = r#"pub struct Bits { w:u32, x:[u8;2] }
+        pub extern "C" fn echo(value:Bits)->Bits { return value; }"#;
+    let generated = emit(session, src);
+    for (other, why) in [
+        ("i8;2]", "field type"),
+        ("u8;3]", "field type"),
+        ("u8;2], more:u8", "field count"),
+    ] {
+        let stale = src.replace("u8;2]", other);
+        let path = session.work.path().join("stale.h");
+        fs::write(&path, xeno::compile(&stale).unwrap().c_header()).unwrap();
+        let error = compiler()
+            .args(["-Isrc/native", "-fsyntax-only", "-include"])
+            .arg(path)
+            .arg(&generated)
+            .output()
+            .unwrap();
+        assert!(!error.status.success(), "{error:?}");
+        assert!(
+            String::from_utf8_lossy(&error.stderr).contains(why),
+            "{error:?}"
+        );
+    }
 }
 
 fn scalar_calls(session: &Session) {
