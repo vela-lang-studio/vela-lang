@@ -125,6 +125,6 @@ fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base:
     }
     let address = vm_project(values, base, a) + index;
     if op == 20 { vec::set(values, slot, vec::get(heap, address)); }
-    else { vec::set(heap, address, vec::get(values, slot)); }
+    else { vm_write_field(heap, address, vec::get(values, slot), type_of(vec::get(out, pc + 2))); }
     return 0;
 }

@@ -1,0 +1,38 @@
+// Reserve one guest cell for every byte of the declared layout. Integers
+// use the cell at their field offset. Arrays occupy one cell per element,
+// within the space reserved by the layout, regardless of host word size.
+fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    vm_emit(out, 25, -1, id, layout_size(types, type_of(id)), 0);
+    return;
+}
+
+fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) {
+    vm_emit(out, 26, -1, id, vec::get(types, field + 2), item);
+    return;
+}
+
+fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) {
+    let ty = type_of(id);
+    let mut count = 0;
+    if is_array(ty) { count = array_count(ty); }
+    if is_record(ty) { count = layout_size(types, ty); }
+    vm_emit(out, 27, -1, id, base, vm_range(vec::get(fields, 0), count));
+    return;
+}
+
+fn vm_write_field(heap: &mut Vec<i64>, address: i64, item: i64, ty: i64) {
+    if is_array(ty) || is_record(ty) {
+        vm_copy(heap, address, vm_start(item), item >> 32);
+    } else {
+        vec::set(heap, address, item);
+    }
+    return;
+}
+
+fn vm_read_field(values: &mut Vec<i64>, heap: &mut Vec<i64>, temps: i64, id: i64, parent: i64, field: i64, pos: i64) {
+    let address = vm_start(vec::get(values, vm_slot(temps, parent))) + vm_start(field);
+    let mut value = vm_range(address, field >> 32);
+    if is_integer(type_of(id)) { value = vec::get(heap, address); }
+    vm_store(values, heap, vm_slot(temps, id), value, type_of(id), pos);
+    return;
+}

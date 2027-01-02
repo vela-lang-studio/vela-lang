@@ -1,9 +1,0 @@
-// Reject unsupported operations while checking the program, before execution.
-fn vm_unsupported(out: &Vec<i64>) {
-    error(vm_pos(out), "unsupported operation in interpreter", "");
-    return;
-}
-
-fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) { vm_unsupported(out); return; }
-fn init_field(out: &mut Vec<i64>, types: &Vec<i64>, id: i64, field: i64, item: i64) { vm_unsupported(out); return; }
-fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>, id: i64) { vm_unsupported(out); return; }

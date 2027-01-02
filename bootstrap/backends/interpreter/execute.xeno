@@ -114,6 +114,16 @@ fn publish_image(out: &Vec<i64>) {
         if op == 24 {
             check((vec::get(&values, vm_slot(temps, id)) >> 32) <= a, pos, "slice out of bounds");
         }
+        if op == 25 {
+            let data = vm_storage(&mut values, &mut heap, vm_slot(temps, id), a, pos);
+        }
+        if op == 26 {
+            let address = vm_start(vec::get(&values, vm_slot(temps, id))) + a;
+            vm_write_field(&mut heap, address, vec::get(&values, vm_slot(temps, b)), type_of(b));
+        }
+        if op == 27 {
+            vm_read_field(&mut values, &mut heap, temps, id, a, b, pos);
+        }
         if op < 0 {
             let mut left = 0;
             let mut ty = type_of(b);

@@ -32,6 +32,31 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
     );
 }
 
+#[test]
+fn records_preserve_layout_nested_copies_and_field_evaluation_order() {
+    let vm = interpreter();
+    stream_input(include_str!("../examples/record_io.xeno"), &[2, 39]);
+    for source in [
+        include_str!("../examples/verified/packet.xeno"),
+        include_str!("../examples/verified/inline_frame.xeno"),
+        "struct Inner { x:[u16;3], flag:u64 }
+         struct Frame { tag:u8, data:Inner }
+         fn set(w:&mut [u16]) {w[0]=u16(42);return;}
+         fn main()->i64 {
+            assert mem::offset_of(Frame,data.x)==8;
+            let inner=Inner{x:[u16(5);3], flag:u64(0xffffffffffffffff)};
+            let mut f=Frame{data:inner,tag:u8(1)};
+            f.data.x=[u16(9);3];assert inner.x[1]==u16(5);
+            f.data=inner;set(&mut f.data.x[1..]);
+            assert f.data.flag==~u64(0) && inner.x[1]==u16(5);
+            let snapshot=f.data.x; f.data.x[1]=u16(0);
+            return i64(snapshot[1]);
+         }",
+    ] {
+        same(&vm, source);
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn window_limits_apply_to_the_selected_range_before_the_next_argument() {
