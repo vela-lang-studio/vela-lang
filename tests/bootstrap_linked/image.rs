@@ -255,3 +255,38 @@ fn requires_a_compatible_and_complete_linked_image() {
     set(&mut copy, 32, image.len() - 1);
     s.reject(&copy, "invalid link input range");
 }
+
+#[test]
+fn requires_a_global_symbol_and_a_complete_string_table() {
+    let (s, image, _) = library();
+    for kind in [2, 11] {
+        let table = section(&image, kind);
+        let first = word(&image, table + 24);
+        let index = (successor(&image, kind) - first) / 24;
+        let names = word(&image, 40) + 64 * (word(&image, table + 40) & 0xffff_ffff);
+        let start = word(&image, names + 24);
+        let size = word(&image, names + 32);
+        for boundary in [0, index as u32 + 1, u32::MAX] {
+            let mut copy = image.clone();
+            copy[table + 44..table + 48].copy_from_slice(&boundary.to_le_bytes());
+            s.reject(&copy, "invalid ELF global symbol range");
+        }
+        for at in [start, start + size - 1] {
+            let mut copy = image.clone();
+            copy[at] = b'x';
+            s.reject(&copy, "invalid ELF string table");
+        }
+    }
+}
+
+#[test]
+fn requires_a_section_table_before_interpreting_linked_symbols() {
+    let s = Session::new();
+    s.cc(&["-no-pie", "caller.c", "successor.o", "-o", "app"]);
+    let mut image = fs::read(s.path("app")).unwrap();
+    image[58] = 1;
+    s.reject(&image, "expected a linked ELF section table");
+    image[58..64].fill(0);
+    set(&mut image, 40, 0);
+    s.reject(&image, "expected a linked ELF section table");
+}

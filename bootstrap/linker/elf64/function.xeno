@@ -12,17 +12,25 @@ fn link_function_bytes(data: &Vec<u8>, elf: link_elf, symbol: link_symbol) -> li
     return link_region(bytes, symbol.value - address, symbol.size);
 }
 
-fn link_first_function_candidate(data: &Vec<u8>, elf: link_elf) -> i64 {
+// A global definition must agree with the table's local/global split.
+// Still search both portions to find duplicate names.
+fn link_function_globals(data: &Vec<u8>, elf: link_elf) -> i64 {
     let p = elf.symbols.start;
-    if elf.symbol_table == 0 { return p; }
     link_check(link_read(data, p, 8) == 0 && link_read(data, p + 8, 8) == 0 && link_read(data, p + 16, 8) == 0,
                "invalid ELF null symbol");
-    return p + 24;
+    let names = elf.strings;
+    link_check(names.start < names.end && link_byte(data, names.start) == 0 && link_byte(data, names.end - 1) == 0,
+               "invalid ELF string table");
+    let first = link_read(data, elf.symbol_table + 44, 4);
+    link_check(first >= 1 && first <= (elf.symbols.end - p) / 24, "invalid ELF global symbol range");
+    return p + first * 24;
 }
 
 fn link_object_function(data: &Vec<u8>, elf: link_elf) -> link_symbol {
     link_check(elf.symbols.end - elf.symbols.start == 48, "expected a single ELF function");
-    let symbol = link_symbol_at(data, elf, link_first_function_candidate(data, elf));
+    let global = link_function_globals(data, elf);
+    link_check(global == elf.symbols.start + 24, "invalid ELF global symbol range");
+    let symbol = link_symbol_at(data, elf, global);
     let section = link_section(elf.sections, symbol.section);
     link_check(symbol.value == 0 && symbol.size == link_read(data, section + 32, 8), "expected a single ELF function");
     let mut p = elf.sections.start;
@@ -35,8 +43,10 @@ fn link_object_function(data: &Vec<u8>, elf: link_elf) -> link_symbol {
 }
 
 fn link_function_definition(object: &Vec<u8>, wanted: link_symbol, image: &Vec<u8>, elf: link_elf) -> i64 {
+    if elf.symbol_table == 0 { return 0; }
+    let global = link_function_globals(image, elf);
     let mut found = 0;
-    let mut p = link_first_function_candidate(image, elf);
+    let mut p = elf.symbols.start + 24;
     while p < elf.symbols.end {
         let symbol = link_symbol_at(image, elf, p);
         if link_same_bytes(object, wanted.name, image, symbol.name) {
@@ -45,6 +55,7 @@ fn link_function_definition(object: &Vec<u8>, wanted: link_symbol, image: &Vec<u
         }
         p = p + 24;
     }
+    link_check(found == 0 || found >= global, "invalid ELF global symbol range");
     return found;
 }
 
@@ -75,7 +86,7 @@ fn link_image_function(object: &Vec<u8>, wanted: link_symbol, image: &Vec<u8>, e
                        dynamic: link_elf, shared: bool) -> link_symbol {
     let regular = link_function_definition(object, wanted, image, elf);
     let exported = link_function_definition(object, wanted, image, dynamic);
-    if regular == 0 && elf.symbol_table != 0 || exported == 0 && (shared || regular == 0) {
+    if (regular == 0 && elf.symbol_table != 0) || (exported == 0 && (shared || regular == 0)) {
         link_reject_name(object, wanted.name, "missing linked function");
     }
     if regular == 0 { return link_symbol_at(image, dynamic, exported); }
@@ -170,14 +181,15 @@ fn link_check_function(object: &Vec<u8>, image: &Vec<u8>) -> i64 {
     let bytes = link_span { start: 0, end: vec::len(image) };
     let kind = link_elf_type(image, bytes);
     link_check(kind == 2 || kind == 3, "expected a compatible linked ELF image");
+    link_check(link_read(image, 58, 2) == 64 && link_read(image, 60, 2) > 0, "expected a linked ELF section table");
     let shared = kind == 3 && link_read(image, 24, 8) == 0;
     if !shared { link_check_executable(image); }
     let elf = link_read_elf(image, bytes, kind, 2);
     let dynamic = link_read_elf(image, bytes, kind, 11);
     link_function_dynamic(image, dynamic, kind, shared);
     let symbol = link_image_function(object, wanted, image, elf, dynamic, shared);
-    if symbol.size != wanted.size { link_reject_name(object, wanted.name, "linked function size differs"); }
     let code = link_function_bytes(image, elf, symbol);
+    if symbol.size != wanted.size { link_reject_name(object, wanted.name, "linked function size differs"); }
     link_function_mapping(image, elf, symbol, code);
     if !link_same_bytes(object, expected, image, code) {
         link_reject_name(object, wanted.name, "linked function bytes differ");
