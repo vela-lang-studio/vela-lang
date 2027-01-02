@@ -40,7 +40,7 @@ theorem subtract (x y : BitVec w) (hy : 0 < y.toInt) (hle : y.toInt ≤ x.toInt)
 -- x is the dividend at the loop head. Both z and the current divisor y
 -- are arbitrary. The equality in the guard is a bit-vector comparison.
 theorem loop (x y z : BitVec w) :
-    (if z == x - y && (0#w).slt y && y.sle x then x.srem y
+    (if z == x - y && y.sle x && (0#w).slt y then x.srem y
      else if (0#w).sle z && z.slt y then z
      else z.srem y) = z.srem y := by
   rw [small]
@@ -48,7 +48,7 @@ theorem loop (x y z : BitVec w) :
   · rename_i h
     simp only [Bool.and_eq_true, beq_iff_eq, BitVec.slt_iff_toInt_lt, BitVec.toInt_zero,
       BitVec.sle_iff_toInt_le] at h
-    rw [h.1.1, subtract x y h.1.2 h.2]
+    rw [h.1.1, subtract x y h.2 h.1.2]
   · rfl
 
 end Xeno.Remainder

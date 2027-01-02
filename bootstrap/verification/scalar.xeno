@@ -69,14 +69,14 @@ fn signed_remainder(smt: &mut Vec<i64>, a: i64, b: i64, zero: i64, head: i64) ->
     let same = binary(smt, 2, "=", a, diff);
     let positive = binary(smt, 2, "bvsgt", b, zero);
     let enough = binary(smt, 2, "bvsge", head, b);
-    // Keep the three guard terms in a single conjunction for the solver.
+    // One conjunction in the order of the Lean rule: same step, head >= divisor > 0.
     let step = define(smt, 2);
     smt_text(smt, "(and ");
     term(smt, same);
     smt_text(smt, " ");
-    term(smt, positive);
-    smt_text(smt, " ");
     term(smt, enough);
+    smt_text(smt, " ");
+    term(smt, positive);
     smt_line(smt, "))");
     let original = binary(smt, ty, "bvsrem", head, b);
     return merge_value(smt, step, original, direct);

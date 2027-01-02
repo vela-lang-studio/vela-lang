@@ -24,6 +24,17 @@ fn self_hosted_remainder_proves_every_batch_obligation() {
 }
 
 #[test]
+fn stopping_before_an_equal_batch_refutes_the_strict_bound() {
+    let work = verifier("verify");
+    let source = include_str!("../../proof/examples/batch_remainder.xeno")
+        .replace("left >= size", "left > size");
+    let reason = "postcondition obligation counterexample";
+    refused(total(work.path(), &source), reason);
+    let error = xeno::compile(&source).unwrap().verify_total().unwrap_err();
+    assert!(error.message.contains(reason), "{error:?}");
+}
+
+#[test]
 fn signed_remainders_keep_the_sign_and_the_original_traps() {
     let work = verifier("verify");
     let dir = work.path();

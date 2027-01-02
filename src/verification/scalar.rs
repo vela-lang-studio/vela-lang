@@ -69,7 +69,7 @@ impl Proof<'_> {
         } else if let Some(x) = self.dividends.remove(&expr.pos)
             && x != a
         {
-            let step = format!("(and (= {a} (bvsub {x} {b})) (bvsgt {b} {zero}) (bvsge {x} {b}))");
+            let step = format!("(and (= {a} (bvsub {x} {b})) (bvsge {x} {b}) (bvsgt {b} {zero}))");
             return format!("(ite {step} (bvsrem {x} {b}) {direct})");
         }
         direct
