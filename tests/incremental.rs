@@ -616,3 +616,59 @@ fn a_change_to_exclusive_access_invalidates_callers_with_shared_views() {
     package(root, "lib", "", &exclusive.replace("_be", "_le"));
     assert_eq!(build(root, 1, 1).stdout, b"0\n");
 }
+
+#[test]
+fn inferred_vector_elements_and_borrow_permissions_participate_in_the_import_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    package(
+        root,
+        "app",
+        "values={path='../values'}",
+        "fn main()->i64 {let mut v=values::make();return i64(vec::pop(&mut v));}",
+    );
+    let change = |ty: &str| {
+        package(
+            root,
+            "values",
+            "",
+            &format!(
+                "pub fn make()->Vec<{ty}> {{
+            let mut v=vec::new({ty});
+            vec::push(&mut v,{ty}(7));vec::push(&mut v,{ty}(42));
+            return v;
+        }}"
+            ),
+        )
+    };
+    for ty in ["u8", "i16", "u16", "i32", "u32", "i64", "u64"] {
+        change(ty);
+        assert_eq!(build(root, 2, 0).stdout, b"42\n");
+    }
+    package(
+        root,
+        "app",
+        "values={path='../values'}",
+        "fn main()->i64 {let v=vec::new(u8);return values::count(&v);}",
+    );
+    let access = |ty: &str| {
+        package(
+            root,
+            "values",
+            "",
+            &format!("pub fn count(a:{ty})->i64 {{return vec::len(a);}}"),
+        )
+    };
+    access("&Vec<u8>");
+    assert_eq!(build(root, 2, 0).stdout, b"0\n");
+    for ty in ["&mut Vec<u8>", "&Vec<i8>"] {
+        access(ty);
+        let out = command(root).output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains(&format!("expected {ty}, found &Vec<u8>")),
+            "{out:?}"
+        );
+    }
+}

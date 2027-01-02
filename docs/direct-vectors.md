@@ -1,5 +1,7 @@
 # 开发 ELF 的标量循环和向量
 
+本文记录 `Vec<i64>` 的早期测量。后续的[整数向量](typed-vectors.md)还分别测量了 1、2、4、8 字节的原生存储。
+
 这次复查 [V03 和 V04](requirements.md) 的开发构建，比较[此前实现](https://github.com/vela-lang-studio/vela-lang/commit/6bfd51bf20873faaf38460257cfe658ebb1a6474)与[当前实现](https://github.com/vela-lang-studio/vela-lang/commit/0b8f04a934e9bdc0bc78ec76563a6cee7a4cd9a9)。两者均保留整数溢出、契约、向量所有权和边界检查，直接生成 Linux x86-64 ELF。运行时、系统调用、页策略和缓存格式保持原样。
 
 ## 程序运行时间
