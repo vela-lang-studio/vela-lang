@@ -32,6 +32,8 @@ fn link_read_elf(data: &Vec<u8>, image: link_span, file_type: i64, table_type: i
     link_check(valid, "expected a compatible relocatable ELF .o file");
     let count = link_read(data, h + 60, 2);
     let sections = link_region(image, link_read(data, h + 40, 8), count * 64);
+    link_check(count > 0 && count < 0xff00, "unsupported ELF section table");
+    link_check(link_read(data, sections.start + 4, 4) == 0, "invalid ELF null section");
     let mut symbol_table = 0;
     let mut symbols = link_span { start: h, end: h };
     let mut strings = symbols;

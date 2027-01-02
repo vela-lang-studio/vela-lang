@@ -19,6 +19,7 @@ fn link_operand(data: &Vec<u8>, elf: link_elf, placements: &Vec<i64>, globals: &
 fn link_relocate_section(out: &mut Vec<u8>, data: &Vec<u8>, elf: link_elf, p: i64, base: i64,
                          placements: &Vec<i64>, globals: &Vec<i64>, bss: i64) {
     let index = link_read(data, p + 44, 4);
+    link_check(index != 0, "invalid ELF relocation target");
     let section = link_section(elf.sections, index);
     if (link_read(data, section + 8, 8) & 2) == 0 { return; }
     let dst = vec::get(placements, base + index);

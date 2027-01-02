@@ -1,5 +1,7 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+#[path = "bootstrap_linker/abi.rs"]
+mod abi;
 #[path = "bootstrap_linker/archive.rs"]
 mod archive;
 #[path = "bootstrap_linker/programs.rs"]
