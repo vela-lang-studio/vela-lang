@@ -3,7 +3,7 @@
 当前语言名为 Xeno，命令名为 `xeno`。旧 Git 提交、上游仓库地址、版权主体和历史测量原件保持原样。下列步骤适用于更名前的项目，已有的普通程序语法无需修改。
 
 1. 在新版本仓库中运行 `cargo build --locked --release`，用 `target/release/xeno --version` 确认使用了预期的种子。
-2. 将每个包和本地版本库的 `Vela.toml`、`Vela.lock` 改为 `Xeno.toml`、`Xeno.lock`，将 `src/`、`tests/` 和独立文件中的 `.vela` 后缀改为 `.xeno`。已有同名文件时先核对内容。包名、函数名和公开 C 符号由用户定义，无须全局替换。
+2. 将每个包和本地版本库的 `Vela.toml`、`Vela.lock` 改为 `Xeno.toml`、`Xeno.lock`，将 `src/`、`tests/` 和独立文件中的 `.vela` 后缀改为 `.xeno`。已有同名文件时先核对内容。构建输出也会保护新旧文件名，防止用 `-o` 覆盖迁移中的清单、锁或源码。包名、函数名和公开 C 符号由用户定义，无须全局替换。
 3. 使用 `xeno tree --locked --offline` 和 `xeno build --locked --offline` 检验迁移。锁格式仍为 1，版本库摘要取清单与源码的实际内容。仅改文件名时保留锁内容。若同时改了内容，先审查变化再显式更新锁。
 4. 把构建脚本中的 `VELA`、`VELA_CACHE_DIR` 改为 `XENO`、`XENO_CACHE_DIR`。默认项目输出目录为 `.xeno/`，默认用户缓存为 `$XDG_CACHE_HOME/xeno` 或 `$HOME/.cache/xeno`。旧缓存不会自动载入。新旧工具产生的缓存应使用不同目录。
 

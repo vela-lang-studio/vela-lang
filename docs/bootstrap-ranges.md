@@ -40,7 +40,7 @@ CC=clang cargo test --locked --test bootstrap
 ```sh
 sed -e 's/bytes::write_u16_be(&mut packet, 0, u16(42))/vec::set(\&mut packet, 1, 42)/' \
     -e 's/i64(bytes::read_u16_be(&packet, 0))/vec::get(\&packet, 1)/' \
-    examples/verified/write_range.xeno > examples/verified/standalone.xeno
+    examples/verified/write_range.vela > examples/verified/standalone.vela
 for name in standalone take; do
 ```
 
@@ -55,13 +55,7 @@ for name in standalone take; do
 
 ## 运行时也变化的升级
 
-合入[定长数组](arrays.md)的运行时诊断，修复错误转义定位并删去度量死代码后，又从 `7cf0bcc` 升级到 `eb0689e`。按上节操作，将 `new` 改为 `eb0689e`，把 `cmp upgraded rebuilt` 改为以下三行。随后仍要执行 `cmp rebuilt "$new-stage2"` 并核对 C 输出。
-
-```sh
-chmod +x rebuilt
-PATH=/nonexistent ./rebuilt < "$new.xeno" > again
-cmp rebuilt again
-```
+合入[定长数组](arrays.md)的运行时诊断，修复错误转义定位并删去度量死代码后，又从 `7cf0bcc` 升级到 `eb0689e`。按上节操作，将 `new` 改为 `eb0689e`。沿用脚本中已有的 `cmp rebuilt again` 和独立第二代比较，再核对 C 输出。
 
 旧编译器生成的过渡代为 70,168 字节，偏移 176 处使用旧的 1,119 字节运行时，内部包含供后续编译使用的新版运行时字面量。执行它重新编译时，偏移 176 处变成 1,164 字节的新版运行时，包含新增的数组越界诊断。后两代和从当前种子独立构建的第二代完全相同。新固定点如下。
 
