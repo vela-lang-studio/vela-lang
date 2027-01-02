@@ -1,7 +1,105 @@
 //! Owners store a nullable pointer to a mapping. A borrow points to the owner slot.
-use super::{Builtin, Diagnostic, Emitter, Expr, Kind, rt};
+use super::{Block, Builtin, Diagnostic, Emitter, Expr, Kind, Op, Stmt, rt};
+
+fn nonempty(test: &Expr) -> Option<usize> {
+    if let Kind::Binary(Op::Gt | Op::Ne, left, right) = &test.kind
+        && matches!(right.kind, Kind::Int(0))
+        && let Kind::Builtin(Builtin::VecLen, args) = &left.kind
+        && let Kind::Borrow(id) = args[0].kind
+    {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+// R8 holds the mapping, R9 its length, and R10 its capacity on append.
+// Inline scalar emitters must leave them live. Never cross a call except
+// the append slow path, which reloads all three from the owner's slot.
+fn scan(expr: &Expr, action: &mut Option<(Builtin, usize)>) -> bool {
+    match &expr.kind {
+        Kind::Local(_) => expr.ty.is_integer() || expr.ty == super::Ty::Bool,
+        Kind::Int(_) | Kind::Bool(_) | Kind::Unit => true,
+        Kind::Not(inner) | Kind::Neg(inner) | Kind::Cast(inner) => scan(inner, action),
+        Kind::Binary(_, left, right) => scan(left, action) && scan(right, action),
+        Kind::Builtin(op @ (Builtin::VecPop | Builtin::VecPush), args)
+            if let Kind::Borrow(id) = args[0].kind =>
+        {
+            action.replace((*op, id)).is_none() && args[1..].iter().all(|e| scan(e, action))
+        }
+        Kind::Builtin(Builtin::VecLen, args) => matches!(args[0].kind, Kind::Borrow(_)),
+        _ => false,
+    }
+}
 
 impl Emitter<'_> {
+    pub(super) fn vector_loop(&mut self, test: &Expr, body: &Block) {
+        let mut action = None;
+        if !scan(test, &mut action) || action.is_some() {
+            return;
+        }
+        let inline = body.stmts.iter().all(|stmt| match stmt {
+            Stmt::Assign(_, e)
+            | Stmt::Let(_, e)
+            | Stmt::Eval(e)
+            | Stmt::Assert(e)
+            | Stmt::Return(e) => scan(e, &mut action),
+            _ => false,
+        });
+        let Some((op, id)) = action else { return };
+        if !inline || (op == Builtin::VecPop && nonempty(test) != Some(id)) {
+            return;
+        }
+        self.cursor = Some(id);
+        self.load_cursor(id, op == Builtin::VecPush, true);
+    }
+
+    fn load_cursor(&mut self, id: usize, capacity: bool, nullable: bool) {
+        self.mapping(id);
+        self.bytes.extend([0x49, 0x89, 0xc0]); // mov r8, rax
+        let empty = nullable.then(|| {
+            self.bytes.extend([0x45, 0x31, 0xc9]); // xor r9d, r9d
+            if capacity {
+                self.bytes.extend([0x45, 0x31, 0xd2]); // xor r10d, r10d
+            }
+            self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
+            self.short_jump(0x74)
+        });
+        self.bytes.extend([0x4c, 0x8b, 0x08]); // mov r9, [rax]
+        if capacity {
+            self.bytes.extend([0x4c, 0x8b, 0x50, 8]); // mov r10, [rax+8]
+        }
+        if let Some(done) = empty {
+            self.finish_jump(done);
+        }
+    }
+
+    fn append(&mut self, id: usize, pos: usize) {
+        self.bytes.extend([0x4a, 0x8d, 0x14, 0xcd, 16, 0, 0, 0]); // lea rdx, [8*r9+16]
+        self.bytes.extend([0x4c, 0x39, 0xd2]); // cmp rdx, r10
+        let fast = self.short_jump(0x72); // jb append
+        self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
+        self.borrow(id, 7);
+        self.bytes.push(0xb9);
+        self.source_position(pos);
+        self.runtime(rt::VEC_PUSH);
+        // A successful append updates the owner slot and may relocate the mapping.
+        self.load_cursor(id, true, false);
+        let done = self.short_jump(0xeb);
+        self.finish_jump(fast);
+        self.bytes.extend([0x49, 0x89, 0x04, 0x10]); // mov [r8+rdx], rax
+        self.bytes.extend([0x49, 0xff, 0xc1]); // inc r9
+        self.bytes.extend([0x4d, 0x89, 0x08]); // mov [r8], r9
+        self.finish_jump(done);
+    }
+
+    fn mapping(&mut self, id: usize) {
+        self.slot(0x8b, id);
+        if self.function.locals[id].ty.is_vector_borrow() {
+            self.bytes.extend([0x48, 0x8b, 0x00]); // mov rax, [rax]
+        }
+    }
+
     pub(super) fn vector(
         &mut self,
         builtin: Builtin,
@@ -12,6 +110,22 @@ impl Emitter<'_> {
         if matches!(builtin, VecLen | VecPop | VecPush)
             && let Kind::Borrow(id) = args[0].kind
         {
+            if self.cursor == Some(id) {
+                match builtin {
+                    VecLen => self.bytes.extend([0x4c, 0x89, 0xc8]), // mov rax, r9
+                    VecPush => {
+                        self.expr(&args[1])?;
+                        self.append(id, pos);
+                    }
+                    VecPop => {
+                        self.bytes.extend([0x49, 0xff, 0xc9]); // dec r9
+                        self.bytes.extend([0x4d, 0x89, 0x08]); // mov [r8], r9
+                        self.bytes.extend([0x4b, 0x8b, 0x44, 0xc8, 16]); // mov rax, [r8+8*r9+16]
+                    }
+                    _ => unreachable!(),
+                }
+                return Ok(());
+            }
             return self.borrowed_vector(builtin, args, id, pos);
         }
         for arg in args {
@@ -47,11 +161,7 @@ impl Emitter<'_> {
             self.expr(&args[1])?;
             self.bytes.extend([0x48, 0x89, 0xc6]); // mov rsi, rax
         }
-        self.slot(0x8b, id);
-        let indirect = self.function.locals[id].ty.is_borrow();
-        if indirect {
-            self.bytes.extend([0x48, 0x8b, 0x00]); // mov rax, [rax]
-        }
+        self.mapping(id);
         self.bytes.extend([0x48, 0x85, 0xc0]); // test rax, rax
         if op == VecLen {
             // An empty owner is null. A live mapping starts with its length.

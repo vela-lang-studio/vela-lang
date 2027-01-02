@@ -44,7 +44,7 @@ nm -u "$work/stage2"
 - 单文件、显式 `return;` 或 `return expr;`、简单语句分号、局部类型推断、`let mut`、赋值、`if`、`else`、`while`、前向引用和递归。入口为无参数的 `fn main()` 或 `fn main() -> i64`。
 - [八种定宽整数和受检转换](bootstrap-widths.md)、`bool`、`str`、`Vec<i64>`、共享和独占调用借用。支持[文本、向量和字节流](standard-library.md)中的操作，尚未装入数值库 `math`、对齐库 `mem` 和字节序库 `bytes`。调用实参和二元操作数依次求值，短路右侧只在需要时执行。支持十进制、十六进制和二进制整数字面量，允许数字间的下划线。普通加减乘与取负检查溢出，除法和取余先检查零及最小值与负一的组合。按位与、或、异或、取反、左右移遵循[整数规则](language.md)，移位量须为非负 `i64`，并小于左操作数的位宽。
 - `requires`、`ensures`、`invariant` 和 `assert` 在运行时检查。后置条件在所有正常返回路径合流后执行，循环不变量在每次判断条件前执行。前三者和度量表达式允许[序列的只读观察](bootstrap-observations.md)，后置条件可以用 `&result` 读取返回的向量，用 [`old`](bootstrap-old.md) 保存入口观察。函数和循环的 [`decreases` 度量](termination.md)及[`modifies` 写入范围](bootstrap-ranges.md)都会检查类型、作用域和借用，不生成执行代码。自举编译器不提供 [SMT 静态验证](verification.md) 或目标代码正确性证明。
-- 语句块最多嵌套 64 层，每个表达式最多 128 次递归解析。源码允许 UTF-8 注释和字面量，词法分隔限 ASCII 空白。参数和实参列表可有一个尾逗号。只编译含入口的独立程序。支持 `pub`、[结构体、字段更新与布局查询](bootstrap-records.md)和[定长整数数组](bootstrap-arrays.md)。尚不支持借用切片、包、`extern`、JIT、Wasm、无宿主目标或生成目标文件的命令行选项。
+- 语句块最多嵌套 64 层，每个表达式最多 128 次递归解析。源码允许 UTF-8 注释和字面量，词法分隔限 ASCII 空白。参数和实参列表可有一个尾逗号。只编译含入口的独立程序。支持 `pub`、[结构体、字段更新与布局查询](bootstrap-records.md)、[定长整数数组](bootstrap-arrays.md)和[共享与独占切片](bootstrap-slices.md)。尚不支持包、`extern`、JIT、Wasm、无宿主目标或生成目标文件的命令行选项。
 
 ## 检查与生成
 

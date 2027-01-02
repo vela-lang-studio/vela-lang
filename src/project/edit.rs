@@ -109,6 +109,7 @@ pub fn edit_dependency(
     let (_, next) = resolve::plan(
         &root,
         &edited,
+        super::Entry::Auto,
         previous.as_ref().map(|old| &old.lock),
         LockMode::Default,
     )?;

@@ -207,14 +207,9 @@ enum Mode {
     Entry,
 }
 
-struct Binding {
-    id: usize,
-    public: bool,
-}
-
 #[derive(Default)]
 struct Namespace<'s> {
-    functions: HashMap<&'s str, Binding>,
+    functions: HashMap<&'s str, usize>,
     records: HashMap<&'s str, usize>,
 }
 
@@ -339,13 +334,7 @@ impl<'s> Parser<'s, '_> {
         if self
             .ids
             .functions
-            .insert(
-                name.text,
-                Binding {
-                    id: self.functions.len(),
-                    public,
-                },
-            )
+            .insert(name.text, self.functions.len())
             .is_some()
         {
             return Err(Diagnostic::new(
@@ -357,15 +346,34 @@ impl<'s> Parser<'s, '_> {
         let mut locals = Vec::new();
         let mut names = HashSet::new();
         while !self.eat(")") {
+            let ptr_len = self.eat("#");
+            if ptr_len {
+                self.expect("[")?;
+                self.expect("ptr_len")?;
+                self.expect("]")?;
+            }
             let param = self.ident()?;
             if !names.insert(param.text) {
                 return Err(Diagnostic::new(param.pos, "duplicate parameter"));
             }
             self.expect(":")?;
+            let ty = self.ty()?;
+            if ptr_len && (abi == Abi::Vela || !matches!(ty, Ty::Slice(_))) {
+                return Err(Diagnostic::new(
+                    param.pos,
+                    "#[ptr_len] requires a C ABI slice parameter",
+                ));
+            }
+            if !ptr_len && abi != Abi::Vela && matches!(ty, Ty::Slice(_)) {
+                return Err(Diagnostic::new(
+                    param.pos,
+                    "C ABI slice parameters require #[ptr_len]",
+                ));
+            }
             locals.push(Local {
                 mutable: false,
                 name: param.text.into(),
-                ty: self.ty()?,
+                ty,
             });
             if !self.eat(",") {
                 self.expect(")")?;
@@ -386,15 +394,16 @@ impl<'s> Parser<'s, '_> {
             ));
         }
         if abi != Abi::Vela {
-            for ty in locals.iter().map(|p| p.ty).chain([ret]) {
+            for (index, ty) in locals.iter().map(|p| p.ty).chain([ret]).enumerate() {
                 match ty {
+                    Ty::Slice(_) if index < locals.len() => {}
                     Ty::Record(id) => self.expose_record(id, name.pos)?,
                     Ty::Unit => {}
                     t if t.is_integer() => {}
                     _ => {
                         return Err(Diagnostic::new(
                             name.pos,
-                            "C ABI requires integer parameters or public structs and a compatible or unit return",
+                            "C ABI requires integer parameters, public structs or #[ptr_len] slices and an integer, public struct or unit return",
                         ));
                     }
                 }
@@ -419,6 +428,8 @@ impl<'s> Parser<'s, '_> {
             .any(Ty::is_aggregate);
         self.functions.push(Function {
             uses_aggregates,
+            // Standalone files expose their functions without a package namespace.
+            public: public || self.package.is_none(),
             abi,
             name: name.text.into(),
             pos: name.pos,
@@ -591,22 +602,22 @@ impl<'s> Parser<'s, '_> {
                 let namespace = self.imports.get(text).ok_or_else(|| {
                     Diagnostic::new(pos, format!("'{text}' is not a direct dependency"))
                 })?;
-                let binding = namespace.functions.get(name).ok_or_else(|| {
+                let &id = namespace.functions.get(name).ok_or_else(|| {
                     Diagnostic::new(pos, format!("unknown function '{text}::{name}'"))
                 })?;
-                if !binding.public {
+                if !self.functions[id].public {
                     return Err(Diagnostic::new(
                         pos,
                         format!("function '{text}::{name}' is private"),
                     ));
                 }
-                binding.id
+                id
             } else {
-                self.ids
+                *self
+                    .ids
                     .functions
                     .get(text)
                     .ok_or_else(|| Diagnostic::new(pos, format!("unknown function '{text}'")))?
-                    .id
             };
             let function = &self.functions[id];
             check_arity(function.params)?;

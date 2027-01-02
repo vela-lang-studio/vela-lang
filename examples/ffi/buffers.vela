@@ -1,0 +1,20 @@
+extern "C" fn c_copy(#[ptr_len] out: &mut [u8], #[ptr_len] input: &[u8]) -> i64;
+
+pub extern "C" fn v_tag(#[ptr_len] data: &mut [u8], tag: u8)
+    requires data.len() > 0;
+    modifies data[0..1];
+    ensures data[0] == tag;
+{
+    data[0] = tag;
+    return;
+}
+
+pub extern "C" fn v_frame(#[ptr_len] out: &mut [u8], #[ptr_len] input: &[u8]) -> i64
+    requires out.len() == input.len() + 2;
+{
+    v_tag(&mut out[..1], u8(0xa5));
+    let n = c_copy(&mut out[1..], input);
+    assert n == input.len();
+    assert out[out.len() - 1] == u8(0x5a);
+    return out.len();
+}
