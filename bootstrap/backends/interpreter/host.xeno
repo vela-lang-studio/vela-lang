@@ -47,6 +47,10 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         state[1] = 0;
         return 1;
     }
+    if kind == 26 {
+        let bytes = vm_to_bytes(heap, arg, pos);
+        return vm_flag(process::write_stderr(&bytes));
+    }
     let mut data = vec::new(u8);
     if kind == 15 {
         if !fs::cwd(&mut data) { return 0; }

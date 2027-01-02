@@ -674,6 +674,27 @@ fn local_writes_and_expression_order_match_the_seed() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+fn guest_standard_error_preserves_bytes_and_leaves_stdout_separate() {
+    let vm = interpreter();
+    let source = b"fn main()->i64 {
+        let mut bytes=vec::new(u8);
+        assert process::write_stderr(&bytes);
+        vec::push(&mut bytes,u8(0));
+        vec::push(&mut bytes,u8(255));
+        assert process::write_stderr(&bytes);
+        assert vec::len(&bytes)==2;
+        return 42;
+    }";
+    for direct in [true, false] {
+        let result = native_run::execute(&vm, direct, source);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"42\n");
+        assert_eq!(result.stderr, b"\0\xff");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn interpreted_processes_preserve_raw_bytes_and_unchanged_output_on_launch_failure() {
     let vm = interpreter();
     let root = tempfile::tempdir().unwrap();
