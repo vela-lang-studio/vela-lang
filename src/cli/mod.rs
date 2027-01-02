@@ -14,9 +14,10 @@ const USAGE: &str = "usage: xeno init [dir] [--name NAME] [--lib]
        xeno remove NAME [--project PATH] [--offline]
        xeno <lock|update|tree> [project]
        xeno check [input] [--lib]
-       xeno build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|shared|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
+       xeno build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|shared|static|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
        xeno build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
        xeno link --emit exe|shared -o FILE INPUT...
+       xeno link --emit static -o FILE OBJECT...
        xeno run [input] [--jit]
        xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
        xeno verify [input] [--lib] [--total] [--emit-smt FILE]

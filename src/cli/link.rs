@@ -11,6 +11,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--emit" if target.is_none() => {
                 target = Some(match super::value(flag, &mut flags)? {
                     "shared" => NativeTarget::Shared,
+                    "static" => NativeTarget::Static,
                     "exe" => NativeTarget::Executable,
                     other => return Err(format!("unknown link target '{other}'")),
                 });
@@ -26,10 +27,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unexpected link option '{flag}'")),
         }
     }
-    let target = target.ok_or("link requires --emit exe or --emit shared")?;
+    let target = target.ok_or("link requires --emit exe, --emit shared or --emit static")?;
     let output = output.ok_or("link requires -o FILE")?;
     super::output::artifact(&output)?;
     target.link(&inputs, &output).map_err(|e| e.message)?;
-    let _ = writeln!(std::io::stderr().lock(), "linked {}", output.display());
+    let action = if target == NativeTarget::Static {
+        "archived"
+    } else {
+        "linked"
+    };
+    let _ = writeln!(std::io::stderr().lock(), "{action} {}", output.display());
     Ok(())
 }

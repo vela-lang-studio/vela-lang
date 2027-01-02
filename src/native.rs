@@ -10,6 +10,7 @@ pub enum NativeTarget {
     Executable,
     ApplicationObject,
     Shared,
+    Static,
     Object,
     Freestanding,
 }
