@@ -76,6 +76,12 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
         push_copy(out, vec::get(state, i + 10) - words_before(state, i));
         return;
     }
+    if is_vector_borrow(type_of(id)) {
+        // Remember exactly which local load produced this owner address.
+        let operand = vec::len(out) + 2;
+        vec::set(out, 11, id);
+        vec::set(out, 12, operand);
+    }
     if is_owner(vec::get(state, i + 1)) {
         slot(out, state, i, 0x8d); // lea rax, [rbp+offset]
         if is_owner(type_of(id)) {

@@ -3,6 +3,7 @@
 // leaving the type table's reserved slots available for file metadata.
 // Slots 6..8 remember the last simple operand. Slot 9 selects fragment capture.
 // Slot 10 records the end of the last push from save_operand.
+// Slots 11..12 identify a vector borrow and the ModR/M byte of its load.
 // Signature offsets start at 16.
 
 fn machine(out: &mut Vec<i64>, hex: str) {

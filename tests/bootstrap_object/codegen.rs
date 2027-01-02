@@ -56,6 +56,38 @@ fn vector_lengths_need_no_runtime_calls_for_either_mapping_state() {
 }
 
 #[test]
+fn vector_reads_from_a_local_or_borrow_need_no_argument_stack_slots() {
+    let session = Session::bootstrap();
+    let source = r#"
+        fn read(v:&Vec<i64>,index:i64)->i64 {return vec::get(v,index);}
+        pub extern "C" fn inspect(index:i64)->i64 {
+            let mut data=vec::new();
+            vec::push(&mut data,41);
+            vec::push(&mut data,37);
+            let n=vec::len(&data);
+            let x=vec::get(&data,0);
+            let y=vec::get(&data,index);
+            return read(&data,index)+n+x+y;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) { return inspect(0)!=125 || inspect(1)!=117; }",
+    );
+    let basic = source
+        .replace("vec::get(v,index)", "index")
+        .replace("vec::get(&data,index)", "index")
+        .replace("vec::get(&data,0)", "0")
+        .replace("vec::len(&data)", "2");
+    let control = session.object(&basic, "control.o");
+    assert_eq!(
+        count_ops(&object, &["push"]),
+        count_ops(&control, &["push"])
+    );
+}
+
+#[test]
 fn word_and_byte_access_check_the_unscaled_index_in_the_caller() {
     let session = Session::bootstrap();
     let source = r#"
