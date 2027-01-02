@@ -6,4 +6,7 @@ host.xeno
 builtins.xeno
 heap.xeno
 vectors.xeno
+frames.xeno
+storage.xeno
+windows.xeno
 unsupported.xeno

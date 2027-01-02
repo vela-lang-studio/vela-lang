@@ -1,16 +1,3 @@
-// Each activation holds its result first, then locals and numbered temporaries.
-fn vm_slot(temps: i64, id: i64) -> i64 {
-    return temps + (id >> 32);
-}
-
-fn vm_enter(out: &Vec<i64>, values: &mut Vec<i64>, f: i64, pos: i64) -> i64 {
-    let temps = vec::len(values) + vec::get(out, f + 3);
-    let size = 1 + temps + vec::get(out, f + 4);
-    check(size <= 262144, pos, "interpreter memory limit exceeded");
-    while vec::len(values) < size { vec::push(values, 0); }
-    return temps;
-}
-
 fn publish_image(out: &Vec<i64>) {
     let mut f = vec::get(out, 1);
     let mut pc = vec::get(out, f + 1);
@@ -32,7 +19,7 @@ fn publish_image(out: &Vec<i64>) {
         if op == 1 { vec::set(&mut values, vm_slot(temps, id), a); }
         if op == 2 {
             let value = vec::get(&values, vm_slot(temps, a));
-            vec::set(&mut values, base, value);
+            vm_store(&mut values, &mut heap, base, value, type_of(a), pos);
         }
         if op == 3 { pc = vec::get(out, f + 2); }
         if op == 4 {
@@ -41,22 +28,26 @@ fn publish_image(out: &Vec<i64>) {
                 if a == 14 { vm_output_number(value, true); }
                 return;
             }
-            while vec::len(&values) > base { let released = vec::pop(&mut values); }
+            let frame = base;
             let destination = vec::pop(&mut calls);
             pc = vec::pop(&mut calls);
             base = vec::pop(&mut calls);
             f = vec::pop(&mut calls);
-            temps = base + vec::get(out, f + 3);
-            if destination != 0 { vec::set(&mut values, vm_slot(temps, destination), value); }
+            temps = vm_register(base, vec::get(out, f + 3));
+            if destination != 0 {
+                vm_store(&mut values, &mut heap, vm_slot(temps, destination), value, a, pos);
+            }
+            vm_leave(&mut values, &mut heap, frame);
         }
         if op == 5 {
             let value = vec::get(&values, vm_slot(temps, b));
-            vec::set(&mut values, base + a, value);
+            vm_store(&mut values, &mut heap, vm_register(base, a), value, type_of(b), pos);
         }
         if op == 6 {
-            let value = vec::get(&values, base + a);
-            vec::set(&mut values, vm_slot(temps, id), value);
-            if is_owner(type_of(id)) { vec::set(&mut values, base + a, 0); }
+            let source = vm_register(base, a);
+            let value = vec::get(&values, source);
+            vm_store(&mut values, &mut heap, vm_slot(temps, id), value, type_of(id), pos);
+            if is_owner(type_of(id)) { vec::set(&mut values, source, 0); }
         }
         if op == 7 || op == 8 {
             let value = vec::get(&values, vm_slot(temps, a));
@@ -80,8 +71,9 @@ fn publish_image(out: &Vec<i64>) {
             let next = vm_enter(out, &mut values, f, pos);
             let mut i = 0;
             while i < b {
-                let value = vec::get(&values, vm_slot(temps, vec::get(out, pc + i)));
-                vec::set(&mut values, base + 1 + i, value);
+                let argument = vec::get(out, pc + i);
+                let value = vec::get(&values, vm_slot(temps, argument));
+                vm_store(&mut values, &mut heap, vm_register(base, 1 + i), value, type_of(argument), pos);
                 i = i + 1;
             }
             temps = next;
@@ -104,8 +96,23 @@ fn publish_image(out: &Vec<i64>) {
             pc = pc + b;
         }
         if op == 16 {
-            vm_drop_vector(&mut heap, vec::get(&values, base + a));
-            vec::set(&mut values, base + a, 0);
+            let source = vm_register(base, a);
+            vm_drop_vector(&mut heap, vec::get(&values, source));
+            vec::set(&mut values, source, 0);
+        }
+        if op >= 17 && op <= 21 {
+            pc = pc + vm_sequence(out, &mut values, &mut heap, base, temps, pc - 5);
+        }
+        if op == 22 {
+            let range = vm_borrow(&values, &heap, base, a, b);
+            vec::set(&mut values, vm_slot(temps, id), range);
+        }
+        if op == 23 {
+            let range = vm_window(&values, temps, id, a, b, pos);
+            vec::set(&mut values, vm_slot(temps, id), range);
+        }
+        if op == 24 {
+            check((vec::get(&values, vm_slot(temps, id)) >> 32) <= a, pos, "slice out of bounds");
         }
         if op < 0 {
             let mut left = 0;

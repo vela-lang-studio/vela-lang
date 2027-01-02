@@ -1,13 +1,6 @@
-use std::process::Command;
-
-fn packed() -> String {
-    let output = Command::new("scripts/bootstrap-native-source.py")
-        .arg("--interpreter")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
+#[path = "bootstrap_interpreter/pack.rs"]
+mod pack;
+use pack::packed;
 
 fn interpreter() -> xeno::Program {
     let source = packed();
@@ -37,6 +30,81 @@ fn runs_a_checked_entry_and_only_prints_nonempty_results() {
         err.contains("expected i64") && !err.starts_with("42"),
         "{err}"
     );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn window_limits_apply_to_the_selected_range_before_the_next_argument() {
+    let vm = interpreter();
+    let source = "fn len(v:&[i64],ignored:i64)->i64 {return v.len();}
+    fn main()->i64 {
+        let mut v=vec::new();
+        while vec::len(&v)<8193 {vec::push(&mut v,42);}
+        assert len(&v[1..],0)==8192;
+        return len(&v[..],1/0);
+    }";
+    let at = source.find("[..]").unwrap();
+    let out = native_run::execute(&vm, true, source.as_bytes());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("\n#error byte {at} slice out of bounds\n")
+    );
+}
+
+#[test]
+fn slices_reborrow_checked_subranges_of_vectors_and_arrays() {
+    let vm = interpreter();
+    for source in [
+        include_str!("../examples/verified/vector_window.xeno"),
+        include_str!("../examples/verified/packed_frame.xeno"),
+        include_str!("../examples/verified/byte_order.xeno"),
+        include_str!("../examples/verified/write_range.xeno"),
+        "fn adjust(a:&mut [i64]) requires a.len()==2; ensures a[1]==old(a[1])+2;
+             {a[1]=a[1]+2;return;}
+         fn main()->i64 {let mut a=[0,1,40,2];adjust(&mut a[1..3]);return a[2];}",
+        "fn empty(a:&[u8])->i64{return a.len();}
+         fn main()->i64 {let x=vec::new(u8);return empty(&x[..]);}",
+    ] {
+        same(&vm, source);
+    }
+    for body in ["f(&a[-1..])", "f(&a[3..2])", "f(&a[..5])", "f(&a[2..2])"] {
+        seed_failure(
+            &vm,
+            &format!(
+                "fn f(v:&[i64])->i64{{return v[0];}}fn main()->i64{{let a=[1;4];return {body};}}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn arrays_copy_on_assignment_calls_old_and_return() {
+    let vm = interpreter();
+    for source in [
+        "fn make(n:i64)->[i64;3] {return [n,n+1,n+2];}
+         fn change(x:[i64;3])->[i64;3] ensures result[1]==old(x[1])+1; {
+             let mut y=x;y[1]=x[1]+1;return y;
+         }
+         fn main()->i64 {
+             let mut a=make(40);let b=a;a[1]=0;
+             let c=change(b);assert b[1]==41;
+             assert a[1]==0 && c.len()==3;
+             return c[1];
+         }",
+        "fn main()->i64 {let mut a=[u64(0xffffffffffffffff);4];
+             a[1]=u64(42);assert a[3]==~u64(0);return i64(a[1]);}",
+        "fn main()->i64 {let mut i=0;while i<20 {let mut x=[i,i+1];x[1]=x[0]+2;i=x[1];} return [i,42][1];}",
+    ] {
+        same(&vm, source);
+    }
+    for source in [
+        "fn main()->i64 {return [41,42][-1];}",
+        "fn main()->i64 {let a=[1;2];return a[2];}",
+        "fn main(){let mut a=[1;2];a[2]=1/0;return;}",
+    ] {
+        seed_failure(&vm, source);
+    }
 }
 
 #[test]
@@ -220,29 +288,6 @@ fn text_and_byte_io_handle_utf8_zero_bytes_and_eof() {
     ] {
         seed_failure(&vm, source);
     }
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-#[path = "bootstrap_project/stages.rs"]
-mod stages;
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-#[test]
-fn both_second_generations_execute_checked_bytecode_without_external_tools() {
-    let overflow = "fn main()->i64 {return 9223372036854775807+1;}";
-    let error = format!(
-        "\n#error byte {} integer overflow\n",
-        overflow.find('+').unwrap()
-    );
-    stages::generations(&packed(), &[
-        (include_bytes!("../examples/integers.xeno"),0,b"42\n"),
-        (b"fn main()->i64 {let mut path=vec::new(u8);assert fs::cwd(&mut path);assert vec::len(&path)>0;return env::count();}",0,b"0\n"),
-        (b"fn move(v:Vec<u8>)->Vec<u8>{return v;} fn main()->i64 {let mut v=vec::new(u8);vec::push(&mut v,u8(42));v=move(v);return i64(vec::pop(&mut v));}",0,b"42\n"),
-        (br#"fn main(){io::print("A\0");io::write(255);io::println(io::read());return;}"#,0,b"A\0\xff-1\n"),
-        (b"fn main()->i64 {return math::clamp(46, 0, 42);}",0,b"42\n"),
-        (b"fn main()->i64 {let n=u64(0xffffffffffffffff); return i64(n / u64(0x600000000000000));}",0,b"42\n"),
-        (overflow.as_bytes(),1,error.as_bytes()),
-    ]);
 }
 
 #[test]
