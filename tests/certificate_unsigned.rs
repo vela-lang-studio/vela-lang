@@ -376,3 +376,16 @@ fn signed_status_uses_each_operands_declared_order_in_a_mixed_abi() {
         "#,
     );
 }
+
+#[test]
+fn identical_instruction_bytes_do_not_authorize_a_different_source_signature() {
+    let signed = r#"pub extern "C" fn same(x:i64)->i64 {return x;}"#;
+    let unsigned = r#"pub extern "C" fn same(x:u64)->u64 {return x;}"#;
+    let a = certify(signed, None).unwrap();
+    let b = certify(unsigned, None).unwrap();
+    assert_ne!(a.object, b.object);
+    for (source, other) in [(signed, &b), (unsigned, &a)] {
+        let err = vela::check_certificate(source, &other.object, None).unwrap_err();
+        assert!(err.message.contains("certified object mismatch"), "{err:?}");
+    }
+}

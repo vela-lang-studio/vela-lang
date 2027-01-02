@@ -41,7 +41,7 @@ pub extern "C" fn quota_grant(requested: i64, capacity: i64) -> i64
 
 ## 哪些循环可以发证
 
-沿用[多局部循环证书](certificate-state.md)的前置声明、单个顶层 `while`、显式 `invariant` 与 `decreases`、循环后直接 `return`。本轮扩大循环体，允许对已声明的可变 `i64` 局部顺序赋值，允许包含这些赋值和进一步分支的 `if/else`，可以省略 `else`。函数导出到 Linux AMD64 System V，至多六个 `i64` 参数，返回 `i64`。
+沿用[多局部循环证书](certificate-state.md)的前置声明、单个顶层 `while`、显式 `invariant` 与 `decreases`、循环后直接 `return`。本轮扩大循环体，允许对已声明的可变整数局部顺序赋值，允许包含这些赋值和进一步分支的 `if/else`，可以省略 `else`。函数导出到 Linux AMD64 System V，至多六个整数参数，返回整数，遵循[证书的类型限制](certificates.md)。
 
 [检查器](../src/certificate.rs)把外层声明、`while`、`return`、全部分支节点及两臂中的所有语句计入同一个 256 条语句上限。源码规模限制与运行轮次无关。一个恰好 256 条语句的回归样例把 251 次原位赋值分到两臂，另有一次递减、声明、循环、分支和返回。该例曾在 `object_correct` 的字节核对处触及 Lean 的递归深度。将这一步的局部深度预算从 8,192 调至 16,384 后验证成功，257 条的负例仍在前端被拒绝。规模在限额内也可能受 30 秒时限、递归或其他资源约束。循环内局部声明、提前返回、嵌套循环、`assert`、调用、堆操作和函数级度量仍会被拒绝。
 
