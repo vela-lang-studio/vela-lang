@@ -24,7 +24,7 @@ fn main() -> i64 {
 | 里程碑 | 进度 | 主线已通过的验收 |
 | --- | --- | --- |
 | 系统语言内核与标准库 | 已可用 | [显式 `return` 和分号](docs/language.md)、定宽整数、结构体、数组、切片、向量及[核心库](docs/standard-library.md) |
-| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。尚未覆盖 Rust 同等级的全部安全保证 |
+| 内存安全 | 推进中 | [所有权与借用](docs/standard-library.md#向量与调用借用)无需生命周期标记，能拒绝移动后使用和借用冲突。[局部规则的五条定理](docs/bootstrap-borrow-safety.md)已重放，整体安全性仍待验证 |
 | 原生构建与 C ABI | 已可用 | [双向调用](docs/bootstrap-cabi.md)、独立编译与[链接](docs/bootstrap-linker.md)、静态库、共享库和[无宿主对象](docs/bootstrap-cc.md#无宿主目标文件) |
 | 解释执行、JIT 与 Wasm | 已可用 | [非 JIT 解释器](docs/bootstrap-interpreter.md)、[V8 JIT](docs/bootstrap-jit.md) 和 [Wasm 输出](docs/bootstrap-wasm.md)已通过跨实现对照。三引擎均可测试含 C 导出的库，宿主接口覆盖范围不同 |
 | 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)和[会话内按包复用](docs/bootstrap-session.md) |
@@ -38,7 +38,8 @@ fn main() -> i64 {
 - [x] [自举编译器按包复用已检查的函数](docs/bootstrap-session.md)。七包连续五次构建总耗时减少 29.9% 至 39.2%，产物与完整编译逐次一致。
 - [x] [自举链接器调用受证的范围检查](docs/bootstrap-verified-core.md)。复验构建已核对调用位置、最终指令和两代重建结果。
 - [x] [三种项目测试模式均可调用库里的 C 导出定义](docs/bootstrap-project-tests.md#测试库里的-c-导出)，继续拒绝 C 导入。
-- [ ] 证明两种前端对借用冲突的判断一致，并交叉检查移动与重新赋值。
+- [x] [借用与移动规则的模型对照](docs/bootstrap-borrow-safety.md)。两种前端对 88 个跨包用例的判断一致。
+- [ ] 在自举验证失败时列出结构体和定长数组的候选反例值，保持求解时限和复询检查。
 - [ ] 用一条自举命令重新组装、编译并链接三代工具链，自动对照各代源码和产物。
 - [ ] 在不放宽越界检查的情况下，减少开发后端向量访问开销，对照运行时间、自举耗时和程序大小。
 
