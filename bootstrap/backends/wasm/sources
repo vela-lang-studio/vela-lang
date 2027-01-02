@@ -1,4 +1,8 @@
 binary.xeno
 program.xeno
 module.xeno
+locals.xeno
+flow.xeno
+operators.xeno
+faults.xeno
 unsupported.xeno

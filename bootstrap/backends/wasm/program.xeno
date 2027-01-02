@@ -13,16 +13,15 @@ fn c_linkage() -> bool { return false; }
 // A signature reserves five words. Reuse its index for each function's
 // ordinal and the range of its body in the emission buffer.
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    while vec::len(out) < vec::len(functions) { vec::push(out, 0); }
+    while vec::len(out) < vec::len(functions) + vec::len(s) { vec::push(out, 0); }
+    vec::set(out, 5, vec::len(functions));
     vec::set(out, 1, entry);
     let mut f = vec::get(functions, 0);
     let mut count = 0;
     while f < vec::len(functions) {
         let pos = vec::get(functions, f);
         check(abi(functions, f) == 0, pos, "Wasm does not support C ABI");
-        check(vec::get(functions, f + 3) == 0, pos, "unsupported Wasm parameters");
-        let ty = vec::get(functions, f + 1);
-        check(ty == 0 || ty == 14, pos, "unsupported Wasm result");
+        check(vec::get(functions, f + 3) <= 1000, pos, "too many Wasm parameters");
         vec::set(out, f, count);
         count = count + 1;
         f = next_function(functions, f);
@@ -36,11 +35,37 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
     vec::set(out, 0, f);
     vec::set(out, 3, vec::get(functions, f));
     vec::set(out, f + 1, start);
-    vec::push(out, 0);
+    vec::set(out, 4, vec::get(functions, f + 3));
+    vec::set(out, 6, 0);
+    let ty = vec::get(functions, f + 1);
+    if ty != 0 {
+        let slot = wasm_local(out, ty);
+        vec::set(out, 7, slot);
+    }
+    let mut param = first_parameter(f);
+    while param < next_function(functions, f) {
+        let key = wasm_slot(out, vec::get(functions, param));
+        let index = (param - first_parameter(f)) / 2;
+        vec::set(out, key, index);
+        if vec::get(functions, param + 1) == 2 {
+            wasm_index(out, 0x20, index);
+            vec::push(out, 0x41);
+            vec::push(out, 1);
+            vec::push(out, 0x4b);
+            wasm_trap(out, vec::get(functions, f), 5);
+        }
+        param = param + 2;
+    }
+    vec::push(out, 0x02);
+    vec::push(out, 0x40);
     return;
 }
 
 fn end_function(out: &mut Vec<i64>, ret: i64) {
+    if ret != 0 {
+        let slot = vec::get(out, 7);
+        wasm_index(out, 0x20, slot);
+    }
     vec::push(out, 0x0b);
     let stop = vec::len(out);
     let f = vec::get(out, 0);
@@ -51,19 +76,29 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) { return; }
 
 fn emit_constant(out: &mut Vec<i64>, id: i64, n: i64) {
-    vec::push(out, 0x42);
+    if type_of(id) == 2 { vec::push(out, 0x41); }
+    else { vec::push(out, 0x42); }
     wasm_i(out, n);
     return;
 }
 
-fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) { return; }
-
-fn emit_return(out: &mut Vec<i64>) {
-    vec::push(out, 0x0f);
+fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    let slot = vec::get(out, 7);
+    wasm_index(out, 0x21, slot);
     return;
 }
 
-fn begin_postconditions(out: &mut Vec<i64>) { return; }
+fn emit_return(out: &mut Vec<i64>) {
+    let depth = vec::get(out, 6);
+    wasm_index(out, 0x0c, depth);
+    return;
+}
+
+fn begin_postconditions(out: &mut Vec<i64>) {
+    vec::push(out, 0x00);
+    vec::push(out, 0x0b);
+    return;
+}
 fn begin_block(out: &mut Vec<i64>) { return; }
 fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) { return; }
 fn save_operand(out: &mut Vec<i64>) { return; }

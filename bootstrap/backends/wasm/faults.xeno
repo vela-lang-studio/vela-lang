@@ -1,0 +1,63 @@
+fn wasm_name(out: &mut Vec<i64>, name: str) {
+    wasm_u(out, text::len(name));
+    let mut i = 0;
+    while i < text::len(name) {
+        vec::push(out, text::byte(name, i));
+        i = i + 1;
+    }
+    return;
+}
+
+// The host consumes the position and error number even after a trap.
+fn wasm_fault(out: &mut Vec<i64>, pos: i64, kind: i64) {
+    vec::set(out, 8, 1);
+    vec::push(out, 0x42);
+    wasm_i(out, (pos << 8) | kind);
+    wasm_index(out, 0x24, 0);
+    return;
+}
+
+fn wasm_trap(out: &mut Vec<i64>, pos: i64, kind: i64) {
+    vec::push(out, 0x04);
+    vec::push(out, 0x40);
+    wasm_fault(out, pos, kind);
+    vec::push(out, 0x00);
+    vec::push(out, 0x0b);
+    return;
+}
+
+fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
+    vec::push(out, 0x45);
+    wasm_trap(out, pos, kind + 1);
+    return;
+}
+
+fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
+    let slot = vec::get(out, 7);
+    wasm_index(out, 0x20, slot);
+    return;
+}
+
+fn wasm_diagnostics(image: &mut Vec<i64>, exports: &mut Vec<i64>) {
+    let mut global = vec::new();
+    vec::push(&mut global, 1);
+    vec::push(&mut global, 0x7e);
+    vec::push(&mut global, 1);
+    vec::push(&mut global, 0x42);
+    vec::push(&mut global, 0);
+    vec::push(&mut global, 0x0b);
+    wasm_section(image, 6, &global);
+    wasm_name(exports, "xeno.fault");
+    vec::push(exports, 3);
+    vec::push(exports, 0);
+    let mut errors = vec::new();
+    wasm_name(&mut errors, "xeno.errors");
+    let messages = "assertion failed\0precondition failed\0postcondition failed\0loop invariant failed\0invalid boolean";
+    let mut i = 0;
+    while i < text::len(messages) {
+        vec::push(&mut errors, text::byte(messages, i));
+        i = i + 1;
+    }
+    wasm_section(image, 0, &errors);
+    return;
+}

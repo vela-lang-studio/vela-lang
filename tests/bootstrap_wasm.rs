@@ -81,3 +81,56 @@ fn independent_engine_instantiates_checked_modules_without_imports() {
             .contains("expected i64")
     );
 }
+
+#[test]
+fn parameter_calls_and_nested_return_paths_are_runtime_values() {
+    let source = "fn main()->i64{return choose(42,7);}
+        fn choose(x:i64,y:i64)->i64{
+            let mut z=y;
+            if x>y {z=x;}
+            while z==0 {if y==0{return 77;} z=99;}
+            return pick(z,y,x<=y || !(y!=x));
+        }
+        fn pick(x:i64,y:i64,b:bool)->i64{if b{return y;}else{return x;}}";
+    let bytes = compile(&compiler(), source).unwrap();
+    node(
+        &bytes,
+        r#"assert.equal(api.main(),42n);
+        assert.equal(api.choose(12n,22n),22n);
+        assert.equal(api.choose(0n,0n),77n);
+        assert.equal(api.pick(1n,2n,0),1n);
+        assert.equal(api.pick(1n,2n,1),2n);"#,
+    );
+}
+
+#[test]
+fn contract_faults_and_invalid_external_bools_keep_source_positions() {
+    let source = "fn f(x:i64,b:bool)->i64 requires x>=0; ensures result==old(x); {
+        if b{return x;}while true invariant x>0; {return 0;}return x;
+    }fn main()->i64{return f(42,true);}";
+    let bytes = compile(&compiler(), source).unwrap();
+    node(
+        &bytes,
+        &format!(
+            r#"
+        const messages=Buffer.from(WebAssembly.Module.customSections(module,"xeno.errors")[0]).toString().split("\0");
+        function trap(args,pos,reason){{
+            assert.throws(()=>api.f(...args),WebAssembly.RuntimeError);
+            const tag=api["xeno.fault"].value;
+            assert.equal(tag>>8n,BigInt(pos));
+            assert.equal(messages[Number(tag&255n)-1],reason);
+        }}
+        assert.equal(api.main(),42n);
+        trap([-1n,0],{},"precondition failed");
+        trap([0n,0],{},"loop invariant failed");
+        trap([1n,0],{},"postcondition failed");
+        trap([0n,2],{},"invalid boolean");
+        assert.equal(api.f(77n,1),77n);
+    "#,
+            source.find(">=").unwrap(),
+            source.find(">0").unwrap(),
+            source.find("==").unwrap(),
+            source.find("f(").unwrap()
+        ),
+    );
+}

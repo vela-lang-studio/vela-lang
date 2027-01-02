@@ -1,0 +1,18 @@
+fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
+    check(type_of(id) == 2, vec::get(out, 3), "unsupported Wasm operator");
+    vec::push(out, 0x45);
+    return;
+}
+
+fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
+    check(type_of(id) == 2, pos, "unsupported Wasm operator");
+    let mut op = 0x51;
+    if type_of(a) == 2 { op = 0x46; }
+    if matches(s, pos, "!=") { op = op + 1; }
+    if matches(s, pos, "<") { op = 0x53; }
+    if matches(s, pos, ">") { op = 0x55; }
+    if matches(s, pos, "<=") { op = 0x57; }
+    if matches(s, pos, ">=") { op = 0x59; }
+    vec::push(out, op);
+    return;
+}
