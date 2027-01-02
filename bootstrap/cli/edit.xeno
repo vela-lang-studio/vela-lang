@@ -84,7 +84,7 @@ fn driver_edit(add: bool) {
 
 fn driver_update() {
     let mut links = vec::new();
-    let args = driver_options_for(false, false, &mut links, env::count());
+    let args = driver_options_for(&mut links, env::count());
     pkg_check(args.locked == 0, "cannot update a locked graph");
     let root = driver_edit_root(args.input);
     host_lock(&root, false);

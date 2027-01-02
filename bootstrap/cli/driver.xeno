@@ -97,7 +97,7 @@ fn driver_main() {
     let lock = driver_is(&command, "lock");
     pkg_check(build || driver_is(&command, "check") || tree || lock, "unknown command");
     let mut links = vec::new();
-    let options = driver_options_for(build, !tree && !lock, &mut links, env::count());
+    let options = driver_options_for(&mut links, env::count());
     let input = driver_source(options, tree || lock);
     if tree {
         let mut i = 0;

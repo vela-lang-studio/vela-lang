@@ -19,25 +19,27 @@ fn each_compiler_source_is_selected_by_a_target_and_only_once_per_build() {
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("bootstrap");
+    fn expand(path: PathBuf) -> Vec<PathBuf> {
+        if !path.ends_with("sources") {
+            return vec![path];
+        }
+        fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|name| path.parent().unwrap().join(name))
+            .collect()
+    }
     let mut targets = std::collections::BTreeMap::new();
     let mut unused = BTreeSet::new();
     sources(&root, &mut unused);
     for target in fs::read_dir(root.join("targets")).unwrap() {
         let target = target.unwrap().path();
         let mut used = BTreeSet::new();
-        let mut select = |file: PathBuf| {
-            assert!(file.is_file(), "{target:?} selects missing {file:?}");
-            assert!(used.insert(file.clone()), "{target:?} repeats {file:?}");
-            unused.remove(&file);
-        };
         for path in fs::read_to_string(&target).unwrap().lines() {
-            let item = root.join(path);
-            if item.ends_with("sources") {
-                for name in fs::read_to_string(&item).unwrap().lines() {
-                    select(item.parent().unwrap().join(name));
-                }
-            } else {
-                select(item);
+            for file in expand(root.join(path)) {
+                assert!(file.is_file(), "{target:?} selects missing {file:?}");
+                assert!(used.insert(file.clone()), "{target:?} repeats {file:?}");
+                unused.remove(&file);
             }
         }
         targets.insert(target, used);
@@ -53,17 +55,18 @@ fn each_compiler_source_is_selected_by_a_target_and_only_once_per_build() {
             packages.insert(*target),
             "duplicate compiler package {target}"
         );
-        let selected = &targets[&root.join("targets").join(target)];
-        let replacement = root.join(library);
+        let mut selected = targets[&root.join("targets").join(target)].clone();
         assert!(
-            selected.contains(&root.join(standalone)),
+            selected.remove(&root.join(standalone)),
             "missing entry in {target}"
         );
-        assert!(
-            replacement.is_file() && !selected.contains(&replacement),
-            "invalid replacement in {target}"
-        );
-        unused.remove(&replacement);
+        for replacement in expand(root.join(library)) {
+            assert!(
+                replacement.is_file() && selected.insert(replacement.clone()),
+                "invalid replacement in {target}"
+            );
+            unused.remove(&replacement);
+        }
     }
     assert!(unused.is_empty(), "unselected compiler files: {unused:?}");
 }

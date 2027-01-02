@@ -14,7 +14,7 @@ fn pack_entry(rows: &Vec<i64>, row: pkg_span) -> tool_entry {
     let base = vec::new();
     let first = pack_path(&base, rows, executable);
     let second = pack_path(&base, rows, package);
-    pkg_check(host_suffix(&first, ".xeno") && host_suffix(&second, ".xeno"), "expected compiler entry files");
+    pkg_check(host_suffix(&first, ".xeno") && (host_suffix(&second, ".xeno") || pkg_is(&second, host_filename(&second), "sources")), "expected compiler entry files");
     return tool_entry { target: target, executable: executable, package: package };
 }
 

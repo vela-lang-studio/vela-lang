@@ -1,0 +1,7 @@
+pub fn generate(input: &Vec<i64>, total: bool) -> Vec<i64> {
+    return solver_query(copy_state(input), total);
+}
+
+pub fn replay(input: &Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
+    return solver_check(copy_state(input), total, responses);
+}

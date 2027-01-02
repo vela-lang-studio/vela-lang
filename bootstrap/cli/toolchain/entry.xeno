@@ -6,6 +6,7 @@ fn driver_build_format(name: &Vec<i64>) -> i64 {
 }
 
 fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>) -> Vec<u8> {
+    if options.verified != 0 { driver_prove(&input, options); }
     if options.emit == emit_wasm() {
         pkg_check(options.ffi == 0, "Wasm does not support C ABI");
         let bytes = wasm::build(input);
@@ -30,7 +31,7 @@ fn driver_run() {
 
 fn driver_interpret(stop: i64, skip: i64) {
     let mut links = vec::new();
-    let options = driver_options_for(false, false, &mut links, stop);
+    let options = driver_options_for(&mut links, stop);
     let input = driver_source(options, false);
     interpreter::run(input, skip);
     return;
@@ -39,12 +40,18 @@ fn driver_interpret(stop: i64, skip: i64) {
 fn main() {
     if env::count() != 0 {
         let command = driver_arg(0);
+        if driver_is(&command, "verify") {
+            driver_verify();
+            return;
+        }
         if driver_is(&command, "run") {
             driver_run();
             return;
         }
         if driver_is(&command, "--help") || driver_is(&command, "-h") {
             io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] --emit wasm -o FILE");
+            io::println("xeno verify [file.xeno | project] [--lib] [--locked] [--total] [--solver PATH] [--emit-smt FILE]");
+            io::println("xeno build [input] [--verified | --total] [--solver PATH] -o FILE");
             io::println("xeno run [file.xeno | project] [--locked] [--offline] [-- ARGS...]");
         }
     }
