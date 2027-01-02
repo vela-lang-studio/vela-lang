@@ -25,6 +25,7 @@ fn link_read_elf(data: &Vec<u8>, image: link_span, file_type: i64, table_type: i
     let h = image.start;
     let valid = image.end - h >= 64 && link_read(data, h, 4) == 0x464c457f &&
         link_read(data, h + 4, 3) == 0x010102 && link_read(data, h + 16, 2) == file_type &&
+        link_accepts_abi(link_byte(data, h + 7), link_byte(data, h + 8)) &&
         link_read(data, h + 18, 2) == link_machine() &&
         link_read(data, h + 20, 4) == 1 && link_read(data, h + 52, 2) == 64 &&
         link_read(data, h + 58, 2) == 64;
