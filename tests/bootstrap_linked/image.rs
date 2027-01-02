@@ -161,3 +161,97 @@ fn rejects_dynamic_relocations_to_the_checked_code_page() {
         s.reject(&copy, "unsupported text relocations");
     }
 }
+
+#[test]
+fn checks_the_dynamic_view_even_for_fixed_address_programs() {
+    let s = Session::new();
+    s.cc(&[
+        "-no-pie",
+        "-rdynamic",
+        "caller.c",
+        "successor.o",
+        "-o",
+        "app",
+    ]);
+    s.check("app");
+    let image = fs::read(s.path("app")).unwrap();
+    let mut copy = image.clone();
+    copy[section(&image, 11) + 4] = 1;
+    s.reject(&copy, "missing ELF dynamic symbol table");
+    let exported = successor(&image, 11);
+    for field in [4, 5, 8, 16] {
+        let mut copy = image.clone();
+        copy[exported + field] ^= 1;
+        s.reject(&copy, "inconsistent linked function 'successor'");
+    }
+    let dynamic = word(&image, section(&image, 6) + 24);
+    for kind in [35, 36, 37] {
+        let mut copy = image.clone();
+        set(&mut copy, dynamic, kind);
+        s.reject(&copy, "unsupported packed ELF relocations");
+    }
+}
+
+#[test]
+fn the_reserved_null_slot_cannot_define_the_function() {
+    let (s, image, _) = library();
+    for kind in [2, 11] {
+        let first = word(&image, section(&image, kind) + 24);
+        let symbol = successor(&image, kind);
+        let mut copy = image.clone();
+        copy.copy_within(symbol..symbol + 24, first);
+        copy[symbol..symbol + 24].fill(0);
+        s.reject(&copy, "invalid ELF null symbol");
+    }
+}
+
+#[test]
+fn compares_exactly_the_file_backed_function_bytes() {
+    let (s, image, rx) = library();
+    let symbol = successor(&image, 11);
+    let text = word(&image, 40) + 64 * (word(&image, symbol) >> 48);
+    let start = word(&image, rx + 8) + word(&image, symbol + 8) - word(&image, rx + 16);
+    let len = word(&image, symbol + 16);
+    let object = fs::read(s.path("successor.o")).unwrap();
+    assert_eq!(&image[start..start + len], &object[64..64 + len]);
+
+    for at in [start, start + len / 2, start + len - 1] {
+        let mut copy = image.clone();
+        copy[at] ^= 1;
+        s.reject(&copy, "linked function bytes differ 'successor'");
+    }
+
+    // Preserve a complete second copy, outside the segment the loader uses.
+    let from = word(&image, text + 24);
+    let mut misplaced = image.clone();
+    misplaced.extend_from_slice(&image[from..from + word(&image, text + 32)]);
+    set(&mut misplaced, text + 24, image.len());
+    misplaced[start] ^= 1;
+    s.reject(&misplaced, "ambiguous ELF function mapping");
+
+    let mut short = image.clone();
+    set(&mut short, text + 32, start + len - from - 1);
+    s.reject(&short, "invalid link input range");
+    for (field, value) in [(4, 8), (8, 7)] {
+        let mut copy = image.clone();
+        copy[text + field] = value;
+        s.reject(&copy, "expected read-only executable ELF code");
+    }
+}
+
+#[test]
+fn requires_a_compatible_and_complete_linked_image() {
+    let (s, image, _) = library();
+    let mut copy = image.clone();
+    for field in [4, 5, 7, 8, 18] {
+        copy[field] ^= 1;
+        s.reject(&copy, "expected a compatible linked ELF image");
+        copy[field] ^= 1;
+    }
+    let object = fs::read(s.path("successor.o")).unwrap();
+    s.reject(&object, "expected a compatible linked ELF image");
+    s.reject(&image[..63], "expected a compatible linked ELF image");
+    s.reject(&image[..image.len() - 1], "invalid link input range");
+    set(&mut copy, 32, image.len() - 1);
+    s.reject(&copy, "invalid link input range");
+}
