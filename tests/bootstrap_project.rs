@@ -667,3 +667,50 @@ fn both_second_generation_compilers_load_the_graph_and_name_a_bad_vendor_pin() {
     }
     assert_eq!(bundle(&stale).unwrap_err(), reason);
 }
+
+#[test]
+fn stale_or_malformed_edges_cannot_authorize_reads_from_the_lock_alone() {
+    let root = std::path::Path::new("examples/offline");
+    let lock = fs::read_to_string(root.join("Xeno.lock")).unwrap();
+    let parents = "[\"scale\", \"units\"]";
+    for (old, new, reason) in [
+        (
+            parents,
+            "[\"scale\"]",
+            "dependency missing from lock for units",
+        ),
+        (parents, "[\"units\"]", "unreachable"),
+        (parents, "[\"scale\", \"scale\"]", "duplicate or unordered"),
+        (parents, "[\"units\", \"scale\"]", "duplicate or unordered"),
+        (
+            "dependencies = []",
+            "dependencies = [\"scale\"]",
+            "precede its consumer",
+        ),
+        ("[\"units\"]", "[\"scale\"]", "precede its consumer"),
+        ("path:scale", "path:../other", "path differs from lock"),
+        (
+            "vendor:units/1.2.0",
+            "vendor:units/1.3.0",
+            "invalid vendor source",
+        ),
+    ] {
+        let mut input = Vec::new();
+        send(&mut input, b".");
+        read(
+            &mut input,
+            "./Xeno.lock",
+            lock.replacen(old, new, 1).as_bytes(),
+        );
+        // No dependency files are offered by this host.
+        for file in ["Xeno.toml", "src/main.xeno"] {
+            read(
+                &mut input,
+                &format!("./{file}"),
+                &fs::read(root.join(file)).unwrap(),
+            );
+        }
+        let message = bundle(&input).unwrap_err();
+        assert!(message.contains(reason), "{old} to {new}: {message}");
+    }
+}

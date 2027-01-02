@@ -704,7 +704,7 @@ fn pkg_direct(manifest: &Vec<i64>, key: pkg_span, lock: &Vec<i64>, nodes: &Vec<i
         }
         i = i + 1;
     }
-    pkg_check(false, "dependency missing from lock");
+    pkg_fail_at("dependency missing from lock for ", manifest, key);
     return pkg_at(nodes, 0);
 }
 
