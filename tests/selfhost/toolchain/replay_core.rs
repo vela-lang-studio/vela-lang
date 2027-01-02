@@ -95,6 +95,68 @@ fn missing_extended_theorem_fails_before_publishing_the_project_binary() {
 }
 
 #[test]
+fn both_loan_proofs_must_return_complete_ordered_reports_before_publication() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lean = dir.join("incomplete");
+    for (case, defect, expected) in [
+        ("chain", "/Borrow.Chain.numberedRefines/d", "axiom"),
+        ("sites", "/Borrow.Adapter.linkedInputs/d", "axiom"),
+        (
+            "swapped",
+            "s/Borrow.Adapter.route/Borrow.Adapter.adapterCall/",
+            "axiom",
+        ),
+        ("extra", "/Borrow.Chain.localBounds/p", "extra Lean output"),
+        (
+            "forbidden",
+            "/Borrow.Adapter.linkedAccess/s/propext/sorryAx/",
+            "unapproved Lean axiom",
+        ),
+    ] {
+        let script = format!(
+            r#"#!/bin/sh
+/usr/bin/sed -n "s/^#print axioms \\(.*\\)$/'\\1' depends on axioms: [propext]/p" | /usr/bin/sed '{defect}'
+"#
+        );
+        fs::write(&lean, script).unwrap();
+        fs::set_permissions(&lean, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = dir.join(case);
+        let result = run(
+            checkout,
+            &compiler,
+            &[
+                "bootstrap",
+                "--replay-core",
+                "--lean",
+                lean.to_str().unwrap(),
+                "-o",
+                root.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(result.status.code(), Some(1), "{case}: {result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains(expected),
+            "{case}: {result:?}"
+        );
+        for item in [
+            "xeno",
+            "region.o",
+            "loan.o",
+            "LoanSpec.lean",
+            "LoanImage.lean",
+            "LoanChainSpec.lean",
+            "LoanAdapterSpec.lean",
+        ] {
+            assert!(!root.join(item).exists(), "{case} must not publish {item}");
+        }
+    }
+}
+
+#[test]
 fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -134,6 +196,8 @@ fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
         "RegionSpec.lean",
         "AddressSpec.lean",
         "LoanSpec.lean",
+        "LoanChainSpec.lean",
+        "LoanAdapterSpec.lean",
         "project/Xeno.lock",
     ] {
         assert!(root.join(name).is_file(), "{name}");

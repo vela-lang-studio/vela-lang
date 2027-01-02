@@ -74,10 +74,15 @@ fn driver_replay_core() {
     let loan_spec = replay_check(&three, &policy, "LoanAction.lean", "LoanActionSpec.lean",
         "Xeno.loanResult", "Borrow.loanDecision", true, lean);
 
+    let chain = replay_loan_proof(&loan_spec, &loan_image, true, lean);
+    let adapter = replay_loan_proof(&loan_spec, &loan_image, false, lean);
+
     replay_source(&root, "RegionSpec.lean", &region_spec);
     replay_source(&root, "AddressSpec.lean", &address_spec);
     replay_source(&root, "LoanSpec.lean", &loan_spec);
     replay_source(&root, "LoanImage.lean", &loan_image);
+    replay_source(&root, "LoanChainSpec.lean", &chain);
+    replay_source(&root, "LoanAdapterSpec.lean", &adapter);
     replay_object(&root, "xeno.o", &caller);
     replay_object(&root, "region.o", &ranges);
     replay_object(&root, "address.o", &offsets);
