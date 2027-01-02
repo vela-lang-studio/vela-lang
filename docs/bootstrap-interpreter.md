@@ -24,7 +24,7 @@ printf '%s\n' 'fn main()->i64{let s=env::arg(0);return i64(vec::get(&s,0));}' | 
 wc -c "$work/interpreter.xeno" "$work/interpret"
 ```
 
-[目标清单](../bootstrap/targets/interpreter)仅选择共享前端、解释器及其流入口。驱动可改选自己的入口文件，保留前两行，然后调用 `interpret_source(input: Vec<i64>, skip_args: i64)`。输入为完整的单文件源码字节或 [`#!xeno-project-v1` 应用帧](bootstrap-modules.md)，每个字节占一个元素。应用帧的包顺序、直接依赖和可见性由共享前端检查。需要锁定来源时先调用[项目加载器](bootstrap-project.md)，解释器直接消费已组装的帧。
+[目标清单](../bootstrap/targets/interpreter)仅选择共享前端、解释器及其流入口。驱动可改选自己的入口文件，保留除流入口以外的清单项，然后调用 `interpret_source(input: Vec<i64>, skip_args: i64)`。输入为完整的单文件源码字节或 [`#!xeno-project-v1` 应用帧](bootstrap-modules.md)，每个字节占一个元素。应用帧的包顺序、直接依赖和可见性由共享前端检查。需要锁定来源时先调用[项目加载器](bootstrap-project.md)，解释器直接消费已组装的帧。
 
 `skip_args` 是驱动消耗的参数个数，从 0 到 `env::count()`，不计可执行文件名。程序的 `env::arg(0)` 读取剩余的第一个参数。流入口读取标准输入到 EOF 并传入 0。程序若需标准输入，应让驱动预先从文件取得源码，或从流中仅读取明确长度的源码。后续字节由程序的 `io::read()` 读取。
 
