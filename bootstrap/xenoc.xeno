@@ -426,11 +426,16 @@ fn array_tag(element: i64, n: i64) -> i64 {
     return 0x8000_0000 + (n << 4) + element;
 }
 
+// Arrays, borrowed windows and C buffers share the same byte limit.
+fn max_count(element: i64) -> i64 {
+    return 65536 / (width(element) / 8);
+}
+
 fn array_type(s: &Vec<i64>, state: &mut Vec<i64>, element: i64) -> i64 {
     let pos = cursor(state);
     check(digit(byte(s, pos)), pos, "expected an array length literal");
     let n = number(s, state, false, false);
-    check(n > 0 && n <= 65536 / (width(element) / 8), pos, "array size must be between 1 and 65536 bytes");
+    check(n > 0 && n <= max_count(element), pos, "array size must be between 1 and 65536 bytes");
     return array_tag(element, n);
 }
 
@@ -1006,7 +1011,9 @@ fn check_signature(s: &Vec<i64>, types: &mut Vec<i64>, functions: &Vec<i64>, f: 
             if is_record(ty) {
                 expose_record(s, types, ty, name);
             } else {
-                check(ty == 0 || is_integer(ty), name, "C ABI requires integer parameters, public structs or unit return");
+                let buffer = i < next_function(functions, f) && is_slice(ty);
+                check(ty == 0 || is_integer(ty) || buffer, name,
+                    "C ABI requires integer parameters, public structs or #[ptr_len] slices and an integer, public struct or unit return");
             }
             i = i + 2;
         }
@@ -1048,6 +1055,12 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
             if !eat(s, &mut state, ")") {
                 let mut more = true;
                 while more {
+                    let ptr_len = eat(s, &mut state, "#");
+                    if ptr_len {
+                        expect(s, &mut state, "[");
+                        expect(s, &mut state, "ptr_len");
+                        expect(s, &mut state, "]");
+                    }
                     let param = ident(s, &mut state);
                     let mut earlier = first_parameter(f);
                     while earlier < vec::len(functions) {
@@ -1055,8 +1068,14 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
                         earlier = earlier + 2;
                     }
                     expect(s, &mut state, ":");
+                    let ty = parse_type(s, types, &mut state);
+                    if ptr_len {
+                        check(kind != 0 && is_slice(ty), param, "#[ptr_len] requires a C ABI slice parameter");
+                    } else {
+                        check(kind == 0 || !is_slice(ty), param, "C ABI slice parameters require #[ptr_len]");
+                    }
                     vec::push(functions, param);
-                    vec::push(functions, parse_type(s, types, &mut state));
+                    vec::push(functions, ty);
                     more = eat(s, &mut state, ",") && !matches(s, cursor(&state), ")");
                 }
                 expect(s, &mut state, ")");
@@ -2751,12 +2770,102 @@ fn c_signature(s: &Vec<i64>, functions: &Vec<i64>, f: i64, external: bool) {
     if i == next_function(functions, f) { io::print("void"); }
     while i < next_function(functions, f) {
         if i != first_parameter(f) { io::print(","); }
-        write_type(vec::get(functions, i + 1));
-        io::print(" xeno_rt_a");
+        let ty = vec::get(functions, i + 1);
+        if external && is_slice(ty) {
+            if !is_exclusive(ty) { io::print("const "); }
+            write_type(element_type(ty));
+            io::print(" *xeno_rt_a");
+            io::print(i);
+            io::print(",size_t xeno_rt_n");
+        } else {
+            write_type(ty);
+            io::print(" xeno_rt_a");
+        }
         io::print(i);
         i = i + 2;
     }
     io::print(")");
+    return;
+}
+
+// Validate external inputs before making an internal slice or executing
+// a contract. Byte intervals can overlap even with different element widths.
+fn c_check_buffers(functions: &Vec<i64>, f: i64) {
+    let mut count = 0;
+    let mut exclusive = false;
+    let mut i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        if is_slice(ty) {
+            count = count + 1;
+            if is_exclusive(ty) { exclusive = true; }
+        }
+        i = i + 2;
+    }
+    if count == 0 { return; }
+    let disjoint = count > 1 && exclusive;
+    if disjoint {
+        io::print("struct xeno_rt_range xeno_rt_ranges[");
+        io::print(count);
+        io::println("];");
+    }
+    let pos = vec::get(functions, f);
+    let mut index = 0;
+    i = first_parameter(f);
+    while i < next_function(functions, f) {
+        let ty = vec::get(functions, i + 1);
+        if is_slice(ty) {
+            if disjoint {
+                io::print("xeno_rt_ranges[");
+                io::print(index);
+                io::print("]=");
+            }
+            let item = element_type(ty);
+            io::print("xeno_rt_check_buffer(xeno_rt_a");
+            io::print(i);
+            io::print(",xeno_rt_n");
+            io::print(i);
+            io::print(",");
+            io::print(max_count(item));
+            io::print(",sizeof(");
+            write_type(item);
+            io::print("),_Alignof(");
+            write_type(item);
+            if is_exclusive(ty) { io::print("),1,"); } else { io::print("),0,"); }
+            io::print(pos);
+            io::println(");");
+            index = index + 1;
+        }
+        i = i + 2;
+    }
+    if disjoint {
+        io::print("xeno_rt_disjoint(xeno_rt_ranges,");
+        io::print(count);
+        io::print(",");
+        io::print(pos);
+        io::println(");");
+    }
+    return;
+}
+
+fn c_argument(ty: i64, i: i64, exported: bool) {
+    if is_slice(ty) && exported {
+        io::print("(");
+        write_type(ty);
+        io::print("){xeno_rt_a");
+        io::print(i);
+        io::print(",(int64_t)xeno_rt_n");
+        io::print(i);
+        io::print("}");
+    } else {
+        io::print("xeno_rt_a");
+        io::print(i);
+        if is_slice(ty) {
+            io::print(".items,(size_t)xeno_rt_a");
+            io::print(i);
+            io::print(".len");
+        }
+    }
     return;
 }
 
@@ -2766,14 +2875,14 @@ fn c_wrapper(s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     io::println(";");
     c_signature(s, functions, f, exported);
     io::print("{");
+    if exported { c_check_buffers(functions, f); }
     if vec::get(functions, f + 1) != 0 { io::print("return "); }
     if exported { function_name(functions, f); } else { write_name(s, vec::get(functions, f)); }
     io::print("(");
     let mut i = first_parameter(f);
     while i < next_function(functions, f) {
         if i != first_parameter(f) { io::print(","); }
-        io::print("xeno_rt_a");
-        io::print(i);
+        c_argument(vec::get(functions, i + 1), i, exported);
         i = i + 2;
     }
     io::println(");}");
@@ -2986,6 +3095,11 @@ fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
         io::print(">(uint64_t)");
         write_stop(id, stop);
         trap(pos, "slice out of bounds");
+        // A zero-length C buffer can have a null pointer. Do not even
+        // add zero to it when forwarding an empty window.
+        io::print("if(");
+        temp(start);
+        io::print(")");
         temp(id);
         io::print(".items+=");
         temp(start);
@@ -3456,11 +3570,17 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
         ty = next_record(functions, ty);
     }
     let mut f = vec::get(functions, 0);
+    let mut buffers = false;
     while f < vec::len(functions) {
         declare_sequence(out, functions, vec::get(functions, f + 1));
         let mut i = first_parameter(f);
         while i < next_function(functions, f) {
-            declare_sequence(out, functions, vec::get(functions, i + 1));
+            let item = vec::get(functions, i + 1);
+            declare_sequence(out, functions, item);
+            if !buffers && abi(functions, f) == 2 && is_slice(item) {
+                io::println("#include \"buffers.h\"");
+                buffers = true;
+            }
             i = i + 2;
         }
         if abi(functions, f) != 0 {
