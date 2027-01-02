@@ -138,6 +138,18 @@ fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
     ] {
         assert!(root.join(name).is_file(), "{name}");
     }
+    let independent = success(
+        std::process::Command::new("scripts/bootstrap-loan-adapter.py")
+            .arg(&root)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap(),
+    );
+    let evidence = fs::read(root.join("LoanImage.lean")).unwrap();
+    assert!(
+        evidence == independent,
+        "linked caller, adapter or callee input differs"
+    );
     let tool = root.join("xeno");
     let cmd = [
         "link",
