@@ -386,3 +386,43 @@ fn simultaneous_builders_can_publish_the_same_snapshot_to_independent_outputs() 
         assert!(fs::read(dir.join(format!("app-{i}"))).unwrap() == expected);
     }
 }
+
+#[test]
+fn ordinary_cache_hits_cannot_skip_lock_validation_or_change_other_output_formats() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    let cache = dir.join("cache");
+    built(build(dir, &tool, &cache, &[]), false);
+    let record = one_record(&cache);
+    let executable = project.join(".xeno/answer");
+    let original = fs::read(&executable).unwrap();
+    let lock = project.join("Xeno.lock");
+    let saved = fs::read(&lock).unwrap();
+    fs::write(&lock, "format = 2\n").unwrap();
+    let rejected = build(dir, &tool, &cache, &[]);
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("#error"));
+    assert!(fs::read(&executable).unwrap() == original);
+    fs::write(&lock, &saved).unwrap();
+    built(build(dir, &tool, &cache, &[]), true);
+    for flags in [
+        &["--emit", "obj", "-o", "relocatable.o"][..],
+        &["--emit", "c", "-o", "source.c"],
+        &["--release", "-o", "optimized"],
+        &["--allow-ffi", "-o", "foreign"],
+    ] {
+        built(build(dir, &tool, &cache, flags), false);
+    }
+    assert_eq!(one_record(&cache), record);
+    assert!(fs::read(dir.join("source.c")).unwrap().is_ascii());
+    assert_eq!(
+        &fs::read(dir.join("relocatable.o")).unwrap()[16..18],
+        &[1, 0]
+    );
+    for name in ["optimized", "foreign"] {
+        assert_eq!(success(run(dir, &dir.join(name), &[])), b"42\n");
+    }
+}
