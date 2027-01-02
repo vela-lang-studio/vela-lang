@@ -35,6 +35,11 @@ static inline void xeno_rt_write(int64_t byte, size_t offset) {
     if (fputc((int)byte, stdout) == EOF) xeno_rt_fail(offset, "output error");
 }
 
+static inline _Bool xeno_rt_write_err(int64_t byte, size_t offset) {
+    if (byte < 0 || byte > 255) xeno_rt_fail(offset, "byte out of range");
+    return fputc((int)byte, stderr) != EOF && fflush(stderr) != EOF;
+}
+
 static inline void xeno_rt_print_i64(int64_t n, _Bool newline, size_t offset) {
     if (printf("%lld%s", (long long)n, newline ? "\n" : "") < 0) {
         xeno_rt_fail(offset, "output error");

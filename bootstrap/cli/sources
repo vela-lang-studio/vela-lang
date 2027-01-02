@@ -1,5 +1,6 @@
 files.xeno
 diagnostics.xeno
+stderr.xeno
 options.xeno
 evidence_options.xeno
 link.xeno

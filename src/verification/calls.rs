@@ -159,7 +159,8 @@ pub(super) fn expression(
                 }
                 VecPop | VecPush => visit(Effect::Write(borrow_slot(&args[0])?, Change::Value)),
                 VecSet => visit(Effect::Write(borrow_slot(&args[0])?, Change::Elements)),
-                VecNew | VecLen | VecGet | TextLen | TextByte | Read | Write | Print | Println => {}
+                VecNew | VecLen | VecGet | TextLen | TextByte | Read | Write | WriteErr | Print
+                | Println => {}
             }
             args
         }

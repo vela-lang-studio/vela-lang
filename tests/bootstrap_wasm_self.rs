@@ -30,6 +30,34 @@ fn run_wasm(module: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn only_the_file_aware_wasm_compiler_imports_an_error_stream() {
+    let stream = pack::packed();
+    let driver = pack::with_entry(include_str!("../bootstrap/cli/stream.xeno"));
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("compiler.wasm");
+    for (source, ports) in [(stream, "read,write"), (driver, "read,write,write_err")] {
+        let module = xeno::compile(&source).unwrap().emit_wasm().unwrap();
+        fs::write(&file, module).unwrap();
+        let out = Command::new("node")
+            .env_remove("NODE_OPTIONS")
+            .args([
+                "-e",
+                r#"
+                const m = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]));
+                const names = WebAssembly.Module.imports(m).map(i => i.module + "." + i.name);
+                const expected = process.argv[2].split(",").map(name => "xeno." + name);
+                require("node:assert/strict").deepEqual(names, expected);
+            "#,
+            ])
+            .arg(&file)
+            .arg(ports)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+#[test]
 fn wasm_compiler_rebuilds_itself_and_runs_the_next_generation() {
     let source = pack::packed();
     let seed = xeno::compile(&source).unwrap();

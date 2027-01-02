@@ -343,6 +343,8 @@ fn unsupported_programs_never_receive_a_scalar_proof() {
     for src in [
         "fn main() { io::println(1); return; }",
         "fn main() { if false { io::write(1); } return; }",
+        "fn main() { assert true || io::write_err(65); return; }",
+        "fn main() { return; } fn unused()->bool{return io::write_err(65);}",
         "fn main() { let xs = vec::new(); io::print(vec::len(&xs)); return; }",
         "fn len(x: &Vec<i64>)->i64 { io::print(vec::len(x)); return vec::len(x); }",
         "fn main() { io::print(value()); return; } fn value()->str {return \"hello\";}",

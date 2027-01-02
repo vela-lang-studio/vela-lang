@@ -48,10 +48,21 @@ function write(value, offset) {
     }
 }
 
+function writeErr(value) {
+    byte[0] = value;
+    while (true) {
+        try {
+            return fs.writeSync(2, byte) === 1 ? 1 : 0;
+        } catch (error) {
+            if (error.code !== "EINTR") return 0;
+        }
+    }
+}
+
 try {
     const bytes = pipe ? readExact(readExact(4).readUInt32LE()) : fs.readFileSync(process.argv[2]);
     compiled = new WebAssembly.Module(bytes);
-    api = new WebAssembly.Instance(compiled, {xeno: {read, write}}).exports;
+    api = new WebAssembly.Instance(compiled, {xeno: {read, write, write_err: writeErr}}).exports;
     if (typeof api.main !== "function") throw new Error("missing main function");
     const result = api.main();
     if (result !== undefined) {

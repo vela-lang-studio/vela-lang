@@ -20,6 +20,10 @@ fn vm_output_byte(byte: i64) {
     return;
 }
 
+fn vm_error_byte(byte: i64) -> i64 {
+    return vm_flag(io::write_err(byte));
+}
+
 fn vm_output_number(n: i64, newline: bool) {
     if newline { io::println(n); } else { io::print(n); }
     return;

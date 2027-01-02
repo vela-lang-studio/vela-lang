@@ -42,7 +42,7 @@ fn c_linkage() -> bool { return false; }
 // The first sixteen words are private to the emitter:
 // 0..3 current function, entry, function count, current source position
 // 4..7 local count, binding map base, branch depth, result slot
-// 8..11 fault global, arithmetic scratch base + 1, read and write imports
+// 8..11 fault global, arithmetic scratch base + 1, read import, output mask (write 1, write_err 2)
 // 12..15 decimal helper, text size + 1, GC type count, vector scratch + 1.
 // Each signature reserves five words for its ordinal, body range, array
 // and slice scratch slots. end_program replaces this buffer with bytes.

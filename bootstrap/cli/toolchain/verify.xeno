@@ -7,7 +7,7 @@ fn driver_prove(input: &Vec<i64>, options: driver_options) -> Vec<i64> {
 
 fn driver_prove_at(input: &Vec<i64>, options: driver_options, files: &Vec<i64>) -> Vec<i64> {
     let total = options.total != 0;
-    let script = verify::generate(input, total);
+    let script = verify::generate_at(input, total, files);
     let query = host_bytes(&script, 0);
     let responses = driver_solver(options.solver, &query);
     let mut position = vec::new();

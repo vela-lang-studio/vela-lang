@@ -2,6 +2,8 @@
 
 在 Linux x86-64 的源码仓库根目录，用已有的自举 `xeno` 或[最小项目驱动](bootstrap-driver.md)运行 `bootstrap --rebuild -o 新目录`。三次打包、编译和链接都由 Xeno 完成。可安装文件是新目录下的 `xeno`，可单独移出目录运行。只需要生成七包源码时仍用 `bootstrap -o 新目录`。
 
+[引入 `io::write_err` 后的升级](error-stream.md#升级)需要先组装含有新内建函数的最小驱动。`bootstrap --rebuild` 已包含这一步。只执行 `bootstrap -o` 得到新项目后继续用旧工具编译，遇到新内建函数时会失败。
+
 只在需要重放三个受证函数时使用另一个入口 [`bootstrap --replay-core`](bootstrap-replay-core.md)。它需要统一工具和 Lean，每次生成一代。
 
 ## 复现
