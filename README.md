@@ -29,18 +29,18 @@ fn main() -> i64 {
 | 解释执行、JIT 与 Wasm | 已可用 | [非 JIT 解释器](docs/bootstrap-interpreter.md)、[V8 JIT](docs/bootstrap-jit.md) 和 [Wasm 输出](docs/bootstrap-wasm.md)已通过跨实现对照。已优化[指令分派](docs/interpreter-dispatch.md)和[文件复制](docs/interpreter-bytes.md)。三引擎均可测试含 C 导出的库，宿主接口覆盖范围不同 |
 | 构建与依赖管理 | 已可用 | [项目清单和依赖锁](docs/bootstrap-project.md)、[转义与多行值](docs/bootstrap-strings.md)、离线解析、升级、[项目测试](docs/bootstrap-project-tests.md)、[应用缓存](docs/bootstrap-cache.md)、[会话内按包复用](docs/bootstrap-session.md)和[源文件定位](docs/bootstrap-diagnostics.md) |
 | 完整自举 | 推进中 | [一条命令重建三代](docs/bootstrap-rebuild.md)，七包源码、锁、目标文件和程序逐字节一致，已通过[搬迁后的四包验收](docs/bootstrap-readiness.md)和[解释运行编译器](docs/bootstrap-compact-vm.md)。仍有[种子命令差异](docs/bootstrap-parity.md) |
-| Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)、[候选反例](docs/bootstrap-counterexamples.md)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。16 个示例共核对 6,235 字节。另核对[范围检查](docs/bootstrap-verified-core.md)、[基址换算](docs/bootstrap-verified-address.md)和[借用判定](docs/bootstrap-verified-loan.md)共 2,350 字节，尚无整库或全工具链证明 |
-| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-codegen.md#编译与链接成本)实测比 rustc 快 7.48 至 17.19 倍。[优化构建](docs/selfhost-performance.md)仍未达到五倍参考线，部分[运行负载](docs/bootstrap-codegen.md#用户程序运行)有差距 |
+| Rattle 式形式化验证 | 推进中 | [契约与终止性](docs/verification.md)、[手写 Lean 证明](docs/certificates.md)、[候选反例](docs/bootstrap-counterexamples.md)和[链接后函数复验](docs/bootstrap-linked-function.md)已接通。[Lean 重放](docs/lean-replay-cost.md)保持 30 秒时限。16 个示例共核对 6,235 字节。另核对[范围检查](docs/bootstrap-verified-core.md)、[基址换算](docs/bootstrap-verified-address.md)和[借用判定](docs/bootstrap-verified-loan.md)共 2,350 字节，尚无整库或全工具链证明 |
+| 编译速度与原生性能 | 推进中 | [四档单文件开发构建](docs/bootstrap-codegen.md#编译与链接成本)实测比 rustc 快 7.48 至 17.19 倍。[优化构建](docs/bootstrap-release-cost.md)在 2,048 函数样本最快达 4.93 倍，64 函数时慢于 rustc，部分[运行负载](docs/bootstrap-codegen.md#用户程序运行)有差距 |
 | 编译器分包与扩展 | 已分包 | [前端、各后端与验证器](docs/compiler-packages.md)分目录维护。为交叉编译预留目标与 ABI 接口，本阶段不提供跨平台编译 |
 
 **近期进展与下一步**
 
-- [x] [256 语句样本](docs/lean-replay-cost.md)的 Lean 重放耗时中位数下降 20.0%。证书检查仍限时 30 秒。
 - [x] [越界反例](docs/bootstrap-counterexamples.md#越界时的下标和长度)显示失败处的下标、长度和动态参数开头至多四项。候选值来自求解器，实际执行可能不同。
 - [x] [六份前端](docs/bootstrap-verified-loan.md)在复验构建中调用同一个借用判定，已核对 884 个指令字节和全部六处调用。
-- [ ] 缩短优化构建中生成和编译整数除法、取余代码的时间，复测含链接的完整耗时。
+- [x] [常量除数优化](docs/bootstrap-release-cost.md)使 2,048 函数样本的完整优化构建省时 13.5% 至 23.3%（直接驱动）。小样本有回退。
 - [ ] 扩展解释器、验证和 JIT 的文件与行列定位，保留现有字节诊断协议。
 - [ ] 让自举工具直接生成和复验上述三个受证函数，核对链接后的调用位置。
+- [ ] 缩短直接原生程序的向量访问时间，检查小函数和 C 调用的寄存器开销。
 
 [核心诉求与验收标准](docs/requirements.md) · [自举缺口](docs/bootstrap-readiness.md) · [架构复查记录](docs/architecture-reviews.md)
 
