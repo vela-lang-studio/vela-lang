@@ -35,11 +35,10 @@ fn driver_publish_theorem(theorem: &Vec<u8>, options: driver_options) {
 
 // Each exclusive create must still handle races after this preflight.
 fn driver_check_new(path: &Vec<i64>) {
-    let name = host_filename(path);
+    let name = host_output_name(path);
     let parent = host_parent(path);
     let entries = lock_listing(&parent);
     let message = "expected a fresh proof or object output";
-    pkg_check(name.start < name.end && !pkg_is(path, name, ".") && !pkg_is(path, name, ".."), message);
     let mut i = 0;
     while i < vec::len(&entries) {
         let entry = lock_next(&entries, i);

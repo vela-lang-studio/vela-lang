@@ -191,8 +191,20 @@ fn default_builds_cannot_replace_explicit_link_or_compiler_inputs() {
     let outdir = dir.join(".xeno");
     fs::create_dir(&outdir).unwrap();
     let helper = outdir.join("lib.bare.o");
-    fs::write(&helper, "#!/bin/sh\n: > ran\n").unwrap();
+    let reference = "#!/bin/sh\n: > ran\nexec /usr/bin/cc \"$@\"\n";
+    fs::write(&helper, reference).unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let alias = dir.join("cc");
+    symlink(".xeno/lib.bare.o", &alias).unwrap();
+    symlink(".xeno", dir.join("solver-dir")).unwrap();
+    let solver = dir.join("solver-dir/check");
+    fs::write(outdir.join("check"), reference).unwrap();
+    fs::set_permissions(outdir.join("check"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        dir.join("check.xeno"),
+        "fn main()->i64 ensures result==42;{return 42;}",
+    )
+    .unwrap();
     fs::copy("examples/ffi/math.xeno", dir.join("lib.xeno")).unwrap();
     fs::write(dir.join("app.o.xeno"), "fn main(){return;}").unwrap();
     fs::write(outdir.join("app.o"), "preserve").unwrap();
@@ -205,6 +217,21 @@ fn default_builds_cannot_replace_explicit_link_or_compiler_inputs() {
             "--cc",
             helper.to_str().unwrap(),
         ][..],
+        &[
+            "build",
+            "lib.xeno",
+            "--emit",
+            "freestanding",
+            "--cc",
+            alias.to_str().unwrap(),
+        ],
+        &[
+            "build",
+            "check.xeno",
+            "--total",
+            "--solver",
+            solver.to_str().unwrap(),
+        ],
         &[
             "build",
             "app.o.xeno",
@@ -221,7 +248,76 @@ fn default_builds_cannot_replace_explicit_link_or_compiler_inputs() {
         );
     }
     assert!(!dir.join("ran").exists());
+    assert_eq!(fs::read_to_string(&helper).unwrap(), reference);
+    assert_eq!(fs::read_to_string(&solver).unwrap(), reference);
     assert_eq!(fs::read(outdir.join("app.o")).unwrap(), b"preserve");
+}
+
+#[test]
+fn a_failed_progress_message_does_not_invalidate_a_completed_build() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let tool = tools(dir);
+    fs::write(dir.join("app.xeno"), "fn main()->i64{return 42;}").unwrap();
+    for driver in [dir.join("stage2"), tool] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        success(
+            Command::new(driver)
+                .current_dir(dir)
+                .args(["build", "app.xeno"])
+                .stderr(full)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(success(run(dir, &dir.join(".xeno/app"), &[])), b"42\n");
+    }
+}
+
+#[test]
+fn a_known_invalid_proof_destination_cannot_start_lean_or_replace_an_object() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let tool = tools(dir);
+    for name in ["successor.lean", "successor.xeno"] {
+        fs::copy(Path::new("proof/examples").join(name), dir.join(name)).unwrap();
+    }
+    fs::create_dir(dir.join(".xeno")).unwrap();
+    let object = dir.join(".xeno/successor.o");
+    fs::write(&object, "prior").unwrap();
+    let lean = dir.join("checker");
+    fs::write(
+        &lean,
+        format!("#!/bin/sh\n: > '{}'\nexit 1\n", dir.join("ran").display()),
+    )
+    .unwrap();
+    fs::set_permissions(&lean, fs::Permissions::from_mode(0o700)).unwrap();
+    let name = format!("{}.lean", "w".repeat(251));
+    let too_long = format!("{}.o", "x".repeat(254));
+    for outputs in [
+        &["--emit-lean", name.as_str()][..],
+        &["--emit-lean", "w.lean", "-o", too_long.as_str()],
+    ] {
+        let args = [
+            "build",
+            "successor.xeno",
+            "--emit",
+            "certified-obj",
+            "--proof",
+            "successor.lean",
+            "--lean",
+            lean.to_str().unwrap(),
+        ];
+        let result = run(dir, &tool, &[&args[..], outputs].concat());
+        assert!(
+            !result.status.success() && !dir.join("ran").exists(),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&object).unwrap(), b"prior");
+        assert!(!dir.join("w.lean").exists());
+    }
 }
 
 #[test]
