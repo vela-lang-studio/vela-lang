@@ -142,10 +142,13 @@ fn verify_ir(
         (program.verify(), "partial")
     };
     let proof = proof.map_err(|err| input.render(err))?;
-    let summary = format!(
+    let mut summary = format!(
         "verified {}, {} queries ({scope} correctness)",
         proof.scope(),
         proof.obligations
     );
+    if let Input::Project(p) = input {
+        summary.push_str(&format!(" from {}", p.app().path.display()));
+    }
     Ok((proof, summary))
 }

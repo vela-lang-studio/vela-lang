@@ -142,7 +142,7 @@ fn a_c_caller_can_link_a_verified_library_including_its_dependency() {
     ok(root, &["build", "calc", "--locked", "--emit", "header"]);
     fs::write(
         root.join("client.c"),
-        "#include \"calc.h\"\nint main(void) { return calc_answer() == 42 ? 0 : 1; }\n",
+        "#include \"calc.vela.h\"\nint main(void) { return calc_answer() == 42 ? 0 : 1; }\n",
     )
     .unwrap();
     for (target, name) in [
@@ -242,4 +242,69 @@ fn a_missing_root_names_both_possible_sources_without_changing_the_lock() {
         "expected src/main.vela or src/lib.vela",
     );
     assert_eq!(fs::read(&lock).unwrap(), original);
+}
+
+#[test]
+fn project_verification_names_the_selected_entry_even_if_both_files_exist() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    ok(root, &["init", "--lib", "dual"]);
+    let check = ["verify", "dual", "--locked", "--total"];
+    let proof = ok(root, &check);
+    assert!(
+        String::from_utf8_lossy(&proof.stdout).contains("dual/src/lib.vela"),
+        "{proof:?}"
+    );
+    fs::write(
+        root.join("dual/src/lib.vela"),
+        "pub fn broken()->i64 ensures result==2; {return 1;}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("dual/src/main.vela"),
+        "fn main()->i64 ensures result==1; {return 1;}",
+    )
+    .unwrap();
+    let proof = ok(root, &check);
+    let summary = String::from_utf8_lossy(&proof.stdout);
+    assert!(
+        summary.contains("dual/src/main.vela") && !summary.contains("lib.vela"),
+        "{summary}"
+    );
+    let build = ok(root, &["build", "dual", "--verified", "--emit", "wasm"]);
+    assert!(String::from_utf8_lossy(&build.stderr).contains("dual/src/main.vela"));
+    fs::remove_file(root.join("dual/src/main.vela")).unwrap();
+    rejected(root, &check, "dual/src/lib.vela");
+}
+
+#[test]
+fn generated_library_headers_cannot_hide_the_standard_headers_they_use() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for name in ["stdint", "stddef"] {
+        ok(root, &["init", "--lib", name]);
+        fs::write(
+            root.join(name).join("src/lib.vela"),
+            r#"pub struct Pair { word:u16 }
+            pub extern "C" fn v_get(p:Pair)->u16 {return p.word;}"#,
+        )
+        .unwrap();
+        ok(root, &["build", name, "--locked", "--emit", "header"]);
+        let dir = root.join(name).join(".vela");
+        assert!(!dir.join(format!("{name}.h")).exists());
+        fs::write(
+            root.join("client.c"),
+            format!("#include \"{name}.vela.h\"\nuint16_t (*check)(struct Pair)=v_get;\n"),
+        )
+        .unwrap();
+        let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+        let out = Command::new(cc)
+            .current_dir(root)
+            .args(["-std=c11", "-I"])
+            .arg(dir)
+            .args(["-fsyntax-only", "client.c"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
 }

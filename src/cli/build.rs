@@ -139,6 +139,8 @@ impl Options {
             Target::Native(NativeTarget::Object) => (".o", None),
             Target::Native(NativeTarget::Freestanding) => (".bare.o", None),
             Target::C => (".c", None),
+            // Library names such as stdint must not shadow C headers on the include path.
+            Target::Header if input.library().is_some() => (".vela.h", None),
             Target::Header => (".h", None),
         };
         let report = |err| input.render(err);
