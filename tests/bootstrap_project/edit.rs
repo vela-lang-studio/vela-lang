@@ -51,6 +51,206 @@ fn starter_sources_match_the_seed_application_and_library_templates() {
     }
 }
 
+fn add(manifest: &[u8], name: &[u8], path: &[u8], version: &[u8]) -> Result<Vec<u8>, String> {
+    call(
+        "let name = fixture_bytes();
+         let path = fixture_bytes();
+         let req = fixture_bytes();
+         let bytes = project_add(&root, &name, &path, &req);",
+        &[manifest, name, path, version],
+    )
+}
+
+#[test]
+fn adding_a_vendor_requirement_matches_the_seed_and_keeps_manifest_comments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    package(root, "vendor/units/1.2.0", "units", "1.2.0", "");
+    let path = root.join("Xeno.toml");
+    for text in [
+        "# note\n[package] # app\nname='app'\nversion='0.1.0'\n\n[dependencies]\n",
+        "[package]\nname='app'\nversion='0.1.0'",
+    ] {
+        fs::write(&path, text).unwrap();
+        let actual = add(text.as_bytes(), b"units", b"", b">=1.0, <2").unwrap();
+        project::edit_dependency(&path, "units", project::DependencyEdit::Vendor(">=1.0, <2"))
+            .unwrap();
+        assert_eq!(actual, fs::read(&path).unwrap());
+    }
+}
+
+#[test]
+fn a_path_addition_normalizes_relative_paths_and_respects_bom_crlf_and_no_final_lf() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    project::init(&root, "app").unwrap();
+    package(&root, "../my #lib", "units", "1.2.0", "");
+    let path = root.join("Xeno.toml");
+    let original =
+        "\u{feff}# heading\r\n[dependencies]\r\n[package]\r\nname='app'\r\nversion='0.1.0'";
+    for version in [None, Some("^1.2")] {
+        fs::write(&path, original).unwrap();
+        let dir = ".././my #lib///";
+        let actual = add(
+            original.as_bytes(),
+            b"units",
+            dir.as_bytes(),
+            version.unwrap_or("").as_bytes(),
+        )
+        .unwrap();
+        project::edit_dependency(
+            &path,
+            "units",
+            project::DependencyEdit::Path {
+                dir: Path::new(dir),
+                version,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(actual).unwrap(),
+            fs::read_to_string(&path).unwrap()
+        );
+    }
+}
+
+#[test]
+fn edits_reject_duplicate_entries_or_invalid_inputs_before_returning_bytes() {
+    let original = b"[package]\nname='app'\nversion='1.0.0'\n[dependencies]\n'units'='1'\n";
+    let duplicate = add(original, b"units", b"", b"1").unwrap_err();
+    assert!(duplicate.contains("already exists"), "{duplicate}");
+    for suffix in ["units='2'", "broken='1.2oops'", "bad = { unknown='1' }"] {
+        let text = [original.as_slice(), suffix.as_bytes()].concat();
+        assert!(add(&text, b"scale", b"", b"1").is_err(), "{suffix}");
+    }
+    for (path, req) in [
+        ("", ""),
+        ("", "1..2"),
+        ("/abs", "1"),
+        ("bad/../other", ""),
+        (".", ""),
+        ("a\"b", ""),
+        ("a\\b", ""),
+        ("a\nb", ""),
+        ("dir", "1\t"),
+    ] {
+        assert!(
+            add(original, b"scale", path.as_bytes(), req.as_bytes()).is_err(),
+            "{path:?} {req:?}"
+        );
+    }
+    assert!(add(original, b"io", b"", b"1").is_err());
+}
+
+fn remove(manifest: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
+    call(
+        "let name=fixture_bytes(); let bytes=project_remove(&root, &name);",
+        &[manifest, name],
+    )
+}
+
+#[test]
+fn removing_direct_dependencies_never_removes_the_transitive_library() {
+    let root = Path::new("examples/offline");
+    let main = fs::read(root.join("Xeno.toml")).unwrap();
+    let lock = fs::read(root.join("Xeno.lock")).unwrap();
+    let reduced = remove(&main, b"units").unwrap();
+    assert_eq!(add(&reduced, b"units", b"", b"^1.0").unwrap(), main);
+    let err = remove(&reduced, b"units").unwrap_err();
+    assert!(err.contains("no direct dependency"), "{err}");
+    let mut input = app_files(root);
+    for file in ["scale/Xeno.toml", "scale/src/lib.xeno"] {
+        fixture::read(
+            &mut input,
+            &format!("./{file}"),
+            &fs::read(root.join(file)).unwrap(),
+        );
+    }
+    fixture::read(&mut input, "./vendor/units", b"1.2.0\0");
+    vendor(&mut input, root, "units", "1.2.0");
+    let expected = String::from_utf8(lock.clone())
+        .unwrap()
+        .replace("[\"scale\", \"units\"]", "[\"scale\"]");
+    assert_eq!(
+        plan(&reduced, Some(&lock), false, &input).unwrap(),
+        expected.as_bytes()
+    );
+    let empty = remove(&reduced, b"scale").unwrap();
+    let pruned = plan(&empty, Some(&lock), false, &app_files(root)).unwrap();
+    let pruned = String::from_utf8(pruned).unwrap();
+    assert!(
+        !pruned.contains("scale") && !pruned.contains("units"),
+        "{pruned}"
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn both_second_generations_rebuild_the_offline_manifest_from_edits() {
+    let body = r#"
+    let scale = fixture_bytes();
+    let units = fixture_bytes();
+    let req = fixture_bytes();
+    let vendor = vec::new();
+    let initial = project_init_manifest(&root);
+    let path = project_add(&initial, &scale, &scale, &req);
+    let original = project_add(&path, &units, &vendor, &req);
+    let reduced = project_remove(&original, &units);
+    let bytes = project_add(&reduced, &units, &vendor, &req);
+    "#;
+    let mut input = Vec::new();
+    for value in ["answer", "scale", "units", "^1.0"] {
+        fixture::send(&mut input, value.as_bytes());
+    }
+    let expected = fs::read("examples/offline/Xeno.toml").unwrap();
+    let mut invalid = input.clone();
+    invalid[2] = b'0';
+    super::stages::generations(
+        &editor(body),
+        &[
+            (&input, 0, &expected),
+            (&invalid, 1, b"#error project invalid package name\n"),
+        ],
+    );
+}
+
+#[test]
+fn removal_preserves_bom_comments_and_newlines_without_promoting_hashes_in_strings() {
+    for (text, name) in [
+        (
+            "\u{feff}[dependencies.'old'] # source\r\n# note\r\npath='missing#part' # keep\r\n[package]\r\nname='app'\r\nversion='0.1.0'",
+            "old",
+        ),
+        (
+            "\u{feff}# source\r\n[package]\r\nname='app'\r\nversion='0.1.0'\r\n[dependencies]\r\n# note\r\n\"old\"={path='missing#part'} # keep",
+            "old",
+        ),
+    ] {
+        let bytes = remove(text.as_bytes(), name.as_bytes()).unwrap();
+        let result = String::from_utf8(bytes).unwrap();
+        assert!(result.starts_with('\u{feff}'), "{result}");
+        assert!(!result.ends_with('\n'), "{result}");
+        assert!(
+            !result.replace("\r\n", "").contains(['\n', '\r']),
+            "{result}"
+        );
+        assert!(
+            !result.contains("old") && !result.contains("#part"),
+            "{result}"
+        );
+        for note in ["# source", "# note", "# keep"] {
+            assert_eq!(result.matches(note).count(), 1, "{result}");
+        }
+        assert!(
+            add(result.as_bytes(), b"new", b"new", b"").is_ok(),
+            "{result}"
+        );
+    }
+    let last = b"[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nold='1'";
+    assert!(remove(last, b"old").unwrap().ends_with(b"[dependencies]"));
+}
+
 fn prior(entries: &[u8], lock: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let mut input = Vec::new();
     fixture::send(&mut input, b".");

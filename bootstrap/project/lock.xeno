@@ -56,7 +56,11 @@ fn lock_order(manifest: &Vec<i64>, requests: &Vec<i64>) -> Vec<i64> {
     let mut order = vec::new();
     let mut i = 0;
     while i < pkg_requests(requests) {
-        let name = pkg_request_at(requests, i).name;
+        let request = pkg_request_at(requests, i);
+        let name = request.name;
+        if request.req.start != 0 {
+            let valid = pkg_matches(manifest, request.req, manifest, pkg_no_version());
+        }
         let mut j = i;
         vec::push(&mut order, i);
         let mut moving = true;
@@ -99,10 +103,7 @@ fn lock_package(manifest: &Vec<i64>, source: &Vec<i64>, origin: &Vec<i64>,
         let mut location = request.path;
         let mut constraint = request.req;
         if location.start != 0 { location = lock_copy(data, manifest, location); }
-        if constraint.start != 0 {
-            let valid = pkg_matches(manifest, constraint, manifest, pkg_no_version());
-            constraint = lock_copy(data, manifest, constraint);
-        }
+        if constraint.start != 0 { constraint = lock_copy(data, manifest, constraint); }
         pkg_save_span(requests, location);
         pkg_save_span(requests, constraint);
         i = i + 1;
