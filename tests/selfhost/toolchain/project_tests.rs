@@ -1,4 +1,6 @@
-use super::{Command, Path, PathBuf, Stdio, Write, executable, fs, run, success, tools};
+use super::{Command, Path, PathBuf, executable, fs, run, success, tools};
+
+use std::io::Seek;
 
 fn suite(root: &Path) -> (PathBuf, PathBuf) {
     let compiler = tools(root);
@@ -74,24 +76,19 @@ fn all_test_engines_use_the_same_sorted_snapshot_without_application_args_or_std
         &["--native"],
         &["--jit", "--node", node.to_str().unwrap()],
     ] {
-        let mut child = Command::new(&compiler)
+        let input = dir.join("stdin");
+        fs::write(&input, b"not for tests").unwrap();
+        let mut original = fs::File::open(&input).unwrap();
+        let out = Command::new(&compiler)
             .current_dir(dir)
             .env_clear()
             .env("PATH", "/nonexistent")
             .args(["test", "calc/Xeno.toml", "--locked", "--offline"])
             .args(mode)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stdin(original.try_clone().unwrap())
+            .output()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"not for tests")
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
+        assert_eq!(original.stream_position().unwrap(), 0, "{mode:?}");
         let report = String::from_utf8_lossy(&out.stderr);
         assert!(
             report.contains("testing with calc/src/lib.xeno"),
