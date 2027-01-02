@@ -198,29 +198,35 @@ fn native_object(input: Vec<i64>, application: bool, library: bool, allow_ffi: b
 }
 
 fn native_object_with_exports(input: Vec<i64>, application: bool, library: bool,
-    allow_ffi: bool, exports: bool) -> Vec<u8> {
+    allow_ffi: bool, root_exports: bool) -> Vec<u8> {
     let mut functions = type_table();
     vec::set(&mut functions, 6, 1);
     let source = declared_source(input, &mut functions);
-    if !exports {
+    let mut exported = -1;
+    if !root_exports {
         let mut f = vec::get(&functions, 0);
-        let mut exported = -1;
         while f < vec::len(&functions) {
             let name = vec::get(&functions, f);
             check(allow_ffi || abi(&functions, f) != 1, name,
                 "native tests do not support C ABI imports, link an application with xeno build --allow-ffi --link PATH");
-            if exported < 0 && abi(&functions, f) == 2 { exported = name; }
+            if exported < 0 && abi(&functions, f) == 2 && namespace(&functions, f) == application(&functions) {
+                exported = name;
+            }
             f = next_function(&functions, f);
         }
-        check(exported < 0, exported, "native tests do not support C ABI exports, use the interpreter");
     }
     let image = compile_functions(&source, &functions, allow_ffi);
+    check(exported < 0, exported, "native tests do not support C ABI exports in test files, use the interpreter");
     check(!application || vec::get(&image, 4) == 2, 0, "an executable requires main");
     check(!library || vec::get(&image, 4) == 1, 0, "a library cannot define main");
+    return native_object_bytes(&image);
+}
+
+fn native_object_bytes(image: &Vec<i64>) -> Vec<u8> {
     let mut bytes = vec::new(u8);
-    let mut i = image_start(&image);
-    while i < vec::len(&image) {
-        vec::push(&mut bytes, u8(vec::get(&image, i)));
+    let mut i = image_start(image);
+    while i < vec::len(image) {
+        vec::push(&mut bytes, u8(vec::get(image, i)));
         i = i + 1;
     }
     return bytes;

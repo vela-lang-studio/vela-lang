@@ -75,12 +75,7 @@ impl Program {
         output: &mut dyn Write,
         args: &[&[u8]],
     ) -> Result<(), Diagnostic> {
-        if let Some(import) = self.first_c_import() {
-            return Err(Diagnostic::new(
-                import.pos,
-                "interpreter cannot execute programs with C imports",
-            ));
-        }
+        self.check_execution_abi(true)?;
         let id = self.entry()?;
         let result = self.call(
             id,
