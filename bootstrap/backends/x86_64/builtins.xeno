@@ -2,17 +2,17 @@
 // it, so only the owner slot in rdi and the value in rsi survive growth.
 fn packed_push(out: &mut Vec<i64>, item: i64, pos: i64) {
     machine(out, "488b074885c0"); // mov rax, [rdi] / test rax, rax
-    let unmapped = branch(out, 0x84);
+    let unmapped = short_branch(out, 0x74);
     machine(out, "488b08488d14"); // mov rcx, [rax] / lea rdx, [rcx*width+16]
     vec::push(out, 0x0d + 64 * ((item - 8) / 2));
     dword(out, 16);
     machine(out, "483b5008"); // cmp rdx, [rax+8]
-    let room = branch(out, 0x82);
-    patch_here(out, unmapped);
+    let room = short_branch(out, 0x72);
+    patch_short(out, unmapped);
     vec::push(out, 0xb9); // mov ecx, pos
     source_position(out, pos);
     runtime_branch(out, 0xe8, rt_vec_grow());
-    patch_here(out, room);
+    patch_short(out, room);
     let bits = width(item);
     if bits == 8 { machine(out, "4088740810"); } // mov [rax+rcx+16], sil
     if bits == 16 { machine(out, "6689744810"); }
@@ -35,23 +35,23 @@ fn vector_access(out: &mut Vec<i64>, s: &Vec<i64>, member: i64, item: i64, pos: 
     }
     let pop = matches(s, member, "pop");
     machine(out, "488b074885c0"); // mov rax, [rdi] / test rax, rax
-    let unmapped = branch(out, 0x84);
+    let unmapped = short_branch(out, 0x74);
     let mut ready = 0;
     let mut slow = rt_vec_index();
     if pop {
         machine(out, "488b304883ee01"); // mov rsi, [rax] / sub rsi, 1
-        ready = branch(out, 0x83);
+        ready = short_branch(out, 0x73);
         slow = rt_vec_pop();
     } else {
         // Compare the unscaled index as unsigned before forming a byte address.
         machine(out, "483b30"); // cmp rsi, [rax]
-        ready = branch(out, 0x82);
+        ready = short_branch(out, 0x72);
     }
-    patch_here(out, unmapped);
+    patch_short(out, unmapped);
     vec::push(out, 0xb9); // mov ecx, pos
     source_position(out, pos);
     runtime_branch(out, 0xe8, slow); // only the trap is reachable
-    patch_here(out, ready);
+    patch_short(out, ready);
     if matches(s, member, "set") {
         if bits == 8 { machine(out, "88543010"); } // mov [rax+rsi+16], dl
         if bits == 16 { machine(out, "6689547010"); }
@@ -61,11 +61,14 @@ fn vector_access(out: &mut Vec<i64>, s: &Vec<i64>, member: i64, item: i64, pos: 
     }
     assert pop || matches(s, member, "get");
     if pop { machine(out, "488930"); } // mov [rax], rsi
-    if bits == 8 { machine(out, "8a443010"); } // mov al, [rax+rsi+16]
-    if bits == 16 { machine(out, "668b447010"); }
-    if bits == 32 { machine(out, "8b44b010"); }
+    // Load narrow elements at their stored width and extend directly to a word.
+    if item == 8 { machine(out, "480fbe443010"); } // movsx rax, byte [rax+rsi+16]
+    if item == 9 { machine(out, "0fb6443010"); } // movzx eax, byte [rax+rsi+16]
+    if item == 10 { machine(out, "480fbf447010"); }
+    if item == 11 { machine(out, "0fb7447010"); }
+    if item == 12 { machine(out, "486344b010"); } // movsxd rax, dword [rax+rsi*4+16]
+    if item == 13 { machine(out, "8b44b010"); } // mov eax zero-extends
     if bits == 64 { machine(out, "488b44f010"); }
-    extend(out, item);
     return;
 }
 
@@ -101,16 +104,52 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
     return 0;
 }
 
+// Only a local borrow followed by at most one simple load can bypass the
+// argument stack. A call or any other expression keeps the saved owner.
+fn direct_arguments(out: &mut Vec<i64>, args: &Vec<i64>, n: i64) -> bool {
+    if n > 2 || vec::get(out, 11) != vec::get(args, 0) { return false; }
+    let end = vec::len(out);
+    let at = vec::get(out, 12);
+    let addr = vec::get(out, at);
+    let mut saved = at + 2;
+    if addr == 0x85 { saved = at + 5; }
+    if n == 1 && end != saved { return false; }
+    if n == 2 {
+        let value = last_operand(out, vec::get(args, 1), end);
+        if value == -1 && (end == saved + 4 || end == saved + 5) {
+            replace_push_load(out, saved + 1, end, 0x8b, 6); // mov rsi, source
+        } else {
+            if value < 0 || value > 0xffff_ffff || end != saved + 6 { return false; }
+            let discarded = vec::pop(out);
+            vec::set(out, saved, 0xbe); // mov esi, imm32
+            set_dword(out, saved + 1, value);
+        }
+    }
+    vec::set(out, at, addr + 0x38); // load the owner address into rdi
+    return true;
+}
+
+fn runtime_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
+    let n = vec::len(args);
+    if direct_arguments(out, args, n) { return; }
+    if n == 3 { machine(out, "4889c25e5f"); } // mov rdx, rax / pop rsi / pop rdi
+    if n == 2 { machine(out, "4889c65f"); } // mov rsi, rax / pop rdi
+    if n == 1 { machine(out, "4889c7"); } // mov rdi, rax
+    return;
+}
+
 fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    if vec::len(args) > 0 {
+        // All builtin arguments are words. The last one is still in rax.
+        let push = vec::pop(out);
+        assert push == 0x50;
+    }
     if matches(s, name, "vec") {
         if vec::len(args) == 0 {
             machine(out, "31c0"); // xor eax, eax
             return;
         }
-        // Restore the arguments in reverse order into rdi, rsi and rdx.
-        if vec::len(args) == 3 { vec::push(out, 0x5a); }
-        if vec::len(args) >= 2 { vec::push(out, 0x5e); }
-        vec::push(out, 0x5f); // pop rdi
+        runtime_arguments(out, args);
         vector_access(out, s, member, element_type(type_of(vec::get(args, 0))), name);
         return;
     }
@@ -121,9 +160,8 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if vec::get(out, 4) == 2 && state { vec::set(out, 5, 1); }
         let target = host_handler(s, name, member);
         if vec::len(args) > 0 {
-            if vec::len(args) == 3 { vec::push(out, 0x5a); }
-            if vec::len(args) >= 2 { vec::push(out, 0x5e); }
-            machine(out, "5fb9"); // pop rdi / mov ecx, pos
+            runtime_arguments(out, args);
+            vec::push(out, 0xb9); // mov ecx, pos
             source_position(out, name);
         }
         runtime_branch(out, 0xe8, target);
@@ -133,7 +171,6 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         stream(out, rt_read_byte(), name);
         return;
     }
-    vec::push(out, 0x58); // pop rax
     if matches(s, name, "text") {
         if matches(s, member, "len") {
             machine(out, "488b00"); // mov rax, [rax]

@@ -4,6 +4,8 @@
 
 基线为 `40b6bd8`，[后端改动](https://github.com/vela-lang-studio/vela-lang/commit/b14b6bf28e22fc57434c08ec89229c412bc0c35a)与[计量脚本](../benchmarks/bootstrap_codegen.py)在 `0cd2e87` 一同复验。Linux 7.0.0、Core i5-14490F、rustc 1.99.1、GCC 15.2、Clang 21.1.8，编译器、项目和临时产物在 iSCSI。两轮分别固定逻辑 CPU 2 和 6，调速策略为 powersave。主机另有持续任务，运行测试的一分钟负载首轮从 27.7 到 22.5，第二轮从 22.1 到 14.1。未锁频，未清空系统页缓存。所有表格均按实际经过时间合并原始样本再取中位数，单位毫秒。记录另含进程 CPU 时间。
 
+后续[向量实参与循环局部整数](bootstrap-native-loads.md)复测相同的 15 项与另外的短函数，文中各项比较保持各自的同轮基线。
+
 ## 用户程序运行
 
 [CPU 2](../benchmarks/results/bootstrap-codegen-run-2.json) 和 [CPU 6](../benchmarks/results/bootstrap-codegen-run-6.json) 每轮各预热 2 次、计量 16 次。每次按顺序输入单个字节 17 和 59，每格合计 64 个新进程。八份产物依次轮转并反向，编译和首次试运行单独排除，计时包含启动、I/O 和退出。每次都核对正确答案、退出状态和空标准错误。旧版和新版 Xeno 的 GCC、Clang 优化程序在相应负载下分别逐字节相同，表中仅列新版时长。两轮间同类型 Xeno 产物也分别一致。相同程序也有噪声，例如 CPU 2 的两份 GCC 优化 u8 程序分别测得 2.531 和 3.068 毫秒。

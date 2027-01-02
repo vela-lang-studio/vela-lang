@@ -3,7 +3,10 @@
 // leaving the type table's reserved slots available for file metadata.
 // Slots 6..8 remember the last simple operand. Slot 9 selects fragment capture.
 // Slot 10 records the end of the last push from save_operand.
-// Signature offsets start at 16.
+// Slots 11..12 identify a vector borrow and the ModR/M byte of its load.
+// Slot 13 counts nested blocks. Slots 14..16 pair r13..r15 with outer locals.
+// A positive distance is a candidate. A negative offset holds a saved register.
+// Signature offsets start at 16, so function labels start at 19.
 
 fn machine(out: &mut Vec<i64>, hex: str) {
     let mut i = 0;
@@ -14,6 +17,24 @@ fn machine(out: &mut Vec<i64>, hex: str) {
         vec::push(out, high * 16 + low);
         i = i + 2;
     }
+    return;
+}
+
+// Replace push rax / mov rax, source with op destination, source.
+// The caller has identified an adjacent register or [rbp+disp8] load.
+fn replace_push_load(out: &mut Vec<i64>, start: i64, end: i64, op: i64, dest: i64) {
+    let prefix = vec::get(out, start);
+    vec::set(out, start - 1, prefix);
+    if op == 0xaf {
+        vec::set(out, start, 0x0f); // imul keeps the original ModR/M and displacement
+        vec::set(out, start + 1, op);
+        return;
+    }
+    let operand = vec::get(out, start + 2);
+    let last = vec::pop(out);
+    vec::set(out, start, op);
+    vec::set(out, start + 1, operand + dest * 8);
+    if end == start + 4 { vec::set(out, start + 2, last); }
     return;
 }
 
@@ -36,6 +57,21 @@ fn set_dword(out: &mut Vec<i64>, at: i64, n: i64) {
     vec::set(out, at + 1, n >> 8 & 255);
     vec::set(out, at + 2, n >> 16 & 255);
     vec::set(out, at + 3, n >> 24 & 255);
+    return;
+}
+
+// Only for a bounded forward jump over fixed instruction sequences.
+fn short_branch(out: &mut Vec<i64>, op: i64) -> i64 {
+    vec::push(out, op);
+    let site = vec::len(out);
+    vec::push(out, 0);
+    return site;
+}
+
+fn patch_short(out: &mut Vec<i64>, site: i64) {
+    let distance = vec::len(out) - site - 1;
+    assert distance >= 0 && distance <= 127;
+    vec::set(out, site, distance);
     return;
 }
 
