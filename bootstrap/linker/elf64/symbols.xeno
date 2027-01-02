@@ -28,6 +28,12 @@ fn link_symbol_at(data: &Vec<u8>, elf: link_elf, pos: i64) -> link_symbol {
                          value: value, size: link_read(data, pos + 16, 8) };
 }
 
+fn link_exported_function(symbol: link_symbol) -> bool {
+    let visibility = (symbol.info >> 8) & 3;
+    return symbol.section != 0 && (symbol.info & 15) == 2 &&
+        (symbol.binding == 1 || symbol.binding == 2) && (visibility == 0 || visibility == 3);
+}
+
 // Collect each indexed definition as (name start, end, relative member offset).
 fn link_index_definitions(data: &Vec<u8>, image: link_span, offsets: &mut Vec<i64>, strong: &mut Vec<i64>, member: i64) -> i64 {
     let elf = link_object(data, image);

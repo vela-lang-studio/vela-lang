@@ -4,6 +4,7 @@ fn link_check_object(data: &Vec<u8>, bare: bool) {
     let elf = link_object(data, link_span { start: 0, end: vec::len(data) });
     if !bare { return; }
     link_check(elf.symbols.start < elf.symbols.end, "missing freestanding object symbol table");
+    let mut exported = false;
     let mut p = elf.symbols.start;
     while p < elf.symbols.end {
         let symbol = link_symbol_at(data, elf, p);
@@ -11,8 +12,10 @@ fn link_check_object(data: &Vec<u8>, bare: bool) {
         if symbol.section == 0 && (p != elf.symbols.start || symbol.name.start != symbol.name.end) {
             link_reject_name(data, symbol.name, "undefined symbol in freestanding object");
         }
+        if link_exported_function(symbol) && symbol.section < 0xff00 { exported = true; }
         p = p + 24;
     }
+    link_check(exported, "freestanding object requires an exported function");
     return;
 }
 
