@@ -17,10 +17,10 @@ else
     rm -r -- "$work/seed"
 fi
 
-cd "$root"
-"$work/vela" build bootstrap/velac.vela --release -o "$work/stage1"
-cp bootstrap/velac.vela src/native/runtime.h "$work/"
 cd "$work"
+"$root/scripts/bootstrap-native-source.py" --c > velac.vela
+cp "$root/src/native/runtime.h" .
+./vela build velac.vela --release -o stage1
 rm -- ./vela
 unset VELA CARGO_TARGET_DIR
 export PATH=/usr/bin:/bin LC_ALL=C

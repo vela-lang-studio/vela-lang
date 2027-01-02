@@ -22,25 +22,18 @@ impl Session {
             work: tempfile::tempdir().unwrap(),
             format,
         };
+        let mut bundle = Command::new("scripts/bootstrap-native-source.py");
         let mut seed = Command::new(env!("CARGO_BIN_EXE_vela"));
-        seed.arg("build");
-        let source = match session.format {
-            Format::C => {
-                seed.args(["bootstrap/velac.vela", "--release"]);
-                include_bytes!("../bootstrap/velac.vela").to_vec()
-            }
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Format::Elf => {
-                let source = Command::new("scripts/bootstrap-native-source.py")
-                    .output()
-                    .unwrap();
-                assert!(source.status.success(), "{source:?}");
-                let path = session.work.path().join("compiler.vela");
-                fs::write(&path, &source.stdout).unwrap();
-                seed.arg(path);
-                source.stdout
-            }
-        };
+        let path = session.work.path().join("compiler.vela");
+        seed.arg("build").arg(&path);
+        if let Format::C = session.format {
+            bundle.arg("--c");
+            seed.arg("--release");
+        }
+        let packed = bundle.output().unwrap();
+        assert!(packed.status.success(), "{packed:?}");
+        let source = packed.stdout;
+        fs::write(&path, &source).unwrap();
         let output = seed
             .arg("-o")
             .arg(session.work.path().join("stage1"))
@@ -219,7 +212,33 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
     check_programs(Session::bootstrap(Format::Elf));
 }
 
+fn standard_libraries(session: &Session) {
+    for source in [
+        include_str!("../examples/verified/alignment.vela"),
+        include_str!("../examples/verified/byte_order.vela"),
+    ] {
+        session.expect(source, b"", b"42\n");
+    }
+    session.expect(
+        r#"fn min(x:i64,y:i64)->i64 {return x+y;}
+        fn max(x:i64,y:i64)->i64 {return x-y;}
+        fn clamp()->i64 {return 2;}
+        fn main()->i64 {
+            let math = min(1,2);
+            assert math==3 && max(10,3)==7;
+            let x=math // not bytes::store_u32_be()
+                :: clamp(43,0,39);
+            assert x==39 && math::max(10,3)==10 && math::min(10,3)==3;
+            assert mem::size_of(u16)==2 && mem::align_down(47,8)==40;
+            return mem::align_up(x,8)+clamp();
+        }"#,
+        b"",
+        b"42\n",
+    );
+}
+
 fn check_programs(session: Session) {
+    standard_libraries(&session);
     functions_and_control_flow(&session);
     operand_diagnostics(&session);
     fixed_width_integers(&session);
@@ -1626,23 +1645,11 @@ fn entry_rejections(session: &Session) {
 }
 
 fn write_ranges(session: &Session) {
-    // Keep the example's loop and contracts. The bootstrap subset lacks bytes::.
-    let (clear, _) = include_str!("../examples/verified/write_range.vela")
-        .split_once("fn main()")
-        .unwrap();
-    let source = format!(
-        "{clear}
-        fn main()->i64 {{
-            let mut v=vec::new();
-            vec::push(&mut v,41);
-            vec::push(&mut v,99);
-            vec::push(&mut v,1);
-            clear(&mut v,1,2);
-            assert vec::get(&v,1)==0;
-            return vec::get(&v,0)+vec::get(&v,2);
-        }}"
+    session.expect(
+        include_str!("../examples/verified/write_range.vela"),
+        b"",
+        b"42\n",
     );
-    session.expect(&source, b"", b"42\n");
 
     // Bounds can trap if evaluated. Ordinary compilation only checks their validity.
     let clauses = r#"modifies modifies[~(1/0)..vec::get(modifies,-1)];
