@@ -30,10 +30,35 @@ cmp examples/offline/Xeno.lock "$d/demo/Xeno.lock"
 - 行和列从 1 开始。LF 换行，CRLF 只换一次行。列按 Unicode 标量计数，制表符占一列，组合字符各计一列。终端显示宽度可能不同。文件末尾也有位置。单文件编码错误可能落在截断序列中，这时用 `路径:byte N` 给出从 0 开始的文件内字节位置。
 - `check`、`check --lib`、直接原生 `build`、`--emit obj|header|static|shared` 与 `build --session` 的词法、解析、名称、类型和借用检查可以使用这份映射。项目没有入口函数时指向本轮所选根文件的开头。真正生成代码、运行、链接、校验证据或执行外部工具时仍可能只有原诊断。
 - 清单、锁、校验和及读取失败发生在前端检查之前。项目文件编码错误由[项目加载器](../bootstrap/project/text.xeno)报告文件名。内嵌标准库错误保留组合后的原始字节位置。以上情况都不会猜测用户文件的行列。
-- 解释器 `run` 也会定位上述前端错误，以及断言、前置条件、后置条件和循环不变式失败。运行时算术、索引和资源上限等错误仍可能只有字节位置。
+- 解释器 `run` 也会定位上述前端错误、C 导入、仅有 C 导出时缺少入口、断言和契约失败，以及算术、下标、切片和参数越界。调用栈、帧内存和指令上限会使用当前指令的位置。堆、工作量和程序大小上限仍可能只有字节位置。
 - `run --jit` 为 JIT 返回的程序陷阱提供源码位置。Node 启动失败、无效事件和没有源码位置的宿主错误不会指向用户文件。
 - `verify`、`verify --total`、`build --verified` 和 `build --total` 为需要诊断重放的首个失败证明义务提供位置，包括反例和求解器回答 `unknown`。缺少求解器、非预期协议回复和前置条件不一致等直接拒绝仍有原来的诊断。
 - `verify`、`run --jit` 和 `build --emit wasm` 在各自包内执行的前端检查仍可能只报告组合字节。`test`、优化与独立 C、受证对象等入口中的其他编译包仍使用原诊断。`build --verified` 和 `build --total` 会先经过验证包，可能在进入直接原生前端前失败。未新增源码摘录或插入符。标准错误不可写时，退出状态和原始标准输出仍可用于判断失败。
+
+## 查看解释器的运行时错误
+
+将 `X` 设为自举工具的绝对路径。下面的程序先输出一个四字节的 Unicode 字符，随后在 `+` 处触发有符号 8 位溢出。
+
+~~~sh
+set -eu
+d=$(mktemp -d)
+(
+cd "$d"
+printf 'fn main() {\r\n io::print("🌱"); let x = i8(127) + i8(1);\r\n return;\r\n}' > overflow.xeno
+if "$X" run overflow.xeno >stdout 2>stderr; then exit 1; else test "$?" -eq 1; fi
+test "$(head -n 1 stderr)" = 'overflow.xeno:2:34'
+printf '🌱\n#error byte 49 integer overflow\n' | cmp - stdout
+)
+~~~
+
+[解释器](../bootstrap/backends/interpreter/execute.xeno)把检查时保留的源码借给需要报告错误的运算。只有失败时才查找路径和计算行列。指令已经记录组合字节位置，未单独记录位置的指令沿用所属函数名的位置。资源上限的行列说明哪条指令或哪次函数调用被拒绝，不推断是哪条早先的语句耗尽了资源。
+
+[命令测试](../tests/selfhost/toolchain/diagnostics.rs)让一个三包程序在执行中清空自己的依赖源文件，再触发十种越界或空向量错误。每次都核对原始文件、行列、标准输出、退出状态和锁。另有递归深度、宽调用帧和一百万条指令边界的样例。用以下命令重跑。
+
+~~~sh
+cargo test --locked --offline --test bootstrap_interpreter
+cargo test --locked --offline --test selfhost -- toolchain::diagnostics::interpreter
+~~~
 
 ## 快照、流和缓存
 
@@ -105,3 +130,11 @@ Linux x86-64 上，`0e6b9eb` 三代直接重建、保留对象再链接和 GCC�
 | `0e6b9eb` | 12 | 786.1 | 766.5 | 738.7 | 682.8 |
 
 首轮构建中位耗时增加 7.0%。随后把编码诊断调用移到错误分支。第二轮未观察到相同回退。共享主机负载有明显变化，样本不足以断言普遍提速。直接自举工具由 1,671,168 字节增至 1,687,552 字节。
+
+### 解释器运行时错误的复查
+
+`a96c9c3` 对照 `d38e5f4`，按 `improve-codebase-architecture` 复查了 [V02、V03、V05、V06、V07、V09、V10、V12、V16 和 V18](requirements.md)。解释器直接借用同一份源码，原有文件映射仍负责路径和行列。向量读写和弹出只在失败时进入诊断函数。独立流式入口保持原字节输出。纯验证库和 Wasm 包没有引入宿主操作。
+
+Linux x86-64 上七组 79 项回归通过。直接自举三代和重新组装后构建的 ELF 均为 1,630,208 字节，SHA-256 为 `6d3ba0bce5df114a1cd8b704b165db7ec9b4d334ee49ce6deaae17a235edd811`。另用八种整数宽度和符号组合的边界值对照 Python 整数结果、新旧解释器及流式解释器。1,700 组中有 452 个预期陷阱，90 组另与 JIT 对照。验证、证书和 Wasm 包分别用种子和自举工具编成六个通过 Node 模块校验的 Wasm 文件。
+
+共享主机上交替运行[解释器负载](../benchmarks/interpreter_dispatch.py)，九组各八次的进程 CPU 时间中位数变化在 −12.9% 至 +6.5% 之间。另在两个逻辑 CPU 上分别打乱执行顺序，标量、向量和紧凑数据每种各取 60 个样本。新版向量读取与写入的中位耗时分别低 3.9% 和 5.4%，紧凑数据在 1% 以内波动。未据此推断一般性能。

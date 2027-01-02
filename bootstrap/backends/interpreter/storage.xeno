@@ -80,7 +80,7 @@ fn vm_project(values: &Vec<i64>, base: i64, projection: i64) -> i64 {
     return vm_start(root) + (projection >> 32);
 }
 
-fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base: i64, temps: i64, pc: i64, ins: VmInstruction) -> i64 {
+fn vm_sequence(program: &Vec<i64>, out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base: i64, temps: i64, pc: i64, ins: VmInstruction) -> i64 {
     let op = ins.op;
     let pos = ins.pos;
     let slot = vm_slot(temps, ins.id);
@@ -103,7 +103,7 @@ fn vm_sequence(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, base:
         let index = vec::get(values, vm_slot(temps, a));
         let mut count = b;
         if b < 0 { count = vec::get(values, vm_slot(temps, -b)) >> 32; }
-        check(index >= 0 && index < count, pos, "array index out of bounds");
+        source_check(program, index >= 0 && index < count, pos, "array index out of bounds");
         return 0;
     }
     let mut index = 0;

@@ -66,7 +66,8 @@ fn replay_frontend(source: &Vec<i64>, loan: &Vec<i64>, config: &mut Vec<i64>, li
 
 // Assemble the ordinary project first. The new project retains the other
 // packages and replaces all copies of the borrow decision with one import.
-fn replay_caller(root: &Vec<i64>, region: &Vec<i64>, address: &Vec<i64>, loan: &Vec<i64>, calls: &mut Vec<i64>) -> Vec<u8> {
+fn replay_caller(root: &Vec<i64>, region: &Vec<i64>, address: &Vec<i64>, loan: &Vec<i64>,
+                 calls: &mut Vec<i64>, labels: &mut Vec<i64>) -> Vec<u8> {
     let rows = driver_toolchain();
     let plain = pkg_join(root, "default");
     driver_assemble(&plain, &rows);
@@ -107,5 +108,5 @@ fn replay_caller(root: &Vec<i64>, region: &Vec<i64>, address: &Vec<i64>, loan: &
     driver_ensure_lock(&project, false, false);
     let bundle = project_bundle_for(&project, false);
     host_unlock();
-    return native_traced_object(bundle, calls);
+    return native_traced_object(bundle, calls, labels);
 }

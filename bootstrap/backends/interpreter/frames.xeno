@@ -8,10 +8,10 @@ fn vm_slot(temps: i64, id: i64) -> i64 {
     return vm_register(temps, id >> 32);
 }
 
-fn vm_enter(out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, f: i64, pos: i64) -> i64 {
+fn vm_enter(program: &Vec<i64>, out: &Vec<i64>, values: &mut Vec<i64>, heap: &mut Vec<i64>, f: i64, pos: i64) -> i64 {
     let temps = vm_register(vec::len(values), vec::get(out, f + 3));
     let size = vm_register(temps, 1 + vec::get(out, f + 4));
-    check(size <= 524288, pos, "interpreter memory limit exceeded");
+    source_check(program, size <= 524288, pos, "interpreter memory limit exceeded");
     vm_work(heap, size - vec::len(values), pos);
     while vec::len(values) < size { vec::push(values, 0); }
     return temps;
