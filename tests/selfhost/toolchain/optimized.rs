@@ -111,6 +111,36 @@ fn ffi_client(dir: &Path) {
 }
 
 #[test]
+fn release_imports_need_both_permission_and_an_explicit_implementation_before_cc_runs() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = tools(dir);
+    ffi_client(dir);
+    wrapper(dir, "exit 1");
+    let cc = dir.join("host cc");
+    let mut args = vec![
+        "build",
+        "app.xeno",
+        "--release",
+        "--cc",
+        cc.to_str().unwrap(),
+    ];
+    for expected in [
+        "C imports require --allow-ffi",
+        "C imports require an explicit trusted link input",
+    ] {
+        let result = run(dir, &driver, &args);
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stdout).contains(expected),
+            "{result:?}"
+        );
+        assert!(!dir.join("calls").exists());
+        assert!(!dir.join(".xeno/app").exists());
+        args.push("--allow-ffi");
+    }
+}
+
+#[test]
 fn release_links_callbacks_from_source_object_and_indexed_archive() {
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path();

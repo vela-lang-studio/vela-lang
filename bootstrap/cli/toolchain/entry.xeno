@@ -28,7 +28,7 @@ fn driver_build(input: Vec<i64>, options: driver_options, links: &Vec<i64>, entr
 fn driver_artifact(input: Vec<i64>, options: driver_options, links: &Vec<i64>, path: &Vec<u8>) -> Vec<u8> {
     if options.emit == emit_release() {
         let cc = driver_compiler_path(options);
-        return driver_release(input, &cc, links, path);
+        return driver_release(input, &cc, options.ffi != 0, links, path);
     }
     if options.emit == emit_bare() {
         let cc = driver_compiler_path(options);

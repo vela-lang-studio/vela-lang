@@ -95,7 +95,7 @@ fn driver_release_objects(cc: &Vec<u8>, source: &Vec<u8>, header: &Vec<u8>, sour
     return link_archive(&bundle);
 }
 
-fn driver_release(input: Vec<i64>, cc: &Vec<u8>, links: &Vec<i64>, output: &Vec<u8>) -> Vec<u8> {
+fn driver_release(input: Vec<i64>, cc: &Vec<u8>, allow_ffi: bool, links: &Vec<i64>, output: &Vec<u8>) -> Vec<u8> {
     let mut cwd = vec::new(u8);
     pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
     let path = link_absolute(&cwd, output);
@@ -112,8 +112,7 @@ fn driver_release(input: Vec<i64>, cc: &Vec<u8>, links: &Vec<i64>, output: &Vec<
         let text = compile_header(snapshot);
         header = host_bytes(&text, 0);
     }
-    // The option parser requires explicit FFI permission for every link input.
-    let source = c::translation_unit(input, vec::len(links) != 0);
+    let source = c::executable(input, allow_ffi, vec::len(links) != 0);
     let objects = driver_release_objects(cc, &source, &header, &hosts);
     let mut image = driver_cc_link(cc, &objects, &args);
     link_finish_libraries(&mut image, &libraries, &path);
