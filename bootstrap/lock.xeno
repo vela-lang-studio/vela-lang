@@ -344,6 +344,32 @@ fn lock_conflict(reason: str, data: &Vec<i64>, requests: &Vec<i64>, choices: &mu
     return false;
 }
 
+fn lock_cycle(data: &Vec<i64>, requests: &Vec<i64>, choices: &mut Vec<i64>,
+    nodes: &Vec<i64>, stack: &Vec<i64>, repeated: i64) -> bool {
+    let mut causes = vec::new();
+    let mut chain = vec::new();
+    let mut active = false;
+    let mut i = 0;
+    while i < vec::len(stack) {
+        let frame = vec::get(stack, i);
+        if frame < 0 {
+            let id = -frame - 1;
+            let name = pkg_at(nodes, id).name;
+            lock_cause(data, &mut causes, name);
+            if id == repeated { active = true; }
+            if active {
+                pkg_append(&mut chain, data, name);
+                pkg_text(&mut chain, " -> ");
+            }
+        }
+        i = i + 1;
+    }
+    if lock_retry(data, requests, choices, &mut causes) { return false; }
+    pkg_append(&mut chain, data, pkg_at(nodes, repeated).name);
+    pkg_fail_at("dependency cycle: ", &chain, pkg_all(&chain));
+    return false;
+}
+
 fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
     cache: &mut Vec<i64>, dirs: &mut Vec<i64>, choices: &mut Vec<i64>, out: &mut Vec<i64>) -> bool {
     let app = pkg_at(cache, 0);
@@ -378,8 +404,7 @@ fn lock_attempt(root: &Vec<i64>, data: &mut Vec<i64>, requests: &mut Vec<i64>,
             let request = pkg_request_at(requests, edge);
             let old = lock_find(data, &nodes, request.name);
             if old >= 0 && vec::get(&state, old) == 1 {
-                return lock_conflict("dependency cycle", data, requests, choices,
-                    &nodes, &parents, id, old, request.name);
+                return lock_cycle(data, requests, choices, &nodes, &stack, old);
             }
             let mut target = vec::new();
             if request.path.start != 0 {
