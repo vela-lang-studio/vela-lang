@@ -25,7 +25,7 @@ fn instructions(file: &Path, name: &str) -> Vec<u8> {
 fn model_bytes(lean: &[u8]) -> Vec<u8> {
     let source = std::str::from_utf8(lean).unwrap();
     let mut definitions = source.lines().filter_map(|line| {
-        line.strip_prefix("def text : List Nat := [")?
+        line.strip_prefix("def text : List Nat := instructionBytes[")?
             .strip_suffix(']')
     });
     let value = definitions.next().expect("missing text definition");

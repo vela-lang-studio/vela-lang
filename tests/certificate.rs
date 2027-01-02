@@ -93,6 +93,10 @@ fn the_proof_replays_on_exact_machine_bytes() {
     let source = r#"pub extern "C" fn keep(x:i64) -> i64 { return x; }"#;
     let cert = certify(source, None).unwrap();
     let dir = Build::new();
+    assert!(
+        cert.lean
+            .contains("def text : List Nat := instructionBytes[72, 137, 248, 195]")
+    );
     fs::write(dir.0.path().join("Replay.lean"), &cert.lean).unwrap();
     let checked = Command::new("lean")
         .current_dir(dir.0.path())
@@ -797,6 +801,13 @@ example : decode [233, 256, 0, 0, 0] = none := by rfl
 end Xeno
 "#
     );
+    let values = (0..=255).chain([255, 0, 17, 0]).collect::<Vec<u8>>();
+    let checks = format!(
+        "example : instructionBytes{values:?} = {values:?} := by rfl\n\
+         example : instructionBytes[] = [] := by rfl\n\
+         example : True := by\n  fail_if_success have : List Nat := instructionBytes[0, 256, 0]\n  trivial\n"
+    );
+    let model = model.replace("end Xeno\n", &format!("{checks}end Xeno\n"));
     fs::write(dir.0.path().join("Bytes.lean"), model).unwrap();
     let out = Command::new("lean")
         .current_dir(dir.0.path())
