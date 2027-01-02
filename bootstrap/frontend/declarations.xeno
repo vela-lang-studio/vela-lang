@@ -1,10 +1,42 @@
-fn lookup(s: &Vec<i64>, functions: &Vec<i64>, module: i64, name: i64) -> i64 {
-    let mut f = vec::get(functions, 0);
-    while f < vec::len(functions) {
-        if namespace(functions, f) == module && same_name(s, vec::get(functions, f), name) {
-            return f;
+// Preserve signature offsets and declaration order in every emitter. During
+// body checking this index stays in the parser state across all functions.
+// The 12 state slots precede a bucket count, heads and (module, name, f, link) chains.
+fn function_names(s: &Vec<i64>) -> Vec<i64> {
+    let mut names = vec::new();
+    let mut buckets = 8;
+    while buckets < vec::len(s) / 64 { buckets = buckets * 2; }
+    while vec::len(&names) < 12 { vec::push(&mut names, 0); }
+    vec::push(&mut names, buckets);
+    while vec::len(&names) < 13 + buckets { vec::push(&mut names, -1); }
+    return names;
+}
+
+fn function_bucket(s: &Vec<i64>, names: &Vec<i64>, module: i64, name: i64) -> i64 {
+    let count = vec::get(names, 12);
+    // Keep distinct ASCII pairs apart before folding into the available buckets.
+    let hash = name_hash(s, name, 131, 0xffff_ffff);
+    return 13 + (((hash ^ (hash / count)) + module) & (count - 1));
+}
+
+fn add_function_name(s: &Vec<i64>, names: &mut Vec<i64>, module: i64, name: i64, f: i64) {
+    let bucket = function_bucket(s, names, module, name);
+    let previous = vec::get(names, bucket);
+    let link = vec::len(names);
+    vec::set(names, bucket, link);
+    vec::push(names, module);
+    vec::push(names, name);
+    vec::push(names, f);
+    vec::push(names, previous);
+    return;
+}
+
+fn lookup(s: &Vec<i64>, names: &Vec<i64>, module: i64, name: i64) -> i64 {
+    let mut link = vec::get(names, function_bucket(s, names, module, name));
+    while link >= 0 {
+        if vec::get(names, link) == module && same_name(s, vec::get(names, link + 1), name) {
+            return vec::get(names, link + 2);
         }
-        f = next_function(functions, f);
+        link = vec::get(names, link + 3);
     }
     return -1;
 }
@@ -106,7 +138,8 @@ fn check_signature(s: &Vec<i64>, types: &mut Vec<i64>, functions: &Vec<i64>, f: 
     return;
 }
 
-fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, start: i64, module: i64) {
+fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>,
+                names: &mut Vec<i64>, start: i64, module: i64) {
     let mut state = vec::new();
     vec::push(&mut state, skip(s, start));
     while byte(s, cursor(&state)) >= 0 {
@@ -127,8 +160,9 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
                 check(!reserved_c_symbol(s, name), name, "reserved C symbol");
                 vec::set(types, 4, 1);
             }
-            check(lookup(s, functions, module, name) < 0, name, "duplicate function");
+            check(lookup(s, names, module, name) < 0, name, "duplicate function");
             let f = vec::len(functions);
+            add_function_name(s, names, module, name, f);
             vec::push(functions, name);
             vec::push(functions, 0);
             vec::push(functions, 0);
