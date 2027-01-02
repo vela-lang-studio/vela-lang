@@ -2,6 +2,8 @@ use std::fs;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
+#[path = "bootstrap/modules.rs"]
+mod modules;
 #[path = "bootstrap/slices.rs"]
 mod slices;
 #[path = "bootstrap/stdlib.rs"]
@@ -218,6 +220,7 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 }
 
 fn check_programs(session: Session) {
+    modules::check(&session);
     vectors::check(&session);
     stdlib::check(&session);
     functions_and_control_flow(&session);
