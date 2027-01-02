@@ -68,6 +68,21 @@ fn reject(session: &Session, project: &Project, why: &str) {
 }
 
 pub(super) fn c_symbols(session: &Session) {
+    let separate = packages(
+        r#"pub extern "C" fn Aa()->i64{return 40;}"#,
+        r#"pub extern "C" fn BB()->i64{return base::Aa()+2;}"#,
+        "fn main()->i64{return calc::BB();}",
+    );
+    assert_eq!(run(session, &separate, b"").stdout, b"42\n");
+    reject(
+        session,
+        &packages(
+            r#"pub extern "C" fn Aa()->i64{return 40;}"#,
+            r#"extern "C" fn BB(); extern "C" fn Aa();"#,
+            "fn main(){return;}",
+        ),
+        "duplicate C symbol",
+    );
     for first in [
         r#"extern "C" fn shared();"#,
         r#"pub extern "C" fn shared(){return;}"#,

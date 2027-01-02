@@ -80,7 +80,7 @@ fn link_libraries(s: &Vec<i64>, functions: &Vec<i64>, names: &Vec<i64>, roots: V
     while vec::len(&pending) > 0 {
         let name = vec::pop(&mut pending);
         let module = vec::pop(&mut pending);
-        let f = lookup(s, functions, names, module, name);
+        let f = lookup(s, names, module, name);
         if f >= 0 && vec::get(&keep, f) == 0 {
             vec::set(&mut keep, f, 1);
             references(s, module, vec::get(functions, f + 2), function_stop(s, functions, f), &mut pending, types);
