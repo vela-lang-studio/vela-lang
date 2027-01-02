@@ -10,9 +10,20 @@ fn ra_reference(s: &Vec<i64>, symbols: &mut Vec<i64>, name: ra_word, pos: i64) -
     return index;
 }
 
-// Each fixup stores a displacement site, original width, bytes of growth,
-// symbol index, source position, subtracted symbol (-1 for PC) and addend.
-// The raw bytes include all placeholders.
+// The raw bytes include a placeholder of the original width at each site.
+// Only growth changes during relaxation. A negative minus denotes the PC.
+struct ra_fixup {
+    site: i64, width: i64, growth: i64, symbol: i64, pos: i64, minus: i64, addend: i64
+}
+
+fn ra_fixup_at(sites: &Vec<i64>, i: i64) -> ra_fixup {
+    return ra_fixup {
+        site: vec::get(sites, i), width: vec::get(sites, i + 1), growth: vec::get(sites, i + 2),
+        symbol: vec::get(sites, i + 3), pos: vec::get(sites, i + 4),
+        minus: vec::get(sites, i + 5), addend: vec::get(sites, i + 6)
+    };
+}
+
 fn ra_fix(sites: &mut Vec<i64>, site: i64, width: i64, symbol: i64, pos: i64, minus: i64, addend: i64) {
     vec::push(sites, site);
     vec::push(sites, width);
@@ -69,14 +80,14 @@ fn ra_relax(image: &Vec<i64>, symbols: &Vec<i64>, sites: &mut Vec<i64>) -> Vec<i
         positions = ra_positions(vec::len(image), sites);
         let mut i = 0;
         while i < vec::len(sites) {
-            let raw = vec::get(sites, i);
-            let target = vec::get(symbols, vec::get(sites, i + 3) + 2);
-            ra_check(target >= 0, vec::get(sites, i + 4), "undefined label");
-            if vec::get(sites, i + 1) == 1 && vec::get(sites, i + 2) == 0 {
-                let delta = vec::get(&positions, target) - vec::get(&positions, raw) - 1;
+            let fix = ra_fixup_at(sites, i);
+            let target = vec::get(symbols, fix.symbol + 2);
+            ra_check(target >= 0, fix.pos, "undefined label");
+            if fix.width == 1 && fix.growth == 0 {
+                let delta = vec::get(&positions, target) - vec::get(&positions, fix.site) - 1;
                 if !ra_signed_byte(delta) {
                     let mut growth = 4;
-                    if vec::get(image, raw - 1) == 0xeb { growth = 3; }
+                    if vec::get(image, fix.site - 1) == 0xeb { growth = 3; }
                     vec::set(sites, i + 2, growth);
                     changed = true;
                 }
@@ -101,11 +112,11 @@ fn ra_layout(raw: &Vec<i64>, symbols: &mut Vec<i64>, sites: &mut Vec<i64>) -> Ve
     let mut p = 0;
     i = 0;
     while i < vec::len(sites) {
-        let site = vec::get(sites, i);
-        while p < site { vec::push(&mut out, vec::get(raw, p)); p = p + 1; }
-        let mut width = vec::get(sites, i + 1);
-        p = site + width;
-        if vec::get(sites, i + 2) != 0 {
+        let fix = ra_fixup_at(sites, i);
+        while p < fix.site { vec::push(&mut out, vec::get(raw, p)); p = p + 1; }
+        let mut width = fix.width;
+        p = fix.site + width;
+        if fix.growth != 0 {
             let opcode = vec::pop(&mut out);
             if opcode == 0xeb { vec::push(&mut out, 0xe9); }
             else {
@@ -114,15 +125,14 @@ fn ra_layout(raw: &Vec<i64>, symbols: &mut Vec<i64>, sites: &mut Vec<i64>) -> Ve
             }
             width = 4;
         }
-        let target = vec::get(symbols, vec::get(sites, i + 3) + 2);
-        let minus = vec::get(sites, i + 5);
+        let target = vec::get(symbols, fix.symbol + 2);
         let mut base = vec::len(&out) + width;
-        if minus >= 0 {
-            base = vec::get(symbols, minus + 2);
-            ra_check(base >= 0, vec::get(sites, i + 4), "undefined label");
+        if fix.minus >= 0 {
+            base = vec::get(symbols, fix.minus + 2);
+            ra_check(base >= 0, fix.pos, "undefined label");
         }
-        let delta = target + vec::get(sites, i + 6) - base;
-        ra_check(delta >= -2147483648 && delta <= 2147483647, vec::get(sites, i + 4), "relative address out of range");
+        let delta = target + fix.addend - base;
+        ra_check(delta >= -2147483648 && delta <= 2147483647, fix.pos, "relative address out of range");
         ra_put(&mut out, delta, width);
         i = i + 7;
     }
