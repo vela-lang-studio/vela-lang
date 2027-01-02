@@ -29,6 +29,7 @@ fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
     if matches(s, name, "io") {
         if matches(s, member, "read") { return 1; }
         if matches(s, member, "write") { return 2; }
+        if matches(s, member, "write_err") { return 34; }
         if matches(s, member, "print") { return 3; }
         if matches(s, member, "println") { return 4; }
     }

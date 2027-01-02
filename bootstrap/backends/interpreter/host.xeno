@@ -50,6 +50,10 @@ fn vm_host(program: &Vec<i64>, heap: &mut Vec<i64>, kind: i64, arg: i64, second:
         state[1] = 0;
         return 1;
     }
+    if kind == 34 {
+        source_check(program, arg >= 0 && arg <= 255, pos, "byte out of range");
+        return vm_flag(io::write_err(arg));
+    }
     if kind == 26 {
         let bytes = vm_to_bytes(heap, arg, pos);
         return vm_flag(process::write_stderr(&bytes));
