@@ -73,15 +73,15 @@ fn freshen_slot(smt: &mut Vec<i64>, state: &mut Vec<i64>, slot: i64, keep_length
     if region.first != 0 {
         let size = sequence_length(smt, original);
         value_id = begin_sequence(smt, type_of(original), size);
-        smt_text("(ite (and (bvule ");
-        term(region.first);
-        smt_text(" i) (bvult i ");
-        term(region.stop);
-        smt_text(")) ");
-        read_element(unknown);
-        smt_text(" ");
-        read_element(original);
-        smt_line("))");
+        smt_text(smt, "(ite (and (bvule ");
+        term(smt, region.first);
+        smt_text(smt, " i) (bvult i ");
+        term(smt, region.stop);
+        smt_text(smt, ")) ");
+        read_element(smt, unknown);
+        smt_text(smt, " ");
+        read_element(smt, original);
+        smt_line(smt, "))");
     } else {
         if keep_length {
             let length = sequence_length(smt, original);

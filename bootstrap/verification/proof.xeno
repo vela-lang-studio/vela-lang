@@ -1,5 +1,9 @@
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    check(vec::get(functions, 0) < vec::len(functions), 0, "missing SMT obligations");
+    let mut mode = 0;
+    if vec::len(out) != 0 { mode = vec::pop(out); }
     proof_program(out, s, functions, entry);
+    vec::set(out, 4, mode);
     return;
 }
 
@@ -108,51 +112,49 @@ fn prove_steps(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>,
     return;
 }
 
-fn publish_image(out: &Vec<i64>) {
-    let mut smt = solver_input();
+fn prove_program(out: &Vec<i64>, smt: &mut Vec<i64>) {
     let features = vec::get(out, 3);
     if features == 0 {
-        smt_line("(set-logic QF_BV)");
+        smt_line(smt, "(set-logic QF_BV)");
     } else {
-        smt_line("(set-logic QF_AUFBV)");
-        if (features & 1) != 0 { smt_text(utf8_model()); }
+        smt_line(smt, "(set-logic QF_AUFBV)");
+        if (features & 1) != 0 { smt_text(smt, utf8_model()); }
     }
-    if total_proof() { smt_line("; total correctness"); }
+    if total_proof(out) { smt_line(smt, "; total correctness"); }
     let mut at = vec::get(out, 2);
     while at < vec::len(out) {
         let mut f = proof_function(out, at);
-        smt_line("(push 1)");
+        smt_line(smt, "(push 1)");
         let mut state = vec::new();
         vec::push(&mut state, 0);
         vec::push(&mut state, 0);
         let mut i = at + 7;
         while i < f.start {
-            push_binding(&mut state, arbitrary(&mut smt, vec::get(out, i)));
+            push_binding(&mut state, arbitrary(smt, vec::get(out, i)));
             i = i + 1;
         }
         let mut pre = 0;
         if vec::get(out, 1) == f.pos { pre = 1; }
-        prove_steps(out, &mut smt, &mut state, f, f.start, f.captures, pre);
-        query(&mut smt, vec::get(&state, 0), 0, f.pos, "inconsistent preconditions", true);
-        prove_steps(out, &mut smt, &mut state, f, f.captures, f.body, 0);
+        prove_steps(out, smt, &mut state, f, f.start, f.captures, pre);
+        query(smt, vec::get(&state, 0), 0, f.pos, "inconsistent preconditions", true);
+        prove_steps(out, smt, &mut state, f, f.captures, f.body, 0);
         f.rank = vec::get(&state, 1);
         vec::set(&mut state, 1, 0);
         if f.post < f.stop {
             // Even a function with a constant return must have a well-defined specification.
             let mut candidate = copy_state(&state);
-            if f.ret != 0 { vec::set(&mut candidate, 1, arbitrary(&mut smt, f.ret)); }
+            if f.ret != 0 { vec::set(&mut candidate, 1, arbitrary(smt, f.ret)); }
             i = 0;
             while i < f.params {
                 let ty = vec::get(out, at + 7 + i);
-                if is_exclusive(ty) { vec::set(&mut candidate, proof_slot(i), arbitrary(&mut smt, ty)); }
+                if is_exclusive(ty) { vec::set(&mut candidate, proof_slot(i), arbitrary(smt, ty)); }
                 i = i + 1;
             }
-            prove_steps(out, &mut smt, &mut candidate, f, f.post, f.stop, 2);
+            prove_steps(out, smt, &mut candidate, f, f.post, f.stop, 2);
         }
-        prove_steps(out, &mut smt, &mut state, f, f.body, f.post, 0);
-        smt_line("(pop 1)");
+        prove_steps(out, smt, &mut state, f, f.body, f.post, 0);
+        smt_line(smt, "(pop 1)");
         at = f.stop;
     }
-    finish_responses(&smt, features);
     return;
 }

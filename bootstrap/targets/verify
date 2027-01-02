@@ -1,3 +1,4 @@
 sources
 verification/sources
-cli/stream.xeno
+verification/options.xeno
+verification/stream.xeno

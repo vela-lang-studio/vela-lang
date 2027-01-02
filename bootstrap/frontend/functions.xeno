@@ -83,6 +83,11 @@ fn check_source(input: Vec<i64>) {
 }
 
 fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> Vec<i64> {
+    return compile_functions_with(s, functions, allow_ffi, vec::new());
+}
+
+// A proof target can supply its mode before the frontend visits contracts.
+fn compile_functions_with(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool, initial: Vec<i64>) -> Vec<i64> {
     let root = application(functions);
     let library = vec::get(functions, 7) != 0;
     let mut f = vec::get(functions, 0);
@@ -120,7 +125,7 @@ fn compile_functions(s: &Vec<i64>, functions: &Vec<i64>, allow_ffi: bool) -> Vec
             check(exported, base, "missing main");
         }
     }
-    let mut out = vec::new();
+    let mut out = initial;
     begin_program(&mut out, s, functions, entry);
     f = vec::get(functions, 0);
     while f < vec::len(functions) {

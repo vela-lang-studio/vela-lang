@@ -50,7 +50,7 @@ fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: Proof
     vec::set(&mut body, 0, binary(smt, 2, "and", path_id, test));
     prove_steps(out, smt, &mut body, f, op.a, op.b, 0);
     prove_steps(out, smt, &mut body, f, start, op.id, 5);
-    if total_proof() {
+    if total_proof(out) {
         let smaller = binary(smt, 2, "bvslt", vec::get(&body, 1), before);
         query(smt, vec::get(&body, 0), smaller, op.pos, "loop decrease", false);
     }

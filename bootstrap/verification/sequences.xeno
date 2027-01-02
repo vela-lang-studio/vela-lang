@@ -59,21 +59,21 @@ fn sequence_length(smt: &mut Vec<i64>, source: i64) -> i64 {
     if is_vector(type_of(source)) { return source - type_of(source) + 14; }
     // The shared text model reserves index -1 for the logical byte length.
     let id = define(smt, 14);
-    smt_text("(select ");
-    term(source);
-    smt_line(" #xffffffffffffffff))");
+    smt_text(smt, "(select ");
+    term(smt, source);
+    smt_line(smt, " #xffffffffffffffff))");
     return id;
 }
 
 fn store_text(smt: &mut Vec<i64>, source: i64, index: i64, value: i64) -> i64 {
     let id = define(smt, type_of(source));
-    smt_text("(store ");
-    term(source);
-    smt_text(" ");
-    term(index);
-    smt_text(" ");
-    term(value);
-    smt_line("))");
+    smt_text(smt, "(store ");
+    term(smt, source);
+    smt_text(smt, " ");
+    term(smt, index);
+    smt_text(smt, " ");
+    term(smt, value);
+    smt_line(smt, "))");
     return id;
 }
 
