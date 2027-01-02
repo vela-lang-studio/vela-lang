@@ -26,6 +26,8 @@
 
 [子进程](process.md)使用 `process::run` 和 `process::run_quiet` 传递显式工具路径、原始参数和二进制输入。前者继承标准错误，后者在标准错误非空时拒绝接收结果。[`process::run_image`](process-images.md) 接收已链接的受信任原生应用映像和输入，继承标准错误，不传额外参数。三者都等待直接子进程退出。程序权限、环境、等待时间和内存用量由宿主管理。
 
+[`process::write_stderr(bytes: &Vec<u8>) -> bool`](process.md#写入标准错误) 把当前进程的原始字节写入标准错误，保留程序标准输出。空向量成功，错误返回 `false`。进程的信号处置仍然有效。
+
 ## 数值与对齐
 
 [数值库](../std/math.xeno)和[内存对齐](../std/mem.xeno)用 Xeno 编写，参数和返回值均为 `i64`。在单文件和项目中直接使用模块名。无需额外依赖或宿主库。完整用例见[对齐一个数据区](../examples/verified/alignment.xeno)。
