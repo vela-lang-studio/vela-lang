@@ -194,7 +194,27 @@ fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
 
 // Only this backend knows the internal object mode and the image prefix.
 fn native_object(input: Vec<i64>, application: bool, library: bool, allow_ffi: bool) -> Vec<u8> {
-    let image = compile_artifact(input, true, allow_ffi);
+    return native_object_with_exports(input, application, library, allow_ffi, true);
+}
+
+fn native_object_with_exports(input: Vec<i64>, application: bool, library: bool,
+    allow_ffi: bool, exports: bool) -> Vec<u8> {
+    let mut functions = type_table();
+    vec::set(&mut functions, 6, 1);
+    let source = declared_source(input, &mut functions);
+    if !exports {
+        let mut f = vec::get(&functions, 0);
+        let mut exported = -1;
+        while f < vec::len(&functions) {
+            let name = vec::get(&functions, f);
+            check(allow_ffi || abi(&functions, f) != 1, name,
+                "native tests do not support C ABI imports, link an application with xeno build --allow-ffi --link PATH");
+            if exported < 0 && abi(&functions, f) == 2 { exported = name; }
+            f = next_function(&functions, f);
+        }
+        check(exported < 0, exported, "native tests do not support C ABI exports, use the interpreter");
+    }
+    let image = compile_functions(&source, &functions, allow_ffi);
     check(!application || vec::get(&image, 4) == 2, 0, "an executable requires main");
     check(!library || vec::get(&image, 4) == 1, 0, "a library cannot define main");
     let mut bytes = vec::new(u8);
