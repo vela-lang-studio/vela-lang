@@ -403,7 +403,7 @@ impl<'s> Parser<'s, '_> {
                     _ => {
                         return Err(Diagnostic::new(
                             name.pos,
-                            "C ABI requires integer parameters or public structs and a compatible or unit return",
+                            "C ABI requires integer parameters, public structs or #[ptr_len] slices and an integer, public struct or unit return",
                         ));
                     }
                 }

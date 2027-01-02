@@ -146,7 +146,7 @@ impl<'a> Proof<'a> {
             let element = ty.sequence_element();
             self.declare_sequence(name, element);
             if matches!(ty, Ty::Slice(_)) {
-                // Every source of a slice is currently bounded by an inline array.
+                // Inline arrays and checked C buffers share this byte limit.
                 let limit = scalar::literal(Ty::I64, Array::max_count(element));
                 writeln!(self.script, "(assert (bvule {name}_len {limit}))").unwrap();
             }

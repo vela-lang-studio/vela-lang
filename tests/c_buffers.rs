@@ -121,7 +121,8 @@ fn entry_checks_cover_byte_ranges_before_contracts_and_accept_empty_or_adjacent_
                 case 'd': v_pair(p,2,0,words+1,1,p+1,1); break;
                 case 'e': v_pair(p,1,1,words+1,1,p,1); break;
                 case 's': v_pair(p,1,1,words,1,NULL,0); break;
-                case 'f': v_pair(p,0,1,(uint32_t *)(p+1),1,NULL,0); break;
+                // Linux x86-64 uses a flat address space. Neither address may be read.
+                case 'f': v_pair(p,0,1,(uint32_t *)((uintptr_t)words+1),1,NULL,0); break;
                 case 'g': v_pair(p,0,1,(uint32_t *)(UINTPTR_MAX-3),1,NULL,0); break;
                 case 'h': v_pair(p,0,1,NULL,1,NULL,0); break;
                 case 'i': v_pair(p,0,1,words,16385,NULL,0); break;
@@ -158,6 +159,7 @@ fn entry_checks_cover_byte_ranges_before_contracts_and_accept_empty_or_adjacent_
 #[test]
 fn only_marked_integer_slices_in_foreign_parameters_can_cross_the_boundary() {
     for (source, why) in [
+        (r#"extern "C" fn f(a:bool);"#, "#[ptr_len] slices"),
         ("fn f(#[ptr_len] a:&[u8]){return;}", "C ABI"),
         (r#"extern "C" fn f(#[ptr_len] a:u8);"#, "C ABI"),
         (r#"extern "C" fn f(#[ptr_len] a:&mut Vec<i64>);"#, "C ABI"),
