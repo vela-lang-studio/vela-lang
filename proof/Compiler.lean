@@ -200,26 +200,6 @@ theorem shiftLimitBound (k : Option Narrow) : shiftLimit k ≤ 64 := by
   | none => decide
   | some k => cases k <;> decide
 
-inductive Op where
-  | arith (op : Bin)
-  | unsigned (op : Bin)
-  | shift (op : Shift) (k : Option Narrow := none)
-  | div (op : Division)
-  | udiv (op : Division)
-  | logic (op : Logic)
-  | cmp (cc : CC)
-  | ucmp (cc : UCC)
-
-def Op.eval (x y : Word) : Op → Option Word
-  | .div op => op.eval x.toInt y.toInt
-  | .udiv op => op.unsigned x.toNat y.toNat
-  | .shift op k => if y.toNat < shiftLimit k then some (op.eval x y.toNat) else none
-  | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
-  | .arith op => checked (op.math x.toInt y.toInt)
-  | .unsigned op => op.unsigned x.toNat y.toNat
-  | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
-  | .ucmp cc => some (if cc.eval x.toNat y.toNat then 1 else 0)
-
 abbrev Bindings (α : Type) := Nat → Option α
 
 def update (env : Bindings α) (id : Nat) (value : α) : Bindings α :=
@@ -295,6 +275,50 @@ theorem Narrow.widen (k : Narrow) (x : Word) :
     simp [Format.signed, h, Format.low, bound.1]
   · simp [Format.signed, h, Format.low]
 
+theorem Narrow.inRange (k : Narrow) (x : Word) :
+    k.low x = x ↔ (Format.narrow k).min ≤ x.toInt ∧ x.toInt < (Format.narrow k).limit := by
+  constructor
+  · intro h
+    simpa only [h] using k.range x
+  · intro h
+    have pass : Format.cast .i64 (.narrow k) x = some x := by
+      rw [Format.castSpec]
+      exact if_pos h
+    rw [Format.castTest] at pass
+    split at pass
+    · contradiction
+    split at pass
+    · assumption
+    · contradiction
+
+def Narrow.remainder (k : Narrow) (x y : Int) : Option Word :=
+  if y = 0 then none else
+    let q := x.tdiv y
+    let t := Format.narrow k
+    if t.min ≤ q ∧ q < t.limit then some (BitVec.ofInt 64 (x.tmod y)) else none
+
+inductive Op where
+  | arith (op : Bin)
+  | unsigned (op : Bin)
+  | shift (op : Shift) (k : Option Narrow := none)
+  | div (op : Division)
+  | udiv (op : Division)
+  | nrem (k : Narrow)
+  | logic (op : Logic)
+  | cmp (cc : CC)
+  | ucmp (cc : UCC)
+
+def Op.eval (x y : Word) : Op → Option Word
+  | .div op => op.eval x.toInt y.toInt
+  | .nrem k => k.remainder x.toInt y.toInt
+  | .udiv op => op.unsigned x.toNat y.toNat
+  | .shift op k => if y.toNat < shiftLimit k then some (op.eval x y.toNat) else none
+  | .logic op => some (BitVec.ofNat 64 (op.eval x.toNat y.toNat))
+  | .arith op => checked (op.math x.toInt y.toInt)
+  | .unsigned op => op.unsigned x.toNat y.toNat
+  | .cmp cc => some (if cc.eval x.toInt y.toInt then 1 else 0)
+  | .ucmp cc => some (if cc.eval x.toNat y.toNat then 1 else 0)
+
 inductive Unary where
   | low (k : Narrow)
   | cast (src dst : Format)
@@ -335,7 +359,7 @@ inductive Inst where
   | extend (k : Narrow)
   | movabs (value : Word)
   | push | pop | saveRight
-  | pushDX | cqo | idiv | zeroDX | div | mul | popDX
+  | pushDX | cqo | idiv | swapDX | zeroDX | div | mul | popDX
   | cmpCount (limit : Nat) | jb | pushCX | setCX | shift (op : Shift) | popCX
   | alu (op : Bin)
   | logic (op : Logic)
@@ -347,7 +371,7 @@ inductive Inst where
 
 def Inst.width : Inst → Nat
   | .push | .pop | .ret | .pushCX | .popCX | .pushDX | .popDX => 1
-  | .popRight | .jb | .jno | .jae | .je | .jns | .jnz | .ud2 | .cqo | .zeroDX => 2
+  | .popRight | .jb | .jno | .jae | .je | .jns | .jnz | .ud2 | .cqo | .zeroDX | .swapDX => 2
   | .extend .u32 => 2
   | .extend .u8 | .extend .u16 | .extend .i32 => 3
   | .extend .i8 | .extend .i16 => 4
@@ -378,6 +402,7 @@ def Bin.unsignedCode : Bin → List Inst
   | op => [.alu op]
 
 def Op.code : Op → List Inst
+  | .nrem k => [.pushDX, .cqo, .idiv] ++ (Format.narrow k).checkCode ++ [.swapDX, .popDX]
   | .div .quot => [.pushDX, .cqo, .idiv, .popDX]
   | .div .rem => [.pushDX, .cqo, .idiv, .loadArg .rdx, .popDX]
   | .udiv .quot => [.pushDX, .zeroDX, .div, .popDX]
@@ -456,6 +481,7 @@ def decodeSized : (bytes : List Nat) → Option (Decoded bytes)
   | 49 :: 210 :: t => prepend _ t .zeroDX rfl (decodeSized t)
   | 73 :: 247 :: 243 :: t => prepend _ t .div rfl (decodeSized t)
   | 73 :: 247 :: 251 :: t => prepend _ t .idiv rfl (decodeSized t)
+  | 72 :: 146 :: t => prepend _ t .swapDX rfl (decodeSized t)
   | 90 :: t => prepend _ t .popDX rfl (decodeSized t)
   | 73 :: 131 :: 251 :: 8 :: t => prepend _ t (.cmpCount 8) rfl (decodeSized t)
   | 73 :: 131 :: 251 :: 16 :: t => prepend _ t (.cmpCount 16) rfl (decodeSized t)
@@ -634,6 +660,7 @@ def perform (s : CPU) : Inst → Except Stop CPU
     | .pushDX => .ok {s with stack := s.args .rdx :: s.stack}
     | .cqo => .ok {s with args := setDX s.args (high s.rax)}
     | .idiv => divide s
+    | .swapDX => .ok {s with rax := s.args .rdx, args := setDX s.args s.rax}
     | .zeroDX => .ok {s with args := setDX s.args 0, flags := flagsAfter 0 0}
     | .div => unsignedDivide s
     | .mul => .ok {s with rax := s.rax * s.r11, args := setDX s.args (productHigh s.rax s.r11),
@@ -878,11 +905,62 @@ theorem shiftCorrect (op : Shift) (x : Word) (n : Nat) (valid : n < 64) :
     apply BitVec.eq_of_toNat_eq
     simp [Shift.machine, Shift.eval, Nat.mod_eq_of_lt valid, Nat.mod_eq_of_lt bounded]
 
+-- IDIV may succeed in 64 bits even when the quotient does not fit the
+-- source format. Validate RAX while RDX still holds the remainder.
+theorem narrowRemainder (k : Narrow) (s : CPU) (ready : s.skip = 0) :
+    Computed s (Op.eval s.rax s.r11 (.nrem k)) (run (Op.code (.nrem k)) s) := by
+  let q := s.rax.toInt.tdiv s.r11.toInt
+  let r := BitVec.ofInt 64 (s.rax.toInt.tmod s.r11.toInt)
+  let t := Format.narrow k
+  have dx : ∀ a v, setDX a v .rdx = v := by intros; rfl
+  rw [Op.eval, Narrow.remainder, Op.code, List.append_assoc, sequence]
+  by_cases nz : s.r11.toInt = 0
+  · simp [nz, Computed, run, step, perform, divide, ready]
+  rw [if_neg nz]
+  by_cases wide : -2^63 ≤ q ∧ q < 2^63
+  · let mid := {s with
+        rax := BitVec.ofInt 64 q
+        stack := s.args .rdx :: s.stack
+        args := setDX (setDX s.args (high s.rax)) r
+        skip := 0}
+    have first : run [.pushDX, .cqo, .idiv] s = .ok mid := by
+      simp only [run, step, perform, divide, checked, ready, dx, signExtend, if_true,
+        if_neg nz]
+      rw [if_pos wide]
+    have valid := checkFormat (.narrow k) mid rfl
+    have guard := k.inRange (BitVec.ofInt 64 q)
+    rw [(signFits q).mpr wide] at guard
+    change Computed mid (if k.low mid.rax = mid.rax then some mid.rax else none) _ at valid
+    simp only [first, sequence]
+    by_cases fits : t.min ≤ q ∧ q < t.limit
+    · rw [if_pos (guard.mpr fits)] at valid
+      rw [if_pos fits]
+      obtain ⟨scratch, flags, ok⟩ := valid
+      have restore (a : Inputs) (v w z : Word) :
+          setDX (setDX (setDX (setDX a v) w) z) (a .rdx) = a := by
+        funext reg
+        cases reg <;> rfl
+      rw [ok]
+      exact ⟨scratch, flags, by simp only [run, mid, step, perform, if_true, dx, restore, r]⟩
+    · rw [if_neg (mt guard.mp fits)] at valid
+      rw [if_neg fits]
+      simp only [Computed] at valid
+      simp only [valid, Computed]
+  · have bound : -2^63 ≤ t.min ∧ (t.limit : Int) ≤ 2^63 := by
+      dsimp [t]
+      cases k <;> decide
+    have bad : ¬ (t.min ≤ q ∧ q < t.limit) := by omega
+    rw [if_neg bad]
+    simp only [Computed, run, step, perform, divide, checked, ready, dx, signExtend, if_true,
+      if_neg nz]
+    rw [if_neg wide]
+
 theorem operation (op : Op) (s : CPU) (ready : s.skip = 0) :
     Computed s (op.eval s.rax s.r11) (run op.code s) := by
   cases op with
   | arith op => exact arithmetic op s ready
   | unsigned op => exact unsignedArithmetic op s ready
+  | nrem k => exact narrowRemainder k s ready
   | udiv op =>
     have dx : ∀ a v, setDX a v .rdx = v := by intros; rfl
     have fits : s.rax.toNat / s.r11.toNat < 2^64 :=

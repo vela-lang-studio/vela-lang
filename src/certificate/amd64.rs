@@ -377,15 +377,22 @@ impl Emitter {
             }
             Op::Div | Op::Rem => {
                 self.bytes.push(0x52); // push rdx
-                if lhs == Ty::U64 {
+                if !lhs.signed() {
                     self.bytes.extend([0x31, 0xd2, 0x49, 0xf7, 0xf3]); // xor edx,edx; div r11
                 } else {
                     self.bytes.extend([0x48, 0x99, 0x49, 0xf7, 0xfb]); // cqo; idiv r11
                 }
-                if op == Op::Rem {
+                if op == Op::Rem && narrow(lhs) && lhs.signed() {
+                    // MIN % -1 traps on the quotient even though the remainder is zero.
+                    self.check_width(lhs);
+                    self.bytes.extend([0x48, 0x92]); // xchg rax,rdx
+                } else if op == Op::Rem {
                     self.bytes.extend([0x48, 0x89, 0xd0]); // mov rax, rdx
                 }
                 self.bytes.push(0x5a);
+                if op == Op::Div && lhs.signed() {
+                    self.check_width(lhs);
+                }
                 return Ok(());
             }
             Op::Shl | Op::Shr => {

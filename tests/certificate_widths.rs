@@ -228,3 +228,81 @@ fn arithmetic_checks_the_inner_width_before_widening_the_result() {
         "#,
     );
 }
+
+#[test]
+fn narrow_division_checks_the_quotient_even_for_remainder_and_restores_rdx() {
+    for op in ["/", "%"] {
+        for (ty, min) in [("i8", "-128"), ("i16", "-32768"), ("i32", "-2147483648")] {
+            let source = format!(
+                r#"pub extern "C" fn overflow()->i64 {{ return i64({ty}({min}) {op} {ty}(-1)); }}"#
+            );
+            let error = certify(&source, None).unwrap_err();
+            assert!(
+                error
+                    .message
+                    .contains("integer overflow obligation counterexample"),
+                "{source}: {error:?}"
+            );
+        }
+        let source = format!(r#"pub extern "C" fn bad(x:u16)->u16 {{ return u16(1) {op} x; }}"#);
+        let error = certify(&source, None).unwrap_err();
+        assert!(
+            error.message.contains("division by zero") && error.message.contains("x=0"),
+            "{source}: {error:?}"
+        );
+    }
+    let source = r#"
+        pub extern "C" fn split(x:i8, y:i8, tag:u16, a:u32, b:u32)->i64
+            requires y != i8(0);
+            requires x != i8(-128) || y != i8(-1);
+            requires b != u32(0);
+        {
+            let r = x % y;
+            let q = x / y;
+            let ur = a % b;
+            let uq = a / b;
+            if tag == u16(0) { return i64(q); }
+            if tag == u16(1) { return i64(r); }
+            if tag == u16(2) { return i64(uq); }
+            return i64(ur);
+        }
+    "#;
+    let certificate = certify(source, None).unwrap();
+    replay(
+        &certificate.lean,
+        r#"
+        namespace Vela
+        theorem minRemainderTraps (k : Narrow) (signed : k.signed = true)
+            (s : CPU) (ready : s.skip = 0)
+            (arg : s.rax.toInt = (Format.narrow k).min) (divisor : s.r11.toInt = -1) :
+            run (Op.code (.nrem k)) s = .error .trap := by
+          have trap := narrowRemainder k s ready
+          have bad : k.remainder (Format.narrow k).min (-1) = none := by
+            cases k <;> first | decide | contradiction
+          simpa only [Op.eval, arg, divisor, bad, Computed] using trap
+        #print axioms minRemainderTraps
+        end Vela
+        "#,
+        &["Vela.object_correct", "Vela.minRemainderTraps"],
+    );
+    run_c(
+        &certificate.object,
+        r#"
+        #include <stdint.h>
+        int64_t split(int8_t, int8_t, uint16_t, uint32_t, uint32_t);
+        int main(void) {
+            for (int x = -128; x <= 127; ++x)
+                for (int y = -128; y <= 127; ++y) {
+                    if (!y || (x == -128 && y == -1)) continue;
+                    uint32_t a = UINT32_MAX - (uint32_t)(x + 128);
+                    uint32_t b = (uint32_t)y;
+                    if (split(x,y,0,a,b) != x/y) return 1;
+                    if (split(x,y,1,a,b) != x%y) return 2;
+                    if (split(x,y,2,a,b) != a/b) return 3;
+                    if (split(x,y,3,a,b) != a%b) return 4;
+                }
+            return 0;
+        }
+        "#,
+    );
+}

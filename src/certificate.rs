@@ -502,21 +502,19 @@ fn reflect(expr: &Expr, f: &Function) -> Result<String, Diagnostic> {
                         ),
                     ));
                 }
-                _ if narrow(a.ty) => {
-                    return Err(Diagnostic::new(
-                        expr.pos,
-                        "unsupported certified narrow operation",
+                Op::Shl => "shift .left",
+                Op::Shr if !a.ty.signed() => "shift .logical",
+                Op::Div if !a.ty.signed() => "udiv .quot",
+                Op::Rem if !a.ty.signed() => "udiv .rem",
+                Op::Div if narrow(a.ty) => {
+                    return Ok(cast(
+                        Ty::I64,
+                        a.ty,
+                        format!(".bin (.div .quot) ({left}) ({right})"),
                     ));
                 }
-                Op::Shl => "shift .left",
-                Op::Div if a.ty == Ty::U64 => "udiv .quot",
-                Op::Rem if a.ty == Ty::U64 => "udiv .rem",
-                Op::Shr if a.ty == Ty::U64 => "shift .logical",
-                _ if a.ty == Ty::U64 => {
-                    return Err(Diagnostic::new(
-                        expr.pos,
-                        "unsupported certified unsigned operation",
-                    ));
+                Op::Rem if narrow(a.ty) => {
+                    return Ok(format!(".bin (.nrem .{}) ({left}) ({right})", a.ty.name()));
                 }
                 Op::Div => "div .quot",
                 Op::Rem => "div .rem",
