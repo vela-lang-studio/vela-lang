@@ -181,9 +181,7 @@ fn edits_reject_duplicate_entries_or_invalid_inputs_before_returning_bytes() {
         ("/abs", "1"),
         ("bad/../other", ""),
         (".", ""),
-        ("a\"b", ""),
-        ("a\\b", ""),
-        ("a\nb", ""),
+        ("a\0b", ""),
         ("dir", "1\t"),
     ] {
         assert!(
@@ -199,6 +197,20 @@ fn remove(manifest: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
         "let name=fixture_bytes(); let bytes=project_remove(&root, &name);",
         &[manifest, name],
     )
+}
+
+#[test]
+fn removal_uses_original_offsets_and_keeps_only_real_comments() {
+    let original = "\u{feff}dependencies.\"o\\x6Cd\".path=\"lost\\\"#not a comment\" # path\r\n\
+                    package.name=\"a\\u0070p\"\r\ndependencies.keep='1' # keep\r\n\
+                    dependencies.\"\\u006fld\".version=\"\\x31\" # version\r\n\
+                    package.version='0.1.0'";
+    let actual = remove(original.as_bytes(), b"old").unwrap();
+    assert_eq!(
+        String::from_utf8(actual).unwrap(),
+        "\u{feff}package.name=\"a\\u0070p\"\r\ndependencies.keep='1' # keep\r\n\
+         package.version='0.1.0'\r\n# path\r\n# version"
+    );
 }
 
 #[test]

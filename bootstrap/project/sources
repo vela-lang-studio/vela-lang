@@ -1,6 +1,8 @@
 text.xeno
 semver.xeno
 syntax.xeno
+strings.xeno
+quote.xeno
 graph.xeno
 paths.xeno
 manifest.xeno

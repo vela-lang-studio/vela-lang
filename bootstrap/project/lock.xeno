@@ -107,29 +107,30 @@ fn lock_order(manifest: &Vec<i64>, requests: &Vec<i64>) -> Vec<i64> {
     return order;
 }
 
-fn lock_package(manifest: &Vec<i64>, source: &Vec<i64>, origin: &Vec<i64>,
+fn lock_package(original: &Vec<i64>, source: &Vec<i64>, origin: &Vec<i64>,
     data: &mut Vec<i64>, requests: &mut Vec<i64>) -> pkg_node {
     let mut raw = vec::new();
-    let identity = pkg_parse_manifest(manifest, &mut raw);
-    let name = lock_copy(data, manifest, identity.name);
-    let version = lock_copy(data, manifest, identity.version);
+    let mut manifest = pkg_values();
+    let identity = pkg_parse_manifest(original, &mut manifest, &mut raw);
+    let name = lock_copy(data, &manifest, identity.name);
+    let version = lock_copy(data, &manifest, identity.version);
     let path = lock_copy(data, origin, pkg_all(origin));
     let mut sum = pkg_span { start: 0, end: 0 };
     if pkg_vendor(data, path) {
-        let digest = project_checksum(manifest, source);
+        let digest = project_checksum(original, source);
         sum = lock_copy(data, &digest, pkg_all(&digest));
         pkg_pin(data, path, name, version, sum);
     }
     let start = pkg_requests(requests);
-    let order = lock_order(manifest, &raw);
+    let order = lock_order(&manifest, &raw);
     let mut i = 0;
     while i < vec::len(&order) {
         let request = pkg_request_at(&raw, vec::get(&order, i));
-        pkg_save_span(requests, lock_copy(data, manifest, request.name));
+        pkg_save_span(requests, lock_copy(data, &manifest, request.name));
         let mut location = request.path;
         let mut constraint = request.req;
-        if location.start != 0 { location = lock_copy(data, manifest, location); }
-        if constraint.start != 0 { constraint = lock_copy(data, manifest, constraint); }
+        if location.start != 0 { location = lock_copy(data, &manifest, location); }
+        if constraint.start != 0 { constraint = lock_copy(data, &manifest, constraint); }
         pkg_save_span(requests, location);
         pkg_save_span(requests, constraint);
         i = i + 1;
@@ -145,19 +146,14 @@ fn lock_emit(out: &mut Vec<i64>, data: &Vec<i64>, requests: &Vec<i64>, node: pkg
     pkg_append(out, data, node.name);
     pkg_text(out, "\"\nversion = \"");
     pkg_append(out, data, node.version);
-    pkg_text(out, "\"\nsource = \"");
-    let mut pos = node.origin.start;
-    while pos < node.origin.end {
-        let c = vec::get(data, pos);
-        pkg_check(c != 34 && c != 92, "unsupported quote or backslash in dependency path");
-        vec::push(out, c);
-        pos = pos + 1;
-    }
+    pkg_text(out, "\"\nsource = ");
+    pkg_write_string(out, data, node.origin);
     if node.checksum.start != 0 {
-        pkg_text(out, "\"\nchecksum = \"");
+        pkg_text(out, "\nchecksum = \"");
         pkg_append(out, data, node.checksum);
+        vec::push(out, 34);
     }
-    pkg_text(out, "\"\ndependencies = [");
+    pkg_text(out, "\ndependencies = [");
     let mut i = node.edges.start;
     while i < node.edges.end {
         if i > node.edges.start { pkg_text(out, ", "); }
@@ -553,7 +549,7 @@ fn lock_resolve(root: &Vec<i64>, manifest: &Vec<i64>, library: bool,
 fn lock_from_source(root: &Vec<i64>, manifest: &Vec<i64>, source: &Vec<i64>,
     previous: &Vec<i64>, pins: &Vec<i64>) -> Vec<i64> {
     let mut data = vec::new();
-    // Pinned spans index the original lock. New spans follow its bytes.
+    // Pins index the decoded lock strings. Append new values after them.
     if pkg_count(pins) > 0 { pkg_append(&mut data, previous, pkg_all(previous)); }
     let mut cache = vec::new();
     let mut requests = vec::new();

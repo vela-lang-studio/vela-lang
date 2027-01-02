@@ -64,6 +64,22 @@ fn check_resolves_the_exact_locked_library_even_with_three_matching_basenames() 
         "{out:?}"
     );
     assert_eq!(fs::read(root.join("app/Xeno.lock")).unwrap(), lock);
+
+    fs::rename(root.join("app/tax"), root.join("app/税\n\t#\\")).unwrap();
+    let manifest = root.join("app/Xeno.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("'tax'", r#""\u7a0e\n\t#\\""#)).unwrap();
+    fs::remove_file(root.join("app/Xeno.lock")).unwrap();
+    super::success(run(root, &driver, &["lock", "app"]));
+    let escaped = run(root, &driver, &["check", "app", "--lib", "--locked"]);
+    assert_eq!(escaped.status.code(), Some(1), "{escaped:?}");
+    assert_eq!(escaped.stdout, out.stdout);
+    assert!(
+        escaped
+            .stderr
+            .starts_with("app/税\\x0a\\x09#\\x5c/src/lib.xeno:2:26\n".as_bytes()),
+        "{escaped:?}"
+    );
 }
 
 #[test]

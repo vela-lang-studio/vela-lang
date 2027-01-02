@@ -58,10 +58,10 @@ fn project_test_bundle(plan: &Vec<i64>, index: i64) -> Vec<i64> {
 // split where the source length varies. The five header words are the test
 // count, library flag, source base and ends of the two fragments.
 fn pkg_test_prefix(root: &Vec<i64>, library: bool) -> Vec<i64> {
-    let lock = pkg_file(root, "Xeno.lock");
+    let original = pkg_file(root, "Xeno.lock");
     let mut nodes = vec::new();
     let mut edges = vec::new();
-    pkg_lock(&lock, &mut nodes, &mut edges);
+    let lock = pkg_lock(&original, &mut nodes, &mut edges);
     let mut offsets = vec::new();
     let mut files = vec::new();
     let sources = pkg_sources(root, library, false, &lock, &nodes, &edges, &mut offsets, &mut files);
