@@ -18,7 +18,11 @@ fn default_path(input: &Input<'_>, extension: &str) -> Result<PathBuf, String> {
         return Err(format!("{} is a symlink", dir.display()));
     }
     fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    let mut file = std::ffi::OsString::from(if extension == ".so" { "lib" } else { "" });
+    let mut file = std::ffi::OsString::from(if matches!(extension, ".so" | ".a") {
+        "lib"
+    } else {
+        ""
+    });
     file.push(name);
     file.push(extension);
     Ok(dir.join(file))
@@ -86,6 +90,7 @@ impl Options {
                 self.target = Some(match super::value(flag, flags)? {
                     "wasm" => Target::Wasm,
                     "certified-obj" if flag == "--emit" => Target::Certified,
+                    "static" if flag == "--emit" => Target::Native(NativeTarget::Static),
                     "shared" if flag == "--emit" => Target::Native(NativeTarget::Shared),
                     "obj" if flag == "--emit" => Target::Native(NativeTarget::Object),
                     "freestanding" if flag == "--emit" => {
@@ -138,6 +143,7 @@ impl Options {
             Target::Certified => (".o", None),
             Target::Wasm => (".wasm", Some("wasm")),
             Target::Native(NativeTarget::Executable) => ("", None),
+            Target::Native(NativeTarget::Static) => (".a", None),
             Target::Native(NativeTarget::Shared) => (".so", None),
             Target::Native(NativeTarget::Object | NativeTarget::ApplicationObject) => (".o", None),
             Target::Native(NativeTarget::Freestanding) => (".bare.o", None),

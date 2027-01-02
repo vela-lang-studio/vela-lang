@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};
 
+mod archive;
 mod dynamic;
 
 fn library_name(path: &Path) -> io::Result<&str> {
@@ -17,7 +18,7 @@ fn cc() -> Command {
 }
 
 fn run(command: &mut Command, stage: &str, output: &Path) -> io::Result<()> {
-    let result = command.arg("-o").arg(output).output()?;
+    let result = command.output()?;
     if !result.status.success() {
         return Err(io::Error::other(format!(
             "{stage} {}: {}",
@@ -44,7 +45,10 @@ fn compile(
     command.args(["-std=c11", "-O3", "-c"]);
     if matches!(
         target,
-        NativeTarget::Object | NativeTarget::ApplicationObject | NativeTarget::Shared
+        NativeTarget::Object
+            | NativeTarget::ApplicationObject
+            | NativeTarget::Shared
+            | NativeTarget::Static
     ) {
         command.arg("-fPIC");
     }
@@ -59,7 +63,11 @@ fn compile(
     if let Some(header) = header {
         command.arg("-include").arg(header);
     }
-    run(command.arg(source), "C compiler", object)
+    run(
+        command.arg(source).arg("-o").arg(object),
+        "C compiler",
+        object,
+    )
 }
 
 fn check_freestanding(binary: &Path) -> io::Result<()> {
@@ -108,9 +116,9 @@ impl Program {
 impl NativeTarget {
     /// Link explicitly trusted native inputs without an accompanying Xeno source program.
     pub fn link(self, inputs: &[PathBuf], output: &Path) -> Result<(), Diagnostic> {
-        if !self.links() || inputs.is_empty() {
+        if !(self.links() || self == NativeTarget::Static) || inputs.is_empty() {
             return Err(Diagnostic::tool(
-                "link requires an executable or shared target and at least one input",
+                "link requires an executable, shared or static target and at least one input",
             ));
         }
         produce(self, output, inputs, None)
@@ -176,7 +184,7 @@ fn produce(
     link: &[PathBuf],
     source: Option<(&Program, &str)>,
 ) -> io::Result<()> {
-    if !target.links() && !link.is_empty() {
+    if source.is_some() && !target.links() && !link.is_empty() {
         return Err(io::Error::other(
             "only executables or shared libraries accept link inputs",
         ));
@@ -196,13 +204,18 @@ fn produce(
         let object = dir.path().join("program.o");
         fs::write(&unit, source)?;
         compile(&unit, &object, target, None)?;
-        if !target.links() {
+        if !target.links() && target != NativeTarget::Static {
             if target == NativeTarget::Freestanding {
                 check_freestanding(&object)?;
             }
             return fs::rename(object, output);
         }
         units.insert(0, object);
+    }
+    if target == NativeTarget::Static {
+        let archive = dir.path().join("artifact.a");
+        archive::create(&archive, &units)?;
+        return fs::rename(archive, output);
     }
     let program = source.map(|(program, _)| program);
     compile_hosts(target, dir.path(), program, &mut units)?;
@@ -260,8 +273,19 @@ fn link_units(
             .arg(format!("--soname={name}"));
     }
     let mut dependencies = dynamic::Dependencies::new(dir.parent().unwrap(), output, dir);
+    // With no root object there are no references to pull members out of an archive.
+    let whole_archives = target == NativeTarget::Shared
+        && !units
+            .iter()
+            .any(|p| p.extension().is_some_and(|s| s == "o"));
     for input in units {
         match input.extension().and_then(|s| s.to_str()) {
+            Some("a") if whole_archives => {
+                command
+                    .arg("-Wl,--push-state,--whole-archive")
+                    .arg(input)
+                    .arg("-Wl,--pop-state");
+            }
             Some("o" | "a") => {
                 command.arg(input);
             }
@@ -277,7 +301,10 @@ fn link_units(
         }
     }
     let binary = dir.join("artifact");
-    run(&mut command, "linker", &binary)?;
-    dependencies.validate(&binary, soname)?;
+    run(command.arg("-o").arg(&binary), "linker", &binary)?;
+    let exports = dependencies.validate(&binary, soname)?;
+    if whole_archives && exports == 0 {
+        return Err(io::Error::other("no exported symbols in archive inputs"));
+    }
     Ok(binary)
 }
