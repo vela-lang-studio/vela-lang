@@ -1,0 +1,72 @@
+// A driver can append a file table behind EOF. Negative words cannot
+// enter from a byte stream or be read as tokens, even by lookahead.
+fn attach_files(s: &mut Vec<i64>, files: &Vec<i64>) {
+    if vec::len(files) == 0 { return; }
+    vec::push(s, -1);
+    let mut i = 0;
+    while i < vec::len(files) {
+        vec::push(s, -1 - vec::get(files, i));
+        i = i + 1;
+    }
+    vec::push(s, -2 - vec::len(files));
+    return;
+}
+
+fn source_length(s: &Vec<i64>) -> i64 {
+    let n = vec::len(s);
+    if n > 0 && vec::get(s, n - 1) < -1 { return n + vec::get(s, n - 1); }
+    return n;
+}
+
+// An invalid source byte may lie inside a truncated UTF-8 sequence.
+fn source_coordinate(message: &mut Vec<i64>, s: &Vec<i64>, start: i64, pos: i64, valid: bool) {
+    if !valid {
+        pkg_text(message, "byte ");
+        pkg_number(message, pos - start);
+        return;
+    }
+    let mut line = 1;
+    let mut column = 1;
+    let mut i = start;
+    while i < pos {
+        let b = vec::get(s, i);
+        if b == 10 {
+            line = line + 1;
+            column = 1;
+        } else {
+            if b < 128 || b >= 192 { column = column + 1; }
+        }
+        i = i + 1;
+    }
+    pkg_number(message, line);
+    vec::push(message, 58);
+    pkg_number(message, column);
+    return;
+}
+
+fn report_source(s: &Vec<i64>, pos: i64, valid: bool) {
+    let mut at = vec::len(s) - 1;
+    let stop = source_length(s) + 1;
+    let mut start = 0;
+    while at > stop {
+        let end = start + (-1 - vec::get(s, at - 1));
+        let path = at - 2 - (-1 - vec::get(s, at - 2));
+        if pos >= start && pos <= end {
+            let mut message = vec::new();
+            let mut i = path;
+            while i < at - 2 {
+                pkg_display_byte(&mut message, -1 - vec::get(s, i));
+                i = i + 1;
+            }
+            vec::push(&mut message, 58);
+            source_coordinate(&mut message, s, start, pos, valid);
+            vec::push(&mut message, 10);
+            let bytes = host_bytes(&message, 0);
+            let reported = process::write_stderr(&bytes);
+            return;
+        }
+        at = path;
+        start = end + 1;
+    }
+    return;
+}

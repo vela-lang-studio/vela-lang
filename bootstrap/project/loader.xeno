@@ -47,8 +47,17 @@ fn pkg_entry_source(library: bool) -> str {
     return "src/main.xeno";
 }
 
+// Sources are read root first. Walk the file records backwards to obtain
+// the dependency order used by the frontend, without reopening any path.
+fn pkg_source_file(files: &mut Vec<i64>, path: &Vec<i64>, size: i64) {
+    pkg_append(files, path, pkg_all(path));
+    vec::push(files, vec::len(path));
+    vec::push(files, size);
+    return;
+}
+
 fn pkg_sources(root: &Vec<i64>, library: bool, tree: bool, lock: &Vec<i64>,
-    nodes: &Vec<i64>, edges: &Vec<i64>, offsets: &mut Vec<i64>) -> Vec<i64> {
+    nodes: &Vec<i64>, edges: &Vec<i64>, offsets: &mut Vec<i64>, files: &mut Vec<i64>) -> Vec<i64> {
     // Check each requesting manifest before opening the paths it authorizes.
     let count = pkg_count(nodes);
     let mut sources = vec::new();
@@ -60,7 +69,8 @@ fn pkg_sources(root: &Vec<i64>, library: bool, tree: bool, lock: &Vec<i64>,
         let dir = pkg_dir(root, lock, node.origin);
         let manifest = pkg_file(&dir, "Xeno.toml");
         let entry = pkg_entry_source(i != count - 1 || library);
-        let source = pkg_file(&dir, entry);
+        let path = pkg_join(&dir, entry);
+        let source = pkg_read_file(&path);
         if pkg_vendor(lock, node.origin) {
             let actual = project_checksum(&manifest, &source);
             if !pkg_same(&actual, pkg_all(&actual), lock, node.checksum) {
@@ -69,6 +79,7 @@ fn pkg_sources(root: &Vec<i64>, library: bool, tree: bool, lock: &Vec<i64>,
         }
         pkg_manifest(&manifest, lock, nodes, edges, node);
         if !tree {
+            pkg_source_file(files, &path, vec::len(&source));
             pkg_append(&mut sources, &source, pkg_all(&source));
             vec::push(offsets, vec::len(&sources));
         }
@@ -105,22 +116,24 @@ fn pkg_header(out: &mut Vec<i64>, library: bool, count: i64) {
 fn pkg_load(root: &Vec<i64>, library: bool, tree: bool, name: &mut Vec<i64>) -> Vec<i64> {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let lock = pkg_file(root, "Xeno.lock");
-    return pkg_from_lock(root, library, tree, name, &lock);
+    let mut files = vec::new();
+    return pkg_from_lock(root, library, tree, name, &lock, &mut files);
 }
 
-fn pkg_from_lock(root: &Vec<i64>, library: bool, tree: bool, name: &mut Vec<i64>, lock: &Vec<i64>) -> Vec<i64> {
+fn pkg_from_lock(root: &Vec<i64>, library: bool, tree: bool, name: &mut Vec<i64>, original: &Vec<i64>,
+    files: &mut Vec<i64>) -> Vec<i64> {
     let mut nodes = vec::new();
     let mut edges = vec::new();
-    pkg_lock(lock, &mut nodes, &mut edges);
+    let lock = pkg_lock(original, &mut nodes, &mut edges);
 
     let mut offsets = vec::new();
-    let sources = pkg_sources(root, library, tree, lock, &nodes, &edges, &mut offsets);
-    if tree { return pkg_tree(lock, &nodes, &edges); }
+    let sources = pkg_sources(root, library, tree, &lock, &nodes, &edges, &mut offsets, files);
+    if tree { return pkg_tree(&lock, &nodes, &edges); }
     let count = pkg_count(&nodes);
-    pkg_append(name, lock, pkg_at(&nodes, count - 1).name);
+    pkg_append(name, &lock, pkg_at(&nodes, count - 1).name);
     let mut out = vec::new();
     pkg_header(&mut out, library, count);
-    let base = pkg_emit_modules(&mut out, lock, &nodes, &edges, &sources, &offsets, count);
+    let base = pkg_emit_modules(&mut out, &lock, &nodes, &edges, &sources, &offsets, count);
     return out;
 }
 

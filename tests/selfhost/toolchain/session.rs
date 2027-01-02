@@ -189,3 +189,55 @@ fn a_session_never_creates_a_missing_lock_or_consumes_a_single_source_file() {
         }
     }
 }
+
+#[test]
+fn failed_native_builds_locate_the_current_dependency_and_preserve_the_last_image() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let tool = tools(dir);
+    let project = dir.join("demo");
+    copy_project(Path::new("examples/offline"), &project);
+    let mut child = session(dir, &tool, &["demo", "--locked"]);
+    let mut input = child.stdin.take().unwrap();
+    let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
+    for expected in [0, 3] {
+        input.write_all(b"build\n").unwrap();
+        assert_eq!(
+            replies.next().unwrap().unwrap(),
+            format!("built reused={expected}")
+        );
+    }
+    let image = project.join(".xeno/answer");
+    let prior = fs::read(&image).unwrap();
+    let text = "// changed\r\npub fn twice() -> i64 {\r\n  return absent;\r\n}";
+    fs::write(project.join("scale/src/lib.xeno"), text).unwrap();
+    let pos = fs::read(project.join("vendor/units/1.2.0/src/lib.xeno"))
+        .unwrap()
+        .len()
+        + 1
+        + text.find("absent").unwrap();
+    let line = format!("#error byte {pos} unknown local");
+    let location = b"demo/scale/src/lib.xeno:3:10\n";
+    for exe in [&tool, &dir.join("stage2")] {
+        for mode in ["--emit", "--locked"] {
+            let mut args = vec!["build", "demo", mode];
+            if mode == "--emit" {
+                args.push("obj");
+            }
+            let failed = run(dir, exe, &args);
+            assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+            assert_eq!(failed.stdout, format!("\n{line}\n").as_bytes());
+            assert!(failed.stderr.starts_with(location), "{failed:?}");
+        }
+    }
+    input.write_all(b"build\nbuild\n").unwrap();
+    drop(input);
+    let failed = child.wait_with_output().unwrap();
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert_eq!(replies.next().unwrap().unwrap(), "");
+    assert_eq!(replies.next().unwrap().unwrap(), line);
+    assert!(replies.next().is_none());
+    assert!(failed.stderr.starts_with(location), "{failed:?}");
+    assert!(fs::read(&image).unwrap() == prior);
+    assert_eq!(success(run(dir, &image, &[])), b"42\n");
+}

@@ -51,7 +51,7 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         fields = field_path(s, functions, state, ty, true);
         ty = vec::get(&fields, 1);
     }
-    check(is_indexed(ty) || is_vector(ty), pos, "expected an array to borrow");
+    source_check(s, is_indexed(ty) || is_vector(ty), pos, "expected an array to borrow");
     let emit = emitting(vec::get(state, 3));
     let id = fresh(state, slice_type(element_type(ty), exclusive));
     if emit {
@@ -69,13 +69,13 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         let mut stop = 0;
         if !matches(s, cursor(state), "..") {
             start = expression(out, s, functions, state, 1);
-            require_kind(type_of(start), 14, vec::get(state, 4));
+            require_kind(s, type_of(start), 14, vec::get(state, 4));
             if emit { save_operand(out); }
         }
         expect(s, state, "..");
         if !matches(s, cursor(state), "]") {
             stop = expression(out, s, functions, state, 1);
-            require_kind(type_of(stop), 14, vec::get(state, 4));
+            require_kind(s, type_of(stop), 14, vec::get(state, 4));
         }
         expect(s, state, "]");
         if emit && (start != 0 || stop != 0) {
@@ -108,18 +108,18 @@ fn read_owner(state: &mut Vec<i64>, i: i64, pos: i64) {
 
 fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> Operand {
     let i = local(s, state, name);
-    check(i >= 0, name, "unknown local");
+    source_check(s, i >= 0, name, "unknown local");
     let original = vec::get(state, i + 1);
     let mode = vec::get(state, 3);
     let mut ty = original;
     if borrow != 0 && is_aggregate(original) {
-        check(borrow == 1 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
+        source_check(s, borrow == 1 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
         return view(out, s, functions, state, i, pos, borrow == 2);
     }
     if borrow != 0 {
-        check(is_vector(original), pos, "expected vector to borrow");
-        check(mode <= 1 || !is_owner(original), pos, "postconditions cannot borrow owned vector parameters");
-        check(borrow == 1 || is_exclusive(original) || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
+        source_check(s, is_vector(original), pos, "expected vector to borrow");
+        source_check(s, mode <= 1 || !is_owner(original), pos, "postconditions cannot borrow owned vector parameters");
+        source_check(s, borrow == 1 || is_exclusive(original) || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
         let bracket = cursor(state);
         if matches(s, bracket, "[") {
             if !collecting(mode) && is_owner(original) { read_owner(state, i, bracket); }

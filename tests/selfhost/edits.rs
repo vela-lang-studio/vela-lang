@@ -7,6 +7,48 @@ fn tracked(root: &Path) -> [Vec<u8>; 2] {
 }
 
 #[test]
+fn added_paths_round_trip_through_both_tools_and_preserve_the_seed_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = compile_driver(temp.path());
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    let root = temp.path().join("app");
+    xeno::project::init(&root, "app").unwrap();
+    let original = fs::read(root.join("Xeno.toml")).unwrap();
+    for dir in [
+        "a\"#b",
+        "a\\b",
+        "a\nb",
+        "a\r\nb",
+        "a\tb",
+        "a\u{8}\u{c}\u{1b}\u{7f}b",
+        "a'\"b",
+        "a'\\b'",
+        "a'''\\\"b",
+        "a\n'''\"\"\"\\b",
+    ] {
+        xeno::project::init_library(&root.join(dir), "units").unwrap();
+        let args = ["add", "units", "--path", dir];
+        success(run(&root, seed, &args));
+        let [_, seed_lock] = tracked(&root);
+        success(run(&root, &driver, &["remove", "units"]));
+        assert_eq!(fs::read(root.join("Xeno.toml")).unwrap(), original);
+        success(run(&root, &driver, &args));
+        let [text, lock] = tracked(&root);
+        assert_eq!(lock, seed_lock, "{dir:?}");
+        let manifest: toml::Table = std::str::from_utf8(&text).unwrap().parse().unwrap();
+        assert_eq!(
+            manifest["dependencies"]["units"]["path"].as_str(),
+            Some(dir)
+        );
+        success(run(&root, seed, &["check", "--locked", "--offline"]));
+        success(run(&root, &driver, &["update", "--offline"]));
+        assert_eq!(tracked(&root), [text, lock]);
+        success(run(&root, &driver, &["remove", "units"]));
+        assert_eq!(fs::read(root.join("Xeno.toml")).unwrap(), original);
+    }
+}
+
+#[test]
 fn edits_of_dotted_and_inline_dependencies_share_seed_locks() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
@@ -62,6 +104,55 @@ fn edits_of_dotted_and_inline_dependencies_share_seed_locks() {
 }
 
 #[test]
+fn malformed_escapes_and_decoded_duplicates_cannot_replace_a_lock_or_manifest() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = compile_driver(temp.path());
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    let root = temp.path().join("app");
+    copy_project(Path::new("examples/offline"), &root);
+    let path = root.join("Xeno.lock");
+    let initial = fs::read_to_string(&path).unwrap();
+    for (invalid, reason) in [
+        (
+            initial.replace("path:scale", r"path:s\qale"),
+            "string escape",
+        ),
+        (
+            initial.replace("path:scale", r"path:\uD900"),
+            "Unicode scalar",
+        ),
+        (
+            initial.replace("name =", "\"n\\u0061me\" = \"units\"\nname ="),
+            "duplicate name",
+        ),
+        (
+            initial.replace("[\"units\"]", r#"["units", "un\x69ts"]"#),
+            "duplicate or unordered",
+        ),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        let original = tracked(&root);
+        for args in [
+            ["tree", "--locked"],
+            ["remove", "units"],
+            ["update", "--offline"],
+        ] {
+            let reference = run(&root, seed, &args);
+            assert_eq!(reference.status.code(), Some(1), "{args:?} {reference:?}");
+            assert!(!reference.stderr.is_empty());
+            let error = run(&root, &driver, &args);
+            let diagnostic = String::from_utf8(error.stdout).unwrap();
+            assert_eq!(error.status.code(), Some(1), "{args:?} {diagnostic}");
+            assert!(
+                diagnostic.starts_with("#error project ") && diagnostic.contains(reason),
+                "{args:?} {diagnostic}"
+            );
+            assert_eq!(tracked(&root), original);
+        }
+    }
+}
+
+#[test]
 fn invalid_table_forms_cannot_change_a_manifest_or_its_lock() {
     let temp = tempfile::tempdir().unwrap();
     let driver = compile_driver(temp.path());
@@ -70,6 +161,28 @@ fn invalid_table_forms_cannot_change_a_manifest_or_its_lock() {
     copy_project(Path::new("examples/offline"), &app);
     let package = "package={name='answer',version='0.1.0'}\n";
     for (invalid, reason) in [
+        (r#"dependencies.units = "\v""#, "string escape"),
+        (r#"dependencies."\xG0" = "1""#, "hexadecimal"),
+        (r#"dependencies.units = "\u12""#, "hexadecimal"),
+        (r#"dependencies.units = "\U0001F""#, "hexadecimal"),
+        (r#"dependencies.units = "\uD800""#, "Unicode scalar"),
+        (r#"dependencies.units = "\uDFFF""#, "Unicode scalar"),
+        (r#"dependencies.units = "\U00110000""#, "Unicode scalar"),
+        (r#"dependencies.units = "\UFFFFFFFF""#, "Unicode scalar"),
+        (r#"dependencies.units = "1\""#, "unterminated"),
+        (r#"dependencies.units = """1""#, "unterminated"),
+        ("dependencies.units = \"\"\"1\r2\"\"\"", "LF after CR"),
+        (r#"dependencies.units = """1\  2""""#, "continuation"),
+        (r#"dependencies."""units""" = "1""#, "multiline"),
+        (
+            r#"dependencies={units="1", "\x75nits"="1"}"#,
+            "duplicate dependency",
+        ),
+        (
+            r#"dependencies={units.version="1", units."vers\u0069on"="1"}"#,
+            "duplicate dependency",
+        ),
+        (r#"dependencies.units = "\t1""#, "version"),
         ("package.name='answer'", "duplicate package"),
         ("[package]\nname='answer'", "duplicate package"),
         (
@@ -134,6 +247,58 @@ fn invalid_table_forms_cannot_change_a_manifest_or_its_lock() {
             assert_eq!(tracked(&app), original);
         }
     }
+}
+
+#[test]
+fn escaped_pins_keep_their_original_bytes_but_checksums_use_raw_vendor_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = compile_driver(temp.path());
+    let seed = Path::new(env!("CARGO_BIN_EXE_xeno"));
+    let root = temp.path().join("app");
+    copy_project(Path::new("examples/offline"), &root);
+    let path = root.join("Xeno.lock");
+    let initial = fs::read_to_string(&path)
+        .unwrap()
+        .replace("units", r"\x75nits")
+        .replace("1.2.0", r"1.\u0032.0")
+        .replace("fecf42", r"\u0066ecf42");
+    let lock = format!("# preserve this spelling\n{initial}");
+    fs::write(&path, &lock).unwrap();
+    success(run(&root, &driver, &["update", "--offline"]));
+    assert_eq!(fs::read_to_string(&path).unwrap(), lock);
+    let vendor = root.join("vendor/units");
+    copy_project(&vendor.join("1.2.0"), &vendor.join("1.3.0"));
+    let latest = vendor.join("1.3.0/Xeno.toml");
+    let text = fs::read_to_string(&latest).unwrap();
+    fs::write(&latest, text.replace("1.2.0", "1.3.0")).unwrap();
+    success(run(&root, &driver, &["remove", "units"]));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("vendor:units/1.2.0")
+    );
+    success(run(&root, seed, &["tree", "--offline", "--locked"]));
+    success(run(&root, &driver, &["add", "units@^1"]));
+    success(run(&root, &driver, &["update", "--offline"]));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("vendor:units/1.3.0")
+    );
+    let updated = tracked(&root);
+    let original = fs::read_to_string(&latest).unwrap();
+    fs::write(&latest, original.replace("\"units\"", r#""\x75nits""#)).unwrap();
+    let failure = run(&root, &driver, &["check", "--locked"]);
+    assert_eq!(failure.status.code(), Some(1));
+    assert_eq!(
+        failure.stdout,
+        b"#error project vendor checksum mismatch for vendor:units/1.3.0\n"
+    );
+    assert_eq!(tracked(&root), updated);
+    fs::remove_file(&path).unwrap();
+    success(run(&root, &driver, &["lock", "--offline"]));
+    assert_ne!(tracked(&root)[1], updated[1]);
+    success(run(&root, seed, &["check", "--locked"]));
 }
 
 #[test]
