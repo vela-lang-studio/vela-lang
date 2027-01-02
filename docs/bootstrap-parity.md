@@ -31,6 +31,8 @@ python3 -B scripts/bootstrap-daily.py --seed "$seed" "$d/xeno" "$d/gcc" "$d/clan
 
 [对照脚本](../scripts/bootstrap-parity.py)为每个工具单独建立临时工作区，复制离线项目，隔离缓存和构建输出。进程只继承 PATH 以查找 Node 和 Z3，并显式指定临时路径和缓存。脚本拒绝重复的编译器映像，任何预期行为变化都会使验收失败。成功后 JSON 按工具的 SHA-256 列出版本和独立重放数量。[日用项目脚本](../scripts/bootstrap-daily.py)另以空搜索路径覆盖升级、测试、重链和交付。
 
+在 `07e4b65` 上使用 Node 24.20.0、Z3 5.5.0 复验。四款工具都报告 `xeno 0.1.0`。本次工具 SHA-256 前 12 位依次为种子 `90e13329862d`、直接 ELF `3d69ba8e61ca`、GCC 15.2 优化版 `3fbb45b830fc`、Clang 21.1.8 优化版 `306af296df9c`。种子的调试信息包含构建路径，换用其他工作目录可能改变摘要。
+
 ## 已修复的入口问题
 
 在 `32b14a4` 上，种子能验证普通函数，自举工具会在调用 Z3 前报 `missing main`。`5031656` 让验证目标复用前端的检查模式，单文件无需声明进程入口或导出 C 函数。下表直接验证原文件，没有拼接测试入口。
@@ -46,7 +48,7 @@ python3 -B scripts/bootstrap-daily.py --seed "$seed" "$d/xeno" "$d/gcc" "$d/clan
 
 [验证负例](../tests/bootstrap_verify/buffer.rs)覆盖无入口文件中未调用函数的假契约、非法主函数参数、未声明变量、宿主输出、C 导入、矛盾前置条件和零义务。失败的验证不发布 SMT 文件。无入口函数能通过验证，`run` 和生成应用的 `build --verified`、`build --total` 仍会失败，且没有生成物。项目应用仍须有 `main`，项目库仍禁止定义 `main`。
 
-`95b1818` 将纯库项目的运行提示统一放在项目快照读取后、引擎选择前。执行 `run lib --locked` 和追加 `--jit` 都返回 1，指出 `lib/src/lib.xeno` 并说明需要带主函数的应用。旧解释器错误会要求导出 C 函数。[回归测试](../tests/selfhost/toolchain.rs)还覆盖损坏锁优先报错、双入口选应用、显式传入同名独立单文件时正常运行。
+`95b1818` 将纯库项目的运行提示统一放在项目快照读取后、引擎选择前。执行 `run lib --locked` 及追加 `--jit` 都返回 1，指出 `lib/src/lib.xeno` 并说明需要带主函数的应用。旧解释器错误会要求导出 C 函数。[回归测试](../tests/selfhost/toolchain.rs)还覆盖不受支持的锁版本优先报错、双入口选应用、显式传入同名独立单文件时正常运行。
 
 ## 迁移脚本时优先处理的差异
 
