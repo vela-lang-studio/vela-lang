@@ -23,10 +23,13 @@ fn separator(input: &Vec<i64>, pos: i64, b: i64) -> i64 {
     return pos + 1;
 }
 
+fn host_module(s: &Vec<i64>, name: i64) -> bool {
+    return matches(s, name, "fs") || matches(s, name, "env") || matches(s, name, "process");
+}
+
 fn builtin_module(s: &Vec<i64>, name: i64) -> bool {
     return matches(s, name, "io") || matches(s, name, "vec") ||
-        matches(s, name, "text") || matches(s, name, "std") ||
-        matches(s, name, "fs") || matches(s, name, "env") || matches(s, name, "process");
+        matches(s, name, "text") || matches(s, name, "std") || host_module(s, name);
 }
 
 // Namespace zero is a standalone input. Standard modules use the packer's
