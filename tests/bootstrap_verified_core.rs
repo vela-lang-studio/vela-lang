@@ -278,27 +278,53 @@ fn exercise_borrow_check(dir: &Path) {
             ],
         );
     }
-    for (test, access) in [("valid.xeno", "b[0]"), ("conflict.xeno", "a[0]")] {
+    for (test, parameters, arguments, conflict) in [
+        ("valid.xeno", "s:&mut [i64], n:i64", "&mut a,b[0]", false),
+        ("conflict.xeno", "s:&mut [i64], n:i64", "&mut a,a[0]", true),
+        ("shared.xeno", "s:&[i64], t:&[i64]", "&a,&a", false),
+        ("upgrade.xeno", "s:&[i64], t:&mut [i64]", "&a,&mut a", true),
+    ] {
         let source = format!(
-            "fn pick(s:&mut [i64], n:i64)->i64 {{ return n; }}
-             fn main()->i64 {{ let mut a=[1]; let b=[2]; return pick(&mut a,{access}); }}"
+            "fn pick({parameters})->i64 {{ return 1; }}
+             fn main()->i64 {{ let mut a=[1]; let b=[2]; return pick({arguments}); }}"
         );
         fs::write(dir.join(test), source).unwrap();
-        for (tool, rejected) in [
-            ("xeno", test == "conflict.xeno"),
-            ("ignore", false),
-            ("deny", true),
-        ] {
-            let result = run(dir, tool, &["check", test]);
-            assert_eq!(
-                result.status.code(),
-                Some(i32::from(rejected)),
-                "{tool} {test} {result:?}"
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&result.stdout).contains("conflicting borrow"),
-                rejected,
-                "{tool} {test} {result:?}"
+        for (tool, rejected) in [("xeno", conflict), ("ignore", false), ("deny", true)] {
+            for args in [
+                &["check", test][..],
+                &["run", test],
+                &["build", test, "--emit", "wasm", "-o", "probe.wasm"],
+                &["build", test, "--emit", "c", "-o", "probe.c"],
+            ] {
+                let result = run(dir, tool, args);
+                assert_eq!(
+                    result.status.code(),
+                    Some(i32::from(rejected)),
+                    "{tool} {args:?} {result:?}"
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&result.stdout).contains("conflicting borrow"),
+                    rejected,
+                    "{tool} {args:?} {result:?}"
+                );
+                if let ["build", _, _, _, _, output] = args {
+                    if rejected {
+                        assert!(!dir.join(output).exists());
+                    } else {
+                        fs::remove_file(dir.join(output)).unwrap();
+                    }
+                }
+            }
+            let solver = run(dir, tool, &["verify", test, "--solver", "/nonexistent"]);
+            assert_eq!(solver.status.code(), Some(1), "{tool} {test} {solver:?}");
+            let report = String::from_utf8(solver.stdout).unwrap();
+            assert!(
+                report.contains(if rejected {
+                    "conflicting borrow"
+                } else {
+                    "solver execution failed"
+                }),
+                "{tool} {test} {report}"
             );
         }
     }
@@ -406,6 +432,11 @@ fn the_rebuilt_tool_calls_the_certified_linker_and_borrow_checks() {
     assert_eq!(calls.matches("link_address caller ").count(), 2);
     assert_eq!(calls.matches("loan_action call ").count(), 1);
     assert_eq!(calls.matches("loan_action caller ").count(), 1);
+    assert_eq!(calls.matches("loan_action frontend ").count(), 6);
+    assert_eq!(
+        fs::read(tool.join("project/Xeno.lock")).unwrap(),
+        fs::read(tool.join("rebuilt/project/Xeno.lock")).unwrap(),
+    );
     for name in [
         "region.o",
         "Region.lean",
