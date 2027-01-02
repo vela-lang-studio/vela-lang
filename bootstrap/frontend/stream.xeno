@@ -1,0 +1,8 @@
+// A byte stream carries no filesystem identity or diagnostic channel.
+fn report_source(s: &Vec<i64>, pos: i64, valid: bool) {
+    return;
+}
+
+fn source_length(s: &Vec<i64>) -> i64 {
+    return vec::len(s);
+}

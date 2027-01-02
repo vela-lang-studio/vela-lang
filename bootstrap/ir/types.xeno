@@ -124,9 +124,9 @@ fn max_count(element: i64) -> i64 {
 
 fn array_type(s: &Vec<i64>, state: &mut Vec<i64>, element: i64) -> i64 {
     let pos = cursor(state);
-    check(digit(byte(s, pos)), pos, "expected an array length literal");
+    source_check(s, digit(byte(s, pos)), pos, "expected an array length literal");
     let n = number(s, state, false, false);
-    check(n > 0 && n <= max_count(element), pos, "array size must be between 1 and 65536 bytes");
+    source_check(s, n > 0 && n <= max_count(element), pos, "array size must be between 1 and 65536 bytes");
     return array_tag(element, n);
 }
 

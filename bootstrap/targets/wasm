@@ -1,4 +1,5 @@
 sources
+frontend/stream.xeno
 ir/erase_ranges.xeno
 backends/wasm/sources
 backends/wasm/stream.xeno
