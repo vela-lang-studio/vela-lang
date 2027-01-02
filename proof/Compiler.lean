@@ -1922,6 +1922,18 @@ theorem link {f : Function} {text : List Nat} (code : Preserves f text)
   rw [code.2.2]
   simp only [meaning, entry, body, post, if_true, observation]
 
+-- These decimal numerals are bytes extracted from the object. Construct
+-- the same List Nat without resolving OfNat at every instruction byte.
+open Lean Elab Term in
+elab "instructionBytes[" bytes:num,* "]" : term => do
+  let nat := Lean.mkConst `Nat
+  let cons := mkApp (Lean.mkConst `List.cons [.zero]) nat
+  let mut result := mkApp (Lean.mkConst `List.nil [.zero]) nat
+  for b in bytes.getElems.reverse do
+    if b.getNat > 255 then throwError "invalid instruction byte"
+    result := mkApp2 cons (mkRawNatLit b.getNat) result
+  return result
+
 -- Keep proof input in a single term. Command syntax and arbitrary tactic code
 -- must not be able to replace the generated subject, target or theorem.
 private def proofSyntax (node : Lean.Syntax) : Bool :=
