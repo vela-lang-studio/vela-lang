@@ -83,8 +83,10 @@ fn c_note_array(out: &mut Vec<i64>, ty: i64) {
     return;
 }
 
+fn c_header_words() -> i64 { return 7; }
+
 fn declared_sequence(out: &Vec<i64>, ty: i64) -> bool {
-    let mut i = 4;
+    let mut i = c_header_words();
     while i < vec::get(out, 1) {
         if vec::get(out, i) == ty { return true; }
         i = i + 1;
