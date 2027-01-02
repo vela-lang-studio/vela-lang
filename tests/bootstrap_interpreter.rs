@@ -645,6 +645,34 @@ fn runaway_loops_fail_at_the_execution_limit() {
     );
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn the_last_allowed_instruction_precedes_a_rejected_output_call() {
+    let vm = interpreter();
+    // Two initial instructions, nine per iteration and four for the final test.
+    // Each write takes two instructions, including the byte constant.
+    for n in [111108, 111109] {
+        let source = format!(
+            "fn main(){{let mut i=0;while i<{n}{{i=i+1;}}
+             io::write(65);io::write(66);io::write(67);io::write(68);
+             io::write(69);io::write(70);io::write(71);return;}}"
+        );
+        let out = native_run::execute(&vm, true, source.as_bytes());
+        if n == 111108 {
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"ABCDEFG");
+        } else {
+            let at = source.rfind("io::write").unwrap();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(
+                out.stdout,
+                format!("ABCDEF\n#error byte {at} interpreter instruction limit exceeded\n")
+                    .as_bytes()
+            );
+        }
+    }
+}
+
 fn same(vm: &xeno::Program, source: &str) {
     let mut expected = vec![];
     xeno::compile(source)
