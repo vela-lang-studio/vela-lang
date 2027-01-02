@@ -37,16 +37,22 @@ fn emit_field(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, fields: &Vec<i64>
     return;
 }
 
+fn field_term(smt: &mut Vec<i64>, source: i64, offset: i64, ty: i64) {
+    smt_text(smt, "((_ extract ");
+    smt_number(smt, width(ty) - 1);
+    smt_text(smt, " 0) (");
+    element_map(smt, source);
+    smt_text(smt, " ");
+    bit_literal(smt, 14, offset);
+    smt_text(smt, "))");
+    return;
+}
+
 fn project_field(smt: &mut Vec<i64>, source: i64, offset: i64, ty: i64) -> i64 {
     if is_integer(ty) {
         let id = define(smt, ty);
-        smt_text(smt, "((_ extract ");
-        smt_number(smt, width(ty) - 1);
-        smt_text(smt, " 0) (");
-        element_map(smt, source);
-        smt_text(smt, " ");
-        bit_literal(smt, 14, offset);
-        smt_line(smt, ")))");
+        field_term(smt, source, offset, ty);
+        smt_line(smt, ")");
         return id;
     }
     let mut id = 0;
