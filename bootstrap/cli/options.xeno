@@ -1,0 +1,60 @@
+// Input and output refer to argument indices. A negative input selects the
+// current project and a negative output checks the program without publishing.
+struct driver_options { input: i64, output: i64, locked: i64 }
+
+fn driver_is(value: &Vec<i64>, word: str) -> bool {
+    return pkg_is(value, pkg_all(value), word);
+}
+
+fn driver_suffix(path: &Vec<i64>, suffix: str) -> bool {
+    let start = vec::len(path) - text::len(suffix);
+    return start >= 0 && pkg_prefix(path, start, suffix);
+}
+
+fn driver_filename(path: &Vec<i64>) -> pkg_span {
+    let n = vec::len(path);
+    let mut first = n;
+    while first > 0 && vec::get(path, first - 1) != 47 { first = first - 1; }
+    return pkg_span { start: first, end: n };
+}
+
+fn driver_output(path: &Vec<i64>) {
+    let name = driver_filename(path);
+    let project = pkg_is(path, name, "Xeno.toml") || pkg_is(path, name, "Xeno.lock")
+               || pkg_is(path, name, "Vela.toml") || pkg_is(path, name, "Vela.lock");
+    pkg_check(!project && !driver_suffix(path, ".xeno") && !driver_suffix(path, ".vela")
+        && !driver_suffix(path, ".lean"), "protected output path");
+    return;
+}
+
+fn driver_options_for(build: bool) -> driver_options {
+    let mut input = -1;
+    let mut output = -1;
+    let mut locked = 0;
+    let mut i = 1;
+    while i < env::count() {
+        let arg = driver_arg(i);
+        if driver_is(&arg, "-o") {
+            i = i + 1;
+            pkg_check(build && output < 0 && i < env::count(), "expected a single build output");
+            let path = driver_arg(i);
+            pkg_check(pkg_byte(&path, 0) != 45, "missing value for -o");
+            driver_output(&path);
+            output = i;
+        } else {
+            if driver_is(&arg, "--locked") {
+                pkg_check(locked == 0, "duplicate --locked option");
+                locked = 1;
+            } else {
+                if !driver_is(&arg, "--offline") {
+                    pkg_check(pkg_byte(&arg, 0) != 45, "unsupported option");
+                    pkg_check(input < 0, "expected a single input");
+                    input = i;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    pkg_check(!build || output >= 0, "build requires -o FILE");
+    return driver_options { input: input, output: output, locked: locked };
+}
