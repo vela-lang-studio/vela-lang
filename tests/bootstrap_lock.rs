@@ -319,3 +319,44 @@ fn multiple_valid_solutions_keep_the_same_choice_priority_as_the_seed() {
     vendor(&mut input, root, "shared", "1.0.0");
     assert_eq!(run_app("project_lock", input).unwrap(), expected.as_bytes());
 }
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn both_second_generations_create_seed_locks_and_reject_malformed_listings() {
+    let input = with_sources(offline_lock(b"1.2.0\x002.1.0\x001.1.1\x00"), b"main.xeno\0");
+    let invalid = with_sources(offline_lock(b"1.2.0"), b"main.xeno\0");
+    let expected = fs::read("examples/offline/Xeno.lock").unwrap();
+    fixture::generations(
+        &resolver("project_lock"),
+        &[
+            (&input, 0, &expected),
+            (&invalid, 1, b"#error project invalid directory listing\n"),
+        ],
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn both_second_generations_verify_pins_before_showing_a_tree() {
+    let (input, _) = fixture::offline();
+    let input = with_sources(input, b"main.xeno\0");
+    let mut stale = input.clone();
+    let field = b"checksum = \"";
+    let index = stale.windows(field.len()).position(|w| w == field).unwrap() + field.len();
+    stale[index] = if stale[index] == b'0' { b'1' } else { b'0' };
+    fixture::generations(
+        &resolver("project_tree"),
+        &[
+            (
+                &input,
+                0,
+                b"units 1.2.0\nscale 1.0.0 -> units\nanswer 0.1.0 -> scale, units\n",
+            ),
+            (
+                &stale,
+                1,
+                b"#error project vendor checksum mismatch for vendor:units/1.2.0\n",
+            ),
+        ],
+    );
+}
