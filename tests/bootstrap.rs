@@ -80,6 +80,7 @@ impl Session {
         let path = self.work.path().join("input");
         fs::write(&path, input).unwrap();
         Command::new(self.work.path().join(binary))
+            .env("PATH", "/nonexistent")
             .stdin(Stdio::from(fs::File::open(path).unwrap()))
             .output()
             .unwrap()

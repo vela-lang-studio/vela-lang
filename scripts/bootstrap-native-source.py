@@ -7,6 +7,7 @@ from pathlib import Path
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 
+
 # Preserve all UTF-8 bytes, including CRLF, for the compiler's source positions.
 def vela_string(data):
     escapes = {"\\": "\\\\", '"': '\\"', "\t": "\\t", "\r": "\\r", "\n": "\\n", "\0": "\\0"}
@@ -16,15 +17,16 @@ def vela_string(data):
 cli = argparse.ArgumentParser(description=__doc__)
 cli.add_argument("--c", action="store_true", help="pack the C emitter without assembling runtime code")
 args = cli.parse_args()
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 root = Path(__file__).resolve().parents[1]
-source = (root / "bootstrap/velac.vela").read_bytes()
+source = (root / "bootstrap/velac.vela").read_text(encoding="utf-8")
 if not args.c:
-    source, _ = source.split(b"\n// C11 backend\n")
-    source += b"\n" + (root / "bootstrap/x86_64.vela").read_bytes()
+    source, _ = source.split("\n// C11 backend\n")
+    source += "\n" + (root / "bootstrap/x86_64.vela").read_text(encoding="utf-8")
 
 # The order defines the logical source ranges after the user's input file.
 libraries = ("math", "mem", "bytes")
-sys.stdout.buffer.write(source + b"\n")
+print(source)
 print(f"fn library_count() -> i64 {{ return {len(libraries)}; }}")
 for part in ("name", "source"):
     print(f"fn library_{part}(id: i64) -> str {{")
