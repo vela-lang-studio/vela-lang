@@ -471,3 +471,40 @@ fn unresolved_or_ambiguous_names_and_incomplete_directives_fail_at_the_source() 
         rejects(&asm, before, rest, message, true);
     }
 }
+
+#[test]
+fn negative_low_byte_patterns_choose_the_shortest_encoding_for_the_operand_width() {
+    let source = format!(
+        "{START}
+        .global sample
+        sample:
+            cmp eax,0xffffffff
+            cmp ax,0xff80
+            add rcx,127
+            add r8d,0xffffff80
+            sub word ptr [rbx],0xffff
+            sub dword ptr [rbx],0xffffff7f
+            or edx,0x0000ffff
+            and r12w,0xff7f
+            ret\n"
+    );
+    compare(&Assembler::new(), &source, true);
+}
+
+#[test]
+fn changing_frame_offsets_messages_and_optional_exports_recomputes_the_whole_image() {
+    let asm = Assembler::new();
+    let source = include_str!("../src/backends/x86_64/runtime.S")
+        .replace("integer overflow", &"溢出 ".repeat(36))
+        .replace(".equ .Lpr_frame, 80", ".equ .Lpr_frame, 256")
+        .replace(
+            ".ifdef XENO_BOOTSTRAP_OBJECT",
+            ".ifdef XENO_BOOTSTRAP_OBJECT\n.global optional_trap\noptional_trap:",
+        );
+    assert!(source.contains("溢出") && source.contains(".Lpr_frame, 256"));
+    for object in [false, true] {
+        compare(&asm, &source, object);
+        let (names, _) = asm.image(&source, object);
+        assert_eq!(names.contains("optional_trap"), object);
+    }
+}
