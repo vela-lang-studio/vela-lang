@@ -6,6 +6,7 @@
 | --- | --- |
 | `io::read() -> i64` | 读一个字节，返回 0 到 255，流结束时返回 −1 |
 | `io::write(byte: i64)` | 原样输出一个字节，超出 0 到 255 时陷阱 |
+| [`io::write_err(byte: i64) -> bool`](error-stream.md) | 写一个原始字节到标准错误，返回写入状态。超出 0 到 255 时陷阱，支持 JIT 和 Wasm |
 | `io::print(value)` | 输出 `str` 的 UTF-8 字节或 `i64` 的十进制表示 |
 | `io::println(value)` | 同上，并追加换行 |
 | `text::len(s: str) -> i64` | UTF-8 字节数，包括嵌入的零字节 |
