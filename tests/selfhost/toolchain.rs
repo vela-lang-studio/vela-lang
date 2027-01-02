@@ -106,6 +106,49 @@ fn a_locked_multi_package_toolchain_rebuilds_its_sources_and_itself() {
 }
 
 #[test]
+fn running_a_library_reports_the_project_entry_before_selecting_an_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    success(run(dir, &compiler, &["init", "my-lib", "--lib"]));
+    let root = dir.join("my-lib");
+    let lock = root.join("Xeno.lock");
+    let before = fs::read(&lock).unwrap();
+
+    for args in [
+        &["run", "my-lib", "--locked"][..],
+        &["run", "my-lib/Xeno.toml", "--jit", "--locked"],
+    ] {
+        let out = run(dir, &compiler, args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "#error project run requires an application with main, found library my-lib/src/lib.xeno\n"
+        );
+    }
+    fs::write(&lock, b"broken\n").unwrap();
+    let bad_lock = run(dir, &compiler, &["run", "my-lib", "--locked"]);
+    assert_eq!(bad_lock.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_lock.stdout).contains("TOML"));
+    assert_eq!(fs::read(&lock).unwrap(), b"broken\n");
+    fs::write(&lock, &before).unwrap();
+
+    let main = "fn main()->i64{return 42;}";
+    fs::write(root.join("src/main.xeno"), main).unwrap();
+    assert_eq!(
+        success(run(dir, &compiler, &["run", "my-lib", "--locked"])),
+        b"42\n"
+    );
+    assert_eq!(fs::read(&lock).unwrap(), before);
+
+    fs::write(root.join("src/lib.xeno"), main).unwrap();
+    assert_eq!(
+        success(run(dir, &compiler, &["run", "my-lib/src/lib.xeno"])),
+        b"42\n"
+    );
+}
+
+#[test]
 fn run_reserves_stdin_and_unedited_argument_bytes_for_the_program() {
     use std::os::unix::ffi::OsStrExt;
     let temp = tempfile::tempdir().unwrap();
