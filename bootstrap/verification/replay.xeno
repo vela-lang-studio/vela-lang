@@ -1,28 +1,42 @@
 // With no arguments, print SMT-LIB. With --check FILE, repeat the same proof
 // traversal and compare its queries to the external solver's responses.
-fn smt_text(word: str) { if env::count() == 0 { io::print(word); } return; }
-fn smt_line(word: str) { if env::count() == 0 { io::println(word); } return; }
-fn smt_byte(n: i64) { if env::count() == 0 { io::write(n); } return; }
-fn smt_number(n: i64) { if env::count() == 0 { io::print(n); } return; }
+fn smt_text(word: str) { if env::count() < 2 { io::print(word); } return; }
+fn smt_line(word: str) { if env::count() < 2 { io::println(word); } return; }
+fn smt_byte(n: i64) { if env::count() < 2 { io::write(n); } return; }
+fn smt_number(n: i64) { if env::count() < 2 { io::print(n); } return; }
+
+fn total_proof() -> bool {
+    return env::count() == 1 || env::count() == 3;
+}
+
+fn option_is(index: i64, name: str) -> bool {
+    let arg = env::arg(index);
+    if vec::len(&arg) != text::len(name) { return false; }
+    let mut i = 0;
+    while i < vec::len(&arg) {
+        if i64(vec::get(&arg, i)) != text::byte(name, i) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
 
 fn solver_input() -> Vec<i64> {
     let mut smt = vec::new();
     vec::push(&mut smt, 0);
-    if env::count() == 0 { return smt; }
-    check(env::count() == 2, 0, "expected --check FILE");
-    let mode = env::arg(0);
-    let mut i = 0;
-    while i < vec::len(&mode) && i < 7 && i64(vec::get(&mode, i)) == text::byte("--check", i) {
-        i = i + 1;
+    let mut index = 0;
+    if total_proof() {
+        check(option_is(0, "--total"), 0, "expected --total");
+        index = 1;
     }
-    check(i == 7 && vec::len(&mode) == i, 0, "expected --check FILE");
-    let file = env::arg(1);
+    if env::count() == index { return smt; }
+    check(env::count() == index + 2 && option_is(index, "--check"), 0, "expected --check FILE");
+    let file = env::arg(index + 1);
     let mut data = vec::new(u8);
     check(fs::read(&file, &mut data), 0, "cannot read solver responses");
     // Counter for fresh symbols, next response byte, response count, data.
     vec::push(&mut smt, 3);
     vec::push(&mut smt, 0);
-    i = 0;
+    let mut i = 0;
     while i < vec::len(&data) {
         vec::push(&mut smt, i64(vec::get(&data, i)));
         i = i + 1;
@@ -47,11 +61,13 @@ fn check_response(smt: &mut Vec<i64>, pos: i64, reason: str, consistency: bool) 
 }
 
 fn finish_responses(smt: &Vec<i64>) {
-    if env::count() != 0 {
+    if vec::len(smt) > 1 {
         check(vec::get(smt, 1) == vec::len(smt), 0, "unexpected solver response");
         io::print("checked ");
         io::print(vec::get(smt, 2));
-        io::println(" scalar obligations");
+        io::print(" scalar obligations");
+        if total_proof() { io::print(" (total correctness)"); }
+        io::write(10);
     }
     return;
 }

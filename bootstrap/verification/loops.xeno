@@ -1,0 +1,76 @@
+fn begin_measure(out: &Vec<i64>) -> i64 {
+    if total_proof() { return vec::len(out); }
+    return -1;
+}
+
+fn emit_measure(out: &mut Vec<i64>, start: i64, rank: i64, pos: i64) {
+    record_step(out, 15, pos, rank, start, 0);
+    return;
+}
+
+fn begin_loop(out: &mut Vec<i64>) -> i64 {
+    let head = vec::len(out);
+    record_step(out, 13, 0, head + 5, 0, 0);
+    return head;
+}
+
+fn emit_loop_test(out: &mut Vec<i64>, condition: i64) -> i64 {
+    record_step(out, 14, 0, condition, 0, 0);
+    return vec::len(out);
+}
+
+fn end_loop(out: &mut Vec<i64>, head: i64, done: i64) {
+    // The frontend emits the invariants in source order before the test.
+    let mut i = head + 5;
+    let mut measure_pos = -1;
+    while i < done {
+        let op = proof_step(out, i);
+        if op.kind == 4 && op.a == 3 || op.kind == 15 { vec::set(out, head + 2, i + 5); }
+        if op.kind == 15 { measure_pos = op.pos; }
+        i = after_step(i, op);
+    }
+    check(!total_proof() || measure_pos >= 0, vec::get(&out, vec::get(&out, 0)), "missing loop decreases clause");
+    let stop = vec::len(out);
+    vec::set(out, head + 1, measure_pos);
+    vec::set(out, head + 3, done);
+    vec::set(out, head + 4, stop);
+    return;
+}
+
+// Only writes to bindings already in scope can survive a back edge. Include
+// writes in nested loops and both arms of a branch, even when one arm returns.
+fn freshen_writes(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, start: i64, stop: i64) {
+    let mut i = start;
+    while i < stop {
+        let op = proof_step(out, i);
+        if op.kind == 6 && op.a + 2 < vec::len(state) {
+            let ty = type_of(vec::get(state, op.a + 2));
+            vec::set(state, op.a + 2, arbitrary(smt, ty));
+        }
+        i = after_step(i, op);
+    }
+    return;
+}
+
+fn prove_loop(out: &Vec<i64>, smt: &mut Vec<i64>, state: &mut Vec<i64>, f: ProofFunction,
+    start: i64, op: ProofStep) {
+    prove_steps(out, smt, state, f, start, op.id, 3);
+    freshen_writes(out, smt, state, op.a, op.b);
+    prove_steps(out, smt, state, f, start, op.id, 4);
+    let before = vec::get(state, 1);
+    prove_steps(out, smt, state, f, op.id, op.a, 0);
+    let test = vec::get(state, 1);
+    vec::set(state, 1, 0);
+    let path_id = vec::get(state, 0);
+    let mut body = copy_state(state);
+    vec::set(&mut body, 0, binary(smt, 2, "and", path_id, test));
+    prove_steps(out, smt, &mut body, f, op.a, op.b, 0);
+    prove_steps(out, smt, &mut body, f, start, op.id, 5);
+    if total_proof() {
+        let smaller = binary(smt, 2, "bvslt", vec::get(&body, 1), before);
+        query(smt, vec::get(&body, 0), smaller, op.pos, "loop decrease", false);
+    }
+    let done = negate(smt, test);
+    vec::set(state, 0, binary(smt, 2, "and", path_id, done));
+    return;
+}

@@ -49,3 +49,7 @@ fn emit_predicate(out: &mut Vec<i64>, condition: i64, pos: i64, kind: i64) {
     trap(out, 0x84, pos, handler);
     return;
 }
+
+// Proof-only measures never produce runtime operations.
+fn begin_measure(out: &Vec<i64>) -> i64 { return -1; }
+fn emit_measure(out: &mut Vec<i64>, start: i64, rank: i64, pos: i64) { return; }
