@@ -409,8 +409,17 @@ fn pkg_string(s: &Vec<i64>, at: i64) -> pkg_span {
     return pkg_span { start: at + 1, end: i };
 }
 
-fn pkg_value(s: &Vec<i64>, at: i64, key: str) -> pkg_span {
-    return pkg_string(s, pkg_field(s, at, key));
+fn pkg_key(s: &Vec<i64>, at: i64) -> pkg_span {
+    if pkg_quote(pkg_byte(s, at)) { return pkg_string(s, at); }
+    let mut i = at;
+    while pkg_letter(pkg_byte(s, i)) || pkg_digit(pkg_byte(s, i)) { i = i + 1; }
+    pkg_check(i != at, "expected a key");
+    return pkg_span { start: at, end: i };
+}
+
+fn pkg_after(s: &Vec<i64>, at: i64, key: pkg_span) -> i64 {
+    if key.start == at { return pkg_space(s, key.end); }
+    return pkg_space(s, key.end + 1);
 }
 
 // Each node refers to strings in the lock and a range in the edge list.
@@ -468,7 +477,7 @@ fn pkg_lex(s: &Vec<i64>, a: pkg_span, t: &Vec<i64>, b: pkg_span) -> i64 {
 }
 
 fn pkg_edges(lock: &Vec<i64>, at: i64, nodes: &Vec<i64>, edges: &mut Vec<i64>) -> i64 {
-    let mut p = pkg_trivia(lock, pkg_expect(lock, pkg_field(lock, at, "dependencies"), "["));
+    let mut p = pkg_trivia(lock, pkg_expect(lock, at, "["));
     let mut previous = pkg_span { start: 0, end: 0 };
     while pkg_byte(lock, p) != 93 {
         let dep = pkg_string(lock, p);
@@ -536,22 +545,58 @@ fn pkg_lock(lock: &Vec<i64>, nodes: &mut Vec<i64>, edges: &mut Vec<i64>) {
     pkg_check(pkg_byte(lock, p) == 49, "unsupported lock format");
     p = pkg_line(lock, p + 1);
     while p < vec::len(lock) {
-        p = pkg_line(lock, pkg_expect(lock, p, "[[package]]"));
-        let name = pkg_value(lock, p, "name");
+        p = pkg_expect(lock, pkg_expect(lock, p, "[["), "package");
+        p = pkg_line(lock, pkg_expect(lock, p, "]]"));
+        let missing = pkg_span { start: 0, end: 0 };
+        let mut name = missing;
+        let mut version = missing;
+        let mut origin = missing;
+        let mut sum = missing;
+        let start = vec::len(edges);
+        let mut listed = false;
+        while p < vec::len(lock) && vec::get(lock, p) != 91 {
+            let key = pkg_key(lock, p);
+            p = pkg_expect(lock, pkg_after(lock, p, key), "=");
+            if pkg_is(lock, key, "dependencies") {
+                pkg_check(!listed, "duplicate dependencies in lock");
+                p = pkg_edges(lock, p, nodes, edges);
+                listed = true;
+            } else {
+                let value = pkg_string(lock, p);
+                let mut known = false;
+                if pkg_is(lock, key, "name") {
+                    pkg_check(name.start == 0, "duplicate name in lock");
+                    name = value;
+                    known = true;
+                }
+                if pkg_is(lock, key, "version") {
+                    pkg_check(version.start == 0, "duplicate version in lock");
+                    version = value;
+                    known = true;
+                }
+                if pkg_is(lock, key, "source") {
+                    pkg_check(origin.start == 0, "duplicate source in lock");
+                    origin = value;
+                    known = true;
+                }
+                if !known {
+                    pkg_check(pkg_is(lock, key, "checksum") && sum.start == 0,
+                        "unknown or duplicate lock field");
+                    sum = value;
+                }
+                p = pkg_line(lock, value.end + 1);
+            }
+        }
+        pkg_check(name.start != 0 && version.start != 0 && origin.start != 0 && listed,
+            "missing field in locked package");
         pkg_check(pkg_name(lock, name), "invalid package name");
         pkg_check(pkg_find(lock, nodes, name) == -1, "duplicate package name in lock");
-        let version = pkg_value(lock, pkg_line(lock, name.end + 1), "version");
         let locked = pkg_parse_version(lock, version, false);
-        let origin = pkg_value(lock, pkg_line(lock, version.end + 1), "source");
-        p = pkg_line(lock, origin.end + 1);
-        let mut sum = pkg_span { start: 0, end: 0 };
         if pkg_vendor(lock, origin) {
-            sum = pkg_value(lock, p, "checksum");
             pkg_pin(lock, origin, name, version, sum);
-            p = pkg_line(lock, sum.end + 1);
+        } else {
+            pkg_check(sum.start == 0, "unexpected checksum on local package");
         }
-        let start = vec::len(edges);
-        p = pkg_edges(lock, p, nodes, edges);
         if p == vec::len(lock) {
             pkg_check(pkg_is(lock, origin, "."), "expected application root");
         } else {
@@ -657,28 +702,34 @@ fn pkg_direct(manifest: &Vec<i64>, key: pkg_span, lock: &Vec<i64>, nodes: &Vec<i
     return pkg_at(nodes, 0);
 }
 
-fn pkg_dependency(s: &Vec<i64>, at: i64, lock: &Vec<i64>, parent: pkg_span, dep: pkg_node) -> i64 {
+fn pkg_dependency(s: &Vec<i64>, at: i64, lock: &Vec<i64>, parent: pkg_span,
+    dep: pkg_node, table: bool) -> i64 {
     let mut m = at;
     let mut path = pkg_span { start: 0, end: 0 };
     let mut req = pkg_span { start: 0, end: 0 };
-    if pkg_quote(pkg_byte(s, m)) {
+    if !table && pkg_quote(pkg_byte(s, m)) {
         req = pkg_string(s, m);
-        m = req.end + 1;
+        m = pkg_line(s, req.end + 1);
     } else {
-        m = pkg_expect(s, m, "{");
-        while pkg_byte(s, m) != 125 {
-            if pkg_prefix(s, m, "path") {
+        if !table { m = pkg_expect(s, m, "{"); }
+        while m < vec::len(s) && (table && vec::get(s, m) != 91 || !table && vec::get(s, m) != 125) {
+            let key = pkg_key(s, m);
+            let value = pkg_string(s, pkg_expect(s, pkg_after(s, m, key), "="));
+            if pkg_is(s, key, "path") {
                 pkg_check(path.start == 0, "duplicate dependency path");
-                path = pkg_value(s, m, "path");
-                m = pkg_space(s, path.end + 1);
+                path = value;
             } else {
-                pkg_check(req.start == 0, "duplicate dependency version");
-                req = pkg_value(s, m, "version");
-                m = pkg_space(s, req.end + 1);
+                pkg_check(pkg_is(s, key, "version") && req.start == 0, "unknown or duplicate dependency field");
+                req = value;
             }
-            if pkg_byte(s, m) != 125 { m = pkg_expect(s, m, ","); }
+            if table {
+                m = pkg_line(s, value.end + 1);
+            } else {
+                m = pkg_space(s, value.end + 1);
+                if pkg_byte(s, m) != 125 { m = pkg_expect(s, m, ","); }
+            }
         }
-        m = m + 1;
+        if !table { m = pkg_line(s, pkg_expect(s, m, "}")); }
     }
     if path.start != 0 {
         pkg_path(lock, parent, s, path, dep.origin);
@@ -686,37 +737,71 @@ fn pkg_dependency(s: &Vec<i64>, at: i64, lock: &Vec<i64>, parent: pkg_span, dep:
         pkg_check(req.start != 0 && pkg_vendor(lock, dep.origin), "expected a vendor dependency in lock");
     }
     if req.start != 0 { pkg_requirement(s, req, lock, dep.version); }
-    return pkg_line(s, m);
+    return m;
 }
 
-fn pkg_manifest(manifest: &Vec<i64>, lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, node: pkg_node) {
-    let mut m = pkg_line(manifest, pkg_expect(manifest, pkg_start(manifest), "[package]"));
-    let actual = pkg_value(manifest, m, "name");
-    let revision = pkg_value(manifest, pkg_line(manifest, actual.end + 1), "version");
-    pkg_check(pkg_same(manifest, actual, lock, node.name), "package name differs from lock");
-    pkg_check(pkg_same(manifest, revision, lock, node.version), "version differs from lock");
-    m = pkg_line(manifest, revision.end + 1);
-    if m < vec::len(manifest) {
-        m = pkg_line(manifest, pkg_expect(manifest, m, "[dependencies]"));
+fn pkg_identity(s: &Vec<i64>, at: i64, lock: &Vec<i64>, node: pkg_node) -> i64 {
+    let mut name = false;
+    let mut version = false;
+    let mut i = at;
+    while i < vec::len(s) && vec::get(s, i) != 91 {
+        let key = pkg_key(s, i);
+        let value = pkg_string(s, pkg_expect(s, pkg_after(s, i, key), "="));
+        if pkg_is(s, key, "name") {
+            pkg_check(!name, "duplicate package name");
+            pkg_check(pkg_same(s, value, lock, node.name), "package name differs from lock");
+            name = true;
+        } else {
+            pkg_check(pkg_is(s, key, "version") && !version, "unknown or duplicate package field");
+            pkg_check(pkg_same(s, value, lock, node.version), "version differs from lock");
+            version = true;
+        }
+        i = pkg_line(s, value.end + 1);
     }
+    pkg_check(name && version, "missing package name or version");
+    return i;
+}
+
+fn pkg_manifest(s: &Vec<i64>, lock: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, node: pkg_node) {
     let count = node.edges.end - node.edges.start;
     let mut seen = vec::new();
     while vec::len(&seen) < count { vec::push(&mut seen, 0); }
     let mut found = 0;
-    while m < vec::len(manifest) {
-        let mut key = pkg_span { start: m, end: m };
-        if pkg_quote(pkg_byte(manifest, m)) {
-            key = pkg_string(manifest, m);
-            m = key.end + 1;
+    let mut identity = false;
+    let mut dependencies = false;
+    let mut m = pkg_start(s);
+    while m < vec::len(s) {
+        m = pkg_expect(s, m, "[");
+        let table = pkg_key(s, m);
+        m = pkg_after(s, m, table);
+        if pkg_is(s, table, "package") {
+            pkg_check(!identity, "duplicate package table");
+            identity = true;
+            m = pkg_identity(s, pkg_line(s, pkg_expect(s, m, "]")), lock, node);
         } else {
-            while pkg_letter(pkg_byte(manifest, m)) || pkg_digit(pkg_byte(manifest, m)) { m = m + 1; }
-            key.end = m;
+            pkg_check(pkg_is(s, table, "dependencies"), "unknown manifest table");
+            if pkg_byte(s, m) == 46 {
+                m = pkg_space(s, m + 1);
+                let key = pkg_key(s, m);
+                m = pkg_line(s, pkg_expect(s, pkg_after(s, m, key), "]"));
+                let dep = pkg_direct(s, key, lock, nodes, edges, node.edges, &mut seen);
+                m = pkg_dependency(s, m, lock, node.origin, dep, true);
+                found = found + 1;
+            } else {
+                pkg_check(!dependencies, "duplicate dependencies table");
+                dependencies = true;
+                m = pkg_line(s, pkg_expect(s, m, "]"));
+                while m < vec::len(s) && vec::get(s, m) != 91 {
+                    let key = pkg_key(s, m);
+                    m = pkg_expect(s, pkg_after(s, m, key), "=");
+                    let dep = pkg_direct(s, key, lock, nodes, edges, node.edges, &mut seen);
+                    m = pkg_dependency(s, m, lock, node.origin, dep, false);
+                    found = found + 1;
+                }
+            }
         }
-        let dep = pkg_direct(manifest, key, lock, nodes, edges, node.edges, &mut seen);
-        m = pkg_expect(manifest, pkg_space(manifest, m), "=");
-        m = pkg_dependency(manifest, m, lock, node.origin, dep);
-        found = found + 1;
     }
+    pkg_check(identity, "missing package table");
     pkg_check(found == count, "lock contains an undeclared direct dependency");
     return;
 }

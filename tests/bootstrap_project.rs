@@ -518,3 +518,84 @@ fn comments_literal_strings_crlf_and_multiline_arrays_preserve_paths_and_pins() 
     let output = String::from_utf8(bundle(&input).unwrap()).unwrap();
     assert!(output.starts_with("#!xeno-project-v1\n2\nunits "));
 }
+
+#[test]
+fn lock_fields_are_keyed_but_unknown_duplicate_or_absent_fields_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    let lock = root.join("Xeno.lock");
+    let header = "format=1\n[[package]]\ndependencies=[]\nsource='.'\nversion='0.1.0'\n";
+    for (line, accepted) in [
+        ("name='app'", true),
+        ("name='app'\nextra='ignored'", false),
+        ("name='app'\nname='app'", false),
+        ("name='app'\nsource='.'", false),
+        ("name='app'\ndependencies=[]", false),
+        ("name='app'\nchecksum=''", false),
+        ("name='app'\nversion='0.1.0'", false),
+        ("", false),
+    ] {
+        fs::write(&lock, format!("{header}{line}\n")).unwrap();
+        let seed = project::resolve(&root.join("Xeno.toml"), LockMode::Locked);
+        assert_eq!(seed.is_ok(), accepted, "{line}: {seed:?}");
+        let actual = bundle(&file_sequence(
+            root,
+            &["Xeno.lock", "Xeno.toml", "src/main.xeno"],
+        ));
+        assert_eq!(actual.is_ok(), accepted, "{line}: {actual:?}");
+    }
+}
+
+#[test]
+fn reordered_tables_and_dependency_sections_preserve_the_same_manifest_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "app").unwrap();
+    project::init_library(&root.join("units"), "units").unwrap();
+    let manifest = root.join("Xeno.toml");
+    project::edit_dependency(
+        &manifest,
+        "units",
+        project::DependencyEdit::Path {
+            dir: std::path::Path::new("units"),
+            version: None,
+        },
+    )
+    .unwrap();
+    let id = "[ package ]\nversion='0.1.0'\nname='app'\n";
+    let dep = "[dependencies.units]\nversion='0.1'\npath='units'\n";
+    for (text, ok) in [
+        (format!("{dep}{id}"), true),
+        (format!("{id}{dep}"), true),
+        (
+            format!("[dependencies]\nunits={{path='units'}}\n{id}"),
+            true,
+        ),
+        (format!("{id}{dep}path='units'\n"), false),
+        (format!("{id}{dep}typo='ignored'\n"), false),
+        (format!("{id}{dep}{dep}"), false),
+        (format!("{id}name='app'\n{dep}"), false),
+        (
+            format!("{id}[dependencies]\nunits={{path='units', bad='ignored'}}\n"),
+            false,
+        ),
+        (format!("{id}"), false),
+    ] {
+        fs::write(&manifest, &text).unwrap();
+        let seed = project::resolve(&manifest, LockMode::Locked);
+        assert_eq!(seed.is_ok(), ok, "{text}: {seed:?}");
+        let input = file_sequence(
+            root,
+            &[
+                "Xeno.lock",
+                "Xeno.toml",
+                "src/main.xeno",
+                "units/Xeno.toml",
+                "units/src/lib.xeno",
+            ],
+        );
+        let actual = bundle(&input);
+        assert_eq!(actual.is_ok(), ok, "{text}: {actual:?}");
+    }
+}
