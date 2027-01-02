@@ -141,3 +141,55 @@ fn every_edit_still_rejects_unreachable_forward_duplicate_or_malformed_entries()
         }
     }
 }
+
+// Use an independent walk from the root as the oracle for the lock reader's
+// consumer marks. All edges point backwards, so one reverse pass suffices.
+#[test]
+fn updates_require_reachability_for_every_five_package_predecessor_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let driver = compile_driver(temp.path());
+    let root = temp.path().join("app");
+    xeno::project::init(&root, "app").unwrap();
+    let seed = Path::new(SEED);
+    success(run(&root, seed, &["lock", "--offline"]));
+    let current = tracked(&root);
+    let names = ["a", "b", "c", "d", "app"];
+    let mut accepted = 0;
+    for mask in 0..1 << 10 {
+        let mut reached = [false, false, false, false, true];
+        let mut entries = Vec::new();
+        let mut bit = 1;
+        for (id, name) in names.iter().enumerate().rev() {
+            let mut deps = Vec::new();
+            for (prev, child) in names[..id].iter().enumerate() {
+                if mask & bit != 0 {
+                    deps.push(child);
+                    reached[prev] |= reached[id];
+                }
+                bit <<= 1;
+            }
+            let source = if *name == "app" {
+                ".".to_owned()
+            } else {
+                format!("path:old-{name}")
+            };
+            entries.push(format!(
+                "[[package]]\nname='{name}'\nversion='0.1.0'\nsource='{source}'\ndependencies={deps:?}\n"
+            ));
+        }
+        entries.reverse();
+        let old = format!("format = 0x01\n{}", entries.concat());
+        let valid = reached.into_iter().all(|seen| seen);
+        accepted += usize::from(valid);
+        for tool in [seed, driver.as_path()] {
+            fs::write(root.join("Xeno.lock"), &old).unwrap();
+            if valid {
+                success(run(&root, tool, UPDATE));
+                assert_eq!(tracked(&root), current, "{tool:?} {mask}");
+            } else {
+                refuses(&root, tool, UPDATE, "unreachable package");
+            }
+        }
+    }
+    assert_eq!(accepted, 315);
+}
