@@ -498,9 +498,15 @@ fn negative_low_byte_patterns_choose_the_shortest_encoding_for_the_operand_width
 #[test]
 fn changing_frame_offsets_messages_and_optional_exports_recomputes_the_whole_image() {
     let asm = Assembler::new();
-    let source = include_str!("../src/backends/x86_64/runtime.S")
+    let source = include_str!("../src/backends/x86_64/runtime.S");
+    let frame = source
+        .lines()
+        .find(|line| line.starts_with(".equ .Lpr_frame, "))
+        .unwrap();
+    assert_ne!(frame, ".equ .Lpr_frame, 256");
+    let source = source
         .replace("integer overflow", &"溢出 ".repeat(36))
-        .replace(".equ .Lpr_frame, 80", ".equ .Lpr_frame, 256")
+        .replace(frame, ".equ .Lpr_frame, 256")
         .replace(
             ".ifdef XENO_BOOTSTRAP_OBJECT",
             ".ifdef XENO_BOOTSTRAP_OBJECT\n.global optional_trap\noptional_trap:",
