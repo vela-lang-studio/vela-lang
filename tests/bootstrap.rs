@@ -2,6 +2,9 @@ use std::fs;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
+#[path = "bootstrap/slices.rs"]
+mod slices;
+
 enum Format {
     C,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -63,7 +66,13 @@ impl Session {
         let path = self.work.path().join("unit.c");
         fs::write(&path, source).unwrap();
         let output = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-            .args(["-std=c11", "-I", "src/native", "-O3"])
+            .args([
+                "-std=c11",
+                "-I",
+                "src/native",
+                "-O3",
+                "-Werror=sign-compare",
+            ])
             .arg(&path)
             .arg("-o")
             .arg(self.work.path().join(binary))
@@ -236,6 +245,7 @@ fn check_programs(session: Session) {
     record_inputs(&session);
     record_diagnostics(&session);
     record_limits(&session);
+    slices::check(&session);
     array_layout(&session);
     array_types(&session);
     array_lengths(&session);
@@ -609,7 +619,7 @@ fn array_rejections(session: &Session) {
         ("a=[u8(1);3];", "expected [u8; 2], found [u8; 3]"),
         ("x[0]=u8(2);", "immutable"),
         ("let y=0;y[0]=2;", "expected a fixed array"),
-        ("let b=&mut a;", "expected vector to borrow"),
+        ("let b=&mut a;", "cannot store a borrow"),
         ("assert a==x;", "invalid comparison"),
     ] {
         session.reject_at_seed_offset(
@@ -1017,7 +1027,7 @@ fn record_diagnostics(session: &Session) {
         ),
         ("assert p==p;", "invalid comparison"),
         ("let n=u64(p);", "expected integer"),
-        ("let n=&p;", "expected vector to borrow"),
+        ("let n=&p;", "expected an array to borrow"),
     ] {
         let src =
             format!("struct Pair{{x:i64,y:u8}} fn f(p:Pair){{{body}return;}} fn main(){{return;}}");
