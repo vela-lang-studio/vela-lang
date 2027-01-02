@@ -38,6 +38,10 @@ fn main() -> i64
 }
 ```
 
+## 测试项目
+
+在 `tests/*.xeno` 中为每个测试编写独立的 `fn main()`。使用 [`xeno test --locked --offline`](project-tests.md) 运行，支持 `--jit` 和 `--native`。加 `--verified` 或 `--total` 时，全部测试与依赖检查成功后才执行首个测试。测试入口共用根项目的依赖快照和锁。
+
 ## 包内和跨包调用
 
 同一包内直接写 `helper()`，可以在函数声明前调用它。跨包写 `包名::函数名()`，并且必须同时满足两条条件。
