@@ -154,6 +154,70 @@ fn a_locked_consumer_receives_the_same_c_bytes_as_the_streaming_compiler() {
 }
 
 #[test]
+fn literal_divisors_need_no_dynamic_branch_and_never_affect_the_next_function() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    consumer(dir);
+    compiler(dir, "c");
+    // Each pair reuses the same temporary number for distinct right operands.
+    let dep = r#"pub fn thirds(x:i64)->i64 {return x/3;}
+        pub fn divide(x:i64,y:i64)->i64 {return x/y;}
+        pub fn mod5(x:u64)->u64 {return x%u64(5);}
+        pub fn rem(x:u64,y:u64)->u64 {return x%y;}"#;
+    let root = r#"fn main()->i64 {
+        let y=io::read();
+        assert dep::mod5(u64(0xffff_ffff_ffff_ffff))==u64(0);
+        if y<0 {return dep::divide(-9223372036854775808,y);}
+        if y==7 {return dep::thirds(126);}
+        if y==8 {return i64(dep::rem(u64(42),u64(0)));}
+        return dep::divide(84,y);
+    }"#;
+    let input = format!(
+        "#!xeno-project-v1\n2\ndep {} 0\n{dep}\napp {} 1 0\n{root}\n",
+        dep.len(),
+        root.len()
+    );
+    let streamed = success(emit(dir, &mut Command::new(dir.join("c")), &input));
+    let file = dir.join("out.c");
+    success(emit(
+        dir,
+        Command::new(dir.join("consumer")).arg(&file),
+        &input,
+    ));
+    assert_eq!(fs::read(&file).unwrap(), streamed);
+    let text = String::from_utf8(streamed).unwrap();
+    assert_eq!(text.matches("__builtin_constant_p(").count(), 2);
+    assert_eq!(text.matches("\"division by zero\"").count(), 2);
+    let exe = dir.join("app");
+    success(
+        Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(["-std=c11", "-O3", "-Werror", "-Isrc/backends/c"])
+            .arg(file)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap(),
+    );
+    for input in ["\x07", "\x02"] {
+        assert_eq!(success(emit(dir, &mut Command::new(&exe), input)), b"42\n");
+    }
+    for (input, op, message) in [
+        ("", "/y", "integer overflow"),
+        ("\0", "/y", "division by zero"),
+        ("\x08", "%y", "division by zero"),
+    ] {
+        let failed = emit(dir, &mut Command::new(&exe), input);
+        let pos = dep.find(op).unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(failed.stdout.is_empty());
+        assert_eq!(
+            failed.stderr,
+            format!("xeno: byte {pos}: {message}\n").as_bytes()
+        );
+    }
+}
+
+#[test]
 fn a_library_frame_requires_permission_for_imports_and_retains_c_callbacks_and_layouts() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
