@@ -6,6 +6,9 @@ typedef struct {
     int64_t len;
 } xeno_rt_str;
 
+struct xeno_rt_slice { const void *data; int64_t len; };
+struct xeno_rt_mut_slice { void *data; int64_t len; };
+
 #ifdef xeno_rt_freestanding
 #define xeno_rt_fail(offset, reason) __builtin_trap()
 #else

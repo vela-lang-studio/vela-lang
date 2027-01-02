@@ -149,15 +149,6 @@ impl Program {
         {
             out.push_str(include_str!("native/record_copy.h"));
         }
-        if self
-            .functions
-            .iter()
-            .any(|f| f.locals.iter().any(|l| matches!(l.ty, Ty::Slice(_))))
-            || !self.arrays.is_empty()
-        {
-            out.push_str("struct xeno_rt_slice { const void *data; int64_t len; };\n");
-            out.push_str("struct xeno_rt_mut_slice { void *data; int64_t len; };\n");
-        }
         self.declare_records(&mut out, false);
         for (id, function) in self.functions.iter().enumerate() {
             writeln!(out, "{};", signature(self, id, function)).unwrap();
