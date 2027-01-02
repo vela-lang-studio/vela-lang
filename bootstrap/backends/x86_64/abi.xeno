@@ -47,3 +47,37 @@ fn export_main(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
     machine(out, "4c8b65f8c931c0c3"); // mov r12, [rbp-8] / leave / xor eax, eax / ret
     return;
 }
+
+// SysV argument registers are caller-saved. Stack arguments follow in
+// increasing order above the aligned stack pointer at the call site.
+fn pass_word(out: &mut Vec<i64>, index: i64) {
+    if index == 0 { machine(out, "4889c7"); } // mov rdi, rax
+    if index == 1 { machine(out, "4889c6"); } // mov rsi, rax
+    if index == 2 { machine(out, "4889c2"); } // mov rdx, rax
+    if index == 3 { machine(out, "4889c1"); } // mov rcx, rax
+    if index == 4 { machine(out, "4989c0"); } // mov r8, rax
+    if index == 5 { machine(out, "4989c1"); } // mov r9, rax
+    if index >= 6 { store_on_stack(out, 8, 8 * (index - 6)); }
+    return;
+}
+
+// Each used import has one private adapter. Internal calls to it use the
+// ordinary label chain. Only its final call needs a linker relocation.
+fn import_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64) -> i64 {
+    scalar_signature(functions, f);
+    define(out, 3 + f);
+    machine(out, "554889e54883e4f0"); // push rbp / mov rbp, rsp / and rsp,-16
+    let count = vec::get(functions, f + 3);
+    if count > 6 { reserve_result(out, round_up(count - 6, 2)); }
+    let mut i = 0;
+    while i < count {
+        machine(out, "488b85"); // mov rax, [rbp+offset]
+        dword(out, 16 + (count - i - 1) * 8);
+        pass_word(out, i);
+        i = i + 1;
+    }
+    let call = branch(out, 0xe8);
+    extend(out, vec::get(functions, f + 1));
+    machine(out, "c9c3"); // leave / ret
+    return call;
+}

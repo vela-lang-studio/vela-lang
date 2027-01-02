@@ -80,6 +80,33 @@ impl Session {
         path
     }
 
+    fn client(&self, source: &str, client: &str) -> PathBuf {
+        let obj = self.object(source, "unit.o");
+        let header = xeno::compile(source).unwrap().c_header();
+        fs::write(self.path("api.h"), header).unwrap();
+        fs::write(
+            self.path("client.c"),
+            format!("#include \"api.h\"\n{client}"),
+        )
+        .unwrap();
+        success(
+            compiler()
+                .args([
+                    "-std=c11",
+                    "-O3",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-pedantic-errors",
+                ])
+                .arg(self.path("client.c"))
+                .arg(&obj)
+                .arg("-o")
+                .arg(self.path("program")),
+        );
+        obj
+    }
+
     fn link(&self, object: &Path, flags: &[&str]) {
         success(
             compiler()
@@ -208,5 +235,134 @@ fn library_host_access_is_rejected_at_the_builtin_without_object_bytes() {
             format!("\n#error byte {offset} host operations require an executable\n"),
             "{source}"
         );
+    }
+}
+
+#[test]
+fn called_imports_need_real_linker_resolution() {
+    let session = Session::bootstrap();
+    let src = include_str!("../examples/ffi/use_host.xeno");
+    let obj = session.object(&format!("extern \"C\" fn unused_symbol();\n{src}"), "app.o");
+    let rel = String::from_utf8(success(Command::new("readelf").args(["-rW"]).arg(&obj))).unwrap();
+    assert!(
+        rel.contains("R_X86_64_PLT32") && rel.contains("c_add - 4"),
+        "{rel}"
+    );
+    let undef = String::from_utf8(success(Command::new("nm").arg("-u").arg(&obj))).unwrap();
+    assert_eq!(undef.trim(), "U c_add");
+    let fail = compiler()
+        .arg(&obj)
+        .arg("-o")
+        .arg(session.path("missing"))
+        .output()
+        .unwrap();
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stderr).contains("c_add"));
+    for flag in ["-pie", "-static"] {
+        session.link(&obj, &[flag, "examples/ffi/host.c"]);
+        let out = session.invoke("program", b"");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"42\n");
+    }
+}
+
+#[test]
+fn integer_callbacks_cross_both_registers_and_stack() {
+    use std::fmt::Write;
+    let session = Session::bootstrap();
+    let mut source = String::from(
+        r#"
+        extern "C" fn host(a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i64,h:u64,i:u8);
+        pub extern "C" fn mix(a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i64,h:u64,i:u8)
+            requires a==i8(-128) && i==u8(42);
+        {host(a,b,c,d,e,f,g,h,i);return;}
+        pub extern "C" fn answer()->i64{return 42;}
+        extern "C" fn unused();
+    "#,
+    );
+    let mut client = String::from(
+        r#"
+        #include <stdlib.h>
+        #include <stdio.h>
+        void host(int8_t a,uint8_t b,int16_t c,uint16_t d,int32_t e,uint32_t f,int64_t g,uint64_t h,uint8_t i){
+            if(a!=INT8_MIN || b!=UINT8_MAX || c!=INT16_MIN || d!=UINT16_MAX ||
+                e!=INT32_MIN || f!=UINT32_MAX || g!=INT64_MIN || h!=UINT64_MAX || i!=answer()) abort();
+            putchar('A');
+        }"#,
+    );
+    let mut main = String::from(
+        r#"int main(void){
+        mix(INT8_MIN,UINT8_MAX,INT16_MIN,UINT16_MAX,INT32_MIN,UINT32_MAX,INT64_MIN,UINT64_MAX,42);
+    "#,
+    );
+    for bits in [8, 16, 32, 64] {
+        for (prefix, cty, bound) in [
+            ("i", "int", format!("INT{bits}_MIN")),
+            ("u", "uint", format!("UINT{bits}_MAX")),
+        ] {
+            let ty = format!("{prefix}{bits}");
+            let c = format!("{cty}{bits}_t");
+            writeln!(
+                source,
+                r#"extern "C" fn send_{ty}(x:{ty})->{ty};
+                pub extern "C" fn pass_{ty}(x:{ty})->{ty}{{
+                    let answer=send_{ty}(x);
+                    assert answer==x;
+                    return send_{ty}(answer);
+                }}"#
+            )
+            .unwrap();
+            writeln!(
+                client,
+                "{c} send_{ty}({c} x){{if(x!={bound}) abort(); return x;}}"
+            )
+            .unwrap();
+            writeln!(main, "if(pass_{ty}({bound})!={bound}) return 1;").unwrap();
+        }
+    }
+    let obj = session.client(&source, &format!("{client}\n{main}return 0;}}"));
+    let out = session.invoke("program", b"");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"A");
+    let rel = String::from_utf8(success(Command::new("readelf").args(["-rW"]).arg(obj))).unwrap();
+    assert_eq!(rel.matches("R_X86_64_PLT32").count(), 9);
+}
+
+#[test]
+fn project_linker_selects_archive_members_and_resolves_shared_dependencies() {
+    let session = Session::bootstrap();
+    session.object(r#"pub extern "C" fn add(n:i64)->i64{return n+1;}"#, "add.o");
+    session.object(
+        r#"extern "C" fn missing();
+        pub extern "C" fn never_called(){missing();return;}"#,
+        "unused.o",
+    );
+    session.object(
+        r#"extern "C" fn add(n:i64)->i64;
+        pub extern "C" fn answer()->i64{return add(41);}"#,
+        "api.o",
+    );
+    session.object(
+        r#"extern "C" fn answer()->i64;
+        fn main()->i64{return answer();}"#,
+        "app.o",
+    );
+    let link = |kind: &str, name: &str, objects: &[&str]| {
+        success(
+            Command::new(env!("CARGO_BIN_EXE_xeno"))
+                .current_dir(session.work.path())
+                .args(["link", "--emit", kind, "-o", name])
+                .args(objects),
+        );
+    };
+    link("static", "libadd.a", &["add.o", "unused.o"]);
+    link("exe", "from_archive", &["app.o", "api.o", "libadd.a"]);
+    link("shared", "libadd.so", &["add.o"]);
+    link("shared", "libapi.so", &["api.o", "libadd.so"]);
+    link("exe", "from_shared", &["app.o", "libapi.so"]);
+    for exe in ["from_archive", "from_shared"] {
+        let out = session.invoke(exe, b"");
+        assert!(out.status.success(), "{exe}: {out:?}");
+        assert_eq!(out.stdout, b"42\n");
     }
 }
