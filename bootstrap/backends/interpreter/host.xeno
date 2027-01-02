@@ -54,6 +54,11 @@ fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, po
         return 1;
     }
     let path = vm_to_bytes(heap, arg, pos);
+    if kind == 22 {
+        let expected = vm_to_bytes(heap, second, pos);
+        let replacement = vm_to_bytes(heap, third, pos);
+        return vm_flag(fs::replace(&path, &expected, &replacement));
+    }
     if kind == 20 {
         if !fs::lock(&path, second != 0) { return 0; }
         state[1] = 1;

@@ -8,6 +8,14 @@ mod fixture;
 #[path = "bootstrap_project/stages.rs"]
 mod stages;
 
+fn with_path(path: &std::path::Path) -> String {
+    let mut source = "fn main()->i64 {let mut path=vec::new(u8);".to_string();
+    for byte in path.as_os_str().as_encoded_bytes() {
+        source.push_str(&format!("vec::push(&mut path,u8({byte}));"));
+    }
+    source
+}
+
 #[test]
 fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     let overflow = "fn main()->i64 {return 9223372036854775807+1;}";
@@ -25,10 +33,7 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
     let bundle = fixture::run(&loader, &input).unwrap();
     assert_eq!(bundle, expected);
     let root = tempfile::tempdir().unwrap();
-    let mut lock = "fn main()->i64 {let mut path=vec::new(u8);".to_string();
-    for byte in root.path().as_os_str().as_encoded_bytes() {
-        lock.push_str(&format!("vec::push(&mut path,u8({byte}));"));
-    }
+    let mut lock = with_path(root.path());
     lock.push_str("assert fs::lock(&path,true);assert !fs::lock(&path,false);assert fs::unlock();assert !fs::unlock();assert fs::lock(&path,false);return 42;}");
     let mut cases: Vec<(&[u8], i32, &[u8])> = vec![
         (lock.as_bytes(), 0, b"42\n"),
@@ -41,6 +46,15 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
         (b"fn main()->i64 {let n=u64(0xffffffffffffffff); return i64(n / u64(0x600000000000000));}",0,b"42\n"),
         (overflow.as_bytes(),1,error.as_bytes()),
     ];
+    let file = root.path().join("bytes");
+    std::fs::write(&file, b"\xff").unwrap();
+    let mut replace = with_path(&file);
+    replace.push_str(
+        "let mut old=vec::new(u8);vec::push(&mut old,u8(255));let next=vec::new(u8);
+        assert !fs::replace(&path,&next,&next);assert fs::replace(&path,&old,&next);
+        assert !fs::replace(&path,&old,&next);assert fs::replace(&path,&next,&old);return 42;}",
+    );
+    cases.push((replace.as_bytes(), 0, b"42\n"));
     let mut examples: Vec<_> = std::fs::read_dir("examples/verified")
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -64,6 +78,7 @@ fn both_second_generations_execute_checked_bytecode_without_external_tools() {
         cases.push((source.as_bytes(), 0, expected));
     }
     stages::generations(&packed(), &cases);
+    assert_eq!(std::fs::read(file).unwrap(), b"\xff");
     std::fs::File::open(root.path())
         .unwrap()
         .try_lock()

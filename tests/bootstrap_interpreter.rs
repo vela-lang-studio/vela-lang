@@ -259,6 +259,11 @@ fn host_paths_and_binary_data_obey_the_same_create_and_read_contract() {
         assert !fs::read(&dir,&mut output);
         assert vec::len(&output)==3;
         io::write(i64(vec::get(&output,1)));
+        let next=vec::new(u8);
+        assert !fs::replace(&file,&next,&next);
+        assert fs::replace(&file,&output,&next);
+        assert !fs::replace(&file,&data,&next);
+        assert fs::replace(&file,&next,&data);
         return 42;
     }";
     let data = b"\0\xffX";
