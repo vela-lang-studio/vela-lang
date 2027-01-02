@@ -10,12 +10,15 @@
 | `io::println(value)` | 同上，并追加换行 |
 | `text::len(s: str) -> i64` | UTF-8 字节数，包括嵌入的零字节 |
 | `text::byte(s: str, i: i64) -> i64` | 从零开始的字节索引，越界陷阱 |
-| `vec::new() -> Vec<i64>` | 新建空向量，所有权属于接收方 |
-| `vec::len(xs: &Vec<i64>) -> i64` | 元素数量 |
-| `vec::get(xs: &Vec<i64>, i: i64) -> i64` | 复制第 i 个元素，越界陷阱 |
-| `vec::set(xs: &mut Vec<i64>, i: i64, v: i64)` | 原地替换第 i 个元素，越界陷阱 |
-| `vec::push(xs: &mut Vec<i64>, v: i64)` | 追加一个元素，允许重新分配内存 |
-| `vec::pop(xs: &mut Vec<i64>) -> i64` | 移除并返回末元素，空向量陷阱 |
+| `vec::new() -> Vec<i64>` | 新建默认整数向量 |
+| `vec::new(T) -> Vec<T>` | 用定宽整数类型名指定元素类型，所有权属于接收方 |
+| `vec::len(xs: &Vec<T>) -> i64` | 元素数量 |
+| `vec::get(xs: &Vec<T>, i: i64) -> T` | 复制第 i 个元素，越界陷阱 |
+| `vec::set(xs: &mut Vec<T>, i: i64, v: T)` | 原地替换第 i 个元素，越界陷阱 |
+| `vec::push(xs: &mut Vec<T>, v: T)` | 追加一个元素，允许重新分配内存 |
+| `vec::pop(xs: &mut Vec<T>) -> T` | 移除并返回末元素，空向量陷阱 |
+
+`T` 在表中代表 `i8`、`u8`、`i16`、`u16`、`i32`、`u32`、`i64` 或 `u64`。源码写具体类型名。例如 `let mut bytes = vec::new(u8);` 创建一个 `Vec<u8>`，追加一个字节写作 `vec::push(&mut bytes, u8(42));`。构造时确定的类型随所有权移动和调用借用传递。省略类型一律使用 `i64`。参见[整数向量](typed-vectors.md)和[完整示例](../examples/verified/owned_bytes.vela)。
 
 ## 数值与对齐
 
