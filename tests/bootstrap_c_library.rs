@@ -80,6 +80,53 @@ fn compile_and_run(dir: &Path, client: Option<&str>) -> Vec<u8> {
 }
 
 #[test]
+fn both_c_emitters_preserve_padded_bytes_across_vector_growth() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    compiler(dir, "c");
+    let source = r#"fn main() {
+        let mut bytes=env::arg(0);
+        vec::push(&mut bytes,u8(42));
+        while vec::len(&bytes)%16!=12 { vec::push(&mut bytes,u8(0)); }
+        let mut i=0;
+        while i<4 { vec::push(&mut bytes,u8(i)); i=i+1; }
+        let mut j=0;
+        while j<vec::len(&bytes) { io::write(i64(vec::get(&bytes,j))); j=j+1; }
+        return;
+    }"#;
+    let seed = xeno::compile(source)
+        .unwrap()
+        .emit_c(xeno::NativeTarget::Executable)
+        .unwrap();
+    let streamed = success(emit(dir, &mut Command::new(dir.join("c")), source));
+    for code in [seed.as_bytes(), &streamed] {
+        let file = dir.join("bytes.c");
+        let app = dir.join("bytes");
+        fs::write(&file, code).unwrap();
+        success(
+            Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+                .args(["-std=c11", "-O3", "-Werror", "-Isrc/backends/c"])
+                .arg(&file)
+                .arg("-o")
+                .arg(&app)
+                .output()
+                .unwrap(),
+        );
+        for (len, total) in [(0, 16), (11, 16), (12, 32), (15, 32), (4096, 4112)] {
+            let arg = "x".repeat(len);
+            let mut expected = arg.as_bytes().to_vec();
+            expected.push(42);
+            expected.resize(total - 4, 0);
+            expected.extend([0, 1, 2, 3]);
+            assert_eq!(
+                success(child::output(Command::new(&app).arg(arg))),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn a_locked_consumer_receives_the_same_c_bytes_as_the_streaming_compiler() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
