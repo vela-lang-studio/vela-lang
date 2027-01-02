@@ -642,3 +642,6 @@ mod borrow;
 
 #[path = "toolchain/replay_core.rs"]
 mod replay_core;
+
+#[path = "toolchain/error_stream.rs"]
+mod error_stream;

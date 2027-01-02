@@ -129,9 +129,11 @@ fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
             source_check(s, n == 0, name, "invalid arguments");
             return 14;
         }
-        if matches(s, member, "write") {
+        let diagnostic = matches(s, member, "write_err");
+        if diagnostic || matches(s, member, "write") {
             source_check(s, n == 1, name, "invalid arguments");
             require_kind(s, type_of(vec::get(args, 0)), 14, first_pos);
+            if diagnostic { return 2; }
             return 0;
         }
         let newline = matches(s, member, "println");
