@@ -297,8 +297,9 @@ fn is_slice(ty: i64) -> bool {
     return ty >= 0x9000_0000 && ty < 0xa000_0000;
 }
 
-// A vector occupies one machine word. The tag retains the integer item
-// type and whether this is an owner (0), shared (1) or exclusive (2) loan.
+// In the direct emitter, a vector occupies one machine word. The type
+// stores the integer item and the owner's (0), shared (1) or exclusive (2)
+// permission. C uses a descriptor for the owner and pointers for loans.
 fn vector_type(item: i64, borrow: i64) -> i64 {
     return 0xa000_0000 + 16 * borrow + item;
 }
@@ -307,12 +308,16 @@ fn is_vector(ty: i64) -> bool {
     return ty >= 0xa000_0000;
 }
 
+fn vector_permission(ty: i64) -> i64 {
+    return (ty >> 4) & 3;
+}
+
 fn is_owner(ty: i64) -> bool {
-    return is_vector(ty) && ty < 0xa000_0010;
+    return is_vector(ty) && vector_permission(ty) == 0;
 }
 
 fn is_vector_borrow(ty: i64) -> bool {
-    return ty >= 0xa000_0010;
+    return is_vector(ty) && vector_permission(ty) != 0;
 }
 
 // Records, arrays and slice descriptors are passed in place on the stack.
@@ -329,7 +334,8 @@ fn is_indexed(ty: i64) -> bool {
 }
 
 fn is_exclusive(ty: i64) -> bool {
-    return ty >= 0xa000_0020 || is_slice(ty) && (ty & 16) != 0;
+    if is_vector(ty) { return vector_permission(ty) == 2; }
+    return is_slice(ty) && (ty & 16) != 0;
 }
 
 fn slice_type(element: i64, exclusive: bool) -> i64 {
@@ -501,6 +507,12 @@ fn write_name(s: &Vec<i64>, name: i64) {
     return;
 }
 
+fn write_integer_name(ty: i64) {
+    if is_signed(ty) { io::print("i"); } else { io::print("u"); }
+    io::print(width(ty));
+    return;
+}
+
 fn write_kind(ty: i64) {
     if is_indexed(ty) {
         if is_slice(ty) { io::print("&"); }
@@ -513,10 +525,7 @@ fn write_kind(ty: i64) {
         }
         io::print("]");
     } else {
-        if is_integer(ty) {
-            if is_signed(ty) { io::print("i"); } else { io::print("u"); }
-            io::print(width(ty));
-        }
+        if is_integer(ty) { write_integer_name(ty); }
         if is_record(ty) { io::print("struct"); }
         if ty == 0 { io::print("()"); }
         if ty == 2 { io::print("bool"); }
@@ -2282,8 +2291,11 @@ fn signature(functions: &Vec<i64>, f: i64) {
 
 fn temp(id: i64) {
     io::print("t");
-    // The counter alone guarantees uniqueness. Preserve the old type suffix.
-    io::print((id >> 32) * 16 + (id & 15));
+    // Keep vector temporary names stable across a compiler upgrade.
+    let ty = type_of(id);
+    let mut suffix = ty & 15;
+    if is_vector(ty) { suffix = 4 + vector_permission(ty); }
+    io::print((id >> 32) * 16 + suffix);
     return;
 }
 
@@ -2348,7 +2360,7 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
             let item = element_type(type_of(vec::get(args, 0)));
             if item != 14 {
                 io::print("_");
-                write_kind(item);
+                write_integer_name(item);
             }
         }
     }
