@@ -88,6 +88,18 @@ fn link_client(session: &Session, source: &str, client: &str) {
 }
 
 fn link_example(session: &Session, name: &str) {
+    // A project header in the generated file's directory can have the same
+    // basename as either runtime header.
+    fs::write(
+        session.work.path().join("runtime.h"),
+        "#error wrong runtime header\n",
+    )
+    .unwrap();
+    fs::write(
+        session.work.path().join("buffers.h"),
+        "#error wrong buffer header\n",
+    )
+    .unwrap();
     let source = fs::read_to_string(format!("examples/ffi/{name}.xeno")).unwrap();
     let client = fs::read_to_string(format!("examples/ffi/{name}.c")).unwrap();
     let body = client

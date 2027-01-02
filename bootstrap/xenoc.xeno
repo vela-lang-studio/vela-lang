@@ -3563,7 +3563,7 @@ fn c_linkage() -> bool {
 }
 
 fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    io::println("#include \"runtime.h\"");
+    io::println("#include <runtime.h>");
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
         write_record(out, s, functions, ty);
@@ -3578,7 +3578,7 @@ fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: 
             let item = vec::get(functions, i + 1);
             declare_sequence(out, functions, item);
             if !buffers && abi(functions, f) == 2 && is_slice(item) {
-                io::println("#include \"buffers.h\"");
+                io::println("#include <buffers.h>");
                 buffers = true;
             }
             i = i + 2;
