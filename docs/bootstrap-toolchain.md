@@ -4,7 +4,7 @@
 
 ## 构建和复验
 
-在 Linux x86-64 仓库根目录运行。首次启动使用 Rust 种子、Python 3 和 GNU binutils。复验使用 Node.js 24.20.0、Z3 和支持[独占新建](host.md)的临时目录。已有种子可用 `XENO` 指定，否则脚本从锁定的 Cargo 依赖构建。`-o` 可省略，指定时须使用不存在的文件名。
+在 Linux x86-64 仓库根目录运行。首次启动使用 Rust 种子、Python 3 和 GNU binutils。复验使用 Node.js 24.20.0、Z3、Lean 4.19.0、GNU `env` 与 `timeout`、util-linux `prlimit` 和支持[独占新建](host.md)的临时目录。已有种子可用 `XENO` 指定，否则脚本从锁定的 Cargo 依赖构建。`-o` 可省略，指定时须使用不存在的文件名。
 
 ```sh
 set -eu
@@ -17,7 +17,7 @@ export X="$d/xeno"
 cmp "$X" "$d/next"
 ```
 
-[复验脚本](../scripts/bootstrap-toolchain.sh)删除种子副本，再用新驱动按仓库里的文件重建。它清空编译进程环境，令 `PATH` 指向不存在的目录，比较三次项目组装结果、三代可执行文件和保留对象再链接的可执行文件。Node 和 Z3 只在需要相应功能的步骤通过显式路径调用。脚本最后确认错误的后置条件会阻止构建产物发布。
+[复验脚本](../scripts/bootstrap-toolchain.sh)删除种子副本，再用新驱动按仓库里的文件重建。它清空编译进程环境，令 `PATH` 指向不存在的目录，比较三次项目组装结果、三代可执行文件和保留对象再链接的可执行文件。Node、Z3 和 Lean 只在需要相应功能的步骤通过显式路径调用。脚本最后确认错误的后置条件会阻止构建产物发布。
 
 沿用上面的目录。以下命令对同一份锁定源码进行解释、即时编译、验证和原生构建。
 
@@ -34,6 +34,25 @@ node --liftoff-only scripts/wasm.cjs "$d/app.wasm"
 
 四种执行方式都应输出 `42`。`verify` 和要求验证的 `build` 会额外报告检查结果。显式 `--solver PATH` 接受含 `/` 的受信任程序路径。省略时驱动通过 `/usr/bin/env` 查找 `z3`。`--jit --node PATH` 接受绝对路径，默认从当前 `PATH` 找到 `node`。命令调用可信工具，工具搜索路径也必须可信。
 
+## 从源码到可复验的机器码
+
+在前面创建的临时目录里，先以手写证明认证一个导出的函数，再用独立的自动路径复核同一对象。
+
+```sh
+"$X" build proof/examples/successor.xeno --emit certified-obj \
+    --proof proof/examples/successor.lean --emit-lean "$d/hand.lean" -o "$d/successor.o"
+"$X" verify proof/examples/successor.xeno --object "$d/successor.o" \
+    --emit-lean "$d/auto.lean"
+lean -DwarningAsError=true "$d/hand.lean"
+lean -DwarningAsError=true "$d/auto.lean"
+```
+
+两条命令均要求单文件，并遵守[受证 AMD64 子集](bootstrap-certificates.md)。`--proof` 指定手写证明项，检查源契约与指令的组合定理 `Certified`，不启动 Z3。省略时，先用 Z3 验证总正确性，再由 Lean 检查指令精化定理 `Preserves`。单独重放自动生成的 Lean 文件不能替代源契约证明。`verify --object` 检查读入的对象，`build --emit certified-obj` 检查内存中将要发布的同一份字节。两者均不接受普通 `--verified`、`--total`、`--lib`、`--allow-ffi`、`--link` 或 `--emit-smt` 选项。
+
+[宿主适配](../bootstrap/cli/toolchain/linux_tools.xeno)从 `/` 运行受信任的 Lean，清除 `LEAN_PATH` 和 `LEAN_SRC_PATH`，标准输入只传入生成的完整证明文件。默认查找 `lean`，也可指定 `--lean` 绝对路径。限制为 30 秒、超时后 1 秒强制结束，单个输出文件上限为 65,536 字节。非零退出、标准错误非空、定理数不符、未知公理和额外输出均失败。检查器、工具搜索路径和宿主运行环境属于可信基。详细限制见[证书模型](certificates.md)。
+
+只有全部检查通过才独占创建可选的 `.lean` 文件和目标文件。双输出时先检查对象父目录和已有名字，再创建证明、最后发布对象。两个文件分别独占创建，写入中断、权限变化或并发写者可能只留下已经核验过的证明文件，应检查命令状态。输出目录须可读写。
+
 ## 包和入口
 
 [组合清单](../bootstrap/toolchain)的每行给出包的来源、独立入口和包入口。首行选择驱动，生成应用包 `xeno` 和 `src/main.xeno`。后续各行形成直接的路径依赖和独立的 `src/lib.xeno`。仅作为库使用的适配器用 `-` 标记没有独立入口的情况。普通项目使用自己的 `Xeno.toml`，无需接触编译器的源码清单。
@@ -45,6 +64,7 @@ node --liftoff-only scripts/wasm.cjs "$d/app.wasm"
 | [Wasm](bootstrap-wasm.md) | 生成模块字节 | 向构建命令返回模块，向 JIT 同时给出入口位置和输入需求 |
 | [即时编译](bootstrap-jit.md) | 仅作为库使用 | 执行随包内嵌的运行器，检查事件与退出状态 |
 | [验证](bootstrap-verification.md) | 生成并逐项回放 SMT 查询 | 对同一份输入执行生成与检查，独立于宿主的进程选项 |
+| [证书](bootstrap-certificates.md) | 生成对象、反射和检查 Lean 报告 | 按相同源码快照分别处理候选字节、定理和公理清单 |
 
 每个包的私有名字互相隔离。共享前端按同一份源码清单组装到需要它的包，源码只有一处维护，但程序中存在多份专门化的前端。各后端通过编译期选择的函数实现配合前端。当前没有运行时插件加载或跨包消除重复机器码。
 
@@ -54,10 +74,13 @@ node --liftoff-only scripts/wasm.cjs "$d/app.wasm"
 
 - `run` 默认使用受资源预算限制的[解释器](bootstrap-interpreter.md)。`--` 后的参数按原始字节传递。`--jit` 不接受程序参数，输入按批次收集。模块没有导入读取操作时，驱动不会等待标准输入结束。引擎不可用、启动异常、协议损坏或程序陷阱都以失败结束。
 - `verify` 对整个输入生成查询。`--total` 额外检查终止性。`build --verified` 在编译同一份快照前进行部分正确性检查，`build --total` 要求总正确性。仅在工具退出码为零、标准错误为空且[响应重放](../bootstrap/verification/replay.xeno)通过后发布结果。`--emit-smt` 只保存成功核验的查询，不能将回放文件替换为任意用户输入。
+- 项目验证摘要会带上快照选取的 `src/main.xeno` 或 `src/lib.xeno` 路径，包括自动选择的库。反例诊断可以复询第一条失败义务的前缀，恢复标量实参，未知结果则询问原因。复询不能将失败更改为成功，不额外发布结果。
 - Z3 单次查询 5 秒，进程使用 Z3 的 30 秒预算。外部工具的具体实现和宿主环境仍受信任。未知、超时、不支持的模型、外部调用和额外响应都不能产生验证成功的结果。源程序证明和[受证机器码](bootstrap-certificates.md)的范围分别说明。
 - [独立链接](bootstrap-linker.md)、[依赖编辑](bootstrap-edits.md)、`check`、`pack` 继续由同一份原生驱动实现。暂不提供所有种子选项和增量缓存。执行和产物目标的选择分开，未增加跨平台原生编译选项。
 
 ## 可复现证据
+
+在 `889302a` 上，加入运行时汇编器和证书库后的六包源码为 1,289,925 字节。三代可执行文件和显式重链接结果均为 1,413,120 字节，SHA-256 为 `0a7dc00110c568d50c2fc8128352d5ba5841d3b52260beaa348b38aa915d7594`。[实测命令](../tests/selfhost/toolchain/evidence.rs)覆盖实际手证、自动复查、输入篡改、额外响应、宿主异常、双入口、陈旧输出与 Wasm 包装。
 
 在 `19eefd4` 上，五个包的 Xeno 源码共 891,321 字节。三代可执行文件及重新链接产物均为 974,848 字节，SHA-256 为 `2923a6b468016cf4352c0fce5659b12e7efd3fe27c028a1c2211e9b8ac0e35c0`。两次带 `--locked` 的重建耗时 0.60、0.52 秒，包含进程启动和写入，不含最初组装。样本只适用于这台机器和该提交。固定点能检验重建稳定性，无法排除各代共有的问题。
 

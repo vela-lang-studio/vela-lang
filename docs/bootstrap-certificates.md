@@ -2,6 +2,8 @@
 
 对应 [V09b、V09c、V09d、V10、V13、V15、V16、V17、V18](requirements.md)。独立的 `--certificate` 目标接受单文件源码、Linux AMD64 System V 的 ELF64 可重定位文件和手写 Lean 证明。它用 Xeno 生成候选对象，也能复核给定对象的布局与指令，生成可独立审阅的 Lean 文件。外部 Lean 4.19.0 按[同一套机器模型](certificates.md)复核，证明目标包含对象中的指令字节。手写证明路径不使用 Z3。自动路径额外执行一次源级 SMT 总正确性验证。
 
+已有[统一工具链](bootstrap-toolchain.md#从源码到可复验的机器码)时，可直接运行 `build --emit certified-obj` 与 `verify --object`。以下保留独立流式程序的复验方法，便于比较两条调用路径。
+
 ## 从仓库根目录复验手写证明
 
 下例需要已有二代编译器，构建方法见[自举验证器](bootstrap-verification.md)。已有证书工具时，只需要手写证明、源码、Lean 和脚本所用的宿主命令即可产生经过复核的可重定位文件。下面也使用 C 编译器链接示例。
@@ -108,3 +110,7 @@ bootstrap/verification/certificate/check.sh "$work/certificate" --auto "$auto/ve
 架构复查确认三个入口共用受检反射，公理检查也会拒绝模型之外的程序。只有构造候选对象会调用机器码编码器。定理直接借用调用方传入的对象，目标字节序和对象检查留在专用后端。自动模式曾能悄悄忽略手写证明，现在会明确拒绝这种输入。
 
 [两包测试](../tests/bootstrap_verify/certificate_api.rs)在同一进程中依次调用三个入口，对十六个示例逐字节核对候选对象、手写和自动两种 Lean 文本，另用构造的报告验证一条或五条定理的检查顺序。改动首条指令后，两种文本都会包含变更后的字节，[外部 Lean 回归](../tests/bootstrap_verify/certificate.rs)拒绝该对象。另实测 16 份候选对象、16 份手写 Lean 文件以及四份自动 Lean 文件均与原种子产物逐字节相同。
+
+### 统一的六包驱动
+
+对 `889302a` 的三代工具用 `build --emit certified-obj --proof` 和 `--emit-lean` 重放全部 16 组手证，对象与定理文件逐字节等于独立工具的既有结果。GCC 和 Clang 各自链接[真实 C 调用者](../proof/examples/linked.c)并运行通过。再用 `verify --object` 对同一批原始对象独立执行自动路径。15 组通过，`batch_remainder` 在 5 秒单次预算内未得到解。复询核对相同前缀后求解器明确返回超时，命令失败且未发布自动证明文件。工程组织和宿主适配的变化没有扩大模型范围。
