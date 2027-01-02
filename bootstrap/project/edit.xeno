@@ -227,7 +227,7 @@ fn project_plan(root: &Vec<i64>, manifest: &Vec<i64>, previous: &Vec<i64>, updat
     let mut lock = vec::new();
     if vec::len(previous) != 1 || pkg_byte(previous, 0) != -1 {
         pkg_check(pkg_utf8(previous), "invalid UTF-8 in lock");
-        lock = pkg_lock(previous, &mut nodes, &mut edges);
+        lock = pkg_read_lock(previous, &mut nodes, &mut edges, update);
         let mut i = 0;
         while !update && i < pkg_count(&nodes) {
             let node = pkg_at(&nodes, i);
