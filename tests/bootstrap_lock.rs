@@ -133,7 +133,7 @@ fn vendor_build_metadata_breaks_precedence_ties_in_the_same_order_as_the_seed() 
         "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\nunits='=1.2.0'",
     )
     .unwrap();
-    let mut listing = Vec::new();
+    let mut listing = b" notes\0".to_vec();
     for version in [
         "1.2.0",
         "1.2.0+099",
@@ -359,4 +359,33 @@ fn both_second_generations_verify_pins_before_showing_a_tree() {
             ),
         ],
     );
+}
+
+#[test]
+fn malformed_requests_are_fatal_even_when_an_older_parent_has_no_dependencies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    project::init(root, "answer").unwrap();
+    fs::write(
+        root.join("Xeno.toml"),
+        "[package]\nname='answer'\nversion='1.0.0'\n[dependencies]\nalpha='1'",
+    )
+    .unwrap();
+    package(
+        root,
+        "vendor/alpha/1.9.0",
+        "alpha",
+        "1.9.0",
+        "missing='1..0'",
+    );
+    package(root, "vendor/alpha/1.0.0", "alpha", "1.0.0", "");
+    fs::create_dir(root.join("vendor/missing")).unwrap();
+    let mut input = fixture::file_sequence(root, &["Xeno.toml", "src/main.xeno"]);
+    fixture::read(&mut input, "./vendor/alpha", b"1.9.0\x001.0.0\x00");
+    vendor(&mut input, root, "alpha", "1.9.0");
+    fixture::read(&mut input, "./vendor/missing", b"");
+    vendor(&mut input, root, "alpha", "1.0.0");
+    assert!(project::resolve(&root.join("Xeno.toml"), LockMode::Default).is_err());
+    let error = run_app("project_lock", input).unwrap_err();
+    assert!(error.contains("invalid version"), "{error}");
 }

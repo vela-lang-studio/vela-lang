@@ -207,13 +207,17 @@ fn pkg_identifiers(s: &Vec<i64>, at: i64, limit: i64, pre: bool) -> i64 {
     return i;
 }
 
-// A vendor directory can contain arbitrary file names. No manifest may use
-// the zero-component result returned for non-versions.
-fn pkg_try_version(s: &Vec<i64>, value: pkg_span, partial: bool) -> pkg_version {
-    let invalid = pkg_version {
+fn pkg_no_version() -> pkg_version {
+    return pkg_version {
         major: u64(0), minor: u64(0), patch: u64(0), parts: 0, wildcard: 0,
         pre: pkg_span { start: 0, end: 0 }, build: pkg_span { start: 0, end: 0 }
     };
+}
+
+// A vendor directory can contain arbitrary file names. No manifest may use
+// the zero-component result returned for non-versions.
+fn pkg_try_version(s: &Vec<i64>, value: pkg_span, partial: bool) -> pkg_version {
+    let invalid = pkg_no_version();
     let major = pkg_digits(s, value.start, value.end);
     if major.end < 0 { return invalid; }
     let mut minor = u64(0);
@@ -342,25 +346,26 @@ fn pkg_satisfies(a: pkg_version, b: pkg_version, op: i64, inclusive: bool, cmp: 
 }
 
 fn pkg_matches(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, actual: pkg_version) -> bool {
-    let mut i = pkg_space(s, req.start);
-    if pkg_wildcard(pkg_byte(s, i)) {
-        pkg_check(pkg_space(s, i + 1) == req.end, "invalid version wildcard");
+    let mut i = pkg_space_in(s, req.start, req.end);
+    if i < req.end && pkg_wildcard(pkg_byte(s, i)) {
+        pkg_check(pkg_space_in(s, i + 1, req.end) == req.end, "invalid version wildcard");
         return actual.pre.start == actual.pre.end;
     }
     let mut count = 0;
     let mut allowed = actual.pre.start == actual.pre.end;
     let mut matches = true;
-    while i <= req.end {
-        i = pkg_space(s, i);
-        let mut op = pkg_byte(s, i);
+    while i < req.end {
+        i = pkg_space_in(s, i, req.end);
+        pkg_check(i < req.end, "missing version comparator");
+        let mut op = vec::get(s, i);
         let mut inclusive = false;
         if op == 61 || op == 60 || op == 62 || op == 94 || op == 126 {
             i = i + 1;
-            if (op == 60 || op == 62) && pkg_byte(s, i) == 61 {
+            if (op == 60 || op == 62) && i < req.end && vec::get(s, i) == 61 {
                 inclusive = true;
                 i = i + 1;
             }
-            i = pkg_space(s, i);
+            i = pkg_space_in(s, i, req.end);
         } else {
             op = 0;
         }
@@ -368,14 +373,17 @@ fn pkg_matches(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, actual: pkg_version
         while i < req.end && vec::get(s, i) != 44 && vec::get(s, i) != 32 { i = i + 1; }
         let bound = pkg_parse_version(s, pkg_span { start: start, end: i }, true);
         if op == 0 && bound.wildcard > 0 { op = 61; }
-        let mut cmp = pkg_compare(actual, bound);
-        if cmp == 0 && bound.parts == 3 {
-            if bound.pre.start != bound.pre.end { allowed = true; }
-            cmp = pkg_precedence(lock, actual.pre, s, bound.pre);
+        // Without a selected release, validate every comparator before probing dependencies.
+        if actual.parts != 0 {
+            let mut cmp = pkg_compare(actual, bound);
+            if cmp == 0 && bound.parts == 3 {
+                if bound.pre.start != bound.pre.end { allowed = true; }
+                cmp = pkg_precedence(lock, actual.pre, s, bound.pre);
+            }
+            if !pkg_satisfies(actual, bound, op, inclusive, cmp) { matches = false; }
         }
-        if !pkg_satisfies(actual, bound, op, inclusive, cmp) { matches = false; }
         count = count + 1;
-        i = pkg_space(s, i);
+        i = pkg_space_in(s, i, req.end);
         if i == req.end { return allowed && matches; }
         pkg_check(count < 32 && vec::get(s, i) == 44, "invalid version requirement");
         i = i + 1;
@@ -390,10 +398,14 @@ fn pkg_requirement(s: &Vec<i64>, req: pkg_span, lock: &Vec<i64>, version: pkg_sp
     return;
 }
 
-fn pkg_space(s: &Vec<i64>, at: i64) -> i64 {
+fn pkg_space_in(s: &Vec<i64>, at: i64, limit: i64) -> i64 {
     let mut i = at;
-    while pkg_byte(s, i) == 32 || pkg_byte(s, i) == 9 { i = i + 1; }
+    while i < limit && (vec::get(s, i) == 32 || vec::get(s, i) == 9) { i = i + 1; }
     return i;
+}
+
+fn pkg_space(s: &Vec<i64>, at: i64) -> i64 {
+    return pkg_space_in(s, at, vec::len(s));
 }
 
 fn pkg_trivia(s: &Vec<i64>, at: i64) -> i64 {
