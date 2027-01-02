@@ -61,6 +61,19 @@ fn validate(output: &Path, objects: &[PathBuf]) -> io::Result<()> {
     if !members.eq(objects.iter().filter_map(|path| path.file_name()?.to_str())) {
         return Err(io::Error::other("unexpected archive members or order"));
     }
+    let mut definitions = BTreeSet::new();
+    for line in table.lines() {
+        let mut columns = line.split_whitespace().skip(4);
+        if columns.next() == Some("GLOBAL")
+            && !matches!(columns.nth(1), Some("UND" | "COM"))
+            && let Some(name) = columns.next()
+            && !definitions.insert(name)
+        {
+            return Err(io::Error::other(format!(
+                "duplicate strong archive symbol '{name}'"
+            )));
+        }
+    }
     Ok(())
 }
 

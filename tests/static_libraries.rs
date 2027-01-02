@@ -181,3 +181,294 @@ esac
         assert_eq!(fs::read(dir.join("old.a")).unwrap(), b"keep");
     }
 }
+
+#[test]
+fn archive_members_cannot_provide_ambiguous_symbol_definitions() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for (name, value) in [("one", 1), ("two", 2)] {
+        fs::write(
+            dir.join("api.c"),
+            format!("int different(void) {{ return {value}; }}"),
+        )
+        .unwrap();
+        ok(cc(dir).args(["-c", "api.c", "-o"]).arg(format!("{name}.o")));
+    }
+    fails(
+        xeno(dir).args([
+            "link",
+            "--emit",
+            "static",
+            "one.o",
+            "two.o",
+            "-o",
+            "ambiguous.a",
+        ]),
+        "duplicate strong archive symbol 'different'",
+    );
+    assert!(!dir.join("ambiguous.a").exists());
+}
+
+#[test]
+fn final_links_resolve_archived_xeno_imports_for_c_xeno_and_shared_clients() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("score.xeno"),
+        r#"
+        extern "C" fn bonus(n:i64)->i64;
+        pub extern "C" fn score(n:i64)->i64 { return bonus(n) + 1; }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.xeno"),
+        r#"
+        extern "C" fn score(n:i64)->i64;
+        fn main()->i64 { return score(40); }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("api.xeno"),
+        r#"
+        extern "C" fn score(n:i64)->i64;
+        pub extern "C" fn answer()->i64 { return score(40); }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("host.c"),
+        "#include <stdint.h>\nint64_t bonus(int64_t n) {return n+1;}",
+    )
+    .unwrap();
+    let args = ["build", "score.xeno", "--emit", "static"];
+    fails(xeno(dir).args(args), "--allow-ffi");
+    fails(
+        xeno(dir)
+            .args(args)
+            .args(["--allow-ffi", "--link", "host.c"]),
+        "--link requires",
+    );
+    fails(
+        xeno(dir).args(args).args(["--allow-ffi", "--verified"]),
+        "C import",
+    );
+    ok(xeno(dir).args(args).arg("--allow-ffi"));
+    let library = ".xeno/libscore.a";
+    assert!(text(dir, "nm", &["-u", library]).contains(" U bonus"));
+    for (input, target, path) in [
+        ("app.xeno", &["--release"][..], "app"),
+        ("api.xeno", &["--emit", "shared"], "libapi.so"),
+    ] {
+        let compile = || {
+            let mut cmd = xeno(dir);
+            cmd.args(["build", input]).args(target).args([
+                "--allow-ffi",
+                "--link",
+                library,
+                "-o",
+                path,
+            ]);
+            cmd
+        };
+        fails(&mut compile(), "bonus");
+        assert!(!dir.join(path).exists());
+        ok(compile().args(["--link", "host.c"]));
+    }
+    assert_eq!(run_isolated(&dir.join("app")), b"42\n");
+    assert_eq!(
+        text(
+            dir,
+            "nm",
+            &["-D", "--defined-only", "--format=just-symbols", "libapi.so"]
+        ),
+        "answer\n"
+    );
+    fs::write(
+        dir.join("client.c"),
+        "#include <stdint.h>\nint64_t answer(void); int main(void) { return answer() != 42; }",
+    )
+    .unwrap();
+    ok(xeno(dir).args([
+        "link",
+        "--emit",
+        "exe",
+        "client.c",
+        "libapi.so",
+        "-o",
+        "client",
+    ]));
+    run_isolated(&dir.join("client"));
+}
+
+#[test]
+fn verified_archives_are_reproducible_without_claiming_to_verify_unrelated_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let first = "libfirst.a";
+    let second = "space, dir/libother.a";
+    fs::create_dir(dir.join("space, dir")).unwrap();
+    fs::write(
+        dir.join("identity.xeno"),
+        r#"
+        pub extern "C" fn identity(n:i64)->i64 ensures result == n; { return n; }
+    "#,
+    )
+    .unwrap();
+    for file in [first, second] {
+        ok(xeno(dir).args([
+            "build",
+            "identity.xeno",
+            "--total",
+            "--emit",
+            "static",
+            "-o",
+            file,
+        ]));
+    }
+    let before = fs::read(dir.join(first)).unwrap();
+    assert_eq!(before, fs::read(dir.join(second)).unwrap());
+    fs::write(
+        dir.join("identity.xeno"),
+        r#"
+        pub extern "C" fn identity(n:i64)->i64 ensures result > n; { return n; }
+    "#,
+    )
+    .unwrap();
+    fails(
+        xeno(dir).args([
+            "build",
+            "identity.xeno",
+            "--verified",
+            "--emit",
+            "static",
+            "-o",
+            first,
+        ]),
+        "counterexample",
+    );
+    assert_eq!(fs::read(dir.join(first)).unwrap(), before);
+    fails(
+        xeno(dir).args(["link", "--emit", "static", "--verified", "-o", first, "x.o"]),
+        "unexpected link option",
+    );
+    fails(
+        xeno(dir).args(["verify", "identity.xeno", "--object", first]),
+        "certified object mismatch",
+    );
+}
+
+#[test]
+fn archive_only_shared_links_include_the_static_library_definitions() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("math.xeno"),
+        include_str!("../examples/ffi/math.xeno"),
+    )
+    .unwrap();
+    ok(xeno(dir).args(["build", "math.xeno", "--emit", "static", "-o", "libmath.a"]));
+    ok(xeno(dir).args(["link", "--emit", "shared", "libmath.a", "-o", "libmath.so"]));
+    assert_eq!(
+        text(
+            dir,
+            "nm",
+            &[
+                "-D",
+                "--defined-only",
+                "--format=just-symbols",
+                "libmath.so"
+            ]
+        ),
+        "v_add\n"
+    );
+    fs::remove_file(dir.join("libmath.a")).unwrap();
+    ok(xeno(dir).args([
+        "build",
+        "math.xeno",
+        "--emit",
+        "header",
+        "-o",
+        "xeno_math.h",
+    ]));
+    fs::write(
+        dir.join("caller.c"),
+        include_str!("../examples/ffi/caller.c"),
+    )
+    .unwrap();
+    ok(xeno(dir).args([
+        "link",
+        "--emit",
+        "exe",
+        "caller.c",
+        "libmath.so",
+        "-o",
+        "call",
+    ]));
+    assert_eq!(run_isolated(&dir.join("call")), b"42\n");
+}
+
+#[test]
+fn archive_roots_require_exports_and_may_share_a_dynamic_dependency() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    ok(std::process::Command::new("ar")
+        .current_dir(dir)
+        .args(["rcsD", "empty.a"]));
+    fs::write(dir.join("libcombo.so"), b"old").unwrap();
+    let combine = || {
+        let mut cmd = xeno(dir);
+        cmd.args(["link", "--emit", "shared", "-o", "libcombo.so"]);
+        cmd
+    };
+    fails(combine().arg("empty.a"), "no exported");
+    assert_eq!(fs::read(dir.join("libcombo.so")).unwrap(), b"old");
+    for (name, offset) in [("left", 1), ("right", 2)] {
+        fs::write(
+            dir.join("part.c"),
+            format!("int boost(int); int {name}(int n) {{return boost(n)+{offset};}}"),
+        )
+        .unwrap();
+        ok(cc(dir)
+            .args(["-fPIC", "-c", "part.c", "-o"])
+            .arg(format!("{name}.o")));
+        ok(xeno(dir)
+            .args(["link", "--emit", "static", "-o"])
+            .arg(format!("{name}.a"))
+            .arg(format!("{name}.o")));
+    }
+    fails(combine().args(["left.a", "right.a"]), "boost");
+    fs::write(dir.join("boost.c"), "int boost(int n) {return n+20;}").unwrap();
+    ok(xeno(dir).args(["link", "--emit", "shared", "boost.c", "-o", "libboost.so"]));
+    ok(combine().args(["left.a", "libboost.so", "right.a"]));
+    assert!(text(dir, "readelf", &["-dW", "libcombo.so"]).contains("[libboost.so]"));
+    assert_eq!(
+        text(
+            dir,
+            "nm",
+            &[
+                "-D",
+                "--defined-only",
+                "--format=just-symbols",
+                "libcombo.so"
+            ]
+        ),
+        "left\nright\n"
+    );
+    fs::write(
+        dir.join("call.c"),
+        "int left(int); int right(int); int main(void) { return left(21)!=42 || right(20)!=42; }",
+    )
+    .unwrap();
+    ok(xeno(dir).args([
+        "link",
+        "--emit",
+        "exe",
+        "call.c",
+        "libcombo.so",
+        "-o",
+        "call",
+    ]));
+    run_isolated(&dir.join("call"));
+}

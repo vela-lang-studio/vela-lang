@@ -200,9 +200,9 @@ impl<'a> Dependencies<'a> {
         &mut self,
         artifact: &Path,
         expected_soname: Option<&str>,
-    ) -> io::Result<()> {
+    ) -> io::Result<usize> {
         if expected_soname.is_none() && self.directories.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let table = metadata(artifact)?;
         if !tags(&table, "(SONAME)")?.into_iter().eq(expected_soname) {
@@ -229,6 +229,8 @@ impl<'a> Dependencies<'a> {
                 )));
             }
         }
-        self.check_symbols(&table, artifact)
+        let before = self.symbols.len();
+        self.check_symbols(&table, artifact)?;
+        Ok(self.symbols.len() - before)
     }
 }

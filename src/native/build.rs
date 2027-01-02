@@ -273,8 +273,19 @@ fn link_units(
             .arg(format!("--soname={name}"));
     }
     let mut dependencies = dynamic::Dependencies::new(dir.parent().unwrap(), output, dir);
+    // With no root object there are no references to pull members out of an archive.
+    let whole_archives = target == NativeTarget::Shared
+        && !units
+            .iter()
+            .any(|p| p.extension().is_some_and(|s| s == "o"));
     for input in units {
         match input.extension().and_then(|s| s.to_str()) {
+            Some("a") if whole_archives => {
+                command
+                    .arg("-Wl,--push-state,--whole-archive")
+                    .arg(input)
+                    .arg("-Wl,--pop-state");
+            }
             Some("o" | "a") => {
                 command.arg(input);
             }
@@ -291,6 +302,9 @@ fn link_units(
     }
     let binary = dir.join("artifact");
     run(command.arg("-o").arg(&binary), "linker", &binary)?;
-    dependencies.validate(&binary, soname)?;
+    let exports = dependencies.validate(&binary, soname)?;
+    if whole_archives && exports == 0 {
+        return Err(io::Error::other("no exported symbols in archive inputs"));
+    }
     Ok(binary)
 }
