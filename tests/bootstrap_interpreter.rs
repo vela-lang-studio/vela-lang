@@ -1,3 +1,6 @@
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "bootstrap_interpreter/bytes.rs"]
+mod bytes;
 #[path = "bootstrap_interpreter/pack.rs"]
 mod pack;
 use pack::packed;
