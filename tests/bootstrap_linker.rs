@@ -60,12 +60,38 @@ impl Session {
         }
         program.push_str(ENTRY);
         fs::write(s.path("link.xeno"), program).unwrap();
-        let exe = ok(Command::new(s.path("stage1"))
-            .env("PATH", "/nonexistent")
-            .stdin(Stdio::from(fs::File::open(s.path("link.xeno")).unwrap())));
-        fs::write(s.path("link"), exe).unwrap();
-        fs::set_permissions(s.path("link"), fs::Permissions::from_mode(0o700)).unwrap();
+        s.install("link");
         s
+    }
+
+    fn install(&self, name: &str) {
+        let source = fs::File::open(self.path(&format!("{name}.xeno"))).unwrap();
+        let exe = ok(Command::new(self.path("stage1"))
+            .env("PATH", "/nonexistent")
+            .stdin(Stdio::from(source)));
+        fs::write(self.path(name), exe).unwrap();
+        fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn xeno_object(&self, file: &str, source: &str) {
+        if !self.path("driver").exists() {
+            let driver = ok(Command::new("scripts/bootstrap-native-source.py").arg("--driver"));
+            fs::write(self.path("driver.xeno"), driver).unwrap();
+            self.install("driver");
+        }
+        fs::write(self.path("unit.xeno"), source).unwrap();
+        ok(Command::new(self.path("driver"))
+            .current_dir(self.0.path())
+            .env("PATH", "/nonexistent")
+            .args([
+                "build",
+                "unit.xeno",
+                "--emit",
+                "obj",
+                "--allow-ffi",
+                "-o",
+                file,
+            ]));
     }
 
     fn run(&self, names: &[&str]) -> Output {
@@ -296,4 +322,54 @@ fn raw_non_utf8_member_names_are_rejected() {
         assert_eq!(failed.status.code(), Some(1));
         assert_eq!(failed.stdout, b"#error link invalid archive member name\n");
     }
+}
+
+#[test]
+fn certified_and_bootstrapped_members_keep_their_bytes_and_link_in_both_directions() {
+    let s = Session::bootstrap();
+    let source = include_str!("../proof/examples/successor.xeno");
+    let proof = include_str!("../proof/examples/successor.lean");
+    let certified = xeno::certify(source, Some(proof)).unwrap();
+    fs::write(s.path("inc.o"), &certified.object).unwrap();
+    s.xeno_object(
+        "apply.o",
+        r#"
+        extern "C" fn successor(x:i64)->i64;
+        extern "C" fn c_add(a:i64,b:i64)->i64;
+        pub extern "C" fn apply(x:i64)->i64{return successor(c_add(x,1));}
+    "#,
+    );
+    s.c_object("host.o", include_str!("../examples/ffi/host.c"));
+    let files = ["inc.o", "host.o", "apply.o"];
+    let archive = s.run(&files);
+    assert!(archive.status.success(), "{archive:?}");
+    fs::write(s.path("liball.a"), archive.stdout).unwrap();
+    for name in files {
+        let recovered = ok(Command::new("ar")
+            .arg("p")
+            .arg(s.path("liball.a"))
+            .arg(name));
+        assert_eq!(recovered, fs::read(s.path(name)).unwrap());
+        if name == "inc.o" {
+            xeno::check_certificate(source, &recovered, Some(proof)).unwrap();
+        }
+        fs::remove_file(s.path(name)).unwrap();
+    }
+    fs::write(
+        s.path("client.c"),
+        "#include <stdint.h>\nint64_t apply(int64_t);int main(void){return apply(40)!=42;}",
+    )
+    .unwrap();
+    ok(cc()
+        .current_dir(s.0.path())
+        .args(["client.c", "liball.a", "-o", "client"]));
+    ok(&mut Command::new(s.path("client")));
+    s.xeno_object(
+        "app.o",
+        r#"extern "C" fn apply(x:i64)->i64;fn main()->i64{return apply(40);}"#,
+    );
+    ok(cc()
+        .current_dir(s.0.path())
+        .args(["app.o", "liball.a", "-o", "app"]));
+    assert_eq!(ok(&mut Command::new(s.path("app"))), b"42\n");
 }
