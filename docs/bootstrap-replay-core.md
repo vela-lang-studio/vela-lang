@@ -51,7 +51,7 @@ test "$("$d/answer")" = 42
 ```sh
 scripts/bootstrap-verified-core.py "$X" --address --loan --seed "${SEED:?}" -o "$d/other"
 python3 -B scripts/bootstrap-loan-adapter.py "$d/other" > "$d/other/LoanImage.lean"
-cat "$d/other/LoanSpec.lean" proof/LoanAdapter.lean proof/LoanSites.lean \
+cat "$d/other/LoanSpec.lean" proof/PrivateABI.lean proof/LoanAdapter.lean proof/LoanSites.lean \
     "$d/other/LoanImage.lean" proof/LoanAdapterSpec.lean > "$d/other/LoanAdapterSpec.lean"
 cat "$d/other/LoanSpec.lean" proof/LoanChain.lean > "$d/other/LoanChainSpec.lean"
 for name in accessRefines releaseRefines callRestores traceRefines numberedRefines sharedKeeps noWrap localBounds; do
@@ -71,6 +71,8 @@ done
 在 `5ee9b65` 的合流复验中，普通版 1,634,304 字节，SHA-256 为 `380a8d0aec22c6389f1ff5990df8881af5af3ac88739b05c721581a0bb86ea92`。三函数复验版 1,634,896 字节，SHA-256 为 `39c52a3682651320a551259a01b591c37e20c9f0217e27df463b295e8525d27c`。两代和独立组装的普通项目 15 份文件、复验项目 17 份文件、四份对象、五份定理文件、指令数据和最终程序均逐字节相同。复验工具重建的三代普通程序也与起始普通版一致。离线项目输出 42。
 
 六个 `E8` 位于 `0x10519`、`0x3c1f8`、`0x90f57`、`0xb8066`、`0xeb3d2`、`0x113067`。共同到达 `0x181f` 后经 `0x18d930` 的适配器转入 `0x18e000`。单独按同一预算重放槽链表和调用附加证明，分别用时 21.33 和 23.55 秒，检查 11 和 17 条公理报告。时间随负载变化。
+
+在 `67d0742` 上，[私有栈与返回规则](../proof/PrivateABI.lean)与具体借用转发分开拼入同一个独立证明。重放的 11 和 17 条报告与 `5ee9b65` 逐字节相同，分别用时 19.67 和 20.85 秒。编译器和证明正文随源码改变。两代与同版独立脚本的产物仍一致。
 
 在最早的 `417d5f5` 上，尚未接入两份借用附加证明。两代命令和上述独立组装的 15 个普通项目文件、17 个复验项目文件、四份对象、三份定理文件和最终程序逐字节相同。`0x191c6c`、`0x191ca9`、`0x191c20` 三个调用分别到达 `0x191ce0`、`0x192070`、`0x1922b0`。用复验后的工具重新生成普通三代，最终程序和起始普通工具一致。
 
