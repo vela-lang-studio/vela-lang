@@ -107,7 +107,7 @@ fn both_loan_proofs_must_return_complete_ordered_reports_before_publication() {
         ("sites", "/Borrow.Adapter.linkedInputs/d", "axiom"),
         (
             "swapped",
-            "s/Borrow.Adapter.route/Borrow.Adapter.adapterCall/",
+            r"/Borrow.Adapter.adapterCall/{N;s/^\(.*\)\n\(.*\)$/\2\n\1/;}",
             "axiom",
         ),
         ("extra", "/Borrow.Chain.localBounds/p", "extra Lean output"),
@@ -144,8 +144,12 @@ fn both_loan_proofs_must_return_complete_ordered_reports_before_publication() {
         );
         for item in [
             "xeno",
+            "xeno.o",
             "region.o",
             "loan.o",
+            "address.o",
+            "RegionSpec.lean",
+            "AddressSpec.lean",
             "LoanSpec.lean",
             "LoanImage.lean",
             "LoanChainSpec.lean",
@@ -328,4 +332,45 @@ fn the_linker_checks_signed_displacements_and_ignores_literal_call_bytes_indepen
             "{mode}"
         );
     }
+}
+
+#[test]
+fn a_complete_call_sequence_must_stay_inside_its_named_body() {
+    let driver = success(
+        std::process::Command::new("scripts/bootstrap-native-source.py")
+            .arg("--driver")
+            .output()
+            .unwrap(),
+    );
+    let driver = String::from_utf8(driver).unwrap();
+    let mut probe = driver.replacen("\nfn main() {", "\nfn original_main() {", 1);
+    probe.push_str(
+        r#"
+fn main() {
+    let mut labels=vec::new();
+    vec::push(&mut labels,3);
+    vec::push(&mut labels,10);
+    vec::push(&mut labels,97);
+    vec::push(&mut labels,0);
+    vec::push(&mut labels,67);
+    let mut calls=vec::new();
+    vec::push(&mut calls,54);
+    vec::push(&mut calls,90);
+    assert native_caller(&labels,&calls,"a",90,44,8)==10;
+    vec::set(&mut labels,1,11);
+    assert native_caller(&labels,&calls,"a",90,44,8)==-1;
+    assert native_caller(&labels,&calls,"a",90,0,0)==11;
+    vec::set(&mut labels,1,10);
+    vec::set(&mut labels,4,66);
+    assert native_caller(&labels,&calls,"a",90,44,8)==-1;
+    vec::set(&mut labels,4,100);
+    vec::push(&mut calls,85);
+    vec::push(&mut calls,90);
+    assert native_caller(&labels,&calls,"a",90,44,8)==-1;
+    return;
+}
+"#,
+    );
+    let program = xeno::compile(&probe).unwrap_or_else(|e| panic!("{}", e.render("probe", &probe)));
+    program.run(&mut &[][..], &mut Vec::new()).unwrap();
 }

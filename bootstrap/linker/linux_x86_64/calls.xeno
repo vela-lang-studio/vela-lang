@@ -58,7 +58,9 @@ fn link_call_shape(caller: &Vec<u8>, image: &Vec<u8>, code: link_call_text, at: 
     return start;
 }
 
-struct link_call_path { adapter: i64, entry: i64 }
+struct link_call_path {
+    adapter: i64, entry: i64, adapter_size: i64, before: i64, after: i64
+}
 
 fn link_check_calls(caller: &Vec<u8>, image: &Vec<u8>, code: link_call_text, calls: &Vec<i64>,
                     name: str, arity: i64, count: i64, forwarded: i64) -> link_call_path {
@@ -73,15 +75,19 @@ fn link_check_calls(caller: &Vec<u8>, image: &Vec<u8>, code: link_call_text, cal
     if arity == 2 {
         prefix = "554889e54883e4f031c0505050505050488b85180000004889842400000000488b851000000048898424080000005f5e5a5941584159";
     }
-    let adapter = link_call_shape(caller, image, code, at, prefix, "c9c3");
+    let suffix = "c9c3";
+    let adapter = link_call_shape(caller, image, code, at, prefix, suffix);
+    let size = (text::len(prefix) + text::len(suffix)) / 2 + 5;
     let site = link_incoming(caller, image, code, calls, adapter, count);
     if forwarded > 0 {
-        let forward = link_call_shape(caller, image, code, site, "554889e56a00488b452050488b451850488b451050",
-            "4881c418000000488945f8e900000000488b45f8c9c3");
+        let setup = "554889e56a00488b452050488b451850488b451050";
+        let cleanup = "4881c418000000488945f8e900000000488b45f8c9c3";
+        let forward = link_call_shape(caller, image, code, site, setup, cleanup);
         let last = link_incoming(caller, image, code, calls, forward, forwarded);
-        return link_call_path { adapter: adapter, entry: forward };
+        return link_call_path { adapter: adapter, entry: forward, adapter_size: size,
+            before: text::len(setup) / 2, after: text::len(cleanup) / 2 };
     }
-    return link_call_path { adapter: adapter, entry: adapter };
+    return link_call_path { adapter: adapter, entry: adapter, adapter_size: size, before: 0, after: 0 };
 }
 
 // The three-argument path uses a private forwarder and one ABI bridge.
@@ -90,16 +96,21 @@ struct link_loan_code { forward: link_span, adapter: link_span }
 
 fn link_loan_code_at(code: link_call_text, path: link_call_path) -> link_loan_code {
     return link_loan_code {
-        forward: link_region(code.output, path.entry, 48),
-        adapter: link_region(code.output, path.adapter, 76)
+        forward: link_region(code.output, path.entry, path.before + 5 + path.after),
+        adapter: link_region(code.output, path.adapter, path.adapter_size)
     };
 }
+
+fn link_loan_before() -> i64 { return 44; }
+fn link_loan_after() -> i64 { return 8; }
 
 fn link_loan_site(caller: &Vec<u8>, image: &Vec<u8>, code: link_call_text, call: i64) -> link_span {
     // Start at the push after the active mark was read. Include argument
     // setup, the direct call, stack cleanup and the push of the result.
-    let input = link_region(code.input, call - 44, 57);
-    let output = link_region(code.output, call - 44, 57);
+    let start = call - link_loan_before();
+    let size = link_loan_before() + 5 + link_loan_after();
+    let input = link_region(code.input, start, size);
+    let output = link_region(code.output, start, size);
     link_check(link_same_bytes(caller, input, image, output), "changed loan caller");
     return output;
 }
