@@ -1,5 +1,9 @@
-entry.xeno
-elf.xeno
+shape.xeno
+index.xeno
+expressions.xeno
+block.xeno
+loop.xeno
+calls.xeno
 reflect.xeno
 axioms.xeno
-loop.xeno
+entry.xeno

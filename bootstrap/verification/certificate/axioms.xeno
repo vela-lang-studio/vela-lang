@@ -45,6 +45,8 @@ fn check_axioms(counted: bool, data: &Vec<i64>) {
         index = index + 1;
     }
     check(i == vec::len(data), 0, "extra Lean output");
-    io::println("checked Lean machine code certificate");
+    io::print("checked Lean axiom reports for ");
+    io::print(index);
+    if index == 1 { io::println(" theorem"); } else { io::println(" theorems"); }
     return;
 }

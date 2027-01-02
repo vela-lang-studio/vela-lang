@@ -30,6 +30,7 @@ fn self_hosted_reflection_matches_the_checked_machine_code_theorem() {
     replay(work.path());
     rejects_untrusted_axioms(work.path());
     source_and_object_are_bound(work.path());
+    model_selection(work.path());
 }
 
 fn check(dir: &Path) -> std::process::Output {
@@ -95,7 +96,12 @@ fn rejects_untrusted_axioms(dir: &Path) {
             .unwrap()
     };
     let good = "'Xeno.object_correct' depends on axioms: [propext, Classical.choice, Quot.sound]\n";
-    assert!(invoke(good).status.success());
+    let checked = invoke(good);
+    assert!(checked.status.success());
+    assert_eq!(
+        checked.stdout,
+        b"checked Lean axiom reports for 1 theorem\n"
+    );
     super::refused(
         invoke(&good.replace("propext", "sorryAx")),
         "unapproved Lean axiom",
@@ -106,4 +112,76 @@ fn rejects_untrusted_axioms(dir: &Path) {
     );
     super::refused(invoke(&format!("{good}extra\n")), "extra Lean output");
     super::refused(invoke(""), "unexpected Lean axiom report");
+}
+
+// The individual report mode checks a transcript only. Exercise the choice
+// of subject and required theorem names separately from running Lean.
+fn model_selection(dir: &Path) {
+    let input = dir.join("input.xeno");
+    fs::write(
+        dir.join("report"),
+        "'Xeno.object_correct' does not depend on any axioms\n",
+    )
+    .unwrap();
+    let invoke = |source: &str| {
+        fs::write(&input, source).unwrap();
+        Command::new(dir.join("certificate"))
+            .current_dir(dir)
+            .env("PATH", "/nonexistent")
+            .args(["--check", "report"])
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap()
+    };
+    for (name, counted) in [
+        ("successor", false),
+        ("swap", false),
+        ("maximum", false),
+        ("magnitude", false),
+        ("checked_octet", false),
+        ("be16", false),
+        ("field_sum", false),
+        ("cap_size", false),
+        ("window_end", false),
+        ("advance_by", true),
+        ("batch_remainder", true),
+        ("quota_grant", true),
+        ("tail_room", false),
+        ("remaining", false),
+        ("framed_size", false),
+        ("wide_echo", false),
+    ] {
+        let source = fs::read_to_string(format!("proof/examples/{name}.xeno")).unwrap();
+        let out = invoke(&source);
+        if counted {
+            super::refused(out, "unexpected Lean axiom report");
+        } else {
+            assert!(out.status.success(), "{name} {out:?}");
+        }
+    }
+    for (source, reason) in [
+        ("fn main(){return;}", "unsupported certified function set"),
+        (
+            "pub extern \"C\" fn f(x:i64)->i64 ensures result == old(x); {return x;}",
+            "unsupported certified old",
+        ),
+        (
+            "pub extern \"C\" fn f(x:i64)->i64 {return ~x;}",
+            "unsupported certified operator",
+        ),
+        (
+            "fn h()->i64{return 1;} pub extern \"C\" fn f()->i64{return h()+1;}",
+            "expected a direct certified call",
+        ),
+        (
+            "fn h()->i64{return 1;} pub extern \"C\" fn f()->i64{return h()+h();}",
+            "expected one call",
+        ),
+        (
+            "pub extern \"C\" fn f(x:i64)->i64 {let mut y=x;while y>0 decreases y; {y=y-1;}return y;}",
+            "missing certified loop invariant",
+        ),
+    ] {
+        super::refused(invoke(source), reason);
+    }
 }

@@ -17,7 +17,11 @@ fi
 if (cd "$work" && ulimit -f 128 && timeout -k 1s 30s lean -DwarningAsError=true Xeno.lean) \
     </dev/null > "$work/axioms" 2> "$work/errors"; then
     if [ ! -s "$work/errors" ]; then
-        "$1" --check "$work/axioms" < "$work/source"
+        if ! "$1" --check "$work/axioms" < "$work/source" > "$work/report"; then
+            cat "$work/report" >&2
+            exit 1
+        fi
+        echo "checked Lean machine code certificate"
         exit 0
     fi
 elif [ "$?" -eq 124 ]; then

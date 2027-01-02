@@ -1,51 +1,3 @@
-// A certificate binds one source file, its export name, and the text of
-// an actual relocatable object. The source bytes never become Lean syntax.
-fn total_proof() -> bool { return true; }
-
-fn begin_program(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    proof_program(out, s, functions, entry);
-    let f = vec::get(functions, 0);
-    let name = vec::get(functions, f);
-    check(application(functions) == 0 && abi(functions, f) == 2 && next_function(functions, f) == vec::len(functions), name, "unsupported certified function set");
-    let mut source = vec::new(u8);
-    let mut i = 0;
-    while i < vec::get(functions, 1) {
-        vec::push(&mut source, u8(byte(s, i)));
-        i = i + 1;
-    }
-    let digest = checksum_hex(source);
-    i = 0;
-    while i < vec::len(&digest) {
-        let high = digit_value(vec::get(&digest, i));
-        let low = digit_value(vec::get(&digest, i + 1));
-        vec::push(out, 16 * high + low);
-        i = i + 2;
-    }
-    i = name;
-    let stop = end(s, name);
-    while i < stop {
-        vec::push(out, byte(s, i));
-        i = i + 1;
-    }
-    vec::push(out, 0);
-    return;
-}
-
-fn end_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    let at = vec::get(out, 0);
-    let f = proof_function(out, at);
-    check(is_integer(f.ret) && f.params <= 6, f.pos, "unsupported certified signature");
-    let mut i = at + 7;
-    while i < f.start {
-        check(is_integer(vec::get(out, i)), f.pos, "certified parameters must be integers");
-        i = i + 1;
-    }
-    check(f.captures == f.measure, f.pos, "unsupported certified old expression");
-    check(f.measure == f.body, f.pos, "unsupported certified function measure");
-    index_expressions(out, f);
-    return;
-}
-
 fn certificate_file(index: i64) -> Vec<u8> {
     let path = env::arg(index);
     let mut data = vec::new(u8);
@@ -89,9 +41,9 @@ fn print_lean(data: &Vec<i64>) {
 fn publish_image(out: &Vec<i64>) {
     check(env::count() == 2, 0, "expected OBJECT PROOF");
     let f = proof_function(out, vec::get(out, 0));
-    let head = loop_head(out, f);
+    let plan = certificate_plan(out, f);
     let mut subject = vec::new();
-    reflect_subject(out, &mut subject, f, head);
+    reflect_subject(out, &mut subject, f, plan);
     let input = certificate_file(1);
     let mut proof = vec::new();
     let mut i = 0;
@@ -101,17 +53,20 @@ fn publish_image(out: &Vec<i64>) {
     }
     validate_utf8(&proof, 0);
     if option_is(0, "--check") {
-        check_axioms(head >= 0, &proof);
+        check_axioms(plan.head >= 0, &proof);
         return;
     }
     let code = certified_text(out, certificate_file(0));
     let hashes = proof_hashes(&proof);
-    let mut scope = "";
+    let scope = model_scope(plan);
     io::println(lean_model());
-    if head >= 0 {
-        scope = "Loop.";
+    if plan.head >= 0 {
         io::println(lean_loop());
         io::print(lean_steps());
+    }
+    if plan.call >= 0 {
+        io::println(lean_prefix());
+        io::print(lean_calls());
     }
     io::write(10);
     print_lean(&subject);
@@ -124,7 +79,9 @@ fn publish_image(out: &Vec<i64>) {
     }
     io::print("]\n\n\ntheorem user_contract : ");
     io::print(scope);
-    io::print("Meets subject := inputProof r");
+    io::print("Meets subject");
+    io::print(model_tail(plan));
+    io::print(" := inputProof r");
     print_hashes(hashes);
     io::write(34);
     print_lean(&proof);
@@ -132,13 +89,16 @@ fn publish_image(out: &Vec<i64>) {
     print_hashes(hashes);
     io::print("\n\nset_option maxRecDepth 16384 in\ntheorem object_correct : ");
     io::print(scope);
-    io::print("Certified subject text :=\n  ");
+    io::print("Certified subject text");
+    io::print(model_tail(plan));
+    io::print(" :=\n  ");
     io::print(scope);
     io::print("link (");
     io::print(scope);
-    io::print("translation subject text (by rfl)) user_contract\n\nend Xeno\n");
+    io::print(model_translation(plan));
+    io::print(" subject text (by rfl)) user_contract\n\nend Xeno\n");
     i = 0;
-    while i < theorem_count(head >= 0) {
+    while i < theorem_count(plan.head >= 0) {
         io::print("#print axioms ");
         io::println(theorem_name(i));
         i = i + 1;

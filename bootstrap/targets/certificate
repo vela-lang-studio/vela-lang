@@ -2,5 +2,6 @@ sources
 verification/program.xeno
 verification/unsupported.xeno
 verification/certificate/sources
+backends/certified_amd64/sources
 project/checksum.xeno
 cli/stream.xeno

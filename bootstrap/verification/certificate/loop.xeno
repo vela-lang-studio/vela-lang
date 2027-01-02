@@ -1,22 +1,3 @@
-fn loop_head(out: &Vec<i64>, f: ProofFunction) -> i64 {
-    let mut head = -1;
-    let mut count = 0;
-    let mut i = f.body;
-    while i < f.post {
-        let op = proof_step(out, i);
-        if op.kind == 13 {
-            check(head < 0, f.pos, "unsupported certified loop placement");
-            head = i;
-        }
-        if op.kind == 4 || op.kind == 5 || op.kind == 6 || op.kind == 10 || op.kind == 13 {
-            count = count + 1;
-            check(count <= 256, f.pos, "certificate statement limit exceeded");
-        }
-        i = after_step(i, op);
-    }
-    return head;
-}
-
 fn reflect_loop(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, head: i64) {
     let mut locals = vec::new();
     let mut i = action_at(out, f.body, head);
@@ -71,13 +52,21 @@ fn reflect_updates(out: &Vec<i64>, term: &mut Vec<i64>, f: ProofFunction, start:
     let mut count = 0;
     while i < stop {
         let op = proof_step(out, i);
-        check(op.kind == 6 && op.b == 0 && op.a >= f.params, f.pos, "unsupported certified loop body");
-        lean_add(term, ".write ");
-        lean_integer(term, op.a);
-        lean_add(term, " (");
-        lean_expr(out, term, f, op.id);
+        if op.kind == 10 {
+            lean_add(term, ".choose (");
+            lean_expr(out, term, f, op.id);
+            lean_add(term, ") (");
+            reflect_updates(out, term, f, i + 5, op.a);
+            lean_add(term, ") (");
+            reflect_updates(out, term, f, op.a, op.b);
+            i = action_at(out, op.b, stop);
+        } else {
+            check(op.kind == 6 && op.b == 0 && op.a >= f.params, f.pos, "unsupported certified loop body");
+            lean_binding(term, op);
+            lean_expr(out, term, f, op.id);
+            i = action_at(out, i + 5, stop);
+        }
         lean_add(term, ") (");
-        i = action_at(out, i + 5, stop);
         count = count + 1;
     }
     lean_add(term, ".done");
