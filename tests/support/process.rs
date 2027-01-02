@@ -40,6 +40,54 @@ fn compile_helper(dir: &Path, name: &str, source: &str) {
     );
 }
 
+pub fn check_stderr(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
+    let temp = tempfile::tempdir().unwrap();
+    let source = r#"
+        fn main()->i64 {
+            let mut bytes=vec::new(u8);
+            assert process::write_stderr(&bytes);
+            io::write(33);
+            let mut i=0;
+            while i<32769 {
+                vec::push(&mut bytes,u8(0));
+                vec::push(&mut bytes,u8(255));
+                i=i+1;
+            }
+            if process::write_stderr(&bytes) {return 42;}
+            return -1;
+        }
+    "#;
+    for mut run in hosted(temp.path(), source) {
+        let out = child::output(&mut run);
+        assert!(out.status.success(), "{run:?}: {out:?}");
+        assert_eq!(out.stdout, b"!42\n");
+        assert_eq!(out.stderr.len(), 65538);
+        assert!(out.stderr.chunks_exact(2).all(|pair| pair == [0, 255]));
+        for broken in [
+            fs::File::open("/dev/null").unwrap(),
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        ] {
+            let out = run.stderr(broken).output().unwrap();
+            assert!(out.status.success(), "{run:?}: {out:?}");
+            assert_eq!(out.stdout, b"!-1\n", "{run:?}");
+        }
+        // Rust startup may reopen a missing descriptor on /dev/null.
+        if run.get_program() != env!("CARGO_BIN_EXE_xeno") {
+            let closed = child::output(
+                Command::new("sh")
+                    .args(["-c", "exec 2>&-; exec \"$@\"", "closed"])
+                    .arg(run.get_program())
+                    .args(run.get_args()),
+            );
+            assert!(closed.status.success(), "{run:?}: {closed:?}");
+            assert_eq!(closed.stdout, b"!-1\n");
+        }
+    }
+}
+
 pub fn check_image(hosted: impl FnOnce(&Path, &str) -> Vec<Command>) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

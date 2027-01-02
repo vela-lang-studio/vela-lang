@@ -40,6 +40,7 @@ pub(super) fn call(
         ("io", "println") => (Println, &[printable], Unit),
         ("text", "len") => (TextLen, &[Str], Ty::I64),
         ("text", "byte") => (TextByte, &[Str, Ty::I64], Ty::I64),
+        ("process", "write_stderr") => (Host(HostOp::WriteStderr), &[bytes], Bool),
         ("process", "run" | "run_quiet" | "run_image") => (
             Host(HostOp::ProcessRun(match name {
                 "run_image" => ProcessMode::Image,

@@ -33,6 +33,11 @@ fn hosted(dir: &Path, source: &str) -> Vec<Command> {
 }
 
 #[test]
+fn standard_error_is_an_independent_binary_stream() {
+    process::check_stderr(hosted);
+}
+
+#[test]
 fn a_linked_test_image_receives_only_its_own_input() {
     let image = linked_image::guest();
     let runner = xeno::compile(linked_image::RUNNER).unwrap();
@@ -92,11 +97,34 @@ fn process_is_a_host_call_with_two_shared_arguments_and_an_exclusive_result() {
     }
 }
 
-fn check_process_call(operation: &str) {
+#[test]
+fn stderr_writes_require_one_shared_byte_vector_and_a_hosted_application() {
+    let body = "let a=vec::new(u8); if process::write_stderr(&a){return 1;} return 0;";
+    check_host_only(body);
+    for (from, to) in [
+        ("&a", ""),
+        ("&a", "&a,&a"),
+        ("&a", "a"),
+        ("u8", "i8"),
+        ("if process", "let b=a; if process"),
+    ] {
+        let bad = body.replace(from, to);
+        assert!(
+            xeno::compile(&format!("fn main()->i64{{{bad}}}")).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        xeno::compile(
+            "fn reject(a:&Vec<u8>) requires process::write_stderr(a); {return;} fn main(){return;}"
+        )
+        .is_err()
+    );
+}
+
+fn check_host_only(body: &str) {
     use xeno::NativeTarget::*;
-    let body = "let mut a=vec::new(u8); let mut b=vec::new(u8); return process::run(&a,&a,&mut b);";
-    let source = |s: &str| s.replace("process::run", &format!("process::{operation}"));
-    let program = xeno::compile(&source(&format!("fn main()->i64{{{body}}}"))).unwrap();
+    let program = xeno::compile(&format!("fn main()->i64{{{body}}}")).unwrap();
     assert!(
         program
             .verify()
@@ -112,7 +140,7 @@ fn check_process_call(operation: &str) {
             .message
             .contains("host")
     );
-    let library = source(&format!("pub extern \"C\" fn invoke()->i64{{{body}}}"));
+    let library = format!("pub extern \"C\" fn invoke()->i64{{{body}}}");
     let lib = xeno::compile(&library).unwrap();
     for target in [Shared, Static, Object] {
         let err = lib.emit_c(target).unwrap_err();
@@ -120,6 +148,12 @@ fn check_process_call(operation: &str) {
         assert_eq!(err.offset, library.find("process::"));
     }
     assert!(lib.emit_c(Freestanding).is_err());
+}
+
+fn check_process_call(operation: &str) {
+    let body = "let mut a=vec::new(u8); let mut b=vec::new(u8); return process::run(&a,&a,&mut b);";
+    let source = |s: &str| s.replace("process::run", &format!("process::{operation}"));
+    check_host_only(&source(body));
     for (from, to) in [
         ("run(&a,&a,&mut b)", "run(&a,&a)"),
         ("run(&a,&a,&mut b)", "run(&a,&a,&b)"),
