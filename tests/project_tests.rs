@@ -122,3 +122,113 @@ fn missing_and_empty_test_directories_never_report_success() {
     fs::write(calc.join("tests/nested/skip.vela"), "fn main() { return; }").unwrap();
     rejected(&calc, &["test", "--locked"], reason);
 }
+
+#[test]
+fn each_sorted_test_has_an_independent_main_and_all_compile_before_execution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "app"]);
+    let app = root.join("app");
+    fs::create_dir(app.join("tests")).unwrap();
+    let last = app.join("tests/z-last.vela");
+    fs::write(&last, "fn helper() { return; }").unwrap();
+    fs::write(
+        app.join("tests/a-first.vela"),
+        "fn helper() { io::println(11); return; } fn main() { helper(); return; }",
+    )
+    .unwrap();
+    let out = rejected(
+        &app,
+        &["test"],
+        "tests/z-last.vela:1:1: error: missing main function",
+    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+    fs::write(
+        &last,
+        "fn helper() { io::println(22); return; } fn main() { helper(); return; }",
+    )
+    .unwrap();
+    let out = ok(&app, &["test", "--locked"]);
+    assert_eq!(out.stdout, b"11\n22\n");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("2 passed"));
+}
+
+#[test]
+fn verified_tests_check_even_uncalled_helpers_before_running_any_test() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--lib", "calc"]);
+    let calc = root.join("calc");
+    fs::create_dir(calc.join("tests")).unwrap();
+    fs::write(
+        calc.join("tests/a.vela"),
+        "fn main() -> i64 { assert calc::answer() == 42; return 7; }",
+    )
+    .unwrap();
+    let last = calc.join("tests/b.vela");
+    fs::write(
+        &last,
+        "fn main() { return; }\nfn unused() { assert false; return; }",
+    )
+    .unwrap();
+    assert_eq!(ok(&calc, &["test"]).stdout, b"7\n");
+    let args = ["test", "--verified", "--locked"];
+    let out = rejected(
+        &calc,
+        &args,
+        "tests/b.vela:2:22: error: assertion obligation counterexample",
+    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("ok "));
+    fs::write(&last, "fn main() { assert true; return; }").unwrap();
+    let out = ok(&calc, &args);
+    assert_eq!(out.stdout, b"7\n");
+    let report = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        report.contains("partial correctness") && report.contains("2 passed"),
+        "{report}"
+    );
+}
+
+#[test]
+fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--lib", "dep"]);
+    ok(root, &["init", "--lib", "calc"]);
+    let calc = root.join("calc");
+    ok(&calc, &["add", "dep", "--path", "../dep"]);
+    fs::write(
+        calc.join("src/main.vela"),
+        "fn main() { assert false; return; }",
+    )
+    .unwrap();
+    fs::create_dir(calc.join("tests")).unwrap();
+    fs::write(
+        calc.join("tests/math.vela"),
+        "fn main() -> i64 { return calc::answer(); }",
+    )
+    .unwrap();
+    let dep = root.join("dep/src/lib.vela");
+    fs::write(&dep, "fn unused() { while false {} return; }").unwrap();
+    assert_eq!(ok(&calc, &["test", "--verified"]).stdout, b"42\n");
+    let args = ["test", "--locked", "--total"];
+    let out = rejected(&calc, &args, "missing loop decreases");
+    let report = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.stdout.is_empty()
+            && report.contains("dep/src/lib.vela")
+            && report.contains("tests/math.vela"),
+        "{out:?}"
+    );
+    fs::write(&dep, "fn unused() { while false decreases 0; {} return; }").unwrap();
+    let out = ok(&calc, &args);
+    assert_eq!(out.stdout, b"42\n");
+    let report = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        report.contains("total correctness")
+            && report.contains("calc/src/lib.vela")
+            && !report.contains("main.vela"),
+        "{report}"
+    );
+}
