@@ -216,7 +216,11 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
     )
     .unwrap();
     let dep = root.join("dep/src/lib.xeno");
-    fs::write(&dep, "fn unused() { while false {} return; }").unwrap();
+    fs::write(
+        &dep,
+        r#"pub extern "C" fn unused() { while false {} return; }"#,
+    )
+    .unwrap();
     assert_eq!(ok(&calc, &["test", "--verified"]).stdout, b"42\n");
     let args = ["test", "--locked", "--total"];
     let out = rejected(&calc, &args, "missing loop decreases");
@@ -227,7 +231,11 @@ fn total_tests_require_termination_in_dependencies_and_report_the_selected_scope
             && report.contains("tests/math.xeno"),
         "{out:?}"
     );
-    fs::write(&dep, "fn unused() { while false decreases 0; {} return; }").unwrap();
+    fs::write(
+        &dep,
+        r#"pub extern "C" fn unused() { while false decreases 0; {} return; }"#,
+    )
+    .unwrap();
     let out = ok(&calc, &args);
     assert_eq!(out.stdout, b"42\n");
     let report = report_text(&out);
@@ -292,7 +300,7 @@ const COMPILED_ENGINES: &[&str] = &[
 ];
 
 #[test]
-fn c_exports_support_verified_interpreter_tests_and_explain_other_engines() {
+fn all_test_engines_call_verified_library_definitions_exported_to_c() {
     let tmp = tempfile::tempdir().unwrap();
     let calc = library_with_tests(tmp.path());
     fs::write(
@@ -305,9 +313,26 @@ fn c_exports_support_verified_interpreter_tests_and_explain_other_engines() {
         "fn main() -> i64 { assert calc::value() == 17; return calc::value(); }",
     )
     .unwrap();
-    let out = ok(&calc, &["test", "--locked", "--total"]);
-    assert_eq!(out.stdout, b"17\n");
-    assert!(report_text(&out).contains("total correctness"));
+    fs::write(
+        calc.join("src/main.xeno"),
+        "fn main(){assert false;return;}",
+    )
+    .unwrap();
+    for args in [
+        &["test", "--locked", "--total"][..],
+        &["test", "--locked", "--total", "--jit"],
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        &["test", "--locked", "--total", "--native"],
+    ] {
+        let out = ok(&calc, args);
+        assert_eq!(out.stdout, b"17\n");
+        assert!(report_text(&out).contains("total correctness"));
+    }
+    fs::write(
+        calc.join("tests/check.xeno"),
+        r#"pub extern "C" fn probe() { return; } fn main() { return; }"#,
+    )
+    .unwrap();
     for &engine in COMPILED_ENGINES {
         let out = rejected(
             &calc,
@@ -316,12 +341,43 @@ fn c_exports_support_verified_interpreter_tests_and_explain_other_engines() {
         );
         let report = report_text(&out);
         assert!(
-            report.contains("src/lib.xeno:1:19")
+            report.contains("tests/check.xeno:1:19")
                 && report.contains("interpreter")
                 && report.contains("xeno build --emit obj")
                 && out.stdout.is_empty(),
             "{report}"
         );
+    }
+}
+
+#[test]
+fn an_unused_c_import_in_the_last_test_prevents_the_first_test_from_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let calc = library_with_tests(tmp.path());
+    fs::write(
+        calc.join("src/lib.xeno"),
+        r#"pub extern "C" fn answer() -> i64 { return 42; }"#,
+    )
+    .unwrap();
+    fs::write(
+        calc.join("tests/a.xeno"),
+        "fn main() -> i64 { return calc::answer(); }",
+    )
+    .unwrap();
+    fs::write(
+        calc.join("tests/z.xeno"),
+        r#"extern "C" fn unused(); fn main() { return; }"#,
+    )
+    .unwrap();
+    for args in [
+        &["test", "--locked"][..],
+        &["test", "--locked", "--jit"],
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        &["test", "--locked", "--native"],
+    ] {
+        let out = rejected(&calc, args, "tests/z.xeno:1:15");
+        let report = report_text(&out);
+        assert!(out.stdout.is_empty() && !report.contains("ok "), "{out:?}");
     }
 }
 
