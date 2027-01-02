@@ -26,6 +26,7 @@ fn linked(flags: &[&str]) -> (Vec<u8>, Vec<u8>) {
         temp.path().join("answer.s"),
         r#"
         .text
+        .balign 16
         .globl answer
         .type answer, @function
     answer:
@@ -347,4 +348,136 @@ fn even_unrelated_functions_must_fit_the_supported_address_range() {
     put(&mut image, bss + 16, 0);
     put(&mut image, bss + 32, usize::MAX);
     reject(&obj, &image, "function section");
+}
+
+fn static_pie(with_bss: bool) -> (Vec<u8>, Vec<u8>) {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("layout.ld");
+    let (data, bss) = if with_bss {
+        (
+            "data PT_LOAD FLAGS(6);",
+            ". = ALIGN(4096); .bss (NOLOAD) : ALIGN(8) { . += 24; } :data",
+        )
+    } else {
+        ("", "")
+    };
+    fs::write(
+        &script,
+        format!(
+            r#"
+        ENTRY(answer)
+        PHDRS {{
+            code PT_LOAD FILEHDR PHDRS FLAGS(5);
+            {data}
+            stack PT_GNU_STACK FLAGS(6);
+        }}
+        SECTIONS {{
+            . = 512;
+            .text : {{ *(.text) }} :code
+            {bss}
+            /DISCARD/ : {{ *(*) }}
+        }}
+    "#
+        ),
+    )
+    .unwrap();
+    let (obj, mut image) = linked(&[
+        "-nostdlib",
+        "-pie",
+        "-Wl,--no-dynamic-linker,--build-id=none",
+        "-T",
+        script.to_str().unwrap(),
+    ]);
+    // Normalize the stack alignment and section ordering emitted by GNU ld.
+    let mut sections = word(&image, 40);
+    let (names, offsets): (&[u8], &[u8]) = if with_bss {
+        let start = word(&image, sections + 3 * 64 + 24);
+        let gap = 4096 - start;
+        image.splice(start..start, std::iter::repeat_n(0, gap));
+        sections += gap;
+        put(&mut image, 40, sections);
+        image[sections + 2 * 64..sections + 5 * 64].rotate_left(64);
+        image[sections + 2 * 64 + 40] = 3;
+        for id in [2, 3, 5] {
+            let slot = sections + id * 64 + 24;
+            let offset = word(&image, slot);
+            put(&mut image, slot, offset + gap);
+        }
+        (
+            b"\0.text\0.symtab\0.strtab\0.bss\0.shstrtab\0",
+            &[0, 1, 7, 15, 23, 28],
+        )
+    } else {
+        (
+            b"\0.text\0.symtab\0.strtab\0.shstrtab\0",
+            &[0, 1, 7, 15, 23],
+        )
+    };
+    put(&mut image, 64 + 56 * (1 + usize::from(with_bss)) + 48, 16);
+    let start = word(&image, sections + (offsets.len() - 1) * 64 + 24);
+    image[start..start + names.len()].copy_from_slice(names);
+    for (i, name) in offsets.iter().enumerate() {
+        image[sections + i * 64] = *name;
+    }
+    (obj, image)
+}
+
+#[test]
+fn a_static_pie_can_retain_a_symbol_without_any_dynamic_loader() {
+    let (obj, image) = static_pie(false);
+    assert_eq!(xeno::check_linked_function(&obj, &image).unwrap(), 6);
+}
+
+#[test]
+fn retained_static_symbols_can_follow_a_zero_fill_segment() {
+    let (obj, mut image) = static_pie(true);
+    assert_eq!(xeno::check_linked_function(&obj, &image).unwrap(), 6);
+    let bss = section(&image, 8);
+    put(&mut image, bss + 32, 25);
+    reject(&obj, &image, "static");
+}
+
+#[test]
+fn retained_pie_requires_the_complete_unchanged_load_and_section_layout() {
+    let (obj, image) = static_pie(false);
+    let headings = word(&image, 40);
+    let meta = word(&image, headings + 4 * 64 + 24);
+    for offset in [
+        7,
+        24,
+        48,
+        62,
+        64 + 24,
+        64 + 56 + 4,
+        64 + 56 + 48,
+        511,
+        meta + 1,
+        headings - 1,
+        headings + 64 + 48,
+        headings + 2 * 64 + 44,
+        headings + 4 * 64 + 56,
+    ] {
+        let mut copy = image.clone();
+        copy[offset] ^= if offset == 7 { 3 } else { 1 };
+        reject(&obj, &copy, "static");
+    }
+    let mut copy = image.clone();
+    copy.push(0);
+    reject(&obj, &copy, "static");
+}
+
+#[test]
+fn loss_of_dynamic_metadata_cannot_turn_a_hosted_pie_into_a_static_one() {
+    let (obj, mut image) = linked(&["-pie", "-fPIE", "caller.c"]);
+    let symbols = section(&image, 11);
+    image[symbols + 4] = 1;
+    reject(&obj, &image, "dynamic");
+    let start = word(&image, 32);
+    let end = start + 56 * (word(&image, 56) & 0xffff);
+    for p in (start..end).step_by(56) {
+        if matches!(image[p], 2 | 3) {
+            image[p] = 0;
+        }
+    }
+    reject(&obj, &image, "retained static PIE");
 }

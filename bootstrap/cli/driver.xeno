@@ -10,7 +10,7 @@ fn driver_native(input: Vec<i64>, options: driver_options, links: &Vec<i64>, pat
     let mut name = vec::new(u8);
     link_text(&mut name, "program.o");
     link_add(&mut inputs, &name, &object);
-    return driver_link_bytes(inputs, links, path, options.emit, true);
+    return driver_link_bytes(inputs, links, path, options.emit, true, false);
 }
 
 fn driver_source(options: driver_options, graph: bool, entry: &mut Vec<i64>) -> Vec<i64> {
@@ -72,6 +72,7 @@ fn driver_main() {
         io::println("xeno --version | -V");
         io::println("xeno build [file.xeno | project] [--lib] [--locked] [--offline] [--emit obj|header|static|shared] [--allow-ffi] [--link FILE] [-o FILE]");
         io::println("xeno link --emit exe|shared|static -o FILE [--] INPUTS...");
+        io::println("xeno link --emit exe --keep-symbols -o FILE [--] OBJECTS_OR_ARCHIVES...");
         io::println("xeno check [file.xeno | project] [--lib] [--locked] [--offline]");
         io::println("xeno init [directory] [--name NAME] [--lib]");
         io::println("xeno add NAME[@REQ] [--path DIR] [--version REQ] [--project PATH] [--offline]");

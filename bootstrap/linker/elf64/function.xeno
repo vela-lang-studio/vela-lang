@@ -184,10 +184,14 @@ fn link_check_function(object: &Vec<u8>, image: &Vec<u8>) -> i64 {
     link_check(kind == 2 || kind == 3, "expected a compatible linked ELF image");
     link_check(link_read(image, 58, 2) == 64 && link_read(image, 60, 2) > 0, "expected a linked ELF section table");
     let shared = kind == 3 && link_read(image, 24, 8) == 0;
-    if !shared { link_check_executable(image); }
     let elf = link_read_elf(image, bytes, kind, 2);
     let dynamic = link_read_elf(image, bytes, kind, 11);
-    link_function_dynamic(image, dynamic, kind, shared);
+    if kind == 3 && !shared && dynamic.symbol_table == 0 {
+        link_check_retained(image, elf);
+    } else {
+        if !shared { link_check_executable(image); }
+        link_function_dynamic(image, dynamic, kind, shared);
+    }
     let symbol = link_image_function(object, wanted, image, elf, dynamic, shared);
     let code = link_function_bytes(image, elf, symbol);
     if symbol.size != wanted.size { link_reject_name(object, wanted.name, "linked function size differs"); }

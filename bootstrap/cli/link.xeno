@@ -47,7 +47,8 @@ fn driver_read_link(path: &Vec<u8>) -> Vec<u8> {
     return data;
 }
 
-fn driver_link_bytes(initial: Vec<u8>, links: &Vec<i64>, output: &Vec<u8>, format: i64, source: bool) -> Vec<u8> {
+fn driver_link_bytes(initial: Vec<u8>, links: &Vec<i64>, output: &Vec<u8>, format: i64,
+                     source: bool, keep_symbols: bool) -> Vec<u8> {
     let mut inputs = initial;
     let mut cwd = vec::new(u8);
     pkg_check(fs::cwd(&mut cwd), "cannot read working directory");
@@ -63,6 +64,7 @@ fn driver_link_bytes(initial: Vec<u8>, links: &Vec<i64>, output: &Vec<u8>, forma
     let absolute = link_absolute(&cwd, output);
     driver_shadows(&inputs);
     if source { return link_build(&inputs, &absolute, format == emit_shared()); }
+    if keep_symbols { return link_retained_image(&inputs, &absolute); }
     return link_image(&inputs, &absolute, format == emit_shared());
 }
 
@@ -71,11 +73,17 @@ fn driver_link() {
     let mut output = -1;
     let mut links = vec::new();
     let mut flags = true;
+    let mut keep_symbols = false;
     let mut i = 1;
     while i < env::count() {
         let arg = driver_arg(i);
-        if flags && driver_is(&arg, "--") {
-            flags = false;
+        if flags && (driver_is(&arg, "--") || driver_is(&arg, "--keep-symbols")) {
+            if driver_is(&arg, "--") {
+                flags = false;
+            } else {
+                pkg_check(!keep_symbols, "duplicate --keep-symbols");
+                keep_symbols = true;
+            }
         } else {
             if flags && pkg_byte(&arg, 0) == 45 {
                 i = i + 1;
@@ -96,8 +104,9 @@ fn driver_link() {
         i = i + 1;
     }
     pkg_check(format >= 0 && output >= 0 && vec::len(&links) > 0, "link requires --emit, -o and input files");
+    pkg_check(!keep_symbols || format == emit_exe(), "--keep-symbols requires --emit exe");
     let path = env::arg(output);
-    let image = driver_link_bytes(vec::new(u8), &links, &path, format, false);
+    let image = driver_link_bytes(vec::new(u8), &links, &path, format, false, keep_symbols);
     driver_publish(output, &image, format);
     return;
 }

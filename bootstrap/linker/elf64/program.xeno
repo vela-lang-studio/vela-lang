@@ -53,20 +53,28 @@ fn link_segment(out: &mut Vec<u8>, index: i64, kind: i64, flags: i64, start: i64
 }
 
 fn link_static_program(out: &mut Vec<u8>, data: &Vec<u8>, units: &Vec<i64>, placements: &Vec<i64>,
-                       globals: &Vec<i64>, entry: i64) {
+                       globals: &Vec<i64>, entry: i64, keep_symbols: bool) {
     let size = vec::len(out);
     let bss = link_align(size, link_page_size());
     let memory = vec::get(placements, 0);
     link_check(bss + memory <= 0x7fff_ffff, "linked program too large");
     link_relocate(out, data, units, placements, globals, bss);
-    link_segment(out, 0, 1, 5, 0, size, size, link_page_size());
+    if memory > 0 { link_fill(out, bss); }
+    let text = link_span { start: entry, end: size };
+    let zeros = link_span { start: bss, end: bss + memory };
+    link_static_headers(out, text, zeros);
+    if keep_symbols { link_retain(out, data, globals, text, zeros); }
+    return;
+}
+
+fn link_static_headers(out: &mut Vec<u8>, text: link_span, bss: link_span) {
+    link_segment(out, 0, 1, 5, 0, text.end, text.end, link_page_size());
     let mut stack = 1;
-    if memory > 0 {
-        link_fill(out, bss);
-        link_segment(out, 1, 1, 6, bss, 0, memory, link_page_size());
+    if bss.start != bss.end {
+        link_segment(out, 1, 1, 6, bss.start, 0, bss.end - bss.start, link_page_size());
         stack = 2;
     }
-    link_header(out, entry, stack + 1);
+    link_header(out, text.start, stack + 1);
     link_segment(out, stack, 0x6474e551, 6, 0, 0, 0, 16);
     return;
 }
