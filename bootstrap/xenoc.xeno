@@ -1669,7 +1669,7 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         fields = field_path(s, functions, state, ty, true);
         ty = vec::get(&fields, 1);
     }
-    check(is_indexed(ty), pos, "expected an array to borrow");
+    check(is_indexed(ty) || is_vector(ty), pos, "expected an array to borrow");
     let emit = emitting(vec::get(state, 3));
     let id = fresh(state, slice_type(element_type(ty), exclusive));
     if emit {
@@ -1699,6 +1699,11 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if emit && (start != 0 || stop != 0) {
             emit_window(out, id, start, stop, bracket);
         }
+        // A vector may be larger than 64 KiB. Check the chosen interval,
+        // including an explicit [..], before evaluating the next argument.
+        if emit && is_vector(ty) {
+            emit_window_limit(out, id, max_count(element_type(ty)), bracket);
+        }
         release_loans(state, id);
         vec::set(state, 4, bracket);
     } else {
@@ -1707,6 +1712,16 @@ fn view(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
     let at = vec::get(state, 4);
     access(state, binding, at, exclusive, id);
     return evaluated(id);
+}
+
+// A view uses the vector at its opening bracket. Like an ordinary borrow,
+// it cannot outlive a move or a move on the preceding loop iteration.
+fn read_owner(state: &mut Vec<i64>, i: i64, pos: i64) {
+    if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
+    if vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
+        vec::set(state, i + 7, pos);
+    }
+    return;
 }
 
 fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<i64>, name: i64, pos: i64, borrow: i64) -> Operand {
@@ -1723,6 +1738,11 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
         check(is_vector(original), pos, "expected vector to borrow");
         check(mode <= 1 || !is_owner(original), pos, "postconditions cannot borrow owned vector parameters");
         check(borrow == 1 || is_exclusive(original) || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
+        let bracket = cursor(state);
+        if matches(s, bracket, "[") {
+            if !collecting(mode) && is_owner(original) { read_owner(state, i, bracket); }
+            return view(out, s, functions, state, i, pos, borrow == 2);
+        }
         ty = vector_type(element_type(original), borrow);
     }
     // A postcondition loan must not overlap an earlier entry observation.
@@ -1730,10 +1750,7 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
     if mode != 0 && is_owner(ty) { return evaluated(fresh(state, ty)); }
-    if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
-    if is_owner(original) && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
-        vec::set(state, i + 7, pos);
-    }
+    if is_owner(original) { read_owner(state, i, pos); }
     let id = fresh(state, ty);
     if is_owner(ty) {
         access(state, i, pos, true, 0);
@@ -3095,16 +3112,27 @@ fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i
 
 fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
     aggregate_temp(out, id);
+    let local_name = vec::get(state, binding);
     temp(id);
     io::print(".items=x");
-    io::print(vec::get(state, binding));
-    write_path(fields);
-    if vec::len(fields) == 0 { io::print(".items"); }
-    io::println(";");
-    temp(id);
-    io::print(".len=");
-    io::print(array_count(ty));
-    io::println(";");
+    io::print(local_name);
+    if is_vector(ty) {
+        if is_owner(ty) { io::println(".data;"); } else { io::println("->data;"); }
+        temp(id);
+        io::print(".len=xeno_rt_vec_len(");
+        if is_owner(ty) { io::print("&"); }
+        io::print("x");
+        io::print(local_name);
+        io::println(");");
+    } else {
+        write_path(fields);
+        if vec::len(fields) == 0 { io::print(".items"); }
+        io::println(";");
+        temp(id);
+        io::print(".len=");
+        io::print(array_count(ty));
+        io::println(";");
+    }
     return;
 }
 
@@ -3151,6 +3179,15 @@ fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
         temp(start);
     }
     io::println(";");
+    return;
+}
+
+fn emit_window_limit(out: &mut Vec<i64>, id: i64, count: i64, pos: i64) {
+    io::print("if((uint64_t)");
+    temp(id);
+    io::print(".len>");
+    io::print(count);
+    trap(pos, "slice out of bounds");
     return;
 }
 

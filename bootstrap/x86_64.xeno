@@ -340,6 +340,16 @@ fn emit_index(out: &mut Vec<i64>, types: &Vec<i64>, base: i64, index: i64, id: i
 
 // Stack descriptors contain the data address and length in that order.
 fn emit_view(out: &mut Vec<i64>, state: &Vec<i64>, binding: i64, fields: &Vec<i64>, ty: i64, id: i64) {
+    if is_vector(ty) {
+        slot(out, state, binding, 0x8b); // load mapping or address of owner
+        if is_vector_borrow(ty) { machine(out, "488b00"); } // mov rax, [rax]
+        machine(out, "31c94885c0"); // xor ecx, ecx / test rax, rax
+        let empty = branch(out, 0x84);
+        machine(out, "488b084883c010"); // mov rcx, [rax] / add rax, 16
+        patch_here(out, empty);
+        machine(out, "5150"); // push length, then data (both zero if unmapped)
+        return;
+    }
     vec::push(out, 0x68); // push count
     dword(out, array_count(ty));
     let mut offset = slot_offset(out, state, binding);
@@ -370,6 +380,13 @@ fn emit_window(out: &mut Vec<i64>, id: i64, start: i64, stop: i64, pos: i64) {
         machine(out, "48010c24"); // add [rsp], rcx
     }
     machine(out, "4889442408"); // mov [rsp+8], rax
+    return;
+}
+
+fn emit_window_limit(out: &mut Vec<i64>, id: i64, count: i64, pos: i64) {
+    machine(out, "48817c2408"); // cmp qword [rsp+8], count
+    dword(out, count);
+    trap(out, 0x87, pos, rt_slice_bounds());
     return;
 }
 

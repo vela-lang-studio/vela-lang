@@ -219,7 +219,7 @@ fn buffer_calls(session: &Session) {
     ] {
         session.reject_at_seed_offset(src, why);
     }
-    for name in ["buffers", "wire"] {
+    for name in ["buffers", "wire", "vector_window"] {
         link_example(session, name);
     }
     checked_buffers(session);

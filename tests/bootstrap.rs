@@ -14,6 +14,8 @@ mod slices;
 mod stdlib;
 #[path = "bootstrap/vectors.rs"]
 mod vectors;
+#[path = "bootstrap/windows.rs"]
+mod windows;
 
 enum Format {
     C,
@@ -225,6 +227,7 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 
 fn check_programs(session: Session) {
     modules::check(&session);
+    windows::check(&session);
     vectors::check(&session);
     stdlib::check(&session);
     functions_and_control_flow(&session);
