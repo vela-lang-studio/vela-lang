@@ -78,7 +78,7 @@ fn driver_bootstrap() {
     }
     let body = pkg_span { start: 0, end: vec::get(&stops, 0) };
     driver_package(&root, &manifest, &sources, body, false);
-    driver_ensure_lock(&root, false);
+    driver_ensure_lock(&root, false, false);
     host_unlock();
     return;
 }

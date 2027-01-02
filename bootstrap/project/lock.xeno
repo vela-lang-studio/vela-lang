@@ -19,6 +19,10 @@ fn lock_next(entries: &Vec<i64>, start: i64) -> pkg_span {
 
 // An unreadable application must never silently fall back to the library.
 fn lock_library(root: &Vec<i64>, library: bool) -> bool {
+    return lock_select_library(root, library, false);
+}
+
+fn lock_select_library(root: &Vec<i64>, library: bool, prefer: bool) -> bool {
     pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
     let dir = pkg_join(root, "src");
     let entries = lock_listing(&dir);
@@ -32,6 +36,7 @@ fn lock_library(root: &Vec<i64>, library: bool) -> bool {
         i = entry.end + 1;
     }
     if library { pkg_check(lib, "expected src/lib.xeno"); }
+    if prefer && lib { return true; }
     if app && !library { return false; }
     pkg_check(lib, "expected src/main.xeno or src/lib.xeno");
     return true;
@@ -184,17 +189,18 @@ fn lock_matches(data: &Vec<i64>, req: pkg_span, version: pkg_span) -> bool {
     return pkg_matches(data, req, data, parsed);
 }
 
-// An absent package can rule out an upstream version. An unreadable package
-// cannot, so require a complete listing of its parent to establish absence.
-fn lock_vendor_listing(root: &Vec<i64>, dir: &Vec<i64>, data: &Vec<i64>, name: pkg_span) -> Vec<i64> {
-    let versions = project_list(dir);
-    if vec::len(&versions) != 1 || pkg_byte(&versions, 0) != -1 { return versions; }
-    let parent = pkg_join(root, "vendor");
-    let entries = lock_listing(&parent);
+// Only a complete listing of the parent can establish absence.
+fn lock_optional_listing(parent: &Vec<i64>, dir: &Vec<i64>) -> Vec<i64> {
+    let listing = project_list(dir);
+    if vec::len(&listing) != 1 || pkg_byte(&listing, 0) != -1 { return listing; }
+    let entries = lock_listing(parent);
+    let mut start = vec::len(parent);
+    if pkg_byte(dir, start) == 47 { start = start + 1; }
+    let name = pkg_span { start: start, end: vec::len(dir) };
     let mut i = 0;
     while i < vec::len(&entries) {
         let entry = lock_next(&entries, i);
-        if pkg_same(&entries, entry, data, name) { pkg_fail_at("cannot list ", dir, pkg_all(dir)); }
+        if pkg_same(&entries, entry, dir, name) { pkg_fail_at("cannot list ", dir, pkg_all(dir)); }
         i = entry.end + 1;
     }
     return vec::new();
@@ -211,7 +217,8 @@ fn lock_versions(root: &Vec<i64>, data: &mut Vec<i64>, dirs: &mut Vec<i64>, name
     pkg_text(&mut origin, "vendor:");
     pkg_append(&mut origin, data, name);
     let dir = pkg_dir(root, &origin, pkg_all(&origin));
-    let versions = lock_vendor_listing(root, &dir, data, name);
+    let parent = pkg_join(root, "vendor");
+    let versions = lock_optional_listing(&parent, &dir);
     let mut j = 0;
     while j < vec::len(&versions) {
         let entry = lock_next(&versions, j);
@@ -557,7 +564,10 @@ fn lock_from_source(root: &Vec<i64>, manifest: &Vec<i64>, source: &Vec<i64>,
 }
 
 fn project_lock(root: &Vec<i64>) -> Vec<i64> {
-    let library = lock_library(root, false);
+    return project_lock_for(root, lock_library(root, false));
+}
+
+fn project_lock_for(root: &Vec<i64>, library: bool) -> Vec<i64> {
     let manifest = pkg_file(root, "Xeno.toml");
     let empty = vec::new();
     return lock_resolve(root, &manifest, library, &empty, &empty);

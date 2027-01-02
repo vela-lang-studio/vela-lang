@@ -525,3 +525,5 @@ mod evidence;
 
 #[path = "toolchain/c_backend.rs"]
 mod c_backend;
+#[path = "toolchain/project_tests.rs"]
+mod project_tests;

@@ -6,12 +6,12 @@ fn driver_root(path: &Vec<i64>, manifest: bool) -> Vec<i64> {
 }
 
 // New locks are created once. An existing lock is validated by the loader.
-fn driver_ensure_lock(root: &Vec<i64>, locked: bool) {
+fn driver_ensure_lock(root: &Vec<i64>, locked: bool, library: bool) {
     if locked { return; }
     let path = pkg_join(root, "Xeno.lock");
     let old = project_read(&path);
     if !host_missing(&old) { return; }
-    let lock = project_lock(root);
+    let lock = project_lock_for(root, lock_library(root, library));
     host_create(&path, &lock);
     return;
 }

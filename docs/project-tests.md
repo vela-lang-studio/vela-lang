@@ -8,6 +8,8 @@ xeno test [project] [--jit | --native] [--verified] [--total] [--locked] [--offl
 
 `project` 可填项目目录或 `Xeno.toml`，省略时用当前目录。命令拒绝单个源文件。只查找根目录下的 `tests/*.xeno`，按路径排序，忽略其他扩展名和子目录中的文件。测试目录和匹配的源码文件禁止符号链接。没有匹配项时返回失败。
 
+[用 Xeno 重建的工具链](bootstrap-project-tests.md)也提供 `test`。它的进度与证明摘要写入标准错误，按完整内存快照验证和执行。
+
 ## 测试两个库和一段字节切片
 
 从仓库根目录执行。这个例子创建两个[库项目](project-libraries.md)，让 `calc` 依赖 `units`。第一个测试调用两个库的公开函数。第二个把计算结果写到报文中间的两个字节，再读回并检查相邻字节。需要已备好的种子依赖和 Z3，最后两条命令分别需要 Node.js 和 Linux x86-64。

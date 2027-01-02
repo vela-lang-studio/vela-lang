@@ -33,15 +33,6 @@ fn driver_verify_source(input: &Vec<i64>, options: driver_options, entry: &Vec<i
     return;
 }
 
-fn driver_print(report: &Vec<i64>) {
-    let mut i = 0;
-    while i < vec::len(report) {
-        io::write(vec::get(report, i));
-        i = i + 1;
-    }
-    return;
-}
-
 fn driver_verify() {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, env::count());
