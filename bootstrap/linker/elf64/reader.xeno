@@ -1,6 +1,7 @@
 struct link_elf {
     image: link_span,
     sections: link_span,
+    symbol_table: i64,
     symbols: link_span,
     strings: link_span
 }
@@ -31,6 +32,7 @@ fn link_read_elf(data: &Vec<u8>, image: link_span, file_type: i64, table_type: i
     link_check(valid, "expected a compatible relocatable ELF .o file");
     let count = link_read(data, h + 60, 2);
     let sections = link_region(image, link_read(data, h + 40, 8), count * 64);
+    let mut symbol_table = 0;
     let mut symbols = link_span { start: h, end: h };
     let mut strings = symbols;
     let mut i = 1;
@@ -42,6 +44,7 @@ fn link_read_elf(data: &Vec<u8>, image: link_span, file_type: i64, table_type: i
             if kind == table_type {
                 link_check(symbols.start == symbols.end && link_read(data, section + 56, 8) == 24,
                            "invalid ELF symbol table");
+                symbol_table = section;
                 symbols = bytes;
                 let n = symbols.end - symbols.start;
                 link_check(n >= 24 && n % 24 == 0, "invalid ELF symbol table");
@@ -52,5 +55,5 @@ fn link_read_elf(data: &Vec<u8>, image: link_span, file_type: i64, table_type: i
         }
         i = i + 1;
     }
-    return link_elf { image: image, sections: sections, symbols: symbols, strings: strings };
+    return link_elf { image: image, sections: sections, symbol_table: symbol_table, symbols: symbols, strings: strings };
 }

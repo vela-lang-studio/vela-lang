@@ -193,7 +193,9 @@ fn link_runpath(data: &Vec<u8>, libraries: &Vec<i64>, output: &Vec<u8>) -> Vec<u
     let mut i = 0;
     while i < vec::len(libraries) {
         let file = link_part(libraries, i + 1);
-        link_check(!link_same_bytes(output, name, data, file), "duplicate shared library name");
+        if link_same_bytes(output, name, data, file) {
+            link_reject_name(data, file, "conflicting shared library");
+        }
         let dir = link_span { start: vec::get(libraries, i), end: file.start };
         let path = link_relative(data, dir, output, &base);
         link_add_directory(&mut paths, &path);

@@ -360,3 +360,135 @@ fn source_build_exports_only_the_programs_own_public_definitions() {
     ]));
     ok(Command::new(s.path("client")).env_clear());
 }
+
+#[test]
+fn visible_output_functions_cannot_shadow_a_direct_dependency() {
+    let s = Session::bootstrap();
+    s.c_object("a.o", "int answer(void){return 42;}");
+    s.c_object("b.o", "int answer(void){return 24;}");
+    s.c_object("app.o", "int main(void){return 0;}");
+    for item in ["a", "b"] {
+        let result = s.link_image("shared", &format!("lib{item}.so"), &[&format!("{item}.o")]);
+        assert!(result.status.success(), "{result:?}");
+    }
+    for (kind, inputs) in [
+        ("shared", &["a.o", "libb.so"][..]),
+        ("build", &["a.o", "libb.so"]),
+        ("exe", &["app.o", "libb.so", "liba.so"]),
+    ] {
+        s.reject_image(kind, inputs, "conflicting dynamic symbol 'answer'");
+    }
+}
+
+#[test]
+fn a_dependency_cannot_leave_strong_references_for_an_unknown_host() {
+    let s = Session::bootstrap();
+    s.c_object(
+        "broken.o",
+        "int unknown_impl(void); int dep(void) {return unknown_impl();}",
+    );
+    ok(cc().current_dir(s.0.path()).args([
+        "-shared",
+        "-nostdlib",
+        "broken.o",
+        "-o",
+        "libbroken.so",
+    ]));
+    s.c_object("api.o", "int dep(void); int api(void) {return dep();}");
+    s.reject_image(
+        "shared",
+        &["api.o", "libbroken.so"],
+        "undefined symbol 'unknown_impl'",
+    );
+    ok(cc().current_dir(s.0.path()).args([
+        "-shared",
+        "broken.o",
+        "-Wl,--no-as-needed",
+        "-lc",
+        "-o",
+        "libunused.so",
+    ]));
+    s.reject_image(
+        "shared",
+        &["api.o", "libunused.so"],
+        "undefined symbol 'unknown_impl'",
+    );
+}
+
+#[test]
+fn dependencies_use_unambiguous_sonames_and_matching_dynamic_metadata() {
+    let s = Session::bootstrap();
+    s.c_object("api.o", "int answer(void){return 42;}");
+    s.c_object(
+        "main.o",
+        "int answer(void);int main(void){return answer()!=42;}",
+    );
+    let built = s.link_image("shared", "liba.so", &["api.o"]);
+    assert!(built.status.success(), "{built:?}");
+    for (path, reason) in [
+        ("other.so", "SONAME"),
+        ("lib:bad.so", "shared library name"),
+        ("lib$origin.so", "shared library name"),
+        ("liba.so.bad", "expected an object"),
+    ] {
+        fs::copy(s.path("liba.so"), s.path(path)).unwrap();
+        s.reject_image("exe", &["main.o", path], reason);
+    }
+    let original = fs::read(s.path("liba.so")).unwrap();
+    let word = |i: usize| u64::from_le_bytes(original[i..i + 8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(original[60..62].try_into().unwrap()) as usize;
+    let dynamic = (word(40)..word(40) + count * 64)
+        .step_by(64)
+        .find(|i| original[i + 4] == 6)
+        .unwrap();
+    let tags = word(dynamic + 24);
+    let end = tags + word(dynamic + 32);
+    let slot = |kind| (tags..end).step_by(16).find(|i| word(*i) == kind).unwrap();
+    let soname = slot(14);
+    let extra = slot(4);
+    let tag = original[soname..soname + 16].to_vec();
+    let cases = [
+        (extra, tag, "multiple SONAME tags"),
+        (
+            slot(5) + 8,
+            vec![255; 8],
+            "invalid ELF dynamic string table",
+        ),
+        (
+            slot(6) + 8,
+            vec![255; 8],
+            "invalid ELF dynamic symbol table",
+        ),
+        (dynamic + 40, vec![0; 4], "invalid ELF dynamic string table"),
+        (dynamic + 32, vec![0; 8], "invalid ELF dynamic segment"),
+        (extra, 22u64.to_le_bytes().to_vec(), "text relocations"),
+        (
+            extra,
+            [0x6fff_fffbu64.to_le_bytes(), 0x0800_0000u64.to_le_bytes()].concat(),
+            "found PIE",
+        ),
+    ];
+    for (at, bytes, reason) in cases {
+        let mut edited = original.clone();
+        edited[at..at + bytes.len()].copy_from_slice(&bytes);
+        fs::write(s.path("liba.so"), edited).unwrap();
+        s.reject_image("exe", &["main.o", "liba.so"], reason);
+    }
+}
+
+#[test]
+fn repeated_library_basenames_are_reported_before_symbol_conflicts() {
+    let s = Session::bootstrap();
+    s.c_object("main.o", "int main(void){return 0;}");
+    s.c_object("a.o", "int one(void){return 1;}");
+    for dir in ["a", "b"] {
+        fs::create_dir(s.path(dir)).unwrap();
+        let result = s.link_image("shared", &format!("{dir}/libone.so"), &["a.o"]);
+        assert!(result.status.success(), "{result:?}");
+    }
+    s.reject_image(
+        "exe",
+        &["main.o", "a/libone.so", "b/libone.so"],
+        "conflicting shared library 'libone.so'",
+    );
+}
