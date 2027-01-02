@@ -79,5 +79,5 @@ fn encode_object(out: &Vec<i64>, f: ProofFunction, plan: CertificatePlan) -> Vec
         machine_block(out, &mut code, &mut slots, h, h.body, h.post, false);
         machine_return(out, &mut code, &mut slots, h);
     }
-    return certificate_object(out, &code);
+    return amd64_elf(out, &code);
 }

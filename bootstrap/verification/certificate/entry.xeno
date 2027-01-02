@@ -1,44 +1,52 @@
-fn certificate_file(index: i64) -> Vec<u8> {
-    let path = env::arg(index);
-    let mut data = vec::new(u8);
-    check(fs::read(&path, &mut data), 0, "cannot read certificate input");
-    return data;
+// The shared frontend's generic stream operation cannot publish an
+// unchecked candidate. Each certificate operation is selected explicitly.
+fn publish_image(out: &Vec<i64>) {
+    error(0, "expected a certificate operation", "");
+    return;
 }
 
-fn publish_image(out: &Vec<i64>) {
-    let object = env::count() == 1 && option_is(0, "--object");
-    check(object || env::count() == 2, 0, "expected --object, --translate OBJECT, OBJECT PROOF or --check REPORT");
+fn certificate_text(data: &Vec<u8>) -> Vec<i64> {
+    let mut bytes = vec::new();
+    let mut i = 0;
+    while i < vec::len(data) {
+        vec::push(&mut bytes, i64(vec::get(data, i)));
+        i = i + 1;
+    }
+    validate_utf8(&bytes, 0);
+    return bytes;
+}
+
+// All three operations validate the same proof fragment. Reflection can
+// reject a well-typed expression that is outside the selected Lean model.
+fn certificate_subject(out: &Vec<i64>, subject: &mut Vec<i64>) -> CertificatePlan {
     let f = proof_function(out, vec::get(out, 0));
     let plan = certificate_plan(out, f);
+    reflect_subject(out, subject, f, plan);
+    return plan;
+}
+
+fn certificate_object(input: Vec<i64>) -> Vec<u8> {
+    let out = compile_image(input);
     let mut subject = vec::new();
-    reflect_subject(out, &mut subject, f, plan);
-    if object {
-        let candidate = encode_object(out, f, plan);
-        let mut j = 0;
-        while j < vec::len(&candidate) {
-            io::write(i64(vec::get(&candidate, j)));
-            j = j + 1;
-        }
-        return;
-    }
-    let automatic = option_is(0, "--translate");
-    let mut proof = vec::new();
-    let mut image = 1;
-    if !automatic {
-        let input = certificate_file(1);
-        let mut i = 0;
-        while i < vec::len(&input) {
-            vec::push(&mut proof, i64(vec::get(&input, i)));
-            i = i + 1;
-        }
-        validate_utf8(&proof, 0);
-        if option_is(0, "--check") {
-            check_axioms(plan.head >= 0, &proof);
-            return;
-        }
-        image = 0;
-    }
-    let code = certified_text(out, certificate_file(image));
-    emit_theorem(plan, &subject, &code, &proof, automatic);
-    return;
+    let plan = certificate_subject(&out, &mut subject);
+    let f = proof_function(&out, vec::get(&out, 0));
+    return encode_object(&out, f, plan);
+}
+
+fn certificate_theorem(input: Vec<i64>, object: &Vec<u8>, proof: &Vec<u8>, automatic: bool) -> Vec<i64> {
+    let out = compile_image(input);
+    let mut subject = vec::new();
+    let plan = certificate_subject(&out, &mut subject);
+    check(!automatic || vec::len(proof) == 0, 0, "unexpected proof for automatic translation");
+    let hand = certificate_text(proof);
+    let code = certified_text(&out, object);
+    return emit_theorem(plan, &subject, &code, &hand, automatic);
+}
+
+fn certificate_report(input: Vec<i64>, report: &Vec<u8>) -> Vec<i64> {
+    let out = compile_image(input);
+    let mut subject = vec::new();
+    let plan = certificate_subject(&out, &mut subject);
+    let data = certificate_text(report);
+    return check_axioms(plan.head >= 0, &data);
 }

@@ -1,0 +1,42 @@
+fn certificate_file(index: i64) -> Vec<u8> {
+    let path = env::arg(index);
+    let mut data = vec::new(u8);
+    check(fs::read(&path, &mut data), 0, "cannot read certificate input");
+    return data;
+}
+
+fn write_lean(data: Vec<i64>) {
+    let mut i = 0;
+    while i < vec::len(&data) {
+        io::write(vec::get(&data, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn main() {
+    let input = read_source();
+    if env::count() == 1 && option_is(0, "--object") {
+        let candidate = certificate_object(input);
+        let mut i = 0;
+        while i < vec::len(&candidate) {
+            io::write(i64(vec::get(&candidate, i)));
+            i = i + 1;
+        }
+        return;
+    }
+    check(env::count() == 2, 0, "expected --object, --translate OBJECT, OBJECT PROOF or --check REPORT");
+    let data = certificate_file(1);
+    if option_is(0, "--check") {
+        write_lean(certificate_report(input, &data));
+        return;
+    }
+    if option_is(0, "--translate") {
+        let empty = vec::new(u8);
+        write_lean(certificate_theorem(input, &data, &empty, true));
+        return;
+    }
+    let object = certificate_file(0);
+    write_lean(certificate_theorem(input, &object, &data, false));
+    return;
+}
