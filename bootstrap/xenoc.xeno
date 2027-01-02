@@ -2369,12 +2369,13 @@ fn function(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, f: i64) {
     return;
 }
 
-fn main() {
-    compile_source(read_source());
+fn compile_source(input: Vec<i64>) {
+    let out = compile_image(input);
+    publish_image(&out);
     return;
 }
 
-fn compile_source(input: Vec<i64>) {
+fn compile_image(input: Vec<i64>) -> Vec<i64> {
     let mut functions = type_table();
     let mut s = project_sources(input, &mut functions);
     signatures(&mut s, &mut functions);
@@ -2403,10 +2404,15 @@ fn compile_source(input: Vec<i64>) {
         f = next_function(&functions, f);
     }
     end_program(&mut out, &functions, entry);
-    return;
+    return out;
 }
 
 // C11 backend
+
+fn publish_image(out: &Vec<i64>) {
+    // This emitter streams C declarations and statements as it compiles.
+    return;
+}
 fn c_type(ty: i64) -> str {
     if is_owner(ty) {
         return "xeno_rt_vec";
