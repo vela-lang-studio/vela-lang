@@ -8,13 +8,14 @@ fn driver_test_plan(options: driver_options, header: &mut Vec<i64>) -> Vec<i64> 
     }
     let root = driver_root(&path, file);
     host_lock(&root, options.locked != 0);
-    driver_ensure_lock(&root, options.locked != 0);
-    let tests = project_tests(&root);
+    let library = lock_select_library(&root, false, true);
+    driver_ensure_lock(&root, options.locked != 0, library);
+    let tests = project_tests_for(&root, library);
     host_unlock();
     if project_test_library(&tests) {
-        let library = pkg_join(&root, pkg_entry_source(true));
+        let path_to_library = pkg_join(&root, pkg_entry_source(true));
         pkg_text(header, "testing with ");
-        pkg_append(header, &library, pkg_all(&library));
+        pkg_append(header, &path_to_library, pkg_all(&path_to_library));
     } else {
         pkg_text(header, "testing without the application entry");
     }
@@ -42,6 +43,15 @@ fn driver_run_module(modules: &Vec<i64>, offset: i64, options: driver_options) -
     return end;
 }
 
+fn driver_run_binary(image: &Vec<u8>) {
+    let input = vec::new(u8);
+    let mut output = vec::new(u8);
+    let status = process::run_image(image, &input, &mut output);
+    driver_write(&output);
+    pkg_check(status == 0, "native test failed");
+    return;
+}
+
 fn driver_test() {
     let mut links = vec::new();
     let options = driver_options_for(&mut links, env::count());
@@ -53,13 +63,9 @@ fn driver_test() {
     let mut modules = vec::new();
     let mut offsets = vec::new();
     let mut binaries = vec::new(u8);
-    if options.engine == engine_native() {
-        binaries = driver_test_binaries(&plan, &mut offsets);
-    }
     let mut i = 0;
     while i < count {
-        let notice = driver_test_line("checking ", &plan, i);
-        driver_report(notice);
+        driver_report(driver_test_line("checking ", &plan, i));
         let source = project_test_bundle(&plan, i);
         let start = vec::len(&reports);
         if options.verified != 0 {
@@ -71,7 +77,9 @@ fn driver_test() {
         if options.engine == engine_jit() {
             driver_test_module(source, &mut modules);
         } else {
-            if options.engine == 0 { interpreter::check_test(source); }
+            if options.engine == engine_native() {
+                driver_stage_binary(source, &mut binaries, &mut offsets);
+            } else { interpreter::check_test(source); }
         }
         i = i + 1;
     }
@@ -82,11 +90,7 @@ fn driver_test() {
         driver_report(driver_test_line("running ", &plan, i));
         if options.engine == engine_native() {
             let image = driver_test_binary(&binaries, &offsets, i);
-            let input = vec::new(u8);
-            let mut output = vec::new(u8);
-            let status = process::run_image(&image, &input, &mut output);
-            driver_write(&output);
-            pkg_check(status == 0, "native test failed");
+            driver_run_binary(&image);
         } else {
             if options.engine == engine_jit() {
                 module = driver_run_module(&modules, module, options);

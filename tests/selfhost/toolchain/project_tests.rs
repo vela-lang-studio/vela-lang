@@ -14,6 +14,44 @@ fn suite(root: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn the_first_lock_reads_the_selected_entry_even_in_a_dual_entry_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (compiler, tests) = suite(dir);
+    let lock = dir.join("calc/Xeno.lock");
+    let lib = dir.join("calc/src/lib.xeno");
+    let app = dir.join("calc/src/main.xeno");
+    fs::write(
+        tests.join("unit.xeno"),
+        "fn main()->i64 {return calc::answer();}",
+    )
+    .unwrap();
+    fs::remove_file(&lock).unwrap();
+    fs::write(&app, [0xff]).unwrap();
+    assert!(
+        !run(dir, &compiler, &["test", "calc", "--locked"])
+            .status
+            .success()
+    );
+    assert!(!lock.exists());
+    for args in [&["test", "calc"][..], &["check", "calc", "--lib"]] {
+        let out = success(run(dir, &compiler, args));
+        if args[0] == "test" {
+            assert_eq!(out, b"42\n");
+        }
+        fs::remove_file(&lock).unwrap();
+    }
+    fs::write(&app, "fn main(){return;}").unwrap();
+    fs::write(&lib, [0xff]).unwrap();
+    for args in [&["test", "calc"][..], &["check", "calc", "--lib"]] {
+        assert!(!run(dir, &compiler, args).status.success());
+        assert!(!lock.exists());
+    }
+    success(run(dir, &compiler, &["check", "calc"]));
+    assert!(lock.is_file());
+}
+
+#[test]
 fn all_test_engines_use_the_same_sorted_snapshot_without_application_args_or_stdin() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -109,6 +147,11 @@ fn no_test_starts_before_all_entries_pass_backend_checks_and_requested_proofs() 
             fs::write(&last, bad).unwrap();
             let out = run(dir, &compiler, &base);
             assert!(!out.status.success(), "{mode:?} {bad}");
+            let report = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                report.contains("checking calc/tests/zz.xeno"),
+                "{mode:?} {report}"
+            );
             assert!(
                 !String::from_utf8_lossy(&out.stdout).contains("already ran"),
                 "{mode:?}"
@@ -205,5 +248,74 @@ fn one_failed_test_never_counts_as_success_and_never_starts_the_following_progra
                 && !log.contains(" passed"),
             "{log}"
         );
+    }
+}
+
+#[test]
+fn verification_and_execution_share_the_project_snapshot_after_unlocking() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let compiler = tools(dir);
+    let node = executable("node");
+    symlink(executable("python3"), dir.join("python")).unwrap();
+    symlink(executable("z3"), dir.join("real solver")).unwrap();
+    let wrapper = dir.join("solver");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+if [ -e demo/Xeno.lock ]; then
+    ./python -c 'import fcntl,os; fcntl.flock(os.open("demo",os.O_RDONLY),fcntl.LOCK_EX|fcntl.LOCK_NB)'
+    /bin/rm demo/Xeno.lock
+    for file in demo/tests/b.xeno demo/scale/src/lib.xeno demo/src/lib.xeno; do
+        echo changed > "$file"
+    done
+fi
+exec "./real solver" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    for mode in [
+        &[][..],
+        &["--native"],
+        &["--jit", "--node", node.to_str().unwrap()],
+    ] {
+        let root = dir.join("demo");
+        super::copy_project(Path::new("examples/offline"), &root);
+        fs::write(
+            root.join("src/lib.xeno"),
+            "pub fn sum()->i64 ensures result==42; {return scale::twice()+units::base();}",
+        )
+        .unwrap();
+        fs::create_dir(root.join("tests")).unwrap();
+        fs::write(
+            root.join("tests/a.xeno"),
+            "fn main()->i64 ensures result==42; {return answer::sum();}",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tests/b.xeno"),
+            "fn main()->i64 ensures result==14; {return units::base();}",
+        )
+        .unwrap();
+        let args = [
+            &[
+                "test",
+                "demo",
+                "--locked",
+                "--total",
+                "--solver",
+                wrapper.to_str().unwrap(),
+            ][..],
+            mode,
+        ]
+        .concat();
+        assert_eq!(success(run(dir, &compiler, &args)), b"42\n14\n");
+        assert!(!root.join("Xeno.lock").exists());
+        assert_eq!(fs::read(root.join("tests/b.xeno")).unwrap(), b"changed\n");
+        assert!(!run(dir, &compiler, &args).status.success());
+        fs::remove_dir_all(root).unwrap();
     }
 }

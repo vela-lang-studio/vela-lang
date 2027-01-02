@@ -36,7 +36,12 @@ fn native_driver() -> String {
             let root=read_source();
             let plan=project_tests(&root);
             let mut offsets=vec::new();
-            let images=driver_test_binaries(&plan,&mut offsets);
+            let mut images=vec::new(u8);
+            let mut staged=0;
+            while staged<project_test_count(&plan) {
+                driver_stage_binary(project_test_bundle(&plan,staged),&mut images,&mut offsets);
+                staged=staged+1;
+            }
             assert vec::len(&offsets)==project_test_count(&plan)+1;
             assert vec::get(&offsets,0)==0;
             assert vec::get(&offsets,project_test_count(&plan))==vec::len(&images);

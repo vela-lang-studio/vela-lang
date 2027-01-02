@@ -57,8 +57,7 @@ fn project_test_bundle(plan: &Vec<i64>, index: i64) -> Vec<i64> {
 // Store each library once. Every test gets the same two frame fragments,
 // split where the source length varies. The five header words are the test
 // count, library flag, source base and ends of the two fragments.
-fn pkg_test_prefix(root: &Vec<i64>) -> Vec<i64> {
-    let library = lock_select_library(root, false, true);
+fn pkg_test_prefix(root: &Vec<i64>, library: bool) -> Vec<i64> {
     let lock = pkg_file(root, "Xeno.lock");
     let mut nodes = vec::new();
     let mut edges = vec::new();
@@ -99,7 +98,11 @@ fn pkg_test_prefix(root: &Vec<i64>) -> Vec<i64> {
 }
 
 fn project_tests(root: &Vec<i64>) -> Vec<i64> {
-    let mut plan = pkg_test_prefix(root);
+    return project_tests_for(root, lock_select_library(root, false, true));
+}
+
+fn project_tests_for(root: &Vec<i64>, library: bool) -> Vec<i64> {
+    let mut plan = pkg_test_prefix(root, library);
     let dir = pkg_join(root, "tests");
     let entries = lock_optional_listing(root, &dir);
     let names = pkg_test_order(&entries);

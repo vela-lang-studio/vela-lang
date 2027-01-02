@@ -1,12 +1,3 @@
-fn driver_write(bytes: &Vec<u8>) {
-    let mut i = 0;
-    while i < vec::len(bytes) {
-        io::write(i64(vec::get(bytes, i)));
-        i = i + 1;
-    }
-    return;
-}
-
 fn driver_jit(input: Vec<i64>, options: driver_options) {
     let mut info = vec::new();
     let module = wasm::for_execution(input, &mut info);

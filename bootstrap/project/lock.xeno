@@ -564,7 +564,10 @@ fn lock_from_source(root: &Vec<i64>, manifest: &Vec<i64>, source: &Vec<i64>,
 }
 
 fn project_lock(root: &Vec<i64>) -> Vec<i64> {
-    let library = lock_library(root, false);
+    return project_lock_for(root, lock_library(root, false));
+}
+
+fn project_lock_for(root: &Vec<i64>, library: bool) -> Vec<i64> {
     let manifest = pkg_file(root, "Xeno.toml");
     let empty = vec::new();
     return lock_resolve(root, &manifest, library, &empty, &empty);

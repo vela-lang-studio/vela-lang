@@ -1,23 +1,16 @@
-// Finish every static link before a caller can run the first test.
-fn driver_test_binaries(plan: &Vec<i64>, offsets: &mut Vec<i64>) -> Vec<u8> {
-    assert vec::len(offsets) == 0;
-    let mut images = vec::new(u8);
+// Stage the linked image while the diagnostic still names this test.
+fn driver_stage_binary(source: Vec<i64>, images: &mut Vec<u8>, offsets: &mut Vec<i64>) {
+    let object = native_object_with_exports(source, true, false, false, false);
     let mut name = vec::new(u8);
     link_text(&mut name, "test.o");
-    vec::push(offsets, 0);
-    let mut i = 0;
-    while i < project_test_count(plan) {
-        let source = project_test_bundle(plan, i);
-        let object = native_object_with_exports(source, true, false, false, false);
-        let mut inputs = vec::new(u8);
-        link_add(&mut inputs, &name, &object);
-        let output = vec::new(u8);
-        let image = link_build(&inputs, &output, false);
-        link_copy(&mut images, &image, link_span { start: 0, end: vec::len(&image) });
-        vec::push(offsets, vec::len(&images));
-        i = i + 1;
-    }
-    return images;
+    let mut inputs = vec::new(u8);
+    link_add(&mut inputs, &name, &object);
+    let output = vec::new(u8);
+    let image = link_build(&inputs, &output, false);
+    if vec::len(offsets) == 0 { vec::push(offsets, 0); }
+    link_copy(images, &image, link_span { start: 0, end: vec::len(&image) });
+    vec::push(offsets, vec::len(images));
+    return;
 }
 
 fn driver_test_binary(images: &Vec<u8>, offsets: &Vec<i64>, index: i64) -> Vec<u8> {

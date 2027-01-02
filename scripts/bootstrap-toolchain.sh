@@ -57,6 +57,19 @@ cmp "$work/relinked" "$compiler"
 
 cp -R examples/offline "$work/demo"
 xeno check "$work/demo" --offline --locked
+mkdir "$work/demo/tests"
+printf '%s\n' 'fn main()->i64 ensures result==14; {return units::base();}' > "$work/demo/tests/a.xeno"
+printf '%s\n' 'fn main()->i64 ensures result==28; {return scale::twice();}' > "$work/demo/tests/b.xeno"
+printf '14\n28\n' > "$work/expected"
+run_tests() {
+    xeno test "$work/demo" --locked --offline --total --solver "$solver" "$@" > "$work/actual" 2> "$work/report" \
+        || { cat "$work/report" "$work/actual" >&2; exit 1; }
+    cmp "$work/expected" "$work/actual"
+    grep -q '^2 passed$' "$work/report"
+}
+run_tests
+run_tests --native
+run_tests --jit --node "$node"
 test "$(xeno run "$work/demo" --locked)" = 42
 test "$(xeno run "$work/demo" --locked --jit --node "$node")" = 42
 xeno build "$work/demo" --locked --total --solver "$solver" -o "$work/application"
