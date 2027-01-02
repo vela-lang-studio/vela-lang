@@ -1,0 +1,84 @@
+// A driver can acquire the source independently from the guest input
+// stream and exclude its own argument prefix.
+fn interpret_source(input: Vec<i64>, skip_args: i64) {
+    check(skip_args >= 0 && skip_args <= env::count(), 0, "invalid argument offset");
+    let image = compile_image(input);
+    vm_execute(&image, skip_args);
+    return;
+}
+
+// All guest stream operations are expressed in bytes or Xeno i64 values.
+fn vm_input_byte() -> i64 {
+    return io::read();
+}
+
+fn vm_output_byte(byte: i64) {
+    io::write(byte);
+    return;
+}
+
+fn vm_output_number(n: i64, newline: bool) {
+    if newline { io::println(n); } else { io::print(n); }
+    return;
+}
+
+// Only a lock acquired by this guest may be released on its behalf.
+fn vm_host_state(skip_args: i64) -> [i64;2] {
+    return [skip_args, 0];
+}
+
+fn vm_host_close(state: &[i64]) {
+    if state[1] != 0 { assert fs::unlock(); }
+    return;
+}
+
+fn vm_host(heap: &mut Vec<i64>, kind: i64, arg: i64, second: i64, third: i64, pos: i64, state: &mut [i64]) -> i64 {
+    let skip_args = state[0];
+    if kind == 13 { return env::count() - skip_args; }
+    if kind == 14 {
+        check(arg >= 0 && arg < env::count() - skip_args, pos, "argument index out of bounds");
+        let bytes = env::arg(skip_args + arg);
+        let buffer = vm_new_vector(heap, pos);
+        vm_from_bytes(heap, buffer, &bytes, pos);
+        return buffer;
+    }
+    if kind == 21 {
+        if state[1] == 0 || !fs::unlock() { return 0; }
+        state[1] = 0;
+        return 1;
+    }
+    let mut data = vec::new(u8);
+    if kind == 15 {
+        if !fs::cwd(&mut data) { return 0; }
+        vm_from_bytes(heap, arg, &data, pos);
+        return 1;
+    }
+    let path = vm_to_bytes(heap, arg, pos);
+    if kind == 22 {
+        let expected = vm_to_bytes(heap, second, pos);
+        let replacement = vm_to_bytes(heap, third, pos);
+        return vm_flag(fs::replace(&path, &expected, &replacement));
+    }
+    if kind == 20 {
+        if !fs::lock(&path, second != 0) { return 0; }
+        state[1] = 1;
+        return 1;
+    }
+    if kind == 16 {
+        if fs::mkdir(&path) { return 1; }
+        return 0;
+    }
+    if kind == 19 {
+        let input = vm_to_bytes(heap, second, pos);
+        if fs::create(&path, &input, third != 0) { return 1; }
+        return 0;
+    }
+    if kind == 17 {
+        if !fs::read(&path, &mut data) { return 0; }
+    } else {
+        assert kind == 18;
+        if !fs::list(&path, &mut data) { return 0; }
+    }
+    vm_from_bytes(heap, second, &data, pos);
+    return 1;
+}

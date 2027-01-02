@@ -1,0 +1,142 @@
+// Operators keep their source bytes, with a possible second byte in bits 8..15.
+fn emit_operator(out: &mut Vec<i64>, s: &Vec<i64>, pos: i64, a: i64, b: i64, id: i64) {
+    let mut op = byte(s, pos);
+    if end(s, pos) == pos + 2 { op = op | (byte(s, pos + 1) << 8); }
+    vm_emit(out, -op, pos, id, a, b);
+    return;
+}
+
+fn vm_arithmetic(op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
+    // Guard before evaluating so a host trap cannot hide the guest position.
+    let lo = vm_min(ty);
+    let hi = vm_max(ty);
+    if op == 43 {
+        check(b <= 0 || a <= hi - b, pos, "integer overflow");
+        check(b >= 0 || a >= lo - b, pos, "integer overflow");
+        return a + b;
+    }
+    if op == 45 {
+        check(b <= 0 || a >= lo + b, pos, "integer overflow");
+        check(b >= 0 || a <= hi + b, pos, "integer overflow");
+        return a - b;
+    }
+    if op == 42 {
+        if b > 0 { check(a >= lo / b && a <= hi / b, pos, "integer overflow"); }
+        if b < 0 {
+            check(a >= hi / b, pos, "integer overflow");
+            check(b == -1 || a <= lo / b, pos, "integer overflow");
+        }
+        return a * b;
+    }
+    check(b != 0, pos, "division by zero");
+    check(a != lo || b != -1, pos, "integer overflow");
+    if op == 47 { return a / b; }
+    assert op == 37;
+    return a % b;
+}
+
+fn emit_not(out: &mut Vec<i64>, id: i64, operand: i64) {
+    let mut op = 33;
+    if is_integer(type_of(id)) { op = 126; }
+    vm_emit(out, -op, -1, id, -1, operand);
+    return;
+}
+
+fn vm_flag(value: bool) -> i64 {
+    if value { return 1; }
+    return 0;
+}
+
+fn vm_comparison(op: i64, a: i64, b: i64) -> i64 {
+    if op == 60 { return vm_flag(a < b); }
+    if op == 62 { return vm_flag(a > b); }
+    let first = op & 255;
+    if first == 61 { return vm_flag(a == b); }
+    if first == 33 { return vm_flag(a != b); }
+    if first == 60 { return vm_flag(a <= b); }
+    return vm_flag(a >= b);
+}
+
+fn vm_truncate(value: i64, ty: i64) -> i64 {
+    if width(ty) == 64 { return value; }
+    if !is_signed(ty) { return value & vm_max(ty); }
+    let extra = 64 - width(ty);
+    return (value << extra) >> extra;
+}
+
+fn vm_binary(op: i64, a: i64, b: i64, ty: i64, pos: i64) -> i64 {
+    if op == 33 { return 1 - b; }
+    if op == 126 { return vm_truncate(~b, ty); }
+    if op == 38 { return a & b; }
+    if op == 124 { return a | b; }
+    if op == 94 { return a ^ b; }
+    if (op >> 8) == 60 || (op >> 8) == 62 {
+        check(b >= 0 && b < width(ty), pos, "shift count out of range");
+        if (op >> 8) == 60 { return vm_truncate(a << b, ty); }
+        if ty == 15 { return vm_word(vm_unsigned(a) >> b); }
+        return a >> b;
+    }
+    if op == 60 || op == 62 || (op >> 8) == 61 {
+        if ty == 15 {
+            let high = -9223372036854775808;
+            return vm_comparison(op, a ^ high, b ^ high);
+        }
+        return vm_comparison(op, a, b);
+    }
+    if ty == 15 { return vm_unsigned_arithmetic(op, vm_unsigned(a), vm_unsigned(b), pos); }
+    return vm_arithmetic(op, a, b, ty, pos);
+}
+
+fn emit_cast(out: &mut Vec<i64>, inner: i64, id: i64, pos: i64) {
+    vm_emit(out, 13, pos, id, inner, 0);
+    return;
+}
+
+fn vm_min(ty: i64) -> i64 {
+    if !is_signed(ty) { return 0; }
+    return -9223372036854775808 >> (64 - width(ty));
+}
+
+fn vm_max(ty: i64) -> i64 {
+    if is_signed(ty) { return 9223372036854775807 >> (64 - width(ty)); }
+    return (1 << width(ty)) - 1;
+}
+
+fn vm_cast(value: i64, source: i64, target: i64, pos: i64) -> i64 {
+    if source == target { return value; }
+    if source == 15 || target == 15 { check(value >= 0, pos, "integer overflow"); }
+    if target != 15 {
+        check(value >= vm_min(target) && value <= vm_max(target), pos, "integer overflow");
+    }
+    return value;
+}
+
+// Registers carry raw bits. Split at 32 bits before checked numeric
+// conversions to preserve the high bit of a full-width unsigned value.
+fn vm_unsigned(word: i64) -> u64 {
+    return (u64((word >> 32) & 0xffff_ffff) << 32) | u64(word & 0xffff_ffff);
+}
+
+fn vm_word(value: u64) -> i64 {
+    return (i64(value >> 32) << 32) | i64(value & u64(0xffff_ffff));
+}
+
+fn vm_unsigned_arithmetic(op: i64, a: u64, b: u64, pos: i64) -> i64 {
+    let hi = u64(0xffff_ffff_ffff_ffff);
+    if op == 43 {
+        check(a <= hi - b, pos, "integer overflow");
+        return vm_word(a + b);
+    }
+    if op == 45 {
+        check(a >= b, pos, "integer overflow");
+        return vm_word(a - b);
+    }
+    if op == 42 {
+        check(b == u64(0) || a <= hi / b, pos, "integer overflow");
+        return vm_word(a * b);
+    }
+    check(b != u64(0), pos, "division by zero");
+    if op == 47 { return vm_word(a / b); }
+    assert op == 37;
+    return vm_word(a % b);
+}

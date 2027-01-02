@@ -1,0 +1,93 @@
+// String values index immutable bytes following a literal instruction.
+fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
+    let pos = vm_pos(out);
+    vm_emit(out, 14, pos, id, vec::len(bytes), 0);
+    vm_append(out, bytes, pos);
+    return;
+}
+
+fn vm_builtin_number(s: &Vec<i64>, name: i64, member: i64) -> i64 {
+    if matches(s, name, "io") {
+        if matches(s, member, "read") { return 1; }
+        if matches(s, member, "write") { return 2; }
+        if matches(s, member, "print") { return 3; }
+        if matches(s, member, "println") { return 4; }
+    }
+    if matches(s, name, "text") {
+        if matches(s, member, "len") { return 5; }
+        if matches(s, member, "byte") { return 6; }
+    }
+    if matches(s, name, "vec") {
+        if matches(s, member, "new") { return 7; }
+        if matches(s, member, "len") { return 8; }
+        if matches(s, member, "push") { return 9; }
+        if matches(s, member, "pop") { return 10; }
+        if matches(s, member, "get") { return 11; }
+        if matches(s, member, "set") { return 12; }
+    }
+    if matches(s, name, "env") {
+        if matches(s, member, "count") { return 13; }
+        if matches(s, member, "arg") { return 14; }
+    }
+    if matches(s, name, "fs") {
+        if matches(s, member, "cwd") { return 15; }
+        if matches(s, member, "mkdir") { return 16; }
+        if matches(s, member, "read") { return 17; }
+        if matches(s, member, "list") { return 18; }
+        if matches(s, member, "create") { return 19; }
+        if matches(s, member, "lock") { return 20; }
+        if matches(s, member, "unlock") { return 21; }
+        if matches(s, member, "replace") { return 22; }
+    }
+    error(name, "unsupported builtin in interpreter", "");
+    return 0;
+}
+
+fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>, id: i64) {
+    vm_emit(out, 15, name, id, vm_builtin_number(s, name, member), vec::len(args));
+    vm_append(out, args, name);
+    return;
+}
+
+fn vm_operand(out: &Vec<i64>, values: &Vec<i64>, temps: i64, pc: i64) -> i64 {
+    return vec::get(values, vm_slot(temps, vec::get(out, pc)));
+}
+
+fn vm_builtin(out: &Vec<i64>, values: &Vec<i64>, heap: &mut Vec<i64>, temps: i64, pc: i64,
+    ins: VmInstruction, host: &mut [i64]) -> i64 {
+    let kind = ins.a;
+    let count = ins.b;
+    let pos = ins.pos;
+    let mut arg = 0;
+    let mut second = 0;
+    let mut third = 0;
+    if count > 0 { arg = vm_operand(out, values, temps, pc); }
+    if count > 1 { second = vm_operand(out, values, temps, pc + 1); }
+    if count > 2 { third = vm_operand(out, values, temps, pc + 2); }
+    if kind >= 13 { return vm_host(heap, kind, arg, second, third, pos, host); }
+    if kind >= 7 { return vm_vector(heap, kind, arg, second, third, pos); }
+    if kind == 1 { return vm_input_byte(); }
+    if kind == 2 {
+        check(arg >= 0 && arg <= 255, pos, "byte out of range");
+        vm_output_byte(arg);
+        return 0;
+    }
+    if type_of(vec::get(out, pc)) == 14 {
+        vm_output_number(arg, kind == 4);
+        return 0;
+    }
+    let len = vec::get(out, arg - 2);
+    if kind == 5 { return len; }
+    if kind == 6 {
+        check(second >= 0 && second < len, pos, "text index out of bounds");
+        return vec::get(out, arg + second);
+    }
+    vm_work(heap, len, pos);
+    let mut i = 0;
+    while i < len {
+        vm_output_byte(vec::get(out, arg + i));
+        i = i + 1;
+    }
+    if kind == 4 { vm_output_byte(10); }
+    return 0;
+}
