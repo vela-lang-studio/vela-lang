@@ -1,0 +1,262 @@
+fn ra_signed_byte(n: i64) -> bool {
+    return n >= -128 && n <= 127;
+}
+
+fn ra_put(out: &mut Vec<i64>, value: i64, size: i64) {
+    let mut i = 0;
+    while i < size {
+        vec::push(out, (value >> (8 * i)) & 255);
+        i = i + 1;
+    }
+    return;
+}
+
+fn ra_immediate(out: &mut Vec<i64>, value: i64, width: i64, pos: i64) {
+    let mut size = width;
+    if size == 8 { size = 4; }
+    let sign = 1 << (8 * size - 1);
+    let mut limit = sign * 2;
+    if width == 8 { limit = sign; }
+    ra_check(value >= -sign && value < limit, pos, "immediate out of range");
+    ra_put(out, value, size);
+    return;
+}
+
+fn ra_prefix(out: &mut Vec<i64>, width: i64, r: i64, x: i64, b: i64, low: bool) {
+    if width == 2 { vec::push(out, 0x66); }
+    let mut rex = 0x40;
+    if width == 8 { rex = rex + 8; }
+    if r >= 8 { rex = rex + 4; }
+    if x >= 8 { rex = rex + 2; }
+    if b >= 8 { rex = rex + 1; }
+    if low || rex != 0x40 { vec::push(out, rex); }
+    return;
+}
+
+// Negative fields select an opcode extension, encoded as -1 minus its digit.
+fn ra_rm(out: &mut Vec<i64>, width: i64, op: i64, field: i64, rm: ra_operand) {
+    let low = width == 1 && field >= 4 || rm.kind == 1 && rm.width == 1 && rm.reg >= 4;
+    ra_prefix(out, width, field, rm.index, rm.reg, low);
+    if op > 255 { vec::push(out, op >> 8); }
+    vec::push(out, op & 255);
+    let mut r = field;
+    if field < 0 { r = -field - 1; }
+    let bits = (r & 7) << 3;
+    let base = rm.reg & 7;
+    if rm.kind == 1 {
+        vec::push(out, 0xc0 | bits | base);
+        return;
+    }
+    let mut mode = 0;
+    let mut size = 0;
+    if rm.reg < 0 {
+        size = 4;
+    } else {
+        if rm.value != 0 || base == 5 {
+            mode = 2;
+            size = 4;
+            if ra_signed_byte(rm.value) { mode = 1; size = 1; }
+        }
+    }
+    let head = (mode << 6) | bits;
+    if rm.index >= 0 || base == 4 {
+        vec::push(out, head | 4);
+        let mut index = rm.index & 7;
+        if rm.index < 0 { index = 4; }
+        let mut b = base;
+        if rm.reg < 0 { b = 5; }
+        vec::push(out, (rm.scale << 6) | (index << 3) | b);
+    } else {
+        vec::push(out, head | base);
+    }
+    ra_put(out, rm.value, size);
+    return;
+}
+
+fn ra_wide(width: i64) -> i64 {
+    if width == 1 { return 0; }
+    return 1;
+}
+
+fn ra_move_number(out: &mut Vec<i64>, a: ra_operand, n: i64, pos: i64) {
+    if a.width == 8 || a.kind == 3 {
+        ra_rm(out, a.width, 0xc6 + ra_wide(a.width), -1, a);
+    } else {
+        ra_prefix(out, a.width, 0, 0, a.reg, a.width == 1 && a.reg >= 4);
+        vec::push(out, 0xb0 + 8 * ra_wide(a.width) + (a.reg & 7));
+    }
+    ra_immediate(out, n, a.width, pos);
+    return;
+}
+
+fn ra_arithmetic_number(out: &mut Vec<i64>, group: i64, a: ra_operand, n: i64, pos: i64) {
+    let wide = ra_wide(a.width);
+    // 0xffff in a word and -1 have the same sign-extended byte form.
+    let mut short = ra_signed_byte(n);
+    if a.width == 2 || a.width == 4 {
+        let limit = 1 << (8 * a.width);
+        short = short || n >= limit - 128 && n < limit;
+    }
+    if wide != 0 && short {
+        ra_rm(out, a.width, 0x83, -1 - group, a);
+        ra_put(out, n, 1);
+        return;
+    }
+    if a.kind == 1 && a.reg == 0 {
+        ra_prefix(out, a.width, 0, 0, 0, false);
+        vec::push(out, 8 * group + 4 + wide);
+    } else {
+        ra_rm(out, a.width, 0x80 + wide, -1 - group, a);
+    }
+    ra_immediate(out, n, a.width, pos);
+    return;
+}
+
+fn ra_single(out: &mut Vec<i64>, s: &Vec<i64>, op: ra_word, a: ra_operand, pos: i64) {
+    if ra_is(s, op, "push") && a.kind == 2 {
+        if ra_signed_byte(a.value) {
+            vec::push(out, 0x6a);
+            ra_put(out, a.value, 1);
+        } else {
+            vec::push(out, 0x68);
+            ra_immediate(out, a.value, 8, pos);
+        }
+        return;
+    }
+    ra_check(a.width > 0, pos, "expected sized register or memory");
+    if ra_is(s, op, "push") || ra_is(s, op, "pop") {
+        ra_check(a.kind == 1 && a.width == 8, pos, "expected 64-bit stack register");
+        let mut base = 0x50;
+        if ra_is(s, op, "pop") { base = 0x58; }
+        if a.reg >= 8 { vec::push(out, 0x41); }
+        vec::push(out, base + (a.reg & 7));
+        return;
+    }
+    if ra_is(s, op, "jmp") {
+        ra_check(a.width == 8, pos, "expected 64-bit jump register");
+        ra_rm(out, 4, 0xff, -5, a);
+        return;
+    }
+    if ra_is(s, op, "sete") {
+        ra_check(a.width == 1, pos, "expected byte operand");
+        ra_rm(out, 1, 0x0f94, -1, a);
+        return;
+    }
+    let wide = ra_wide(a.width);
+    if ra_is(s, op, "inc") { ra_rm(out, a.width, 0xfe + wide, -1, a); return; }
+    if ra_is(s, op, "dec") { ra_rm(out, a.width, 0xfe + wide, -2, a); return; }
+    if ra_is(s, op, "neg") { ra_rm(out, a.width, 0xf6 + wide, -4, a); return; }
+    if ra_is(s, op, "div") { ra_rm(out, a.width, 0xf6 + wide, -7, a); return; }
+    ra_check(false, pos, "unsupported unary instruction");
+    return;
+}
+
+fn ra_binary(out: &mut Vec<i64>, s: &Vec<i64>, op: ra_word, group: i64,
+    a: ra_operand, b: ra_operand, pos: i64) {
+    ra_check(a.kind == 1 || a.kind == 3, pos, "invalid destination");
+    ra_check(a.kind != 3 || b.kind != 3, pos, "two memory operands");
+    if b.kind == 2 {
+        ra_check(a.width > 0, pos, "missing memory width");
+        if ra_is(s, op, "mov") { ra_move_number(out, a, b.value, pos); return; }
+        if ra_is(s, op, "test") {
+            if a.kind == 1 && a.reg == 0 {
+                ra_prefix(out, a.width, 0, 0, 0, false);
+                vec::push(out, 0xa8 + ra_wide(a.width));
+            } else {
+                ra_rm(out, a.width, 0xf6 + ra_wide(a.width), -1, a);
+            }
+            ra_immediate(out, b.value, a.width, pos);
+            return;
+        }
+        if ra_is(s, op, "shr") {
+            let mut base = 0xc0;
+            if b.value == 1 { base = 0xd0; }
+            ra_rm(out, a.width, base + ra_wide(a.width), -6, a);
+            if b.value != 1 { ra_immediate(out, b.value, 1, pos); }
+            return;
+        }
+        ra_check(group >= 0, pos, "unsupported immediate instruction");
+        ra_arithmetic_number(out, group, a, b.value, pos);
+        return;
+    }
+    if ra_is(s, op, "movzx") {
+        ra_check(a.kind == 1 && (b.width == 1 || b.width == 2) && a.width > b.width, pos, "invalid zero extension");
+        ra_rm(out, a.width, 0x0fb6 + ra_wide(b.width), a.reg, b);
+        return;
+    }
+    ra_check(a.width == b.width || a.width == 0 || b.width == 0, pos, "operand width mismatch");
+    if ra_is(s, op, "lea") {
+        ra_check(a.kind == 1 && a.width == 8 && b.kind == 3, pos, "invalid effective address");
+        ra_rm(out, 8, 0x8d, a.reg, b);
+        return;
+    }
+    if ra_is(s, op, "cmove") {
+        ra_check(a.kind == 1 && a.width >= 2, pos, "invalid conditional move");
+        ra_rm(out, a.width, 0x0f44, a.reg, b);
+        return;
+    }
+    let mut base = group * 8;
+    if ra_is(s, op, "mov") { base = 0x88; }
+    if ra_is(s, op, "test") { base = 0x84; }
+    if ra_is(s, op, "xchg") {
+        ra_check(a.kind == 3 || b.kind == 3, pos, "expected exchange with memory");
+        base = 0x86;
+    }
+    ra_check(base >= 0, pos, "unsupported binary instruction");
+    if b.kind == 3 {
+        if base != 0x84 && base != 0x86 { base = base + 2; }
+        ra_rm(out, a.width, base + ra_wide(a.width), a.reg, b);
+    } else {
+        ra_rm(out, b.width, base + ra_wide(b.width), b.reg, a);
+    }
+    return;
+}
+
+fn ra_instruction(out: &mut Vec<i64>, s: &Vec<i64>, symbols: &mut Vec<i64>, sites: &mut Vec<i64>, op: ra_word, next: ra_word, pos: i64) -> i64 {
+    if ra_is(s, op, "ret") { vec::push(out, 0xc3); return op.end; }
+    if ra_is(s, op, "syscall") { vec::push(out, 15); vec::push(out, 5); return op.end; }
+    if ra_is(s, op, "ud2") { vec::push(out, 15); vec::push(out, 11); return op.end; }
+    if ra_is(s, op, "lodsb") { vec::push(out, 0xac); return op.end; }
+    if ra_is(s, op, "stosb") { vec::push(out, 0xaa); return op.end; }
+    if ra_is(s, op, "cmpsd") { vec::push(out, 0xa7); return op.end; }
+    if ra_is(s, op, "repe") {
+        vec::push(out, 0xf3);
+        if ra_is(s, next, "cmpsb") { vec::push(out, 0xa6); }
+        else {
+            ra_expect(s, next, "cmpsq", pos);
+            vec::push(out, 0x48);
+            vec::push(out, 0xa7);
+        }
+        return next.end;
+    }
+    if ra_index(s, op, "push pop jmp sete inc dec neg div") >= 0 {
+        let single = ra_arg(s, symbols, next, pos);
+        ra_single(out, s, op, single, pos);
+        return single.end;
+    }
+    let group = ra_index(s, op, "add or adc sbb and sub xor cmp");
+    ra_check(group >= 0 || ra_index(s, op, "mov test shr movzx lea cmove xchg") >= 0,
+        pos, "unsupported instruction");
+    let a = ra_arg(s, symbols, next, pos);
+    let comma = ra_token(s, a.end);
+    ra_expect(s, comma, ",", pos);
+    let first = ra_token(s, comma.end);
+    let following = ra_token(s, first.end);
+    if ra_is(s, first, "[") && ra_is(s, following, "rip") {
+        ra_check(ra_is(s, op, "lea") && a.kind == 1 && a.width == 8, pos, "expected RIP-relative lea");
+        return ra_rip(out, s, symbols, sites, a.reg, following, pos);
+    }
+    if ra_is(s, following, "-") && ra_is(s, op, "mov") {
+        ra_check(a.kind == 1 && a.width == 4, pos, "expected 32-bit label difference");
+        let right = ra_token(s, following.end);
+        let plus = ra_reference(s, symbols, first, pos);
+        let minus = ra_reference(s, symbols, right, pos);
+        ra_move_number(out, a, 0, pos);
+        ra_fix(sites, vec::len(out) - 4, 4, plus, pos, minus, 0);
+        return right.end;
+    }
+    let b = ra_arg(s, symbols, first, pos);
+    ra_check(b.kind != 0, pos, "missing second operand");
+    ra_binary(out, s, op, group, a, b, pos);
+    return b.end;
+}
