@@ -364,3 +364,125 @@ fn earlier_failure(dir: &Path) {
     let timeout = "sat\nunsat\nunknown\n(:reason-unknown \"timeout\")\n";
     refused(diagnose(dir, timeout), "solver timeout");
 }
+
+#[test]
+fn sequence_counterexamples_show_the_original_input() {
+    let work = verifier("verify");
+    entry_vectors(work.path());
+    entry_slice(work.path());
+    entry_text(work.path());
+    mixed_inputs(work.path());
+    truncated_inputs(work.path());
+}
+
+fn entry_vectors(dir: &Path) {
+    let source = "fn main(){return;}
+        fn take(xs:&mut Vec<i16>, i:i64)
+            requires vec::len(xs)==2;
+            requires vec::get(xs,0)==i16(-32768);
+            requires vec::get(xs,1)==i16(42);
+            requires i==1;
+        {
+            let last=vec::pop(xs);
+            let bad=vec::get(xs,i);
+            return;
+        }";
+    compare_access(
+        dir,
+        source,
+        "vector",
+        "take(len(xs)=2, xs[0]=-32768, xs[1]=42, i=1) [index=1, length=1]",
+        7,
+    );
+    let source = "fn main(){return;}
+        fn empty(xs:&Vec<u8>) requires vec::len(xs)==0; {
+            let bad=vec::get(xs,vec::len(xs));
+            return;
+        }";
+    compare_access(
+        dir,
+        source,
+        "vector",
+        "empty(len(xs)=0) [index=0, length=0]",
+        5,
+    );
+}
+
+fn entry_slice(dir: &Path) {
+    let source = "fn main(){return;}
+        fn store(xs:&mut [u64], i:i64) requires xs.len()==5 && i==9000;
+            requires xs[0]==~u64(0) && xs[1]==u64(1) && xs[2]==u64(2) && xs[3]==u64(3);
+        { xs[i]=u64(4); return; }";
+    let model = compare_access(
+        dir,
+        source,
+        "array",
+        "store(len(xs)=5, xs[0]=18446744073709551615, xs[1]=1, xs[2]=2, xs[3]=3, i=9000) [index=9000, length=5]",
+        6,
+    );
+    for size in ["#x0000000000002001", "#xffffffffffffffff"] {
+        let wrong = model.replacen("#x0000000000000005", size, 1);
+        refused(diagnose(dir, &wrong), "invalid z3 counterexample");
+    }
+}
+
+fn entry_text(dir: &Path) {
+    let source = "fn main(){return;}
+        fn inspect(s:str) requires text::len(s)==2;
+            requires text::byte(s,0)==195 && text::byte(s,1)==169;
+        { let bad=text::byte(s,2); return; }";
+    let model = compare_access(
+        dir,
+        source,
+        "text",
+        "inspect(len(s)=2, byte(s, 0)=195, byte(s, 1)=169) [index=2, length=2]",
+        7,
+    );
+    for wrong in [
+        model.replacen("#x00000000000000c3", "#x0000000000000100", 1),
+        model.replacen("text_byte", "select", 1),
+        model.replacen("#xffffffffffffffff", "#x0000000000000000", 1),
+        model.replacen("#x0000000000000003)", "#x0000000000000002)", 1),
+    ] {
+        assert_ne!(wrong, model);
+        refused(diagnose(dir, &wrong), "invalid z3 counterexample");
+    }
+}
+
+fn mixed_inputs(dir: &Path) {
+    let source = "struct Packet { name:u8, items:[i16;2] }
+        fn main(){return;}
+        fn probe(a:bool, s:str, p:Packet, xs:&Vec<u64>, ys:&[i8], b:i64)
+            requires a && b==5;
+            requires text::len(s)==2;
+            requires text::byte(s,0)==195 && text::byte(s,1)==169;
+            requires p.name==u8(9) && p.items[0]==i16(-77) && p.items[1]==i16(45);
+            requires vec::len(xs)==1 && vec::get(xs,0)==~u64(0);
+            requires ys.len()==1 && ys[0]==i8(-128);
+        {assert false;return;}";
+    let expected = concat!(
+        "assertion obligation counterexample in probe(a=true, len(s)=2, byte(s, 0)=195, ",
+        "byte(s, 1)=169, p.name=9, p.items[0]=-77, p.items[1]=45, len(xs)=1, ",
+        "xs[0]=18446744073709551615, len(ys)=1, ys[0]=-128, b=5)"
+    );
+    let model = compare_inputs(dir, source, expected);
+    let (last, _) = model.rsplit_once("(((_ extract 7 0)").unwrap();
+    refused(diagnose(dir, last), "invalid z3 counterexample");
+}
+
+fn truncated_inputs(dir: &Path) {
+    let source = "fn main(){return;}
+        fn capped(xs:[u8;65536], v:&Vec<i64>, flag:bool, ys:&[u16], s:str)
+            requires vec::len(v)==1 && vec::get(v,0)==-9;
+            requires flag && ys.len()==0 && text::len(s)==1 && text::byte(s,0)==65;
+        {assert false;return;}";
+    let query = inspect(dir, &replay(dir, &emit(dir, source)));
+    assert_eq!(query.matches("(get-value ").count(), 64 + 3 * 5 + 1);
+    let suffix = concat!(
+        "len(v)=1, v[0]=-9, flag=true, len(ys)=0, len(s)=1, byte(s, 0)=65, ",
+        "... (additional fields or elements omitted))"
+    );
+    let seed = xeno::compile(source).unwrap().verify().unwrap_err();
+    assert!(seed.message.ends_with(suffix), "{seed:?}");
+    refused(diagnose(dir, &replay(dir, &query)), suffix);
+}

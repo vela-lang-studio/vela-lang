@@ -61,33 +61,55 @@ fn model_fields(smt: &mut Vec<i64>, source: &Vec<i64>, types: &Vec<i64>, data: &
     let mut index = 0;
     while index < count {
         if left <= 0 { return -1; }
-        let discarded = model_value(smt, source, data, path, input, index);
+        let discarded = model_value(smt, source, data, path, input, index, true);
         index = index + 1;
         left = left - 1;
     }
     return left;
 }
 
-fn model_value(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
-    path: &Vec<i64>, input: ModelInput, index: i64) -> i64 {
+// Return the type of the SMT term, including the 64-bit text_byte result.
+fn model_expression(expr: &mut Vec<i64>, input: ModelInput, index: i64) -> i64 {
+    if input.ty == 3 {
+        smt_text(expr, "(text_byte ");
+        term(expr, input.root);
+        smt_text(expr, " ");
+        bit_literal(expr, 14, index);
+        smt_byte(expr, 41);
+        return 14;
+    }
+    let indexed = is_indexed(input.ty) || is_vector(input.ty);
     let mut ty = input.ty;
-    if is_array(ty) { ty = element_type(ty); }
-    let mut expr = smt_buffer();
-    let root = type_of(input.root);
-    if is_array(root) || is_record(root) {
+    if indexed { ty = element_type(ty); }
+    if is_record(type_of(input.root)) || indexed {
         // An array field reserves consecutive keys, one per element.
-        field_term(&mut expr, input.root, input.offset + index, ty);
-    } else { term(&mut expr, input.root); }
+        field_term(expr, input.root, input.offset + index, ty);
+    } else { term(expr, input.root); }
+    return ty;
+}
+
+fn model_value(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
+    path: &Vec<i64>, input: ModelInput, index: i64, visible: bool) -> i64 {
+    let mut expr = smt_buffer();
+    let ty = model_expression(&mut expr, input, index);
     if vec::len(data) == 0 { model_request(smt, &expr); return 0; }
-    if vec::get(smt, 0) != 0 { smt_text(smt, ", "); }
+    if visible && vec::get(smt, 0) != 0 { smt_text(smt, ", "); }
     let n = model_read(smt, data, &expr, ty, input.pos);
+    if input.ty == 3 { check(n >= 0 && n <= 255, input.pos, "invalid z3 counterexample"); }
+    if !visible { return n; }
+    if input.ty == 3 { smt_text(smt, "byte("); }
     let mut i = 0;
     while i < vec::len(path) {
         if i != 0 { smt_byte(smt, 46); }
         model_name(smt, source, vec::get(path, i));
         i = i + 1;
     }
-    if is_array(input.ty) {
+    if input.ty == 3 {
+        smt_text(smt, ", ");
+        smt_number(smt, index);
+        smt_byte(smt, 41);
+    }
+    if is_indexed(input.ty) || is_vector(input.ty) {
         smt_byte(smt, 91);
         smt_number(smt, index);
         smt_byte(smt, 93);
@@ -99,9 +121,38 @@ fn model_value(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
 
 fn model_operand(smt: &mut Vec<i64>, data: &Vec<i64>, id: i64, pos: i64) -> i64 {
     let mut expr = smt_buffer();
-    term(&mut expr, id);
+    if type_of(id) == 3 { text_length_term(&mut expr, id); } else { term(&mut expr, id); }
     if vec::len(data) == 0 { model_request(smt, &expr); return 0; }
     return model_read(smt, data, &expr, 14, pos);
+}
+
+// A direct symbol denotes a scalar or a sequence length. Read a fixed
+// prefix even for shorter sequences, but display only in-bounds items.
+fn model_parameter(smt: &mut Vec<i64>, source: &Vec<i64>, data: &Vec<i64>,
+    path: &Vec<i64>, input: ModelInput) -> i64 {
+    if is_integer(input.ty) || input.ty == 2 {
+        return model_value(smt, source, data, path, input, 0, true);
+    }
+    assert input.ty == 3 || is_vector(input.ty) || is_slice(input.ty);
+    let reading = vec::len(data) > 0;
+    if reading && vec::get(smt, 0) != 0 { smt_text(smt, ", "); }
+    let size = model_operand(smt, data, input.root, input.pos);
+    if reading {
+        check(size >= 0, input.pos, "invalid z3 counterexample");
+        if is_slice(input.ty) {
+            check(size <= max_count(element_type(input.ty)), input.pos, "invalid z3 counterexample");
+        }
+        smt_text(smt, "len(");
+        model_name(smt, source, vec::get(path, 0));
+        smt_text(smt, ")=");
+        smt_number(smt, size);
+    }
+    let mut i = 0;
+    while i < 4 {
+        let discarded = model_value(smt, source, data, path, input, i, i < size);
+        i = i + 1;
+    }
+    return size;
 }
 
 fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goal: &Vec<i64>, data: &Vec<i64>) {
@@ -116,8 +167,10 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
     // A direct parameter can be the exact same symbol as an access operand.
     // Read each symbol once, even when the failing index is the length.
     let mut index_id = vec::get(goal, smt_header() + 1);
-    let size_id = vec::get(goal, smt_header() + 2);
+    let mut size_id = vec::get(goal, smt_header() + 2);
+    let access = size_id != 0;
     let mut index = 0;
+    let mut size = 0;
     let mut remaining = 64;
     let mut path = vec::new();
     let mut p = first_parameter(f);
@@ -126,12 +179,15 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
         let ty = vec::get(functions, p + 1);
         let input = ModelInput { root: base + ty, ty: ty, offset: 0, pos: pos };
         vec::push(&mut path, vec::get(functions, p));
-        if is_integer(ty) || ty == 2 {
-            let value = model_value(smt, source, data, &path, input, 0);
-            if input.root == index_id { index = value; index_id = 0; }
-        }
         if is_record(ty) || is_array(ty) {
             remaining = model_fields(smt, source, functions, data, &mut path, input, remaining);
+        } else {
+            let value = model_parameter(smt, source, data, &path, input);
+            // Only an i64 or a vector or slice length can be an operand.
+            if ty == 14 || is_vector(ty) || is_slice(ty) {
+                if base + 14 == index_id { index = value; index_id = 0; }
+                if base + 14 == size_id { size = value; size_id = 0; }
+            }
         }
         let discarded = vec::pop(&mut path);
         p = p + 2;
@@ -140,10 +196,12 @@ fn model_inputs(smt: &mut Vec<i64>, source: &Vec<i64>, functions: &Vec<i64>, goa
         if remaining < 0 { smt_text(smt, ", ... (additional fields or elements omitted)"); }
         smt_byte(smt, 41);
     }
-    if size_id != 0 {
+    if access {
         if index_id != 0 { index = model_operand(smt, data, index_id, pos); }
-        let mut size = index;
-        if index_id != size_id { size = model_operand(smt, data, size_id, pos); }
+        if size_id != 0 {
+            if index_id == size_id { size = index; }
+            else { size = model_operand(smt, data, size_id, pos); }
+        }
         if reading {
             check(size >= 0 && (index < 0 || index >= size), pos, "invalid z3 counterexample");
             smt_text(smt, " [index=");
