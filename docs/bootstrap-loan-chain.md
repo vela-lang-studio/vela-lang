@@ -56,6 +56,8 @@ echo '#print axioms Borrow.Chain.numberedRefines' >> "$work/LoanChain.lean"
 lean -DwarningAsError=true "$work/LoanChain.lean"
 ```
 
+还可直接复用 [`bootstrap --replay-core`](bootstrap-replay-core.md) 生成的 `LoanSpec.lean`，从上述 `cat` 一行开始。实测 `a315ae7` 对应的证据也能重放通用证明和两种固定实例。
+
 以 `0cd4673` 为基线，用 Lean 4.19.0 核对 11 项公理报告，均只使用 `propext`、`Classical.choice`、`Quot.sound` 中的项。两项专项测试和 45 项关联回归通过。另在 `c2088dc` 的独立快照上加入本专题文件，使用该版机器模型重跑专项测试和 Clippy，均通过。分别改坏正负端点比较、前驱写入或独占符号，测试均捕获错误。另在临时副本改错源码位置、链头、前驱位置、独占符号或拒绝的根，五次 Lean 等式核对均失败。
 
 重建实测中，普通自举工具与种子都匹配到 `loan_action` 的 884 个指令字节，脚本检查六个前端调用点和重建产物一致性。普通版、带受证对象的版本及后者重建的下一代分别通过检查、解释、JIT、直接原生、C 发布和 Wasm 六条路径的正反例。运行结果为 `42`，负例均报告字节 439，构建拒绝时没有发布目标文件。

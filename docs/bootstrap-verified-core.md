@@ -6,6 +6,8 @@
 
 使用脚本的 `--address` 选项还可以[同时复验 BSS 基址换算](bootstrap-verified-address.md)。用 `--loan` 可[复验借用判定](bootstrap-verified-loan.md)，两个选项可组合。下文描述默认模式。
 
+如需同时验证三个函数和调用方，可以直接使用 [`bootstrap --replay-core`](bootstrap-replay-core.md)，下文的 Python 脚本保留为独立对照。
+
 ## 复现
 
 在 Linux x86-64 仓库根目录，使用已构建的[自举驱动](bootstrap-driver.md)或[统一工具链](bootstrap-toolchain.md)。以下命令假定 `X` 指向其可执行文件，还需要 Python 3、GNU objdump 和 Lean 4.19.0。脚本使用新目录保存中间输入、两个编译器对象、完整证明和最终程序。失败时可能保留部分文件，应检查退出状态。
