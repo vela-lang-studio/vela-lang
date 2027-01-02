@@ -11,14 +11,17 @@ fn run(session: &Session, source: &str, client: &str) -> PathBuf {
     object
 }
 
-fn count_ops(object: &Path, ops: &[&str]) -> usize {
+fn listing(object: &Path) -> String {
     let listing = success(
         Command::new("objdump")
             .args(["-d", "-M", "att", "--no-show-raw-insn"])
             .arg(object),
     );
-    String::from_utf8(listing)
-        .unwrap()
+    String::from_utf8(listing).unwrap()
+}
+
+fn count_ops(object: &Path, ops: &[&str]) -> usize {
+    listing(object)
         .lines()
         .filter_map(|line| line.split_whitespace().nth(1))
         .filter(|op| ops.contains(op))
@@ -174,6 +177,72 @@ fn word_appends_and_removals_use_the_same_inline_capacity_and_length_checks_as_b
     assert_eq!(
         count_ops(&object, checks),
         count_ops(&session.object(&bytes, "bytes.o"), checks)
+    );
+}
+
+#[test]
+fn mutable_loop_words_need_no_frame_accesses_between_calls() {
+    let session = Session::bootstrap();
+    let source = r#"
+        fn delta(x:i64)->i64 {
+            let mut first=20;
+            let mut second=30;
+            let mut third=40;
+            if x<2 {return first+second+third-89;}
+            return 1;
+        }
+        pub extern "C" fn sum(input:i64)->i64 {
+            if input<0 {return -1;}
+            let mut a=input;
+            if a==0 {return 0;}
+            let mut b=3;
+            let mut c=5;
+            while b>0 {a=a+b; c=c+a; b=b-delta(b);}
+            return a+c;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) { return sum(-1)!=-1 || sum(0)!=0 || sum(1)!=29 || sum(4)!=41; }",
+    );
+    let basic = source.replace("while b>0 {a=a+b; c=c+a; b=b-delta(b);}", "");
+    let control = session.object(&basic, "control.o");
+    let accesses = |file: &Path| listing(file).matches("(%rbp)").count();
+    assert_eq!(accesses(&object), accesses(&control));
+}
+
+#[test]
+fn operations_use_a_resident_local_directly_as_the_right_operand() {
+    let session = Session::bootstrap();
+    let source = r#"
+        pub extern "C" fn calc(value:i64)->i64 {
+            let mut index=0;
+            let mut factor=3;
+            let mut adjust=5;
+            let mut v=vec::new();
+            vec::push(&mut v,factor);
+            let x=vec::get(&v,index);
+            assert x == factor;
+            if value<factor {return value-adjust;}
+            return (value*factor+adjust)^index;
+        }
+    "#;
+    let object = run(
+        &session,
+        source,
+        "int main(void) { return calc(4)!=17 || calc(1)!=-4; }",
+    );
+    let basic = source
+        .replace("vec::push(&mut v,factor);", "")
+        .replace("vec::get(&v,index)", "value")
+        .replace("value<factor", "value<3")
+        .replace("value-adjust", "value-5")
+        .replace("(value*factor+adjust)^index", "value");
+    let control = session.object(&basic, "control.o");
+    assert_eq!(
+        count_ops(&object, &["push"]),
+        count_ops(&control, &["push"])
     );
 }
 

@@ -147,6 +147,7 @@ fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaratio
         return;
     }
     if declaration {
+        if register_local(out, state, i) { return; }
         save_operand(out);
     } else {
         slot(out, state, i, 0x89); // mov [rbp+offset], rax

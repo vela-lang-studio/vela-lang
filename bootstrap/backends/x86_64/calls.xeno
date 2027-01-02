@@ -5,6 +5,10 @@ fn begin_function(out: &mut Vec<i64>, functions: &Vec<i64>, f: i64, params: i64)
     vec::set(out, 1, 0);
     check(params * 8 + 16 <= 0x7fff_ffff, vec::get(functions, f), "native frame too large");
     vec::set(out, 2, params);
+    vec::set(out, 13, 0);
+    vec::set(out, 14, 0);
+    vec::set(out, 15, 0);
+    vec::set(out, 16, 0);
     machine(out, "554889e56a00"); // push rbp / mov rbp, rsp / push 0
     return;
 }
@@ -25,6 +29,15 @@ fn emit_return_value(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
 }
 
 fn emit_return(out: &mut Vec<i64>) {
+    // An early return restores only registers saved on the way to this point.
+    let mut i = 14;
+    while i <= 16 && vec::get(out, i) != 0 {
+        let offset = vec::get(out, i);
+        machine(out, "4c8b"); // mov r13..r15, [rbp+disp8]
+        vec::push(out, 0x6d + (i - 14) * 8);
+        vec::push(out, offset & 255);
+        i = i + 1;
+    }
     reference(out, 0xe9, 1);
     return;
 }
@@ -98,10 +111,14 @@ fn emit_call(out: &mut Vec<i64>, types: &Vec<i64>, f: i64, args: &Vec<i64>, id: 
 }
 
 fn begin_block(out: &mut Vec<i64>) {
+    let depth = vec::get(out, 13);
+    vec::set(out, 13, depth + 1);
     return;
 }
 
 fn end_block(out: &mut Vec<i64>, locals: i64, complete: bool) {
+    let depth = vec::get(out, 13);
+    vec::set(out, 13, depth - 1);
     if !complete { discard_slots(out, locals); }
     return;
 }
@@ -114,8 +131,40 @@ fn slot_offset(out: &Vec<i64>, state: &Vec<i64>, i: i64) -> i64 {
     return offset;
 }
 
+// An outer mutable integer is live until return and its address cannot escape.
+// The local's usual stack word saves the caller's register, keeping all offsets.
+fn register_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64) -> bool {
+    if vec::get(out, 13) != 1 || vec::get(state, i + 2) == 0 || !is_integer(vec::get(state, i + 1)) {
+        return false;
+    }
+    let offset = slot_offset(out, state, i);
+    if offset < -128 { return false; }
+    let mut slot = 14;
+    while slot <= 16 && vec::get(out, slot) != 0 { slot = slot + 1; }
+    if slot > 16 { return false; }
+    vec::set(out, slot, offset);
+    vec::push(out, 0x41);
+    vec::push(out, 0x55 + slot - 14); // push r13..r15
+    machine(out, "4989");
+    vec::push(out, 0xc5 + slot - 14); // mov r13..r15, rax
+    return true;
+}
+
 fn slot(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, op: i64) {
     let offset = slot_offset(out, state, i);
+    if offset <= -16 && vec::get(out, 14) != 0 {
+        let mut reg = 0;
+        if offset == vec::get(out, 14) { reg = 5; }
+        if offset == vec::get(out, 15) { reg = 6; }
+        if offset == vec::get(out, 16) { reg = 7; }
+        if reg != 0 {
+            assert op == 0x8b || op == 0x89;
+            vec::push(out, 0x49);
+            vec::push(out, op);
+            vec::push(out, 0xc0 + reg); // r13..r15 in place of [rbp+disp8]
+            return;
+        }
+    }
     vec::push(out, 0x48);
     vec::push(out, op);
     if offset >= -128 && offset <= 127 {

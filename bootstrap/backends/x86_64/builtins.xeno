@@ -103,7 +103,8 @@ fn host_handler(s: &Vec<i64>, name: i64, member: i64) -> i64 {
 
 fn vector_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
     // The last argument is still in rax.
-    assert vec::pop(out) == 0x50;
+    let push = vec::pop(out);
+    assert push == 0x50;
     let n = vec::len(args);
     let end = vec::len(out);
     if n <= 2 && vec::get(out, 11) == vec::get(args, 0) {
@@ -117,14 +118,16 @@ fn vector_arguments(out: &mut Vec<i64>, args: &Vec<i64>) {
         }
         if n == 2 {
             let value = last_operand(out, vec::get(args, 1), end);
-            if value == -1 && end == saved + 5 {
-                // Replace push rax / mov rax, [rbp+disp8] with a load into rsi.
-                let offset = vec::pop(out);
+            if value == -1 && (end == saved + 4 || end == saved + 5) {
+                // Move the second load over the push and target rsi instead of rax.
+                let prefix = vec::get(out, saved + 1);
+                let operand = vec::get(out, saved + 3);
+                let last = vec::pop(out);
                 vec::set(out, at, addr + 0x38);
-                vec::set(out, saved, 0x48);
+                vec::set(out, saved, prefix);
                 vec::set(out, saved + 1, 0x8b);
-                vec::set(out, saved + 2, 0x75);
-                vec::set(out, saved + 3, offset);
+                vec::set(out, saved + 2, operand + 0x30);
+                if end == saved + 5 { vec::set(out, saved + 3, last); }
                 return;
             }
             if value >= 0 && value <= 0xffff_ffff && end == saved + 6 {
