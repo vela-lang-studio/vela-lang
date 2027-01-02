@@ -679,3 +679,32 @@ fn shared_stream_entry_publishes_only_finalized_module_bytes() {
     assert!(status.is_ok(), "{status:?}");
     assert_eq!(bytes, compile(&compiler(), source).unwrap());
 }
+
+#[test]
+fn file_metadata_never_allocates_binding_slots_in_the_emitter() {
+    let probe = pack::with_entry(
+        r#"
+        fn main() {
+            let mut table=type_table();
+            let mut source=declared_source(read_source(), &mut table);
+            let mut plain=vec::new();
+            begin_program(&mut plain,&source,&table,-1);
+            let mut files=vec::new();
+            let mut i=0;
+            while i<1024 {vec::push(&mut files,97);i=i+1;}
+            vec::push(&mut files,1024);
+            vec::push(&mut files,source_length(&source));
+            attach_files(&mut source,&files);
+            let mut located=vec::new();
+            begin_program(&mut located,&source,&table,-1);
+            assert vec::len(&plain)==vec::len(&located);
+            return;
+        }
+    "#,
+    );
+    let program = xeno::compile(&probe).unwrap();
+    let source = "fn main()->i64{return mem::align_up(41,2);}";
+    program
+        .run(&mut source.as_bytes(), &mut Vec::new())
+        .unwrap();
+}
