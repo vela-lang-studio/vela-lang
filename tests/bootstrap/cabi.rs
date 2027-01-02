@@ -44,8 +44,124 @@ fn self_hosted_c_links_with_host_code() {
     );
     expect_output(&session, b"42\n");
     shared_math(&session);
+    scalar_calls(&session);
+    checked_exports(&session);
     super::modules::c_symbols(&session);
     reject_invalid_declarations(&session);
+}
+
+// Use the seed's independently generated header only in the C client.
+fn link_client(session: &Session, source: &str, client: &str) {
+    let generated = emit(session, source);
+    let dir = session.work.path();
+    let header = xeno::compile(source).unwrap().c_header();
+    fs::write(dir.join("client.c"), format!("{header}\n{client}")).unwrap();
+    invoke(
+        compiler()
+            .args(["-Isrc/native", "-fPIC", "-c"])
+            .arg(generated)
+            .arg("-o")
+            .arg(dir.join("unit.o")),
+    );
+    invoke(
+        compiler()
+            .args(["-pedantic-errors", "-Wall", "-Wextra", "-Werror"])
+            .arg(dir.join("client.c"))
+            .arg(dir.join("unit.o"))
+            .arg("-o")
+            .arg(dir.join("program")),
+    );
+}
+
+fn scalar_calls(session: &Session) {
+    use std::fmt::Write;
+    let mut source = String::from(
+        r#"
+        extern "C" fn returned();
+        extern "C" fn t0(x:i64)->i64;
+        extern "C" fn f0(a:i8,b:u8,c:i16,d:u16,e:i32,f:u32,g:i64,h:u64);
+        pub extern "C" fn x42(){
+            returned();
+            f0(i8(t0(1)),u8(t0(2)),i16(t0(3)),u16(t0(4)),i32(t0(5)),u32(t0(6)),t0(7),u64(t0(8)));
+            return;
+        }
+        pub extern "C" fn INTact(x:i64)->i64 requires x>=0; ensures result==x; {
+            if x==0 {return 0;}
+            return 1+INTact(x-1);
+        }
+    "#,
+    );
+    let mut client = String::from(
+        r#"
+        #include <stdio.h>
+        #include <stdlib.h>
+        void returned(void){ putchar('A'); }
+        int64_t t0(int64_t x){ putchar('0'+(int)x); return x; }
+        void f0(int8_t a,uint8_t b,int16_t c,uint16_t d,int32_t e,uint32_t f,int64_t g,uint64_t h){
+            if(a!=1||b!=2||c!=3||d!=4||e!=5||f!=6||g!=7||h!=8) abort();
+            putchar('B');
+        }
+    "#,
+    );
+    let mut main = String::from("int main(void) { x42(); if(INTact(42)!=42) return 1;\n");
+    for n in [8, 16, 32, 64] {
+        for (prefix, c_prefix, bound) in [
+            ("i", "int", format!("INT{n}_MIN")),
+            ("u", "uint", format!("UINT{n}_MAX")),
+        ] {
+            let ty = format!("{prefix}{n}");
+            let cty = format!("{c_prefix}{n}_t");
+            writeln!(
+                source,
+                r#"extern "C" fn host_{ty}(x:{ty})->{ty};
+                pub extern "C" fn bounce_{ty}(x:{ty})->{ty}{{return host_{ty}(x);}}"#
+            )
+            .unwrap();
+            writeln!(
+                client,
+                "{cty} host_{ty}({cty} x){{ if(x!={bound}) abort(); return x; }}"
+            )
+            .unwrap();
+            writeln!(main, "if(bounce_{ty}({bound})!={bound}) return 1;").unwrap();
+        }
+    }
+    link_client(session, &source, &format!("{client}\n{main}return 0;}}"));
+    expect_output(session, b"A12345678B");
+}
+
+fn checked_exports(session: &Session) {
+    session.expect(
+        r#"fn main()->i64{return inc(41);}
+           pub extern "C" fn inc(x:i64)->i64{return x+1;}"#,
+        b"",
+        b"42\n",
+    );
+    let src = r#"
+        extern "C" fn fire();
+        pub extern "C" fn action(n:i64)->i64
+        requires n>=1; ensures result==old(n);
+        {fire(); return n-1;}
+    "#;
+    link_client(
+        session,
+        src,
+        r#"#include <stdio.h>
+        void fire(void){putchar('A');}
+        int main(void){action(getchar()-'0'); return 0;}"#,
+    );
+    for (input, token, reason, stdout) in [
+        (b"0", ">=", "precondition failed", ""),
+        (b"1", "==", "postcondition failed", "A"),
+    ] {
+        let output = session.run("program", input);
+        let offset = src.find(token).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stdout, stdout.as_bytes());
+        assert_eq!(
+            output.stderr,
+            format!("xeno: byte {offset}: {reason}\n").as_bytes()
+        );
+    }
 }
 
 fn reject_invalid_declarations(session: &Session) {
@@ -84,8 +200,8 @@ fn reject_invalid_declarations(session: &Session) {
         "wchar_t",
     ] {
         for code in [
-            format!("extern \"C\" fn {name}(); fn main(){{}}"),
-            format!("pub extern \"C\" fn {name}(){{}}"),
+            format!("extern \"C\" fn {name}(); fn main(){{return;}}"),
+            format!("pub extern \"C\" fn {name}(){{return;}}"),
         ] {
             session.reject_at_seed_offset(&code, "reserved C symbol");
         }
