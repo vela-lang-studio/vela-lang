@@ -87,6 +87,11 @@ fn big_endian_hand_proof_covers_all_raw_register_inputs() {
     replay(
         &cert.lean,
         include_str!("../proof/examples/be16_scope.lean"),
-        &["Vela.object_correct"],
+        &[
+            "Vela.object_correct",
+            "Vela.be16Packed",
+            "Vela.cannotReadMoreThanAByte",
+            "Vela.cannotUseByteShiftLimit",
+        ],
     );
 }

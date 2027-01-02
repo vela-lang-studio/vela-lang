@@ -59,7 +59,7 @@ def main(vela, tmp):
         name: certify(vela, examples, tmp, name)
         for name in ("successor", "maximum", "swap", "magnitude", "batch_remainder",
                      "advance_by", "quota_grant", "tail_room", "remaining", "framed_size",
-                     "cap_size", "window_end")
+                     "cap_size", "window_end", "be16")
     }
     exe = tmp / "caller"
     objects = [obj for obj, _ in cases.values()]
@@ -119,6 +119,8 @@ def main(vela, tmp):
         ("framed_size", "49 0f 4e c3 48 85 c0 75 02 0f 0b 50 48 89 f8", 2, 2),  # < instead of <=
         ("framed_size", "48 8b 84 24 40 00 00 00", 4, 8),  # read padding for the second actual
         ("framed_size", "48 8b 84 24 10 00 00 00", 4, 0x18),  # read size instead of header
+        ("be16", "48 89 f0 0f b6 c0", 4, 1),  # read 16 incoming bits instead of 8
+        ("be16", "49 83 fb 10 72 02", 3, 0x18),  # bound the shift count by 8
         ("cap_size", "49 0f 47 c3", 2, 8),  # signed greater instead of unsigned above
         ("cap_size", "49 0f 46 c3", 2, 8),  # signed less-or-equal in the postcondition
         ("window_end", "48 b8 ff ff ff ff ff ff ff 7f", 9, 128),  # allow oversized products

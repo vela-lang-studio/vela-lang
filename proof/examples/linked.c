@@ -10,6 +10,7 @@ extern int64_t quota_grant(int64_t, int64_t);
 extern int64_t tail_room(int64_t, int64_t);
 extern int64_t remaining(int64_t, int64_t);
 extern int64_t framed_size(int64_t, int64_t);
+extern uint16_t be16(uint8_t, uint8_t);
 extern uint64_t cap_size(uint64_t, uint64_t);
 extern uint64_t window_end(uint64_t, uint64_t, uint64_t);
 
@@ -73,5 +74,7 @@ int main(void) {
                 return 24;
         }
     }
+    for (uint32_t n = 0; n <= UINT16_MAX; ++n)
+        if (be16(n / 256, n % 256) != n) return 25;
     return 0;
 }
