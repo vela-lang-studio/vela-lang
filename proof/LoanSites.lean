@@ -1,6 +1,7 @@
 
 namespace Borrow.Adapter
-open Xeno
+open Xeno hiding Op finish
+open Xeno.ABI
 
 structure Site where
   pc : Nat

@@ -1,4 +1,5 @@
 namespace Borrow.Adapter
+open Xeno.ABI
 
 example : continuation linked.entry forward = linked.entry + 26 ∧
     continuation linked.bridge adapter = linked.bridge + 74 ∧
