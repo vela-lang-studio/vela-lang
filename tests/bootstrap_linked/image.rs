@@ -1,0 +1,163 @@
+use super::{Session, fs};
+
+pub fn word(data: &[u8], at: usize) -> usize {
+    usize::from_le_bytes(data[at..at + 8].try_into().unwrap())
+}
+
+fn program_headers(data: &[u8]) -> impl Iterator<Item = usize> {
+    let start = word(data, 32);
+    (start..start + 56 * (word(data, 56) & 0xffff)).step_by(56)
+}
+
+fn set(image: &mut [u8], at: usize, value: usize) {
+    image[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn library() -> (Session, Vec<u8>, usize) {
+    let s = Session::new();
+    s.cc(&["-shared", "successor.o", "-o", "libcc.so"]);
+    let image = fs::read(s.path("libcc.so")).unwrap();
+    let rx = program_headers(&image)
+        .find(|&p| word(&image, p) == (5 << 32) + 1)
+        .unwrap();
+    (s, image, rx)
+}
+
+#[test]
+fn rejects_writable_and_non_executable_function_mappings() {
+    let (s, mut image, rx) = library();
+    for flags in [7, 4] {
+        image[rx + 4] = flags;
+        s.reject(
+            &image,
+            "expected a read-only executable ELF function mapping",
+        );
+    }
+}
+
+#[test]
+fn rejects_overlapping_load_pages_and_file_aliases() {
+    let (s, mut image, rx) = library();
+    let spare = program_headers(&image)
+        .find(|&p| word(&image, p) & 0xffff_ffff == 0x6474_e551)
+        .unwrap();
+    image.copy_within(rx..rx + 56, spare);
+    s.reject(&image, "ambiguous ELF function mapping");
+    let base = word(&image, rx + 16);
+    set(&mut image, spare + 16, base + 0x100000);
+    s.reject(&image, "ambiguous ELF function mapping");
+    // A segment that zero-fills just the last byte of the code page.
+    let end = (base + word(&image, rx + 40) - 1) | 4095;
+    set(&mut image, spare + 8, end & 4095);
+    set(&mut image, spare + 16, end);
+    set(&mut image, spare + 32, 0);
+    set(&mut image, spare + 40, 1);
+    s.reject(&image, "ambiguous ELF function mapping");
+}
+
+#[test]
+fn checks_load_segment_extents_and_alignment() {
+    let (s, image, rx) = library();
+    let file = word(&image, rx + 32);
+    let offset = word(&image, rx + 8);
+    for (field, value, reason) in [
+        (48, 3, "invalid ELF segment alignment"),
+        (8, offset + 1, "invalid ELF segment alignment"),
+        (40, file - 1, "invalid ELF load segment"),
+        (40, i64::MAX as usize, "invalid link input range"),
+        (32, image.len(), "invalid link input range"),
+        (32, 1, "ambiguous ELF function mapping"),
+    ] {
+        let mut copy = image.clone();
+        set(&mut copy, rx + field, value);
+        s.reject(&copy, reason);
+    }
+}
+
+#[test]
+fn requires_a_single_relocation_free_input_function_covering_its_code() {
+    let (s, image, _) = library();
+    let object = fs::read(s.path("successor.o")).unwrap();
+    let sections = word(&object, 40);
+    let mut copy = object.clone();
+    for kind in [4, 9, 19] {
+        copy[sections + 4 * 64 + 4] = kind;
+        fs::write(s.path("successor.o"), &copy).unwrap();
+        s.reject(&image, "expected a relocation-free ELF function");
+    }
+    let mut copy = object;
+    copy[sections + 64 + 32] += 1;
+    fs::write(s.path("successor.o"), copy).unwrap();
+    s.reject(&image, "expected a single ELF function");
+}
+
+fn section(image: &[u8], kind: usize) -> usize {
+    let first = word(image, 40);
+    let count = word(image, 56) >> 32 & 0xffff;
+    (first..first + 64 * count)
+        .step_by(64)
+        .find(|&p| word(image, p) >> 32 == kind)
+        .unwrap()
+}
+
+fn successor(image: &[u8], kind: usize) -> usize {
+    let table = section(image, kind);
+    let index = word(image, table + 40) & 0xffff_ffff;
+    let names = word(image, word(image, 40) + 64 * index + 24);
+    let start = word(image, table + 24);
+    (start..start + word(image, table + 32))
+        .step_by(24)
+        .find(|&p| image[names + (word(image, p) & 0xffff_ffff)..].starts_with(b"successor\0"))
+        .unwrap()
+}
+
+#[test]
+fn requires_the_exact_name_and_a_unique_global_function_of_the_expected_size() {
+    let s = Session::new();
+    s.cc(&["-pie", "-fPIE", "caller.c", "successor.o", "-o", "pie"]);
+    let image = fs::read(s.path("pie")).unwrap();
+    let symbol = successor(&image, 2);
+    let mut copy = image.clone();
+    set(&mut copy, symbol + 16, word(&image, symbol + 16) - 1);
+    s.reject(&copy, "linked function size differs 'successor'");
+
+    let mut copy = image.clone();
+    copy[symbol..symbol + 4].copy_from_slice(&((word(&image, symbol) as u32) + 1).to_le_bytes());
+    s.reject(&copy, "missing linked function 'successor'");
+
+    let mut copy = image.clone();
+    let another = word(&image, section(&image, 2) + 24) + 24;
+    assert_ne!(another, symbol);
+    copy.copy_within(symbol..symbol + 24, another);
+    s.reject(&copy, "ambiguous linked function 'successor'");
+
+    for (field, value) in [(4, 0x22), (4, 0x11), (4, 0x02), (5, 2), (6, 0)] {
+        let mut copy = image.clone();
+        copy[symbol + field] = value;
+        s.reject(&copy, "expected a defined strong ELF function");
+    }
+}
+
+#[test]
+fn rejects_dynamic_relocations_to_the_checked_code_page() {
+    let (s, image, _) = library();
+    let relocations = section(&image, 4);
+    let offset = word(&image, relocations + 24);
+    let function = word(&image, successor(&image, 11) + 8);
+    for address in [function, function - 1] {
+        let mut copy = image.clone();
+        set(&mut copy, offset, address);
+        s.reject(&copy, "relocation on linked function page");
+    }
+    let mut copy = image.clone();
+    copy[relocations + 4] = 19;
+    s.reject(&copy, "unsupported packed ELF relocations");
+
+    let dynamic = word(&image, section(&image, 6) + 24);
+    for (tag, value) in [(22, 0), (30, 4)] {
+        let mut copy = image.clone();
+        set(&mut copy, dynamic, tag);
+        set(&mut copy, dynamic + 8, value);
+        s.reject(&copy, "unsupported text relocations");
+    }
+}

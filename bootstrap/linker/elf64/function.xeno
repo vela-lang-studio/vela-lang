@@ -1,0 +1,160 @@
+// Offsets in a relocatable object are relative to the defining section.
+// In a linked image the symbol value is a virtual address.
+fn link_function_bytes(data: &Vec<u8>, elf: link_elf, symbol: link_symbol) -> link_span {
+    link_check(symbol.info == 0x12 && symbol.section > 0 && symbol.section < 0xff00 && symbol.size > 0,
+               "expected a defined strong ELF function");
+    let section = link_section(elf.sections, symbol.section);
+    link_check(link_read(data, section + 4, 4) == 1 && link_read(data, section + 8, 8) == 6,
+               "expected read-only executable ELF code");
+    let bytes = link_contents(data, elf.image, section);
+    let address = link_read(data, section + 16, 8);
+    link_check(address >= 0 && symbol.value >= address, "invalid ELF function address");
+    return link_region(bytes, symbol.value - address, symbol.size);
+}
+
+fn link_object_function(data: &Vec<u8>, elf: link_elf) -> link_symbol {
+    link_check(elf.symbols.end - elf.symbols.start == 48, "expected a single ELF function");
+    let symbol = link_symbol_at(data, elf, elf.symbols.start + 24);
+    let section = link_section(elf.sections, symbol.section);
+    link_check(symbol.value == 0 && symbol.size == link_read(data, section + 32, 8), "expected a single ELF function");
+    let mut p = elf.sections.start;
+    while p < elf.sections.end {
+        let kind = link_read(data, p + 4, 4);
+        link_check(kind != 4 && kind != 9 && kind != 19, "expected a relocation-free ELF function");
+        p = p + 64;
+    }
+    return symbol;
+}
+
+fn link_function_definition(object: &Vec<u8>, wanted: link_symbol, image: &Vec<u8>, elf: link_elf) -> i64 {
+    let mut found = 0;
+    let mut p = elf.symbols.start;
+    while p < elf.symbols.end {
+        let symbol = link_symbol_at(image, elf, p);
+        if link_same_bytes(object, wanted.name, image, symbol.name) {
+            if found != 0 { link_reject_name(object, wanted.name, "ambiguous linked function"); }
+            found = p;
+        }
+        p = p + 24;
+    }
+    return found;
+}
+
+// An executable need not export its functions. A shared library may
+// have just a dynamic symbol table, as in images from link_image.
+fn link_image_function(object: &Vec<u8>, wanted: link_symbol, image: &Vec<u8>, elf: link_elf,
+                       dynamic: link_elf, shared: bool) -> link_symbol {
+    let regular = link_function_definition(object, wanted, image, elf);
+    let exported = link_function_definition(object, wanted, image, dynamic);
+    if regular == 0 && elf.symbol_table != 0 || exported == 0 && (shared || regular == 0) {
+        link_reject_name(object, wanted.name, "missing linked function");
+    }
+    if regular == 0 { return link_symbol_at(image, dynamic, exported); }
+    let symbol = link_symbol_at(image, elf, regular);
+    if exported != 0 {
+        let other = link_symbol_at(image, dynamic, exported);
+        if symbol.info != other.info || symbol.section != other.section ||
+           symbol.value != other.value || symbol.size != other.size {
+            link_reject_name(object, wanted.name, "inconsistent linked function");
+        }
+    }
+    return symbol;
+}
+
+fn link_virtual_range(start: i64, size: i64) -> link_span {
+    return link_region(link_span { start: 0, end: 0x7fff_ffff_ffff_ffff }, start, size);
+}
+
+fn link_same_pages(a: link_span, b: link_span) -> bool {
+    let page = link_page_size();
+    return a.start < a.end && b.start < b.end &&
+           a.start / page <= (b.end - 1) / page && b.start / page <= (a.end - 1) / page;
+}
+
+// Exclude declared relocation sites on the code pages. The comparison
+// covers the file snapshot, before any loader or interposition effects.
+fn link_function_relocations(image: &Vec<u8>, elf: link_elf, address: link_span) {
+    let mut p = elf.sections.start;
+    while p < elf.sections.end {
+        let kind = link_read(image, p + 4, 4);
+        if (link_read(image, p + 8, 8) & 2) != 0 {
+            link_check(kind != 19, "unsupported packed ELF relocations");
+            if kind == 4 || kind == 9 {
+                let mut stride = 16;
+                if kind == 4 { stride = 24; }
+                let table = link_contents(image, elf.image, p);
+                link_check(link_read(image, p + 56, 8) == stride && (table.end - table.start) % stride == 0,
+                           "invalid ELF relocation table");
+                let mut i = table.start;
+                while i < table.end {
+                    let site = link_virtual_range(link_read(image, i, 8), 1);
+                    link_check(!link_same_pages(site, address), "relocation on linked function page");
+                    i = i + stride;
+                }
+            }
+        }
+        p = p + 64;
+    }
+    return;
+}
+
+// Match the file offset from the section to the virtual address that
+// the program headers assign to the same bytes.
+fn link_function_mapping(image: &Vec<u8>, elf: link_elf, symbol: link_symbol, code: link_span) {
+    let table = link_program_headers(image, elf.image);
+    let address = link_virtual_range(symbol.value, symbol.size);
+    link_function_relocations(image, elf, address);
+    let mut mapped = false;
+    let mut p = table.start;
+    while p < table.end {
+        if link_read(image, p, 4) == 1 {
+            let file = link_region(elf.image, link_read(image, p + 8, 8), link_read(image, p + 32, 8));
+            let memory = link_virtual_range(link_read(image, p + 16, 8), link_read(image, p + 40, 8));
+            link_check(file.end - file.start <= memory.end - memory.start, "invalid ELF load segment");
+            let align = link_read(image, p + 48, 8);
+            let page = link_page_size();
+            link_check(file.start % page == memory.start % page &&
+                       (align == 0 || align > 0 && (align & (align - 1)) == 0 && file.start % align == memory.start % align),
+                       "invalid ELF segment alignment");
+            if address.start >= memory.start && address.end <= memory.end &&
+               code.start >= file.start && code.end <= file.end &&
+               address.start - memory.start == code.start - file.start {
+                link_check(!mapped, "ambiguous ELF function mapping");
+                link_check(link_read(image, p + 4, 4) == 5, "expected a read-only executable ELF function mapping");
+                mapped = true;
+            } else {
+                let alias = file.start < file.end && file.start < code.end && code.start < file.end;
+                link_check(!alias && !link_same_pages(address, memory), "ambiguous ELF function mapping");
+            }
+        }
+        p = p + 56;
+    }
+    link_check(mapped, "unmapped linked function");
+    return;
+}
+
+// The caller has checked the entire canonical object against its certificate.
+fn link_check_function(object: &Vec<u8>, image: &Vec<u8>) -> i64 {
+    let source = link_object(object, link_span { start: 0, end: vec::len(object) });
+    let wanted = link_object_function(object, source);
+    let expected = link_function_bytes(object, source, wanted);
+    let bytes = link_span { start: 0, end: vec::len(image) };
+    let kind = link_elf_type(image, bytes);
+    link_check(kind == 2 || kind == 3, "expected a compatible linked ELF image");
+    let shared = kind == 3 && link_read(image, 24, 8) == 0;
+    if !shared { link_check_executable(image); }
+    let elf = link_read_elf(image, bytes, kind, 2);
+    let dynamic = link_read_elf(image, bytes, kind, 11);
+    if kind == 3 || dynamic.symbol_table != 0 {
+        link_check(dynamic.symbol_table != 0, "missing ELF dynamic symbol table");
+        let entries = link_dynamic_entries(image, dynamic, !shared);
+    }
+    let symbol = link_image_function(object, wanted, image, elf, dynamic, shared);
+    if symbol.size != wanted.size { link_reject_name(object, wanted.name, "linked function size differs"); }
+    let code = link_function_bytes(image, elf, symbol);
+    link_function_mapping(image, elf, symbol, code);
+    if !link_same_bytes(object, expected, image, code) {
+        link_reject_name(object, wanted.name, "linked function bytes differ");
+    }
+    return wanted.size;
+}
