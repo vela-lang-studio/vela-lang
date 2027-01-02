@@ -362,3 +362,7 @@
 ## 目标标识与后续扩展
 
 按 improve-codebase-architecture 复查 [V17、V18](requirements.md) 时发现，项目缓存从宿主进程推断可执行文件后缀，命令入口又单独维护名称。现在两处复用[产物定义](compiler-packages.md#为交叉编译留出余地)。目标与 ABI 进入缓存键。原归档器只读取 20 字节，修改对象 OS ABI 后仍可替换已有归档。改为检查完整 ELF64 头中的公共字段，保持两个发射器各自负责布局和指令。新回归覆盖七种头字段变动、原归档保留和十种文件名。独立对照了三个应用、加一函数的受证对象及对应 Lean 输入，均与变更前逐字节一致。交叉编译仍未开放。
+
+## 自举生成与核对机器码证书
+
+按 improve-codebase-architecture 复查[证明重放](bootstrap-certificates.md)。自举[编码器](../bootstrap/backends/certified_amd64)保留目标相关的栈槽和寄存器顺序。[验证层](../bootstrap/verification/certificate)按受检语句和实际对象构造证明义务，不向生成器询问应该得到什么指令。宿主和自举两种打包器读取同一份[模型清单](../bootstrap/models)。回归改为直接构建真实证书工具，再拿它生成的对象与种子比较。由第二代打包、第二代和第三代分别编译的证书工具逐字节相同。实测两轮流程都由 GCC 和 Clang 链接并执行完整 C 客户端。手证、SMT 和目标指令的证据覆盖范围分别列明。
