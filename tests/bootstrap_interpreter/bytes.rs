@@ -83,3 +83,45 @@ fn replacing_a_reused_buffer_still_charges_every_byte_before_the_next_operation(
         );
     }
 }
+
+#[test]
+fn short_and_empty_replacements_hide_old_bytes_across_push_and_pop() {
+    let dir = tempfile::tempdir().unwrap();
+    let large = dir.path().join("large");
+    let small = dir.path().join("small");
+    let empty = dir.path().join("empty");
+    let source = dir.path().join("guest");
+    fs::write(&large, vec![255; 262144]).unwrap();
+    fs::write(&small, [0, 42]).unwrap();
+    fs::write(&empty, []).unwrap();
+    fs::set_permissions(&small, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(
+        &source,
+        "fn main()->i64 {
+            let large=env::arg(0);
+            let small=env::arg(1);
+            let empty=env::arg(2);
+            let mut data=vec::new(u8);
+            assert fs::read(&large,&mut data);
+            assert vec::len(&data)==262144;
+            assert fs::read_private(&small,&mut data);
+            assert vec::len(&data)==2;
+            vec::push(&mut data,u8(17));
+            assert vec::pop(&mut data)==u8(17);
+            assert vec::pop(&mut data)==u8(42);
+            assert fs::read(&empty,&mut data);
+            assert vec::len(&data)==0;
+            vec::push(&mut data,u8(59));
+            return i64(vec::pop(&mut data));
+        }",
+    )
+    .unwrap();
+    let out = interpreter(dir.path())
+        .args([large, small, empty])
+        .stdin(fs::File::open(source).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    assert_eq!(out.stdout, b"59\n");
+}
