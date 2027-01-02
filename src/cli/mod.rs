@@ -16,7 +16,7 @@ const USAGE: &str = "usage: vela init [dir] [--name NAME] [--lib]
        vela build [input] [--lib] [--verified] [--total] [--release | --emit wasm|obj|freestanding|c|header] [-o FILE] [--allow-ffi --link PATH ...]
        vela build FILE --emit certified-obj [-o OBJ] [--proof PROOF] [--emit-lean LEAN]
        vela run [input] [--jit]
-       vela test [project] [--jit] [--verified] [--total] [--locked] [--offline]
+       vela test [project] [--jit | --native] [--verified] [--total] [--locked] [--offline]
        vela verify [input] [--lib] [--total] [--emit-smt FILE]
        vela verify FILE --object OBJ [--proof PROOF]
 input: file.vela, project directory, or Vela.toml (default: current directory)

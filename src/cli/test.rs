@@ -9,11 +9,20 @@ fn failure(test: &ProjectTest<'_>, err: vela::Diagnostic) -> String {
     )
 }
 
+#[derive(Default, PartialEq)]
+enum Engine {
+    #[default]
+    Interpreter,
+    Jit,
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    Native,
+}
+
 #[derive(Default)]
 pub struct Options {
     verified: bool,
     total: bool,
-    jit: bool,
+    engine: Engine,
 }
 
 impl Options {
@@ -21,7 +30,11 @@ impl Options {
         match flag {
             "--verified" if !self.verified => self.verified = true,
             "--total" if !self.total => self.total = true,
-            "--jit" if !self.jit => self.jit = true,
+            "--jit" if self.engine == Engine::Interpreter => self.engine = Engine::Jit,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            "--native" if self.engine == Engine::Interpreter => self.engine = Engine::Native,
+            #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+            "--native" => return Err("native tests require Linux x86-64".into()),
             _ => return Err(format!("unexpected test option '{flag}'")),
         }
         Ok(())
@@ -49,9 +62,60 @@ impl Options {
         }
         .map_err(|e| e.to_string())?;
         for (test, (program, summary)) in tests.iter().zip(programs) {
-            super::run(&program, self.jit, &mut io::empty(), |e| failure(test, e))?;
+            match self.engine {
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                Engine::Native => native(test, &program)?,
+                Engine::Interpreter | Engine::Jit => {
+                    super::run(
+                        &program,
+                        self.engine == Engine::Jit,
+                        &mut io::empty(),
+                        |e| failure(test, e),
+                    )?;
+                }
+            }
             writeln!(report, "ok {}{summary}", test.path().display()).map_err(|e| e.to_string())?;
         }
         writeln!(report, "{} passed", tests.len()).map_err(|e| e.to_string())
     }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn native(test: &ProjectTest<'_>, program: &vela::Program) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    let bytes = program.emit_elf().map_err(|e| failure(test, e))?;
+    let report = |e| format!("native test {}: {e}", test.path().display());
+    let dir = tempfile::tempdir().map_err(report)?;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(report)?;
+    let path = dir.path().join("test");
+    super::build::write_elf(&path, bytes)?;
+    let result = Command::new(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .output()
+        .map_err(report)?;
+    if result.status.success() {
+        return Ok(());
+    }
+    let message = String::from_utf8_lossy(&result.stderr);
+    if let Some((offset, reason)) = message
+        .trim_end()
+        .strip_prefix("error at byte ")
+        .and_then(|s| s.split_once(": "))
+        && let Ok(at) = offset.parse()
+    {
+        return Err(failure(
+            test,
+            vela::Diagnostic {
+                offset: Some(at),
+                message: reason.into(),
+            },
+        ));
+    }
+    Err(format!(
+        "native test {} failed ({}): {message}",
+        test.path().display(),
+        result.status
+    ))
 }

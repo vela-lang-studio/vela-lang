@@ -276,3 +276,41 @@ fn the_interpreter_and_jit_stop_at_the_first_trap_with_the_same_source_location(
         "{out:?}"
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_tests_run_temporary_elf_files_and_translate_traps_to_source_locations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ok(root, &["init", "--lib", "calc"]);
+    let calc = root.join("calc");
+    let scratch = root.join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    fs::create_dir(calc.join("tests")).unwrap();
+    let path = calc.join("tests/probe.vela");
+    fs::write(
+        &path,
+        "fn main() -> i64 { assert calc::answer() == 42; return 42; }",
+    )
+    .unwrap();
+    let args = ["test", "--native", "--locked"];
+    let out = Command::new(env!("CARGO_BIN_EXE_vela"))
+        .current_dir(&calc)
+        .env("TMPDIR", &scratch)
+        .env("PATH", "")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n");
+    assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+    assert!(!calc.join(".vela").exists());
+    let out = ok(&calc, &["test", "--native", "--total"]);
+    assert_eq!(out.stdout, b"42\n");
+    fs::write(&path, "fn main() {\n    assert false;\n    return;\n}").unwrap();
+    rejected(
+        &calc,
+        &args,
+        "tests/probe.vela:2:12: error: assertion failed",
+    );
+}
