@@ -71,7 +71,7 @@ for compiler in stage2 stage3; do
     compile_c sample
     printf '\004\002' | ./sample > actual
     cmp expected actual
-    for example in alignment packed_frame; do
+    for example in alignment packed_frame owned_bytes; do
         PATH=/nonexistent "./$compiler" < "$root/examples/verified/$example.vela" > library.c
         compile_c library
         PATH=/nonexistent ./library > actual

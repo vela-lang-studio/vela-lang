@@ -202,7 +202,7 @@ fn number(s: &Vec<i64>, state: &mut Vec<i64>, negative: bool, unsigned: bool) ->
     return bits;
 }
 
-// Unit, bool, str, owned, shared and exclusive vectors use tags 0, 2 to 6.
+// Unit, bool and str use tags 0, 2 and 3.
 // Integer tags 8..15 pair signed and unsigned values by increasing width.
 fn integer_type(s: &Vec<i64>, pos: i64) -> i64 {
     if matches(s, pos, "i8") { return 8; }
@@ -226,10 +226,6 @@ fn width(ty: i64) -> i64 {
 
 fn is_signed(ty: i64) -> bool {
     return (ty & 1) == 0;
-}
-
-fn is_vector_borrow(ty: i64) -> bool {
-    return ty == 5 || ty == 6;
 }
 
 fn reserved(s: &Vec<i64>, p: i64) -> bool {
@@ -298,7 +294,34 @@ fn is_array(ty: i64) -> bool {
 
 // Slice tags reuse the low four element bits. Bit 4 grants write access.
 fn is_slice(ty: i64) -> bool {
-    return ty >= 0x9000_0000;
+    return ty >= 0x9000_0000 && ty < 0xa000_0000;
+}
+
+// A vector occupies one machine word. The tag retains the integer item
+// type and whether this is an owner (0), shared (1) or exclusive (2) loan.
+fn vector_type(item: i64, borrow: i64) -> i64 {
+    return 0xa000_0000 + 16 * borrow + item;
+}
+
+fn is_vector(ty: i64) -> bool {
+    return ty >= 0xa000_0000;
+}
+
+fn is_owner(ty: i64) -> bool {
+    return is_vector(ty) && ty < 0xa000_0010;
+}
+
+fn is_vector_borrow(ty: i64) -> bool {
+    return ty >= 0xa000_0010;
+}
+
+// Records, arrays and slice descriptors are passed in place on the stack.
+fn is_aggregate(ty: i64) -> bool {
+    return ty >= 16 && !is_vector(ty);
+}
+
+fn has_layout(ty: i64) -> bool {
+    return is_integer(ty) || is_record(ty) || is_array(ty);
 }
 
 fn is_indexed(ty: i64) -> bool {
@@ -306,7 +329,7 @@ fn is_indexed(ty: i64) -> bool {
 }
 
 fn is_exclusive(ty: i64) -> bool {
-    return ty == 6 || is_slice(ty) && (ty & 16) != 0;
+    return ty >= 0xa000_0020 || is_slice(ty) && (ty & 16) != 0;
 }
 
 fn slice_type(element: i64, exclusive: bool) -> i64 {
@@ -413,6 +436,13 @@ fn field_path(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>, ty: i64, rea
     return fields;
 }
 
+fn vector_item(s: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
+    let item = integer_type(s, cursor(state));
+    check(item != 0, cursor(state), "expected an integer vector element type");
+    step(s, state);
+    return item;
+}
+
 fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
     if eat(s, state, "[") {
         let element = integer_type(s, cursor(state));
@@ -424,7 +454,7 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
         return ty;
     }
     if matches(s, cursor(state), "Vec") || matches(s, cursor(state), "&") {
-        let mut ty = 4;
+        let mut borrow = 0;
         if eat(s, state, "&") {
             let exclusive = eat(s, state, "mut");
             if eat(s, state, "[") {
@@ -434,14 +464,12 @@ fn parse_type(s: &Vec<i64>, types: &Vec<i64>, state: &mut Vec<i64>) -> i64 {
                 expect(s, state, "]");
                 return slice_type(item, exclusive);
             }
-            ty = 5;
-            if exclusive {
-                ty = 6;
-            }
+            borrow = 1;
+            if exclusive { borrow = 2; }
         }
         expect(s, state, "Vec");
         expect(s, state, "<");
-        expect(s, state, "i64");
+        let ty = vector_type(vector_item(s, state), borrow);
         let pos = cursor(state);
         if matches(s, pos, ">=") {
             vec::set(state, 0, pos + 1);
@@ -493,9 +521,13 @@ fn write_kind(ty: i64) {
         if ty == 0 { io::print("()"); }
         if ty == 2 { io::print("bool"); }
         if ty == 3 { io::print("str"); }
-        if ty == 4 { io::print("Vec<i64>"); }
-        if ty == 5 { io::print("&Vec<i64>"); }
-        if ty == 6 { io::print("&mut Vec<i64>"); }
+        if is_vector(ty) {
+            if is_vector_borrow(ty) { io::print("&"); }
+            if is_exclusive(ty) { io::print("mut "); }
+            io::print("Vec<");
+            write_kind(element_type(ty));
+            io::print(">");
+        }
     }
     return;
 }
@@ -513,9 +545,16 @@ fn require_kind(actual: i64, wanted: i64, pos: i64) {
     return;
 }
 
+fn accepts(actual: i64, wanted: i64) -> bool {
+    return actual == wanted || is_vector_borrow(actual) && is_exclusive(actual) &&
+        wanted == vector_type(element_type(actual), 1);
+}
+
 fn require_type(s: &Vec<i64>, types: &Vec<i64>, actual: i64, wanted: i64, pos: i64, reason: str) {
-    if actual == wanted || actual == 6 && wanted == 5 { return; }
-    if is_indexed(actual) || is_indexed(wanted) { require_kind(actual, wanted, pos); }
+    if accepts(actual, wanted) { return; }
+    if is_indexed(actual) || is_indexed(wanted) || is_vector(actual) || is_vector(wanted) {
+        require_kind(actual, wanted, pos);
+    }
     if is_record(actual) && is_record(wanted) {
         error_prefix(pos);
         io::print("expected ");
@@ -553,7 +592,7 @@ fn record(s: &Vec<i64>, types: &mut Vec<i64>, state: &mut Vec<i64>, public: bool
         expect(s, state, ":");
         let pos = cursor(state);
         let item = parse_type(s, types, state);
-        check(item >= 8 && !is_slice(item), pos, "expected an integer or struct field");
+        check(has_layout(item), pos, "expected an integer or struct field");
         if is_record(item) {
             check(!public || vec::get(types, item + 3) == 1, pos, "public field uses a private struct");
             let nested = vec::get(types, item + 2) + 1;
@@ -861,50 +900,45 @@ fn fresh(state: &mut Vec<i64>, ty: i64) -> i64 {
 }
 
 // The only calls allowed in contracts read a sequence and optionally an i64 index.
-// Return the expected sequence type, or zero for every other call.
-fn observation_input(s: &Vec<i64>, name: i64, member: i64) -> i64 {
-    if member < 0 { return 0; }
-    if matches(s, name, "vec") && (matches(s, member, "len") || matches(s, member, "get")) { return 5; }
-    if matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte")) { return 3; }
-    return 0;
+fn observation(s: &Vec<i64>, name: i64, member: i64) -> bool {
+    if member < 0 { return false; }
+    return matches(s, name, "vec") && (matches(s, member, "len") || matches(s, member, "get")) ||
+        matches(s, name, "text") && (matches(s, member, "len") || matches(s, member, "byte"));
 }
 
 fn builtin_type(s: &Vec<i64>, name: i64, member: i64, args: &Vec<i64>,
-    sequence: i64, first_pos: i64, last_pos: i64) -> i64 {
+    first_pos: i64, second_pos: i64, last_pos: i64) -> i64 {
     let n = vec::len(args);
-    if sequence != 0 {
+    if observation(s, name, member) {
         let mut count = 2;
         if matches(s, member, "len") { count = 1; }
         check(n == count, name, "invalid arguments");
         let actual = type_of(vec::get(args, 0));
-        if sequence == 5 {
+        let vector = matches(s, name, "vec");
+        if vector {
             check(is_vector_borrow(actual), first_pos, "expected vector borrow");
         } else {
-            check(actual == sequence, first_pos, "expected text");
+            check(actual == 3, first_pos, "expected text");
         }
         check(n == 1 || type_of(vec::get(args, 1)) == 14, last_pos, "invalid arguments");
+        if vector && n == 2 { return element_type(actual); }
         return 14;
     }
     if matches(s, name, "vec") {
-        if matches(s, member, "new") {
-            check(n == 0, name, "invalid arguments");
-            return 4;
-        }
-        check(n >= 1 && is_vector_borrow(type_of(vec::get(args, 0))), name, "expected vector borrow");
-        check(type_of(vec::get(args, 0)) == 6, name, "expected exclusive borrow");
-        if matches(s, member, "pop") {
-            check(n == 1, name, "invalid arguments");
-            return 14;
-        }
-        if matches(s, member, "set") {
-            check(n == 3 && type_of(vec::get(args, 1)) == 14 && type_of(vec::get(args, 2)) == 14,
-                name, "invalid arguments");
-            return 0;
-        }
-        if matches(s, member, "push") {
-            check(n == 2 && type_of(vec::get(args, 1)) == 14, name, "invalid arguments");
-            return 0;
-        }
+        let mut count = 0;
+        if matches(s, member, "pop") { count = 1; }
+        if matches(s, member, "push") { count = 2; }
+        if matches(s, member, "set") { count = 3; }
+        check(count != 0, name, "unknown builtin");
+        check(n == count, name, "invalid arguments");
+        let actual = type_of(vec::get(args, 0));
+        check(is_vector(actual), first_pos, "expected vector borrow");
+        let item = element_type(actual);
+        require_kind(actual, vector_type(item, 2), first_pos);
+        if n == 1 { return item; }
+        if n == 3 { require_kind(type_of(vec::get(args, 1)), 14, second_pos); }
+        require_kind(type_of(vec::get(args, n - 1)), item, last_pos);
+        return 0;
     }
     if matches(s, name, "io") {
         if matches(s, member, "read") {
@@ -951,7 +985,7 @@ fn entry_value(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &m
         vec::set(state, 3, mode);
         expect(s, state, ")");
         let ty = type_of(id);
-        check(ty >= 8 && !is_slice(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
+        check(has_layout(ty) || ty == 2 || ty == 3, name, "old needs a copyable value");
         // A hidden local has no name lookup. Its bucket link holds the resume offset.
         let i = vec::len(state);
         let resume = cursor(state);
@@ -979,7 +1013,7 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         let pos = cursor(state);
         let ty = parse_type(s, functions, state);
         let offset = matches(s, member, "offset_of");
-        check(ty >= 16 && !is_slice(ty) || is_integer(ty) && !offset, pos, "expected a type with the requested layout");
+        check(has_layout(ty) && (!offset || !is_integer(ty)), pos, "expected a type with the requested layout");
         check(!offset || !is_array(ty), pos, "expected a struct for offset_of");
         let mut n = layout_size(functions, ty);
         if matches(s, member, "align_of") { n = alignment(functions, ty); }
@@ -993,8 +1027,19 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if emitting(mode) { emit_constant(out, id, n); }
         return id;
     }
-    let sequence = observation_input(s, name, member);
-    check(mode == 0 || sequence != 0, name, "calls are not allowed in contracts");
+    check(mode == 0 || observation(s, name, member), name, "calls are not allowed in contracts");
+    let mut args = vec::new();
+    if member >= 0 && matches(s, name, "vec") && matches(s, member, "new") {
+        let mut item = 14;
+        if !eat(s, state, ")") {
+            item = vector_item(s, state);
+            let comma = eat(s, state, ",");
+            expect(s, state, ")");
+        }
+        let id = fresh(state, vector_type(item, 0));
+        emit_builtin(out, s, name, member, &args, id);
+        return id;
+    }
     let mut f = -1;
     let mut module = 0;
     if member < 0 {
@@ -1003,14 +1048,14 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
         if vec::get(state, 10) == 0 { module = library(s, name); }
         if module != 0 { f = lookup(s, functions, module, member); }
     }
-    if f >= 0 && vec::get(functions, f + 1) >= 16 {
+    if f >= 0 && is_aggregate(vec::get(functions, f + 1)) {
         reserve_result(out, words(functions, vec::get(functions, f + 1)));
     }
     let mut first_pos = name;
     let mut bad_arg = -1;
     let mut bad_pos = name;
     let first = next_temp(state);
-    let mut args = vec::new();
+    let mut second_pos = name;
     if !eat(s, state, ")") {
         let mut more = true;
         while more {
@@ -1018,26 +1063,29 @@ fn call(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut Vec<
             if vec::len(&args) == 0 {
                 first_pos = vec::get(state, 4);
                 // A text parameter cannot carry a vector loan into the index.
-                if sequence == 3 && is_vector_borrow(type_of(arg)) { release_loans(state, first); }
+                if is_vector_borrow(type_of(arg)) && member >= 0 && matches(s, name, "text") {
+                    release_loans(state, first);
+                }
             }
             let index = vec::len(&args);
+            if index == 1 { second_pos = vec::get(state, 4); }
             if f >= 0 && bad_arg < 0 && index < vec::get(functions, f + 3) {
                 let wanted = vec::get(functions, first_parameter(f) + 1 + 2 * index);
                 let actual = type_of(arg);
-                if actual != wanted && !(actual == 6 && wanted == 5) {
+                if !accepts(actual, wanted) {
                     bad_arg = index;
                     bad_pos = vec::get(state, 4);
                 }
             }
             vec::push(&mut args, arg);
-            if emitting(mode) && type_of(arg) < 16 { save_operand(out); }
+            if emitting(mode) && !is_aggregate(type_of(arg)) { save_operand(out); }
             more = eat(s, state, ",") && !matches(s, cursor(state), ")");
         }
         expect(s, state, ")");
     }
     release_loans(state, first);
     if member >= 0 && module == 0 {
-        let ty = builtin_type(s, name, member, &args, sequence, first_pos, vec::get(state, 4));
+        let ty = builtin_type(s, name, member, &args, first_pos, second_pos, vec::get(state, 4));
         let id = fresh(state, ty);
         if emitting(mode) { emit_builtin(out, s, name, member, &args, id); }
         return id;
@@ -1105,7 +1153,7 @@ fn local_size() -> i64 {
 }
 
 fn words(types: &Vec<i64>, ty: i64) -> i64 {
-    if ty < 16 { return 1; }
+    if !is_aggregate(ty) { return 1; }
     if is_slice(ty) { return 2; }
     return (layout_size(types, ty) + 7) / 8;
 }
@@ -1153,7 +1201,7 @@ fn push_local(types: &Vec<i64>, state: &mut Vec<i64>, name: i64, ty: i64, mutabl
     let owner = vec::get(state, 9);
     vec::push(state, owner);
     vec::push(state, count);
-    if ty == 4 {
+    if is_owner(ty) {
         let index = vec::len(state) - local_size();
         vec::set(state, 9, index);
     }
@@ -1259,40 +1307,40 @@ fn read_local(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mu
     let original = vec::get(state, i + 1);
     let mode = vec::get(state, 3);
     let mut ty = original;
-    if borrow != 0 && original >= 16 {
-        check(borrow == 5 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
-        return view(out, s, functions, state, i, pos, borrow == 6);
+    if borrow != 0 && is_aggregate(original) {
+        check(borrow == 1 || vec::get(state, i + 2) == 1 || is_exclusive(original), pos, "expected a mutable array or exclusive slice");
+        return view(out, s, functions, state, i, pos, borrow == 2);
     }
     if borrow != 0 {
-        check(original == 4 || is_vector_borrow(original), pos, "expected vector to borrow");
-        check(mode <= 1 || original != 4, pos, "postconditions cannot borrow owned vector parameters");
-        check(borrow == 5 || original == 6 || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
-        ty = borrow;
+        check(is_vector(original), pos, "expected vector to borrow");
+        check(mode <= 1 || !is_owner(original), pos, "postconditions cannot borrow owned vector parameters");
+        check(borrow == 1 || is_exclusive(original) || vec::get(state, i + 2) == 1, pos, "expected mutable vector");
+        ty = vector_type(element_type(original), borrow);
     }
     // A postcondition loan must not overlap an earlier entry observation.
     if collecting(mode) { return evaluated(fresh(state, ty)); }
     // Pure expressions have no consumer for an owner. Let the enclosing type
     // check reject the value after parsing all arguments, without moving it.
-    if mode != 0 && ty == 4 { return evaluated(fresh(state, ty)); }
+    if mode != 0 && is_owner(ty) { return evaluated(fresh(state, ty)); }
     if vec::get(state, i + 3) != 0 { record_use_error(state, pos, 1); }
-    if original == 4 && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
+    if is_owner(original) && vec::get(state, i + 8) == 0 && vec::get(state, i + 7) < 0 {
         vec::set(state, i + 7, pos);
     }
     let id = fresh(state, ty);
-    if ty == 4 {
+    if is_owner(ty) {
         access(state, i, pos, true, 0);
         vec::set(state, i + 3, 1);
     }
     if is_vector_borrow(ty) { access(state, i, pos, is_exclusive(ty), id); }
     let mut binding = -1;
     if emitting(mode) {
-        if ty >= 16 && !is_slice(ty) && postfix(s, state) {
+        if is_aggregate(ty) && !is_slice(ty) && postfix(s, state) {
             binding = i;
         } else {
             emit_local(out, state, i, id);
         }
     }
-    if ty >= 16 { return Operand { id: id, binding: binding, owner: i, origin: name }; }
+    if is_aggregate(ty) { return Operand { id: id, binding: binding, owner: i, origin: name }; }
     return evaluated(id);
 }
 
@@ -1437,7 +1485,7 @@ fn parse_operand(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: 
             }
         }
     }
-    if owner >= 0 && type_of(left) < 16 {
+    if owner >= 0 && !is_aggregate(type_of(left)) {
         access(state, owner, first.origin, false, 0);
         owner = -1;
     }
@@ -1599,20 +1647,19 @@ fn primary(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut V
         let ret = (mode - 2) / 2;
         check(ret != 0, pos, "unit function has no result");
         let id = fresh(state, ret);
-        if emit && ret != 4 { emit_result(out, functions, id); }
+        if emit && !is_owner(ret) { emit_result(out, functions, id); }
         return evaluated(id);
     }
     if eat(s, state, "&") {
         if mode > 1 && eat(s, state, "result") {
-            check((mode - 2) / 2 == 4, pos, "expected a returned vector to borrow");
-            let id = fresh(state, 5);
+            let ret = (mode - 2) / 2;
+            check(is_owner(ret), pos, "expected a returned vector to borrow");
+            let id = fresh(state, vector_type(element_type(ret), 1));
             if emit { emit_result(out, functions, id); }
             return evaluated(id);
         }
-        let mut borrow = 5;
-        if eat(s, state, "mut") {
-            borrow = 6;
-        }
+        let mut borrow = 1;
+        if eat(s, state, "mut") { borrow = 2; }
         let name = ident(s, state);
         return read_local(out, s, functions, state, name, pos, borrow);
     }
@@ -1949,7 +1996,7 @@ fn statement(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, state: &mut
             emit_update(out, functions, state, i, &fields, index, id);
             return false;
         }
-        if type_of(id) == 4 {
+        if is_owner(type_of(id)) {
             emit_drop(out, state, i);
             vec::set(state, i + 3, 0);
             vec::set(state, i + 8, 1);
@@ -2069,13 +2116,13 @@ fn main() {
 
 // C11 backend
 fn c_type(ty: i64) -> str {
-    if ty == 4 {
+    if is_owner(ty) {
         return "vela_rt_vec";
     }
-    if ty == 5 {
+    if is_vector_borrow(ty) && !is_exclusive(ty) {
         return "const vela_rt_vec *";
     }
-    if ty == 6 {
+    if is_vector_borrow(ty) {
         return "vela_rt_vec *";
     }
     if ty == 3 {
@@ -2099,7 +2146,7 @@ fn c_type(ty: i64) -> str {
 }
 
 fn write_type(ty: i64) {
-    if ty >= 16 {
+    if is_aggregate(ty) {
         io::print("struct r");
         io::print(ty);
     } else {
@@ -2285,6 +2332,13 @@ fn emit_builtin(out: &mut Vec<i64>, s: &Vec<i64>, name: i64, member: i64, args: 
         if matches(s, name, "text") { io::print("text_"); }
         // Only builtin names checked by the front end reach this branch.
         write_name(s, member);
+        if matches(s, name, "vec") {
+            let item = element_type(type_of(vec::get(args, 0)));
+            if item != 14 {
+                io::print("_");
+                write_kind(item);
+            }
+        }
     }
     io::print("(");
     write_arguments(args);
@@ -2480,7 +2534,7 @@ fn begin_record(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
 // Materialized temporaries never alias their source or destination. A byte
 // copy avoids expanding a nested struct into thousands of scalar assignments.
 fn start_load(out: &Vec<i64>, id: i64) {
-    if type_of(id) < 16 {
+    if !is_aggregate(type_of(id)) {
         declare(id);
     } else {
         aggregate_temp(out, id);
@@ -2492,7 +2546,7 @@ fn start_load(out: &Vec<i64>, id: i64) {
 }
 
 fn finish_copy(id: i64) {
-    if type_of(id) >= 16 {
+    if is_aggregate(type_of(id)) {
         io::print(",sizeof ");
         temp(id);
         io::print(")");
@@ -2502,12 +2556,12 @@ fn finish_copy(id: i64) {
 }
 
 fn start_store(id: i64) {
-    if type_of(id) >= 16 { io::print("__builtin_memcpy(&"); }
+    if is_aggregate(type_of(id)) { io::print("__builtin_memcpy(&"); }
     return;
 }
 
 fn store_temp(id: i64) {
-    if type_of(id) >= 16 { io::print(",&"); } else { io::print("="); }
+    if is_aggregate(type_of(id)) { io::print(",&"); } else { io::print("="); }
     temp(id);
     finish_copy(id);
     return;
@@ -2544,15 +2598,15 @@ fn emit_local(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64) {
     start_load(out, id);
     let ty = type_of(id);
     let original = vec::get(state, i + 1);
-    if ty == 4 {
+    if is_owner(ty) {
         io::print("vela_rt_take(");
     }
-    if original == 4 {
+    if is_owner(original) {
         io::print("&");
     }
     io::print("x");
     io::print(vec::get(state, i));
-    if ty == 4 {
+    if is_owner(ty) {
         io::print(")");
     }
     finish_copy(id);
@@ -2719,7 +2773,7 @@ fn emit_literal(out: &mut Vec<i64>, id: i64, bytes: &Vec<i64>) {
 
 fn emit_result(out: &mut Vec<i64>, types: &Vec<i64>, id: i64) {
     start_load(out, id);
-    if type_of(id) == 5 { io::print("&"); }
+    if is_vector_borrow(type_of(id)) { io::print("&"); }
     io::print("returned");
     finish_copy(id);
     return;
@@ -2767,7 +2821,7 @@ fn emit_assign(out: &mut Vec<i64>, state: &Vec<i64>, i: i64, id: i64, declaratio
     if declaration {
         write_storage(out, type_of(id));
         io::print(" ");
-        if type_of(id) >= 16 {
+        if is_aggregate(type_of(id)) {
             io::print("x");
             io::print(name);
             io::println(";");

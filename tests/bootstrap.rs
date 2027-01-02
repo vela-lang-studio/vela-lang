@@ -6,6 +6,8 @@ use tempfile::TempDir;
 mod slices;
 #[path = "bootstrap/stdlib.rs"]
 mod stdlib;
+#[path = "bootstrap/vectors.rs"]
+mod vectors;
 
 enum Format {
     C,
@@ -216,6 +218,7 @@ fn bootstrapped_elf_programs_match_the_seed_interpreter() {
 }
 
 fn check_programs(session: Session) {
+    vectors::check(&session);
     stdlib::check(&session);
     functions_and_control_flow(&session);
     operand_diagnostics(&session);
