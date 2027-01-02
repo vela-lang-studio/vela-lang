@@ -1,0 +1,221 @@
+// These operations return complete replacement bytes. Only the caller
+// creates files or publishes an edit after planning the entire graph.
+fn project_init_manifest(name: &Vec<i64>) -> Vec<i64> {
+    pkg_check(pkg_name(name, pkg_all(name)), "invalid package name");
+    let mut out = vec::new();
+    pkg_text(&mut out, "[package]\nname = \"");
+    pkg_append(&mut out, name, pkg_all(name));
+    pkg_text(&mut out, "\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
+    return out;
+}
+
+fn project_init_source(library: bool) -> Vec<i64> {
+    let mut out = vec::new();
+    if library {
+        pkg_text(&mut out, "pub fn answer() -> i64\n    ensures result == 42;\n{\n    return 42;\n}\n");
+    } else {
+        pkg_text(&mut out, "fn main() -> i64 {\n    return 42;\n}\n");
+    }
+    return out;
+}
+
+fn edit_newline(manifest: &Vec<i64>) -> str {
+    let mut i = 0;
+    while i < vec::len(manifest) {
+        if vec::get(manifest, i) == 13 { return "\r\n"; }
+        i = i + 1;
+    }
+    return "\n";
+}
+
+fn edit_quoted(out: &mut Vec<i64>, data: &Vec<i64>, value: pkg_span) {
+    pkg_check(pkg_utf8(data), "invalid UTF-8 in dependency");
+    vec::push(out, 34);
+    let mut i = value.start;
+    while i < value.end {
+        let b = vec::get(data, i);
+        pkg_check(b >= 32 && b != 127 && b != 34 && b != 92, "unsupported character in dependency");
+        vec::push(out, b);
+        i = i + 1;
+    }
+    vec::push(out, 34);
+    return;
+}
+
+fn edit_spec(out: &mut Vec<i64>, path: &Vec<i64>, requirement: &Vec<i64>) {
+    if vec::len(path) != 0 {
+        let mut root = vec::new();
+        pkg_text(&mut root, ".");
+        let origin = pkg_path(&root, pkg_all(&root), path, pkg_all(path));
+        pkg_text(out, "{ path = ");
+        edit_quoted(out, &origin, pkg_span { start: text::len("path:"), end: vec::len(&origin) });
+        if vec::len(requirement) != 0 { pkg_text(out, ", version = "); }
+    }
+    if vec::len(path) == 0 || vec::len(requirement) != 0 {
+        let valid = pkg_matches(requirement, pkg_all(requirement), requirement, pkg_no_version());
+        edit_quoted(out, requirement, pkg_all(requirement));
+    }
+    if vec::len(path) != 0 { pkg_text(out, " }"); }
+    return;
+}
+
+struct edit_location { insert: i64, item: pkg_span }
+
+fn edit_locate(manifest: &Vec<i64>, name: &Vec<i64>) -> edit_location {
+    pkg_check(pkg_name(name, pkg_all(name)), "invalid package name");
+    pkg_check(pkg_utf8(manifest), "invalid UTF-8 in manifest");
+    let mut requests = vec::new();
+    let identity = pkg_parse_manifest(manifest, &mut requests);
+    let order = lock_order(manifest, &requests);
+    let mut item = pkg_span { start: 0, end: 0 };
+    let mut i = 0;
+    while i < vec::len(&order) {
+        let request = pkg_request_at(&requests, vec::get(&order, i));
+        if pkg_same(manifest, request.name, name, pkg_all(name)) {
+            item.start = request.name.start;
+            item.end = request.req.end;
+            if request.path.end > item.end { item.end = request.path.end; }
+        }
+        i = i + 1;
+    }
+    return edit_location { insert: identity.dependencies_end, item: item };
+}
+
+fn edit_line_start(manifest: &Vec<i64>, at: i64) -> i64 {
+    let mut i = at;
+    while i > 0 && vec::get(manifest, i - 1) != 10 { i = i - 1; }
+    if i == 0 { return pkg_after_bom(manifest); }
+    return i;
+}
+
+fn project_add(manifest: &Vec<i64>, name: &Vec<i64>, path: &Vec<i64>, requirement: &Vec<i64>) -> Vec<i64> {
+    let location = edit_locate(manifest, name);
+    pkg_check(location.item.end == 0, "direct dependency already exists");
+    let newline = edit_newline(manifest);
+    let n = vec::len(manifest);
+    let mut at = location.insert;
+    if at < 0 { at = n; }
+    if at < n { at = edit_line_start(manifest, at); }
+    let mut out = vec::new();
+    pkg_append(&mut out, manifest, pkg_span { start: 0, end: at });
+    if pkg_byte(manifest, at - 1) != 10 { pkg_text(&mut out, newline); }
+    if location.insert < 0 {
+        pkg_text(&mut out, newline);
+        pkg_text(&mut out, "[dependencies]");
+        pkg_text(&mut out, newline);
+    }
+    pkg_append(&mut out, name, pkg_all(name));
+    pkg_text(&mut out, " = ");
+    edit_spec(&mut out, path, requirement);
+    if at < n || pkg_byte(manifest, n - 1) == 10 { pkg_text(&mut out, newline); }
+    pkg_append(&mut out, manifest, pkg_span { start: at, end: n });
+    return out;
+}
+
+fn edit_last(text: &Vec<i64>) -> i64 {
+    return vec::get(text, vec::len(text) - 1);
+}
+
+// Preserve comments from a deleted key or dependency table as notes.
+// Quoted paths may contain a literal '#'.
+fn edit_notes(out: &mut Vec<i64>, manifest: &Vec<i64>, start: i64, stop: i64) {
+    let newline = edit_newline(manifest);
+    let mut i = start;
+    while i < stop {
+        let b = vec::get(manifest, i);
+        if b == 35 {
+            let comment = i;
+            while i < stop && vec::get(manifest, i) != 10 && vec::get(manifest, i) != 13 { i = i + 1; }
+            if edit_last(out) != 10 { pkg_text(out, newline); }
+            pkg_append(out, manifest, pkg_span { start: comment, end: i });
+            pkg_text(out, newline);
+        } else {
+            if pkg_quote(b) { i = pkg_string(manifest, i).end; }
+            i = i + 1;
+        }
+    }
+    if edit_last(manifest) != 10 && edit_last(out) == 10 {
+        let lf = vec::pop(out);
+        if edit_last(out) == 13 { let cr = vec::pop(out); }
+    }
+    return;
+}
+
+fn project_remove(manifest: &Vec<i64>, name: &Vec<i64>) -> Vec<i64> {
+    let item = edit_locate(manifest, name).item;
+    pkg_check(item.end != 0, "no direct dependency with this name");
+    let start = edit_line_start(manifest, item.start);
+    let n = vec::len(manifest);
+    let mut stop = item.end;
+    while stop < n && vec::get(manifest, stop) != 10 { stop = stop + 1; }
+    if stop < n { stop = stop + 1; }
+    let mut out = vec::new();
+    pkg_append(&mut out, manifest, pkg_span { start: 0, end: start });
+    pkg_append(&mut out, manifest, pkg_span { start: stop, end: n });
+    edit_notes(&mut out, manifest, start, stop);
+    return out;
+}
+
+// Distinguish an absent file from an unreadable one. The planner validates
+// these bytes before using any old selection or preparing replacement data.
+fn project_previous(root: &Vec<i64>) -> Vec<i64> {
+    pkg_check(vec::len(root) > 0 && pkg_utf8(root), "expected a nonempty UTF-8 project directory");
+    let entries = lock_listing(root);
+    let mut present = false;
+    let mut i = 0;
+    while i < vec::len(&entries) {
+        let entry = lock_next(&entries, i);
+        if pkg_is(&entries, entry, "Xeno.lock") { present = true; }
+        i = entry.end + 1;
+    }
+    if present { return pkg_file(root, "Xeno.lock"); }
+    let mut missing = vec::new();
+    vec::push(&mut missing, -1);
+    return missing;
+}
+
+// Existing comments and formatting survive a no-op resolution. Edge IDs
+// are comparable because both graphs have the same canonical visit order.
+fn edit_unchanged(previous: &Vec<i64>, nodes: &Vec<i64>, edges: &Vec<i64>, next: &Vec<i64>) -> bool {
+    let mut packages = vec::new();
+    let mut direct = vec::new();
+    pkg_lock(next, &mut packages, &mut direct);
+    if pkg_count(nodes) != pkg_count(&packages) || !pkg_same(edges, pkg_all(edges), &direct, pkg_all(&direct)) {
+        return false;
+    }
+    let mut i = 0;
+    while i < pkg_count(nodes) {
+        let a = pkg_at(nodes, i);
+        let b = pkg_at(&packages, i);
+        if a.edges.end != b.edges.end || !pkg_same(previous, a.name, next, b.name)
+            || !pkg_same(previous, a.version, next, b.version) || !pkg_same(previous, a.origin, next, b.origin)
+            || !pkg_same(previous, a.checksum, next, b.checksum) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn project_plan(root: &Vec<i64>, manifest: &Vec<i64>, previous: &Vec<i64>, update: bool) -> Vec<i64> {
+    let mut nodes = vec::new();
+    let mut edges = vec::new();
+    let mut pins = vec::new();
+    if vec::len(previous) != 1 || pkg_byte(previous, 0) != -1 {
+        pkg_check(pkg_utf8(previous), "invalid UTF-8 in lock");
+        pkg_lock(previous, &mut nodes, &mut edges);
+        let mut i = 0;
+        while !update && i < pkg_count(&nodes) {
+            let node = pkg_at(&nodes, i);
+            if node.checksum.start != 0 { pkg_store_node(&mut pins, node); }
+            i = i + 1;
+        }
+    }
+    pkg_check(pkg_utf8(manifest), "invalid UTF-8 in manifest");
+    let next = lock_resolve(root, manifest, lock_library(root, false), previous, &pins);
+    if pkg_count(&nodes) == 0 || pkg_same(previous, pkg_all(previous), &next, pkg_all(&next)) { return next; }
+    if edit_unchanged(previous, &nodes, &edges, &next) {
+        let mut preserved = vec::new();
+        pkg_append(&mut preserved, previous, pkg_all(previous));
+        return preserved;
+    }
+    return next;
+}
