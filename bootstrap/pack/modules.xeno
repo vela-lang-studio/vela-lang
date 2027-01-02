@@ -1,0 +1,83 @@
+// A target lists files or ordered source lists. A source list contains files
+// only, relative to its own directory. File bytes are never normalized.
+fn pack_line(data: &Vec<i64>, start: i64) -> pkg_span {
+    let mut i = start;
+    while i < vec::len(data) && pkg_byte(data, i) != 10 { i = i + 1; }
+    let mut stop = i;
+    if stop > start && pkg_byte(data, stop - 1) == 13 { stop = stop - 1; }
+    pkg_check(stop > start, "empty compiler source entry");
+    return pkg_span { start: start, end: stop };
+}
+
+fn pack_next(data: &Vec<i64>, span: pkg_span) -> i64 {
+    let mut i = span.end;
+    if pkg_byte(data, i) == 13 { i = i + 1; }
+    return i + 1;
+}
+
+fn pack_read(path: &Vec<i64>) -> Vec<i64> {
+    let data = project_read(path);
+    if host_missing(&data) { pkg_fail_at("cannot pack ", path, pkg_all(path)); }
+    pkg_check(pkg_utf8(&data), "invalid UTF-8 in compiler input");
+    return data;
+}
+
+fn pack_path(base: &Vec<i64>, entries: &Vec<i64>, entry: pkg_span) -> Vec<i64> {
+    let mut i = entry.start;
+    let mut first = i;
+    while i < entry.end {
+        let b = vec::get(entries, i);
+        if b == 47 {
+            pkg_check(i != first, "invalid compiler source directory");
+            first = i + 1;
+        } else {
+            if b == 46 {
+                pkg_check(i > first && i + 5 == entry.end && pkg_prefix(entries, i, ".xeno"),
+                    "invalid compiler source file");
+            } else {
+                pkg_check(pkg_digit(b) || pkg_letter(b), "invalid compiler source path");
+            }
+        }
+        i = i + 1;
+    }
+    let mut path = vec::new();
+    pkg_append(&mut path, base, pkg_all(base));
+    pkg_append(&mut path, entries, entry);
+    return path;
+}
+
+fn pack_files(out: &mut Vec<i64>, base: &Vec<i64>, entries: &Vec<i64>, target: bool) {
+    let mut i = 0;
+    pkg_check(vec::len(entries) > 0, "empty compiler source list");
+    while i < vec::len(entries) {
+        let entry = pack_line(entries, i);
+        let path = pack_path(base, entries, entry);
+        let name = host_filename(&path);
+        if target && pkg_is(&path, name, "sources") {
+            let mut parent = vec::new();
+            pkg_append(&mut parent, &path, pkg_span {start: 0, end: name.start});
+            let files = pack_read(&path);
+            pack_files(out, &parent, &files, false);
+        } else {
+            pkg_check(host_suffix(&path, ".xeno"), "expected a Xeno source file");
+            let source = pack_read(&path);
+            pkg_append(out, &source, pkg_all(&source));
+            vec::push(out, 10);
+        }
+        i = pack_next(entries, entry);
+    }
+    return;
+}
+
+fn pack_sources(target: str, native: bool, driver: bool) -> Vec<i64> {
+    let mut root = vec::new();
+    pkg_text(&mut root, "bootstrap/");
+    let targets = pkg_join(&root, "targets");
+    let entries = pkg_file(&targets, target);
+    let mut out = vec::new();
+    pack_files(&mut out, &root, &entries, true);
+    let libraries = pkg_file(&root, "libraries");
+    pack_libraries(&mut out, &libraries);
+    if native { pack_runtime(&mut out, driver); }
+    return out;
+}

@@ -85,4 +85,6 @@ fn main() -> i64 {
 
 ## 字符串、集合与 I/O
 
+本地应用可以用 [`env::arg` 和 `fs::read`](host.md) 读取命令行和文件。它们按原始字节传递数据，不进行隐式 UTF-8 转换。`env`、`fs` 等内建模块名不能用作包名。
+
 `str` 是不可变 UTF-8 文本。`Vec<T>` 拥有一个可增长的[定宽整数向量](typed-vectors.md)。`vec::new(u8)` 创建字节向量，`vec::new()` 默认创建 `Vec<i64>`。`&v[..]` 和 `&mut v[lo..hi]` 从向量取得调用期[切片](vector-windows.md)。`&Vec<T>` 和 `&mut Vec<T>` 在函数参数中分别表示共享和独占的调用借用。详见[标准库与所有权](standard-library.md)。

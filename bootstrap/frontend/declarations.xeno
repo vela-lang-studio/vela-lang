@@ -123,7 +123,7 @@ fn declarations(s: &Vec<i64>, types: &mut Vec<i64>, functions: &mut Vec<i64>, st
             expect(s, &mut state, "fn");
             let name = ident(s, &mut state);
             if kind != 0 {
-                check(c_linkage(), name, "C ABI requires the C emitter and a linker");
+                check(c_linkage() || vec::get(types, 6) != 0, name, "C ABI requires the C emitter and a linker");
                 check(!reserved_c_symbol(s, name), name, "reserved C symbol");
                 vec::set(types, 4, 1);
             }

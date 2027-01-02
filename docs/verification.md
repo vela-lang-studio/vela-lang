@@ -4,6 +4,8 @@
 
 [项目测试](project-tests.md)可在首个测试执行前验证全部入口。单个函数还可以使用[机器码证书](certificates.md)和[手写定宽证明](certificate-widths.md)检查特定 AMD64 对象的精化结论。
 
+[自举验证器](bootstrap-verification.md)是独立的标量子集，目前由 Xeno 直接生成和复核 SMT 查询。[受证对象](certificates.md)另由 Lean 将已建模的函数与实际 AMD64 字节相联系。归档后可提取成员重放，普通静态链接、共享库重定位和动态加载后的整体行为仍属于受信任边界。
+
 ## 运行与重放
 
 把 `z3` 放入 `PATH`。证据文件需要使用新路径，避免覆盖已有文件。以下示例使用 [clamp.xeno](../examples/verified/clamp.xeno)，它把一个数限制在给定的闭区间内。
@@ -20,7 +22,7 @@ sed -n 's/^; .*expect //p' clamp.smt2 > expected.txt
 z3 clamp.smt2 > actual.txt && diff -u expected.txt actual.txt
 ```
 
-在 Z3 5.5.0 上，示例有 22 个查询。2 个 `sat` 表示两个函数的前置条件分别有解。20 个 `unsat` 表示相应路径上找不到违反各项义务的输入。解释执行另行测得输出 `42`。两次检查用途不同，验证器不会执行源程序来代替证明。
+在 Z3 5.5.0 上，示例有 21 个查询。2 个 `sat` 表示两个函数的前置条件分别有解。19 个 `unsat` 表示相应路径上找不到违反各项义务的输入。解释执行另行测得输出 `42`。两次检查用途不同，验证器不会执行源程序来代替证明。
 
 要检查拒绝行为，可在临时副本中把 `return low;` 改成 `return high;`。一个反例是 `x = -1, low = 0, high = 1`，此时必须返回 `0`，改动后却返回 `1`。求解器可能选别的输入。在原例中把末次调用改为 `clamp(42, 100, 0)`，则在调用点违反 `low <= high`。
 

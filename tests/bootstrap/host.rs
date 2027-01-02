@@ -118,3 +118,27 @@ fn bootstrapped_directory_readers_emit_the_filename_and_terminator() {
         assert_eq!(output.stdout, b"42\n");
     }
 }
+
+#[test]
+fn a_c_library_cannot_depend_on_the_process_entry_point() {
+    let session = Session::bootstrap(Format::C);
+    for body in [
+        "return env::count();",
+        "let a=env::arg(0); return 1;",
+        "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::read(&p,&mut d);return 1;",
+        "let p=vec::new(u8); let mut d=vec::new(u8); assert fs::list(&p,&mut d);return 1;",
+        "let p=vec::new(u8); assert fs::create(&p,&p,false);return 1;",
+    ] {
+        let source = format!("pub extern \"C\" fn probe()->i64 {{{body}}}");
+        let error = xeno::compile(&source)
+            .unwrap()
+            .emit_c(xeno::NativeTarget::Object)
+            .unwrap_err();
+        let pos = error.offset.unwrap();
+        assert_eq!(error.message, "host operations require an executable");
+        session.reject_bytes(
+            source.as_bytes(),
+            &format!("#error byte {pos} {}", error.message),
+        );
+    }
+}

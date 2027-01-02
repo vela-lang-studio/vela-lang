@@ -1,0 +1,193 @@
+// ELF64 relocatable files use offsets from the file start. Symbol values
+// in .text are relative to that section, which also contains the runtime.
+fn zero_until(out: &mut Vec<i64>, end_pos: i64) {
+    while vec::len(out) < end_pos { vec::push(out, 0); }
+    return;
+}
+
+fn align_file(out: &mut Vec<i64>, align: i64) {
+    let start = image_start(out);
+    let stop = round_up(vec::len(out) - start, align);
+    zero_until(out, start + stop);
+    return;
+}
+
+fn table_name(out: &mut Vec<i64>, base: i64, name: str) -> i64 {
+    let pos = vec::len(out) - base;
+    let mut i = 0;
+    while i < text::len(name) {
+        vec::push(out, text::byte(name, i));
+        i = i + 1;
+    }
+    vec::push(out, 0);
+    return pos;
+}
+
+fn object_section(out: &mut Vec<i64>, name: i64, kind: i64, flags: i64, start: i64, size: i64, link: i64, info: i64, align: i64, stride: i64) {
+    dword(out, name);
+    dword(out, kind);
+    qword(out, flags);
+    qword(out, 0);
+    let offset = start - image_start(out);
+    qword(out, offset);
+    qword(out, size);
+    dword(out, link);
+    dword(out, info);
+    qword(out, align);
+    qword(out, stride);
+    return;
+}
+
+// Slot 4 distinguishes libraries (1) and hosted programs (2) from
+// standalone images (0). Only an env operation marks slot 5 for storage.
+fn object_argv(out: &Vec<i64>) -> bool {
+    return vec::get(out, 5) != 0;
+}
+
+fn begin_object(out: &mut Vec<i64>, s: &Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = image_start(out);
+    if entry < 0 { vec::set(out, 4, 1); } else { vec::set(out, 4, 2); }
+    set_dword(out, h, 0x464c457f);
+    set_dword(out, h + 4, 0x010102);
+    set_dword(out, h + 16, 0x003e0001); // ET_REL, EM_X86_64
+    set_dword(out, h + 20, 1);
+    set_dword(out, h + 52, 64);
+    set_dword(out, h + 56, 64 << 16); // no program headers, 64-byte section headers
+
+    vec::push(out, 0);
+    // A function's label at 3+f is followed by its external symbol's
+    // value, size, string offset and relocation site. Ordinary functions stay local.
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if f == entry || abi(functions, f) != 0 {
+            let name = vec::len(out) - h - 64;
+            vec::set(out, 6 + f, name);
+            let mut i = vec::get(functions, f);
+            let stop = end(s, i);
+            while i < stop {
+                vec::push(out, byte(s, i));
+                i = i + 1;
+            }
+            vec::push(out, 0);
+        }
+        f = next_function(functions, f);
+    }
+    align_file(out, 16);
+    let text_start = vec::len(out);
+    vec::set(out, 3, text_start);
+    machine(out, runtime_image());
+    return;
+}
+
+fn object_adapters(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let code = vec::get(out, 3);
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        if abi(functions, f) == 1 && vec::get(out, 3 + f) < 0 {
+            let site = import_function(out, functions, f);
+            vec::set(out, 7 + f, site - code);
+        }
+        if f == entry || abi(functions, f) == 2 {
+            let start = vec::len(out);
+            if f == entry { export_main(out, functions, f); } else { export_function(out, functions, f); }
+            let size = vec::len(out) - start;
+            vec::set(out, 4 + f, start - code);
+            vec::set(out, 5 + f, size);
+        }
+        f = next_function(functions, f);
+    }
+    return;
+}
+
+// Assign symbol numbers as entries are written, recording relocations at
+// the same time. A declared but unused import has neither symbol nor site.
+fn object_symbols(out: &mut Vec<i64>, functions: &Vec<i64>) -> i64 {
+    let symbols = vec::len(out);
+    zero_until(out, symbols + 24);
+    if object_argv(out) {
+        dword(out, 0);
+        dword(out, 0x00060003); // local STT_SECTION, .bss at index 6
+        zero_until(out, symbols + 48);
+    }
+    let mut sites = vec::new();
+    let mut f = vec::get(functions, 0);
+    while f < vec::len(functions) {
+        let site = vec::get(out, 7 + f);
+        let size = vec::get(out, 5 + f);
+        if size != 0 || site != 0 {
+            let symbol = (vec::len(out) - symbols) / 24;
+            let name = vec::get(out, 6 + f);
+            let value = vec::get(out, 4 + f);
+            dword(out, name);
+            // STB_GLOBAL | STT_FUNC. Imports have section index SHN_UNDEF.
+            if abi(functions, f) == 1 { dword(out, 0x12); } else { dword(out, 0x00010012); }
+            qword(out, value);
+            qword(out, size);
+            if site != 0 {
+                vec::push(&mut sites, site);
+                let mut info = 0x1_0000_0002; // R_X86_64_PC32, local .bss
+                if abi(functions, f) == 1 { info = (symbol << 32) | 4; } // R_X86_64_PLT32
+                vec::push(&mut sites, info);
+            }
+        }
+        f = next_function(functions, f);
+    }
+    let relocations = vec::len(out);
+    let mut i = 0;
+    while i < vec::len(&sites) {
+        qword(out, vec::get(&sites, i));
+        qword(out, vec::get(&sites, i + 1));
+        qword(out, -4); // the PC points just past the displacement
+        i = i + 2;
+    }
+    return relocations;
+}
+
+fn end_object(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
+    let h = image_start(out);
+    let code = vec::get(out, 3);
+    object_adapters(out, functions, entry);
+    let code_size = vec::len(out) - code;
+    align_file(out, 8);
+    let symbols = vec::len(out);
+    let relocations = object_symbols(out, functions);
+    let strings = vec::len(out);
+    vec::push(out, 0);
+    let code_name = table_name(out, strings, ".text");
+    let sym_name = table_name(out, strings, ".symtab");
+    let str_name = table_name(out, strings, ".strtab");
+    let sh_name = table_name(out, strings, ".shstrtab");
+    let stack_name = table_name(out, strings, ".note.GNU-stack");
+    let mut sections = 6;
+    let mut first_global = 1;
+    let mut bss_name = 0;
+    if object_argv(out) {
+        bss_name = table_name(out, strings, ".bss");
+        sections = sections + 1;
+        first_global = 2;
+    }
+    let mut rel_name = 0;
+    if relocations != strings {
+        rel_name = table_name(out, strings, ".rela.text");
+        sections = sections + 1;
+    }
+    let string_size = vec::len(out) - strings;
+    align_file(out, 8);
+    let headers = vec::len(out);
+    set_dword(out, h + 40, headers - h);
+    set_dword(out, h + 60, sections + (4 << 16));
+    zero_until(out, headers + 64);
+    object_section(out, code_name, 1, 6, code, code_size, 0, 0, 16, 0);
+    object_section(out, sym_name, 2, 0, symbols, relocations - symbols, 3, first_global, 8, 24);
+    object_section(out, str_name, 3, 0, h + 64, code - h - 64, 0, 0, 1, 0);
+    object_section(out, sh_name, 3, 0, strings, string_size, 0, 0, 1, 0);
+    object_section(out, stack_name, 1, 0, headers, 0, 0, 0, 1, 0);
+    if object_argv(out) {
+        object_section(out, bss_name, 8, 3, headers, 16, 0, 0, 8, 0);
+    }
+    if relocations != strings {
+        object_section(out, rel_name, 4, 64, relocations, strings - relocations, 2, 1, 8, 24);
+    }
+    check(vec::len(out) - h <= 0x7fffffff, 0, "object exceeds the 2 GiB relative-address range");
+    return;
+}

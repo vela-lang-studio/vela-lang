@@ -4,6 +4,11 @@ use xeno::project::{self, LockMode};
 #[path = "bootstrap_project/fixture.rs"]
 mod fixture;
 use fixture::{checksum, file_sequence, offline, read, send};
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[path = "bootstrap_project/stages.rs"]
+mod stages;
+
 fn bundle(input: &[u8]) -> Result<Vec<u8>, String> {
     fixture::run(&loader_source(), input)
 }
@@ -539,7 +544,7 @@ fn both_second_generation_compilers_load_the_graph_and_name_a_bad_vendor_pin() {
     let index = stale.windows(field.len()).position(|w| w == field).unwrap() + field.len();
     stale[index] = if stale[index] == b'0' { b'1' } else { b'0' };
     let reason = "#error project vendor checksum mismatch for vendor:units/1.2.0\n";
-    fixture::generations(
+    stages::generations(
         &loader_source(),
         &[(&input, 0, &expected), (&stale, 1, reason.as_bytes())],
     );

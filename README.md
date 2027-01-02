@@ -43,6 +43,23 @@ cargo test --locked
 
 `check` 检查语法、类型和返回路径。`run` 在解释器中执行示例并输出 `42`。运行时的契约检查只覆盖当前输入。`verify` 以所有满足前置条件的输入为对象，检查标量、结构体、数组、[切片读写](examples/verified/packed_frame.xeno)、向量访问和 UTF-8 字节操作，支持循环归纳和反例。默认检查带类型 IR 上的部分正确性。使用 [`--total`](docs/termination.md) 还会证明循环和递归终止。
 
+## 分开编译和链接
+
+Linux x86-64 的开发构建在内存中链接机器码。以下命令保留可重定位的对象，并将同一实现分别制成[静态库](docs/static-libraries.md)和[共享库](docs/linking.md)。
+
+```sh
+d=$(mktemp -d)
+target/release/xeno build examples/ffi/math.xeno --emit header -o "$d/math.h"
+target/release/xeno build examples/ffi/math.xeno --emit obj -o "$d/math.o"
+target/release/xeno link --emit static -o "$d/libmath.a" "$d/math.o"
+target/release/xeno link --emit shared -o "$d/libmath.so" "$d/math.o"
+target/release/xeno build examples/ffi/use_host.xeno --emit obj --allow-ffi -o "$d/app.o"
+target/release/xeno link --emit exe -o "$d/app" "$d/app.o" examples/ffi/host.c
+"$d/app"
+```
+
+直接用 `build --emit static` 或 `build --emit shared` 也可以从源码得到库。`--allow-ffi` 表示接受外部实现的信任边界。
+
 ## 复核原生目标文件
 
 ```sh
@@ -60,9 +77,13 @@ scripts/bootstrap.sh
 scripts/bootstrap-native.sh --cross
 ```
 
-用 Xeno 编写的[单文件编译器](bootstrap/xenoc.xeno)在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[调用借用切片](docs/bootstrap-slices.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)、[写入范围声明](docs/bootstrap-ranges.md)、[数值、对齐与字节序标准库](docs/bootstrap-stdlib.md)、[整数向量](docs/bootstrap-vectors.md)和[多包应用流](docs/bootstrap-modules.md)。初始打包使用 Python 3，直接路径另需 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。项目管理、静态验证和完整语言仍依赖 Rust 种子。
+用 Xeno 编写的[编译器前端](bootstrap/frontend)和独立后端在移除种子副本后继续编译自身。[直接原生路径](docs/bootstrap-native.md)从第一代起独立生成 Linux x86-64 ELF。两条路径都支持[八种整数和受检转换](docs/bootstrap-widths.md)、[按值结构体与布局查询](docs/bootstrap-records.md)、[定长整数数组](docs/bootstrap-arrays.md)、[调用借用切片](docs/bootstrap-slices.md)、[序列契约](docs/bootstrap-observations.md)、[入口值](docs/bootstrap-old.md)、[写入范围声明](docs/bootstrap-ranges.md)、[数值、对齐与字节序标准库](docs/bootstrap-stdlib.md)、[整数向量](docs/bootstrap-vectors.md)和[多包应用流](docs/bootstrap-modules.md)。初始打包使用 Python 3，直接路径另需 GNU binutils。另有[宿主 C 路径](docs/bootstrap.md)。脚本检查连续两代产物、独立程序、错误与源码变更，`--cross` 交叉核对两个发射器。
+
+[自举项目驱动](docs/bootstrap-driver.md)可创建和核对离线锁、展示依赖树、选择应用或库并生成可执行文件、ELF 对象和 C 头文件。[自举验证器](docs/bootstrap-verification.md)可生成一部分标量义务并检查外部 Z3 的响应。解释器、JIT、Wasm、完整项目工具与端到端机器码证明仍需种子。
 
 ## 文档
+
+[编译器分包与依赖方向](docs/compiler-packages.md) · [参数与文件](docs/host.md) · [自举依赖解析](docs/bootstrap-lock.md) · [自举 C ABI](docs/bootstrap-cabi.md) · [自举向量切片](docs/bootstrap-vector-windows.md)
 
 [核心诉求与验收](docs/requirements.md) · [语言参考](docs/language.md) · [定宽整数](docs/integers.md) · [结构体和布局](docs/records.md) · [定长数组](docs/arrays.md) · [整数向量](docs/typed-vectors.md) · [切片](docs/slices.md) · [向量窗口](docs/vector-windows.md) · [项目构建](docs/packages.md) · [项目测试](docs/project-tests.md) · [独立开发库](docs/project-libraries.md) · [添加与移除离线依赖](docs/project-deps.md) · [增量构建](docs/incremental.md) · [直接 ELF](docs/fast.md) · [开发构建的整数与向量](docs/fast-integers.md) · [优化与 C ABI](docs/native.md) · [C 缓冲区](docs/c-buffers.md) · [Wasm 与 JIT](docs/wasm.md) · [标准库](docs/standard-library.md) · [字节序](docs/bytes.md) · [形式化验证](docs/verification.md) · [终止性](docs/termination.md) · [序列契约](docs/heap-proof.md) · [入口值](docs/entry-values.md) · [写入范围](docs/write-ranges.md) · [机器码证书](docs/certificates.md) · [本地调用证明](docs/certificate-calls.md) · [分支证明及栈上界](docs/certificate-joins.md) · [循环与回跳证明](docs/certificate-loops.md) · [多个局部的更新](docs/certificate-state.md) · [循环内分支](docs/certificate-branches.md) · [指令数上界](docs/certificate-steps.md) · [自举](docs/bootstrap.md) · [性能测量](docs/performance.md) · [架构复查](docs/architecture.md) · [决策地图](https://github.com/vela-lang-studio/vela-lang/issues/1) · [术语](GLOSSARY.md) · [测试约定](docs/testing.md)
 

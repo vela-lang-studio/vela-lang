@@ -1,0 +1,24 @@
+fn driver_root(path: &Vec<i64>, manifest: bool) -> Vec<i64> {
+    let mut root = vec::new();
+    if manifest {
+        let name = host_filename(path);
+        if name.start == 0 { vec::push(&mut root, 46); }
+        pkg_append(&mut root, path, pkg_span { start: 0, end: name.start });
+    } else {
+        pkg_append(&mut root, path, pkg_all(path));
+    }
+    return root;
+}
+
+// New locks are created once. An existing lock is validated by the loader.
+fn driver_ensure_lock(root: &Vec<i64>, locked: bool) {
+    if locked { return; }
+    let path = pkg_join(root, "Xeno.lock");
+    let old = project_read(&path);
+    if !host_missing(&old) { return; }
+    let lock = project_lock(root);
+    let bytes = host_bytes(&lock, 0);
+    let name = host_bytes(&path, 0);
+    pkg_check(fs::create(&name, &bytes, false), "cannot create Xeno.lock");
+    return;
+}

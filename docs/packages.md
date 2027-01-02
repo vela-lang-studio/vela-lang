@@ -4,6 +4,8 @@
 
 [`xeno add` 和 `xeno remove`](project-deps.md) 可以编辑根包的直接依赖并同步锁文件。路径以根清单所在目录为准，版本来自项目内的 `vendor/`。
 
+[自举项目驱动](bootstrap-driver.md)可独立读取和首次创建锁、检查项目并构建。这里的完整命令集以 Rust 种子为准。原生库项目还可[生成共享库](linking.md)或[静态库](static-libraries.md)，也可以先保留 `.o` 再用 `xeno link` 链接。
+
 ## 一个可移植的项目
 
 [离线示例](../examples/offline/Xeno.toml)把应用、路径库、版本库和锁文件放在一起，复制整个目录即可保留解析结果。根清单如下。
@@ -51,7 +53,7 @@ fn main() -> i64
 
 [按值结构体](records.md)以 `pub struct` 公开，字段随类型公开。直接依赖者使用 `units::Code` 指定类型，或 `units::Code { n: u16(42) }` 构造值。库可以仅声明类型。
 
-应用必须定义 `main`，库禁止定义 `main`。单文件入口 `xeno::compile` 仍允许没有 `main` 的函数库。`io`、`vec`、`text`、`math`、`mem`、`bytes` 和 `std` 为保留模块名。编译器随附的[数值与对齐函数](standard-library.md)和[字节序函数](bytes.md)可在任何包中直接调用，不写入依赖表或锁文件。它们的源码嵌入种子工具，变更将改变工具指纹。
+应用必须定义 `main`，库禁止定义 `main`。单文件入口 `xeno::compile` 仍允许没有 `main` 的函数库。`env`、`fs`、`io`、`vec`、`text`、`math`、`mem`、`bytes` 和 `std` 为保留模块名。编译器随附的[数值与对齐函数](standard-library.md)和[字节序函数](bytes.md)可在任何包中直接调用，不写入依赖表或锁文件。它们的源码嵌入种子工具，变更将改变工具指纹。
 
 升级时若旧包名被新关键字或模块名占用，先在包清单、引用方的依赖表和源码中同步改名，再运行 `xeno lock`。旧锁仍可作为版本选择依据，未变的依赖继续核对摘要。锁与清单不一致时，`--locked` 会拒绝并保留旧锁。含路径分隔符等非法名称的锁不会被覆盖。
 

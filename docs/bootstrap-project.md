@@ -1,12 +1,12 @@
 # 用 Xeno 加载已锁定的离线项目
 
-[加载器](../bootstrap/project.xeno)的入口是 `project_bundle(root: &Vec<i64>) -> Vec<i64>`。传入项目目录的 UTF-8 字节，得到可直接交给自举前端的多包源码。它只读 `Xeno.lock` 中已有的选择，重新检查每个请求者的清单、每条直接依赖与版本库摘要。缺锁、错锁和读失败会输出以 `#error project ` 开头的原因并终止，不会返回残缺的源码。此路径不写文件、不枚举版本、不联网。
+[加载器](../bootstrap/project/loader.xeno)的入口是 `project_bundle(root: &Vec<i64>) -> Vec<i64>`。传入项目目录的 UTF-8 字节，得到可直接交给自举前端的多包源码。它只读 `Xeno.lock` 中已有的选择，重新检查每个请求者的清单、每条直接依赖与版本库摘要。缺锁、错锁和读失败会输出以 `#error project ` 开头的原因并终止，不会返回残缺的源码。此路径不写文件、不枚举版本、不联网。
 
 这里覆盖 [V05、V10、V11、V12](requirements.md) 的锁定加载阶段。独立测试使用 Xeno 编写的[读取夹具](../tests/bootstrap_project/files.xeno)和[测试入口](../tests/bootstrap_project/bundle.xeno)。真实文件系统操作、前端对可见性的检查和最终执行需分别验收。下面的对照未证明加载器正确，也未完成验证器自举。
 
 ## 输入与信任
 
-- 根目录可以是 `.` 或绝对路径。根包使用 `src/main.xeno`，依赖使用 `src/lib.xeno`。双入口根包选择应用，纯库根包缺少应用文件时会失败。函数签名、是否定义 `main` 及跨包访问权限由编译器检查。
+- 根目录可以是 `.` 或绝对路径。根包使用 `src/main.xeno`，依赖使用 `src/lib.xeno`。双入口根包选择应用，此入口仅接收应用。[驱动](bootstrap-driver.md)使用 `project_bundle_for` 自动选择已有库，传入 `--lib` 强制读取根库。函数签名、是否定义 `main` 及跨包访问权限由编译器检查。
 - 宿主的 `project_read(path: &Vec<i64>) -> Vec<i64>` 返回原始字节，空文件返回空向量，失败只返回 `[-1]`。要求宿主只读普通文件，拒绝路径中的 NUL 和任一符号链接。加载器检查 UTF-8。每个字节占一个 `i64` 元素。
 - 宿主的 `project_checksum(manifest: &Vec<i64>, source: &Vec<i64>) -> Vec<i64>` 依次处理清单、源码。每段先取原始字节数的 64 位小端表示，再取原文。拼接后计算 SHA-256，返回 64 个小写十六进制字符。加载器用同一份字节核对摘要和封装源码。信任宿主给出的读取结果、摘要实现和项目提供的锁。分次读取多个文件没有跨文件原子快照。
 - 测试入口通过标准输入传入路径、内容和预期摘要，逐次断言真实请求的路径和摘要输入，成功时要求恰好读完。每段前的两字节小端长度以及读失败标记 65535 仅用于夹具。
@@ -73,7 +73,7 @@ done
 PATH=/nonexistent "$d/elf-1" < "$d/elf.xeno" > "$d/elf-2"
 chmod +x "$d/elf-2"
 PATH=/nonexistent "$d/c-1" < "$d/c.xeno" > "$d/c-2.c"
-gcc -std=c11 -O3 -Isrc/native "$d/c-2.c" -o "$d/c-2"
+gcc -std=c11 -O3 -Isrc/backends/c "$d/c-2.c" -o "$d/c-2"
 for rev in 471900a 90ac6d8; do
     git show "$rev:bootstrap/project.xeno" > "$d/loader.xeno"
     cat tests/bootstrap_project/files.xeno tests/bootstrap_project/bundle.xeno >> "$d/loader.xeno"
@@ -81,7 +81,7 @@ for rev in 471900a 90ac6d8; do
     PATH=/nonexistent "$d/elf-2" < "$d/loader.xeno" > "$d/elf-$rev"
     chmod +x "$d/elf-$rev"
     PATH=/nonexistent "$d/c-2" < "$d/loader.xeno" > "$d/loader.c"
-    gcc -std=c11 -O3 -Isrc/native "$d/loader.c" -o "$d/c-$rev"
+    gcc -std=c11 -O3 -Isrc/backends/c "$d/loader.c" -o "$d/c-$rev"
 done
 for mode in seed elf c; do
     taskset -c 4 python3 -B benchmarks/bootstrap_project.py "$d/$mode-471900a" "$d/$mode-90ac6d8"

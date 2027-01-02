@@ -48,7 +48,13 @@ fn project_sources(input: Vec<i64>, types: &mut Vec<i64>) -> Vec<i64> {
         validate_utf8(&input, 0);
         return input;
     }
-    let magic = "#!xeno-project-v1\n";
+    // The final package keeps its namespace and dependency list in either
+    // form. Slot 7 records whether the root must obey library entry rules.
+    let mut magic = "#!xeno-project-v1\n";
+    if byte(&input, text::len("#!xeno-")) == text::byte("library", 0) {
+        magic = "#!xeno-library-v1\n";
+        vec::set(types, 7, 1);
+    }
     let mut p = 0;
     while p < text::len(magic) {
         check(byte(&input, p) == text::byte(magic, p), p, "invalid project header");

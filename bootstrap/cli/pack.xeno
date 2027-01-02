@@ -1,0 +1,36 @@
+// Only this command deliberately creates a new .xeno source file.
+fn driver_pack() {
+    let mut target = -1;
+    let mut output = -1;
+    let mut i = 1;
+    while i < env::count() {
+        let arg = driver_arg(i);
+        if driver_is(&arg, "-o") {
+            i = i + 1;
+            pkg_check(output < 0 && i < env::count(), "expected one compiler source output");
+            let path = driver_arg(i);
+            pkg_check(pkg_byte(&path, 0) != 45 && host_suffix(&path, ".xeno"),
+                "pack requires -o FILE.xeno");
+            output = i;
+        } else {
+            pkg_check(target < 0, "choose one compiler target");
+            target = i;
+        }
+        i = i + 1;
+    }
+    pkg_check(output >= 0, "pack requires -o FILE.xeno");
+    let source = driver_compiler(target);
+    let path = env::arg(output);
+    let bytes = host_bytes(&source, 0);
+    pkg_check(fs::create(&path, &bytes, false), "cannot create compiler source");
+    return;
+}
+
+fn driver_compiler(target: i64) -> Vec<i64> {
+    if target < 0 { return pack_sources("native", true, false); }
+    let flag = driver_arg(target);
+    if driver_is(&flag, "--c") { return pack_sources("c", false, false); }
+    if driver_is(&flag, "--verify") { return pack_sources("verify", false, false); }
+    pkg_check(driver_is(&flag, "--driver"), "unknown compiler target");
+    return pack_sources("driver", true, true);
+}

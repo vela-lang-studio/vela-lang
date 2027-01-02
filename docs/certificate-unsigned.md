@@ -48,7 +48,7 @@ python3 scripts/check-certificates.py "$xeno"
 
 ## 有符号和无符号如何共存
 
-[反射器](../src/certificate.rs)和[编码器](../src/certificate/amd64.rs)分别读取已定型的左操作数。比较表达式返回 `bool`，移位量是 `i64`，两者都不能决定数据的符号解释。`u64` 字面量把 IR 中存放的 64 位原样转成自然数，反射为 `BitVec.ofNat 64`。机器按小端序读取同一组位。[Lean 模型](../proof/Compiler.lean)用 `Word = BitVec 64` 表示寄存器，分别用 `toNat` 和 `toInt` 给出无符号和有符号规格。
+[反射器](../src/backends/certified_amd64/mod.rs)和[编码器](../src/backends/certified_amd64/amd64.rs)分别读取已定型的左操作数。比较表达式返回 `bool`，移位量是 `i64`，两者都不能决定数据的符号解释。`u64` 字面量把 IR 中存放的 64 位原样转成自然数，反射为 `BitVec.ofNat 64`。机器按小端序读取同一组位。[Lean 模型](../proof/Compiler.lean)用 `Word = BitVec 64` 表示寄存器，分别用 `toNat` 和 `toInt` 给出无符号和有符号规格。
 
 | 操作 | `u64` 规格 | AMD64 路径与证明 |
 | --- | --- | --- |

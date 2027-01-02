@@ -33,7 +33,7 @@ fn value<'a>(flag: &str, flags: &mut impl Iterator<Item = &'a str>) -> Result<&'
         .ok_or_else(|| format!("missing value for {flag}"))
 }
 
-pub fn execute(args: &[String]) -> Result<(), String> {
+pub fn execute(args: &[String], program_args: &[&[u8]]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         return writeln!(io::stdout().lock(), "{USAGE}").map_err(|err| err.to_string());
     }
@@ -62,14 +62,9 @@ pub fn execute(args: &[String]) -> Result<(), String> {
     } else {
         LockMode::Default
     };
-    let mut program_args = Vec::new();
     let mut flags = args[1..].iter().map(String::as_str);
     while let Some(flag) = flags.next() {
         match flag {
-            "--" if command == "run" => {
-                program_args.extend(flags.map(str::as_bytes));
-                break;
-            }
             "--locked" if mode == LockMode::Default => mode = LockMode::Locked,
             "--offline" => (),
             "--lib" if entry == Entry::Auto && matches!(command, "check" | "build" | "verify") => {
@@ -146,13 +141,7 @@ pub fn execute(args: &[String]) -> Result<(), String> {
         }
         writeln!(io::stdout().lock(), "{summary}").map_err(|err| err.to_string())?;
     } else if command == "run" {
-        run(
-            &program,
-            jit,
-            &mut io::stdin().lock(),
-            &program_args,
-            report,
-        )?;
+        run(&program, jit, &mut io::stdin().lock(), program_args, report)?;
     }
     Ok(())
 }

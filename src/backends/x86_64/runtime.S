@@ -281,6 +281,7 @@ arg:
     cmp rdi, rax
     jae .Lbad_argument
     mov rsi, [r12 + rdi*8 + 16]
+.Largument_copy:
     push 0
     push rcx
 .Larg_more:
@@ -630,3 +631,21 @@ fs_create:
     .asciz "."
 .Lroot:
     .asciz "/"
+
+.ifdef XENO_BOOTSTRAP_OBJECT
+# An object linked to a C entry point has argc and argv in separate words.
+.global c_arg
+c_arg:
+    call arg_count
+    cmp rdi, rax
+    jae .Lbad_argument
+    mov rsi, [r12 + 8]
+    mov rsi, [rsi + rdi*8 + 8]
+    jmp .Largument_copy
+
+failure c_buffer_too_long, "C buffer too long"
+failure c_buffer_null, "null C buffer"
+failure c_buffer_alignment, "misaligned C buffer"
+failure c_buffer_overflow, "C buffer address overflow"
+failure c_buffer_overlap, "overlapping C buffers"
+.endif

@@ -1,6 +1,7 @@
 // Type numbers index the layout table before the function signatures.
 // Slots 1..3 keep the end of user text, first record and package count.
-// Slots 4 and 5 flag C linkage and file operations. Slots 8..15 give integer sizes.
+// Slots 4 and 5 flag C linkage and file operations. Slot 6 selects the normal
+// backend output (0), object code (1), or checks only (2). Slots 8..15 give integer sizes.
 // Package metadata precedes the records.
 // Each struct stores size, alignment, depth, visibility, name, field count
 // and field start. Visibility is private (0), public (1), or public and exposed

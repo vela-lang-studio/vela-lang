@@ -61,7 +61,7 @@ python3 scripts/check-certificates.py "$xeno"
 | `u32` | `MOV EAX,EAX`，写入 EAX 同时清除高 32 位 | `89 c0` |
 | `i64`、`u64` | 已占满寄存器 | 无额外字节 |
 
-[反射器](../src/certificate.rs)和[发射器](../src/certificate/amd64.rs)分别从 IR 操作数选择符号和位宽。布尔比较的结果类型和 `i64` 移位量不能用来推断左操作数类型。前端要求同类型的地方仍须显式转换，布尔与整数不能互转。
+[反射器](../src/backends/certified_amd64/mod.rs)和[发射器](../src/backends/certified_amd64/amd64.rs)分别从 IR 操作数选择符号和位宽。布尔比较的结果类型和 `i64` 移位量不能用来推断左操作数类型。前端要求同类型的地方仍须显式转换，布尔与整数不能互转。
 
 ## 运算怎样检查位宽
 

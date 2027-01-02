@@ -38,7 +38,7 @@ python3 scripts/check-certificates.py "$xeno"
 
 ## 调用点的证明义务
 
-[反射器](../src/certificate.rs)保留原来的四字段 `Calls.Function`。前缀非空时，证书另含 `prologue` 和 `continuation`。直接写 `return helper(...);` 时后者为 `none`，绑定结果时后者记录绑定编号和余下的语句。手证的目标是 `Calls.Meets subject continuation prologue`。旧的[直接返回](certificate-calls.md)和[返回后继续执行](certificate-resume.md)用法仍有效，省略前缀表示空列表。
+[反射器](../src/backends/certified_amd64/mod.rs)保留原来的四字段 `Calls.Function`。前缀非空时，证书另含 `prologue` 和 `continuation`。直接写 `return helper(...);` 时后者为 `none`，绑定结果时后者记录绑定编号和余下的语句。手证的目标是 `Calls.Meets subject continuation prologue`。旧的[直接返回](certificate-calls.md)和[返回后继续执行](certificate-resume.md)用法仍有效，省略前缀表示空列表。
 
 1. [前缀模型](../proof/Prefix.lean)按源顺序解释局部声明、写入和断言。每一步建立或保持局部值与栈槽的一一对应。声明要使用新编号，赋值只能写已建立的槽，断言必须求值为真。遇到非法操作、断言失败或算术陷阱时，机器执行必须观察到陷阱。
 2. [调用模型](../proof/Calls.lean)从成功的前缀取得环境，以更新后的值和原始参数求实参。保存原始参数、压入较早的实参和暂存表达式左值都会移动栈顶。`shiftLayout` 和 `prepareCorrect` 证明调整后的槽仍指向正确的值。

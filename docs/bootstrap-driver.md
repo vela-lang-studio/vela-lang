@@ -1,0 +1,60 @@
+# 从命令行自举项目驱动
+
+[原生前端](../bootstrap/frontend)、[项目管理](../bootstrap/project)、[x86-64](../bootstrap/backends/x86_64)、[C 头文件](../bootstrap/backends/header)和[命令入口](../bootstrap/cli)一起组成 Xeno 编写的文件驱动。它可以重建自身，首次创建项目锁，检查应用和库，生成独立应用、目标文件和头文件。构建一个项目无需重新启动 Rust 种子。
+
+## 连续重建和离线项目
+
+在 Linux x86-64 仓库根目录执行。初次生成需要已构建的种子、Python 3 和 GNU binutils，输出目录所在文件系统须支持[独占发布](host.md)。命令使用一个干净目录，避免覆盖已有文件。
+
+```sh
+set -eu
+seed=${XENO:-target/release/xeno}
+d=$(mktemp -d)
+scripts/bootstrap-native-source.py --driver > "$d/compiler.xeno"
+"$seed" build "$d/compiler.xeno" -o "$d/stage1"
+env -i PATH=/nonexistent "$d/stage1" build "$d/compiler.xeno" -o "$d/stage2"
+env -i PATH=/nonexistent "$d/stage2" build "$d/compiler.xeno" -o "$d/stage3"
+env -i PATH=/nonexistent "$d/stage3" build "$d/compiler.xeno" -o "$d/stage4"
+cmp "$d/stage2" "$d/stage3"
+cmp "$d/stage3" "$d/stage4"
+cp -R examples/offline "$d/demo"
+mv "$d/demo/Xeno.lock" "$d/reference.lock"
+driver() { env -i PATH=/nonexistent "$d/stage2" "$@"; }
+driver lock "$d/demo" --offline
+cmp "$d/reference.lock" "$d/demo/Xeno.lock"
+driver tree "$d/demo" --locked
+driver check "$d/demo/Xeno.toml" --locked
+driver build "$d/demo" --offline --locked -o "$d/answer"
+test "$("$d/answer")" = 42
+sha256sum "$d/stage2" "$d/stage3" "$d/stage4"
+```
+
+`stage1` 是种子编译的驱动。`stage2` 至 `stage4` 应逐字节相同。测试将进程环境清空并令 `PATH` 指向不存在的路径。依赖树按 `units`、`scale`、`answer` 输出，校验和覆盖原始清单和库源码的字节。
+
+## 目标文件边界
+
+沿用上一段中的临时目录和函数。以下命令中 `driver` 生成可重定位的 ELF64 文件，`"$seed" link` 负责[独立链接与归档](linking.md)。可以用兼容的宿主工具替代链接步骤。
+
+```sh
+driver build examples/ffi/math.xeno --emit header -o "$d/math.h"
+driver build examples/ffi/math.xeno --emit obj -o "$d/math.o"
+driver build examples/ffi/use_host.xeno --emit obj --allow-ffi -o "$d/app.o"
+"$seed" link --emit static -o "$d/libmath.a" "$d/math.o"
+"$seed" link --emit shared -o "$d/libmath.so" "$d/math.o"
+"$seed" link --emit exe -o "$d/app" "$d/app.o" examples/ffi/host.c
+test "$("$d/app")" = 42
+printf '#include "math.h"\nint main(void){return v_add(20,22)!=42;}\n' > "$d/client.c"
+for extension in a so; do
+    "${CC:-cc}" "$d/client.c" "$d/libmath.$extension" '-Wl,-rpath,$ORIGIN' -o "$d/client"
+    "$d/client"
+done
+```
+
+## 支持范围
+
+- `build` 要求 `-o FILE`。普通应用在内存中解析符号和修补分支。`--emit obj` 写可重定位对象，[`--emit header`](bootstrap-libraries.md) 从同一套已检查的签名生成 C11 声明。含 C 导入的对象需要 `--allow-ffi`。C 函数仍属于外部信任边界。
+- `check` 检查函数体，不要求库提供 C 导出。`check` 和 `build` 接受源码、项目目录或 `Xeno.toml`。双入口默认选应用，`--lib` 选择根库。项目使用[库或应用帧](bootstrap-modules.md)区分根入口。只有无参数的标准输入模式接受已组装的帧。
+- `lock`、`tree` 和项目构建均只访问本地依赖。首次缺锁时按[确定性选择规则](bootstrap-lock.md)解析并创建新锁。`--locked` 要求已有且有效的锁。现有锁一律先验证，发现失效、缺少源码或校验和变动直接失败。此版本不自动更新已有锁，也不覆盖已有输出。
+- [验证器](bootstrap-verification.md)和 [C11 编译器](bootstrap-cabi.md)可由二代构建。Rust 种子仍提供更完整的项目命令、优化、解释、JIT、Wasm 和机器码证明重放。自举固定点只说明所测编译器的连续输出一致。
+
+[驱动回归](../tests/selfhost.rs)覆盖独立重建、原生客户端、双入口、错误选项、伪装成单文件的项目帧与受保护目标。[目标文件回归](../tests/bootstrap_object.rs)另检查链接后再次生成相同对象。

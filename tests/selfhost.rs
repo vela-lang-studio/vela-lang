@@ -143,3 +143,279 @@ fn an_independent_driver_rebuilds_itself_and_a_locked_offline_project() {
     assert!(!run(&root, &driver, &["check", "--locked"]).status.success());
     assert!(!root.join("Xeno.lock").exists());
 }
+
+#[test]
+fn driver_distinguishes_source_files_directories_and_the_stdin_protocol() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = compile_driver(dir);
+    let source = "fn main()->i64 {return 42;}";
+    fs::write(dir.join("input.xeno"), source).unwrap();
+    fs::write(dir.join("input"), source).unwrap();
+    fs::write(
+        dir.join("records.xeno"),
+        format!("#!xeno-project-v1\n1\napp {} 0\n{source}\n", source.len()),
+    )
+    .unwrap();
+    for args in [
+        &["build", "input.xeno", "-o", "--verified"][..],
+        &["build", "input.xeno", "-o", "--locked"],
+        &["check", "input.xeno", "--locked"],
+        &["check", "input.xeno", "--locked", "--locked"],
+        &["build", "records.xeno", "-o", "records"],
+        &["check", "records.xeno"],
+        &["lock", "input.xeno"],
+        &["tree", "input.xeno"],
+    ] {
+        assert!(!run(dir, &driver, args).status.success(), "{args:?}");
+    }
+    for name in ["--verified", "--locked", "records", "Xeno.lock"] {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
+    success(run(dir, &driver, &["check", "input", "--offline"]));
+    for name in ["includes.xeno", "Xeno.toml"] {
+        copy_project(Path::new("examples/offline"), &dir.join(name));
+        success(run(dir, &driver, &["check", name, "--locked"]));
+        assert!(
+            !run(dir, &driver, &["check", name, "--locked", "--locked"])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn a_second_generation_driver_resolves_then_reopens_an_offline_graph() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = compile_driver(dir);
+    let root = dir.join("offline");
+    copy_project(Path::new("examples/offline"), &root);
+    let path = root.join("Xeno.lock");
+    let expected = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    for command in ["check", "lock", "tree"] {
+        assert!(!run(&root, &driver, &[command, "--locked"]).status.success());
+        assert!(!path.exists());
+    }
+    success(run(
+        dir,
+        &driver,
+        &["lock", "offline/Xeno.toml", "--offline"],
+    ));
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    success(run(&root, &driver, &["lock"]));
+    let graph = success(run(dir, &driver, &["tree", "offline", "--locked"]));
+    assert_eq!(
+        graph,
+        b"units 1.2.0\nscale 1.0.0 -> units\nanswer 0.1.0 -> scale, units\n"
+    );
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), stamp);
+    success(run(&root, &driver, &["build", "--locked", "-o", "app"]));
+    assert_eq!(success(run(&root, &root.join("app"), &[])), b"42\n");
+    fs::write(&path, b"invalid lock").unwrap();
+    for command in ["tree", "lock", "check"] {
+        assert!(!run(&root, &driver, &[command]).status.success());
+        assert_eq!(fs::read(&path).unwrap(), b"invalid lock");
+    }
+    fs::remove_file(&path).unwrap();
+    success(run(&root, &driver, &["check"]));
+    assert_eq!(fs::read(&path).unwrap(), expected);
+}
+
+#[test]
+fn the_driver_builds_distinct_application_and_library_objects_for_the_linker() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let driver = compile_driver(dir);
+    let root = dir.join("dual");
+    copy_project(Path::new("examples/offline"), &root);
+    let library = root.join("src/lib.xeno");
+    fs::write(&library, "pub fn answer()->i64 {return 42;}").unwrap();
+    success(run(&root, &driver, &["check", "--lib", "--locked"]));
+    for args in [
+        &["build", "--lib", "-o", "bad"][..],
+        &["build", "--lib", "--emit", "obj", "-o", "bad"],
+        &["build", "--emit", "obj", "--emit", "obj", "-o", "bad"],
+        &["build", "--lib", "--lib", "-o", "bad"],
+        &["build", "src/main.xeno", "--lib", "-o", "bad"],
+        &["tree", "--lib"],
+        &["check", "--emit", "obj"],
+    ] {
+        assert!(!run(&root, &driver, args).status.success(), "{args:?}");
+        assert!(!root.join("bad").exists());
+    }
+    fs::write(&library, include_str!("../examples/ffi/math.xeno")).unwrap();
+    success(run(
+        &root,
+        &driver,
+        &[
+            "build", "--locked", "--lib", "--emit", "header", "-o", "math.h",
+        ],
+    ));
+    success(
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .args([
+                "build", "--locked", "--lib", "--emit", "header", "-o", "seed.h",
+            ])
+            .current_dir(&root)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        fs::read(root.join("math.h")).unwrap(),
+        fs::read(root.join("seed.h")).unwrap()
+    );
+    success(run(
+        &root,
+        &driver,
+        &["build", "--locked", "--lib", "--emit", "obj", "-o", "lib.o"],
+    ));
+    success(run(
+        &root,
+        &driver,
+        &["build", "--offline", "--emit", "obj", "-o", "app.o"],
+    ));
+    for item in ["app.o", "lib.o"] {
+        let p = root.join(item);
+        let data = fs::read(&p).unwrap();
+        assert!(data.starts_with(b"\x7fELF"));
+        assert_eq!(&data[16..18], &[1, 0]);
+        assert_eq!(p.metadata().unwrap().permissions().mode() & 0o111, 0);
+    }
+    for (format, name, object) in [
+        ("exe", "demo", "app.o"),
+        ("shared", "libmath.so", "lib.o"),
+        ("static", "libmath.a", "lib.o"),
+    ] {
+        success(
+            Command::new(env!("CARGO_BIN_EXE_xeno"))
+                .args(["link", "--emit", format, "-o", name, object])
+                .current_dir(&root)
+                .output()
+                .unwrap(),
+        );
+    }
+    assert_eq!(success(run(&root, &root.join("demo"), &[])), b"42\n");
+    fs::write(
+        root.join("client.c"),
+        "#include \"math.h\"\nint main(void){return v_add(39,3)!=42;}\n",
+    )
+    .unwrap();
+    for lib in ["libmath.a", "libmath.so"] {
+        success(
+            Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+                .args(["client.c", lib, "-Wl,-rpath,$ORIGIN", "-o", "client"])
+                .current_dir(&root)
+                .output()
+                .unwrap(),
+        );
+        success(run(&root, &root.join("client"), &[]));
+    }
+}
+
+#[test]
+fn an_object_with_a_c_import_requires_explicit_permission_in_the_driver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let driver = compile_driver(dir);
+    fs::write(
+        dir.join("app.xeno"),
+        include_str!("../examples/ffi/use_host.xeno"),
+    )
+    .unwrap();
+    success(run(dir, &driver, &["check", "app.xeno"]));
+    let object = ["build", "app.xeno", "--emit", "obj", "-o", "app.o"];
+    let rejected = run(dir, &driver, &object);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("--allow-ffi"));
+    assert!(!dir.join("app.o").exists());
+    let mut permitted = object.to_vec();
+    permitted.push("--allow-ffi");
+    success(run(dir, &driver, &permitted));
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ffi/host.c");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_xeno"))
+            .current_dir(dir)
+            .args(["link", "--emit", "exe", "-o", "app", "app.o"])
+            .arg(host)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(success(run(dir, &dir.join("app"), &[])), b"42\n");
+}
+
+#[test]
+fn the_second_generation_packs_all_compilers_and_rebuilds_without_host_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let driver = compile_driver(dir);
+    copy_project(Path::new("bootstrap"), &dir.join("bootstrap"));
+    copy_project(Path::new("std"), &dir.join("std"));
+    let assembly = Path::new("src/backends/x86_64/runtime.S");
+    fs::create_dir_all(dir.join(assembly).parent().unwrap()).unwrap();
+    fs::copy(assembly, dir.join(assembly)).unwrap();
+    let scripts = dir.join("scripts");
+    fs::create_dir(&scripts).unwrap();
+    let pack = scripts.join("bootstrap-native-source.py");
+    fs::copy("scripts/bootstrap-native-source.py", &pack).unwrap();
+    let packed = |mode: &str, name: &str| {
+        let mut args = vec!["pack"];
+        if !mode.is_empty() {
+            args.push(mode);
+        }
+        args.extend(["-o", name]);
+        success(run(dir, &driver, &args));
+        let mut reference = Command::new(&pack);
+        if !mode.is_empty() {
+            reference.arg(mode);
+        }
+        let expected = success(reference.output().unwrap());
+        let data = fs::read(dir.join(name)).unwrap();
+        assert!(data == expected, "different source bytes for {name}");
+    };
+    for (mode, name) in [
+        ("", "elf.xeno"),
+        ("--c", "c.xeno"),
+        ("--verify", "verification.xeno"),
+        ("--driver", "repacked.xeno"),
+    ] {
+        packed(mode, name);
+    }
+    success(run(
+        dir,
+        &driver,
+        &["build", "repacked.xeno", "-o", "rebuilt"],
+    ));
+    assert!(fs::read(&driver).unwrap() == fs::read(dir.join("rebuilt")).unwrap());
+    let library = dir.join("std/bytes.xeno");
+    let mut text = fs::read(&library).unwrap();
+    text.extend_from_slice("// 中文\t\\\"\0\r\n".as_bytes());
+    fs::write(&library, text).unwrap();
+    packed("--driver", "modified.xeno");
+    assert!(
+        fs::read(dir.join("modified.xeno")).unwrap()
+            != fs::read(dir.join("repacked.xeno")).unwrap()
+    );
+    fs::write(dir.join(assembly), "// different runtime\n").unwrap();
+    for opts in [
+        &["--driver", "-o", "stale.xeno"][..],
+        &["-o", "stale.xeno"],
+        &["--c", "--driver", "-o", "stale.xeno"],
+        &["--c", "-o", "c.xeno"],
+        &["--c", "-o", "Xeno.toml"],
+    ] {
+        let mut args = vec!["pack"];
+        args.extend_from_slice(opts);
+        assert!(!run(dir, &driver, &args).status.success(), "{args:?}");
+    }
+    assert!(!dir.join("stale.xeno").exists());
+    assert!(!dir.join("Xeno.toml").exists());
+    packed("--c", "portable.xeno");
+    fs::write(dir.join("bootstrap/sources"), "../std/math.xeno\n").unwrap();
+    let fail = run(dir, &driver, &["pack", "--c", "-o", "invalid.xeno"]);
+    assert!(!fail.status.success());
+    assert!(!dir.join("invalid.xeno").exists());
+}

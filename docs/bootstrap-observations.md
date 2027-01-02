@@ -1,6 +1,6 @@
 # 自举编译器的序列契约
 
-[单文件 C11 编译器](bootstrap.md)和 [Linux x86-64 直接 ELF 编译器](bootstrap-native.md)共用 [Xeno 前端](../bootstrap/xenoc.xeno)。两者都能编译 [drain](../examples/verified/drain.xeno)、[text_bytes](../examples/verified/text_bytes.xeno) 和 [returned](../examples/verified/returned.xeno)，各程序正常返回并输出 `42` 和换行。
+[单文件 C11 编译器](bootstrap.md)和 [Linux x86-64 直接 ELF 编译器](bootstrap-native.md)共用 [Xeno 前端](../bootstrap/frontend)。两者都能编译 [drain](../examples/verified/drain.xeno)、[text_bytes](../examples/verified/text_bytes.xeno) 和 [returned](../examples/verified/returned.xeno)，各程序正常返回并输出 `42` 和换行。
 
 ## 运行规则
 
@@ -19,7 +19,7 @@
 
 所有者可在前置条件里写 `vec::len(&xs)`。借用参数可在前后置条件里直接读取。传入独占借用会保持独占直至这次调用的全部参数求值完毕。例如对 `xs: &mut Vec<i64>`，`vec::get(xs, vec::len(xs) - 1)` 会发生冲突。写成 `vec::get(&xs, vec::len(&xs) - 1)` 可在两处共享读取，调用前仍要保证非空。
 
-返回路径先保存结果，再清理局部所有者及按值传入的向量。后置条件不能借用这些按值参数。返回向量可以在后置条件中通过 `&result` 共享读取，禁止按值使用或写成 `&mut result`。C 发射器取 `returned` 的地址，[直接 ELF 发射器](../bootstrap/x86_64.xeno)取栈帧内返回槽的地址。读取不会转移所有权。返回的文本可直接作为 `result` 使用。
+返回路径先保存结果，再清理局部所有者及按值传入的向量。后置条件不能借用这些按值参数。返回向量可以在后置条件中通过 `&result` 共享读取，禁止按值使用或写成 `&mut result`。C 发射器取 `returned` 的地址，[直接 ELF 发射器](../bootstrap/backends/x86_64)取栈帧内返回槽的地址。读取不会转移所有权。返回的文本可直接作为 `result` 使用。
 
 前端按每个局部绑定记录本轮首次在确定写入前的读取位置，以及本轮是否已经确定写入。两个分支都能继续执行时，任一分支发生移动就可能失去所有权，只有两个分支都写入才算确定写入。需要旧值的向量必须在每一条回到循环头的路径上可用。若每轮都先重新赋值，可以在本轮末尾移走它。内层循环可能执行零次，它的写入不能保证外层已重新初始化。移动冲突定位到读取处，显式借用定位到 `&`。
 

@@ -1,0 +1,24 @@
+// The first driver carries the assembled runtime and symbol offsets. Require
+// the exact same assembly source when reusing those bytes across generations.
+fn pack_runtime(out: &mut Vec<i64>, driver: bool) {
+    let mut path = vec::new();
+    pkg_text(&mut path, "src/backends/x86_64/runtime.S");
+    let assembly = pack_read(&path);
+    let digest = checksum_hex(host_bytes(&assembly, 0));
+    pkg_check(pkg_is(&digest, pkg_all(&digest), runtime_digest()),
+        "runtime source changed, reassemble before packing");
+    pkg_text(out, "fn runtime_image() -> str { return \"");
+    pkg_text(out, runtime_image());
+    pkg_text(out, "\"; }\n");
+    pkg_text(out, runtime_bindings());
+    if driver {
+        pkg_text(out, "fn runtime_digest() -> str { return \"");
+        pkg_text(out, runtime_digest());
+        pkg_text(out, "\"; }\nfn runtime_bindings() -> str { return ");
+        let mut bindings = vec::new();
+        pkg_text(&mut bindings, runtime_bindings());
+        pack_quoted(out, &bindings, pkg_all(&bindings));
+        pkg_text(out, "; }\n");
+    }
+    return;
+}

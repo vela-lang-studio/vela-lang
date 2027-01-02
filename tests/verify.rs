@@ -278,10 +278,7 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
             );
             return;
         }
-        let dir = env::current_dir()
-            .unwrap()
-            .join(format!("target/solver-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         for (body, expected) in [
             ("", "cannot run z3"),
             ("echo sat; echo unsat; echo 'solver error' >&2", "z3 failed"),
@@ -310,7 +307,7 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
                 ])
                 .env("XENO_EXPECT_VERIFICATION_ERROR", expected)
                 .env("XENO_SOLVER_OUTPUT_SCRIPT", body)
-                .env("PATH", &dir)
+                .env("PATH", dir.path())
                 .output()
                 .unwrap();
             assert!(
@@ -319,7 +316,6 @@ fn a_missing_or_inconclusive_solver_never_produces_evidence() {
                 String::from_utf8_lossy(&child.stdout)
             );
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 

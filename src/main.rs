@@ -12,9 +12,18 @@ fn main() -> ExitCode {
 }
 
 fn execute() -> Result<(), String> {
-    let args = env::args_os()
-        .skip(1)
-        .map(|s| s.into_string().map_err(|_| "expected UTF-8 arguments"))
-        .collect::<Result<Vec<_>, _>>()?;
-    cli::execute(&args)
+    let mut argv = env::args_os().skip(1);
+    let mut args = Vec::new();
+    for arg in argv.by_ref() {
+        if arg == "--" && args.first().is_some_and(|command| command == "run") {
+            break;
+        }
+        args.push(arg.into_string().map_err(|_| "expected UTF-8 arguments")?);
+    }
+    let program_args: Vec<_> = argv.collect();
+    let bytes: Vec<_> = program_args
+        .iter()
+        .map(|arg| arg.as_encoded_bytes())
+        .collect();
+    cli::execute(&args, &bytes)
 }

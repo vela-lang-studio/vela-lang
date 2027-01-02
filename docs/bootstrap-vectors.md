@@ -1,6 +1,6 @@
 # 用自举编译器构建定宽整数向量
 
-[共享前端](../bootstrap/xenoc.xeno)与两个后端都能直接编译 [owned_bytes.xeno](../examples/verified/owned_bytes.xeno)。程序把一个 16 位字拆成两个字节，独占修改首字节，移动向量再弹出尾字节，输出 `42`。
+[共享前端](../bootstrap/frontend)与两个后端都能直接编译 [owned_bytes.xeno](../examples/verified/owned_bytes.xeno)。程序把一个 16 位字拆成两个字节，独占修改首字节，移动向量再弹出尾字节，输出 `42`。
 
 ## 元素与访问权限
 
@@ -13,7 +13,7 @@
 
 类型标签低四位保留整数种类，向量另记所有者、共享或独占权限。复查时将栈上传递的聚合值、可查询布局的值和向量分开判定，避免把高位标签当成结构体表索引。借用、移动、返回值和两个后端都使用同一组判定。保留旧的 C 临时变量编号，避免升级时仅因类型编码变化产生源码差异。
 
-C 发射器按元素类型选择[运行时](../src/native/runtime.h)函数，保留原来的 `i64` 函数名。容量按元素数计，分配字节数为容量乘元素宽度。[直接 ELF](../bootstrap/x86_64.xeno)的所有者是一个映射指针，空向量可为空指针。映射头用 16 字节保存逻辑长度与映射字节数。读写先检查完整下标再按宽度寻址，窄元素读取后按符号扩展或补零。压入时若映射为空或已满，通过[固定运行时](../src/fast/runtime.S)扩容，使用返回的新地址并更新所有者槽。两条路径都按源码顺序求值实参，再执行内建操作的边界检查。
+C 发射器按元素类型选择[运行时](../src/backends/c/runtime.h)函数，保留原来的 `i64` 函数名。容量按元素数计，分配字节数为容量乘元素宽度。[直接 ELF](../bootstrap/backends/x86_64)的所有者是一个映射指针，空向量可为空指针。映射头用 16 字节保存逻辑长度与映射字节数。读写先检查完整下标再按宽度寻址，窄元素读取后按符号扩展或补零。压入时若映射为空或已满，通过[固定运行时](../src/backends/x86_64/runtime.S)扩容，使用返回的新地址并更新所有者槽。两条路径都按源码顺序求值实参，再执行内建操作的边界检查。
 
 ## 重建与回归
 
@@ -57,7 +57,7 @@ PATH=/nonexistent "$OLD_NATIVE" <"$w/new.xeno" >"$w/1"
 PATH=/nonexistent "$OLD_C" <"$w/new-c.xeno" >"$w/1.c"
 for i in 1 2 3; do
     chmod +x "$w/$i"
-    "$cc" -std=c11 -O3 -Isrc/native -x c - -o "$w/c$i" <"$w/$i.c"
+    "$cc" -std=c11 -O3 -Isrc/backends/c -x c - -o "$w/c$i" <"$w/$i.c"
     if test "$i" -lt 3; then
         PATH=/nonexistent "$w/$i" <"$w/new.xeno" >"$w/$((i+1))"
         PATH=/nonexistent "$w/c$i" <"$w/new-c.xeno" >"$w/$((i+1)).c"
