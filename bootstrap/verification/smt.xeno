@@ -97,7 +97,8 @@ fn bit_literal(smt: &mut Vec<i64>, ty: i64, n: i64) {
 }
 
 fn query(smt: &mut Vec<i64>, path_id: i64, goal: i64, pos: i64, reason: str, consistency: bool) {
-    if vec::get(smt, 1) != 0 {
+    if vec::get(smt, 1) < 0 { return; }
+    if vec::get(smt, 1) > 0 {
         check_response(smt, pos, reason, consistency);
         return;
     }
@@ -120,6 +121,10 @@ fn query(smt: &mut Vec<i64>, path_id: i64, goal: i64, pos: i64, reason: str, con
     }
     smt_line(smt, ")");
     smt_line(smt, "(check-sat)");
+    // An optional replay ends before popping the failing assertion.
+    let remaining = vec::get(smt, 2);
+    if remaining == 1 { vec::set(smt, 1, -1); return; }
+    if remaining > 1 { vec::set(smt, 2, remaining - 1); }
     smt_line(smt, "(pop 1)");
     return;
 }

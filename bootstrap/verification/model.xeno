@@ -1,0 +1,84 @@
+// Replay uses one get-value per input term. Require its exact spelling,
+// width and terminator, and never copy unchecked solver output to a message.
+fn model_read(message: &mut Vec<i64>, data: &Vec<i64>, expr: &Vec<i64>, ty: i64, pos: i64) -> i64 {
+    let invalid = "invalid z3 counterexample";
+    let mut i = vec::get(message, 0);
+    check(starts_with(data, i, "(("), pos, invalid);
+    i = i + 2;
+    let mut j = smt_header();
+    while j < vec::len(expr) {
+        check(byte(data, i) == vec::get(expr, j), pos, invalid);
+        i = i + 1;
+        j = j + 1;
+    }
+    check(byte(data, i) == 32, pos, invalid);
+    i = i + 1;
+    let mut n = 0;
+    if ty == 2 {
+        if starts_with(data, i, "true") {
+            n = 1;
+            i = i + 4;
+        } else {
+            check(starts_with(data, i, "false"), pos, invalid);
+            i = i + 5;
+        }
+    } else {
+        check(starts_with(data, i, "#x"), pos, invalid);
+        i = i + 2;
+        let stop = i + width(ty) / 4;
+        while i < stop {
+            let digit = digit_value(byte(data, i));
+            check(digit < 16, pos, invalid);
+            n = (n << 4) | digit;
+            i = i + 1;
+        }
+        if is_signed(ty) && width(ty) < 64 {
+            let shift = 64 - width(ty);
+            n = (n << shift) >> shift;
+        }
+    }
+    check(starts_with(data, i, "))\n"), pos, invalid);
+    vec::set(message, 0, i + 3);
+    return n;
+}
+
+fn model_number(message: &mut Vec<i64>, ty: i64, n: i64) {
+    if ty == 2 {
+        if n == 0 { smt_text(message, "false"); } else { smt_text(message, "true"); }
+        return;
+    }
+    if n >= 0 { smt_number(message, n); return; }
+    if is_signed(ty) {
+        // Divide before negation so that the minimum i64 remains representable.
+        smt_byte(message, 45);
+        if n <= -10 { smt_number(message, -(n / 10)); }
+        smt_byte(message, 48 - n % 10);
+    } else {
+        // A u64 with the high bit set fits in i64 after one unsigned shift.
+        let half = (n >> 1) & 0x7fff_ffff_ffff_ffff;
+        smt_number(message, half / 5);
+        smt_byte(message, 48 + 2 * (half % 5) + (n & 1));
+    }
+    return;
+}
+
+fn model_name(message: &mut Vec<i64>, source: &Vec<i64>, name: i64) {
+    let stop = end(source, name);
+    let mut i = name;
+    while i < stop {
+        smt_byte(message, vec::get(source, i));
+        i = i + 1;
+    }
+    return;
+}
+
+fn model_request(smt: &mut Vec<i64>, expr: &Vec<i64>) {
+    smt_text(smt, "(get-value (");
+    let mut i = smt_header();
+    while i < vec::len(expr) {
+        vec::push(smt, vec::get(expr, i));
+        i = i + 1;
+    }
+    smt_line(smt, "))");
+    return;
+}

@@ -5,3 +5,14 @@ pub fn generate(input: &Vec<i64>, total: bool) -> Vec<i64> {
 pub fn replay(input: &Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
     return solver_check(copy_state(input), total, responses);
 }
+
+// Return the checked summary or a diagnostic query starting with '('.
+// A second response can only explain a failure.
+pub fn inspect(input: &Vec<i64>, total: bool, responses: &Vec<u8>) -> Vec<i64> {
+    return solver_inspect(copy_state(input), total, responses);
+}
+
+pub fn diagnose(input: &Vec<i64>, total: bool, responses: &Vec<u8>, replay: &Vec<u8>) {
+    solver_diagnose(copy_state(input), total, responses, replay);
+    return;
+}
