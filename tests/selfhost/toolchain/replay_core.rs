@@ -170,3 +170,37 @@ fn replaying_the_compiler_publishes_only_its_three_checked_functions() {
     ));
     assert!(fs::read(root.join("xeno.o")).unwrap() == fs::read(root.join("again.o")).unwrap());
 }
+
+#[test]
+fn a_retained_address_call_cannot_disappear_behind_a_valid_function_proof() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let compiler = tools(dir);
+    for folder in ["bootstrap", "std"] {
+        super::copy_project(Path::new(folder), &dir.join(folder));
+    }
+    super::super::copy_compiler_resources(dir);
+    let file = dir.join("bootstrap/linker/elf64/retained.xeno");
+    let source = fs::read_to_string(&file).unwrap();
+    let changed = source.replace("link_address(global.address, bss.start)", "global.address");
+    assert_ne!(source, changed);
+    fs::write(file, changed).unwrap();
+    let result = run(
+        dir,
+        &compiler,
+        &[
+            "bootstrap",
+            "--replay-core",
+            "--lean",
+            "/bin/false",
+            "-o",
+            "broken",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("unexpected certified call count"),
+        "{result:?}"
+    );
+    assert!(!dir.join("broken/xeno").exists());
+}
