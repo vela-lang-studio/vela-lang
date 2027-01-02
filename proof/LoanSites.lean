@@ -70,10 +70,8 @@ private theorem atFlag (n : Nat) (fits : n + 80 < 2^64) (f : Caller) (pad : Word
       some ⟨n + 32, word (n + 56), {cpu with
         rax := f.exclusive
         stack := 0 :: f.active :: f.frame}⟩ := by
-  have p := address (n + 56) (by omega)
-  simp (disch := omega) [setup, beginSite, runOps, change, push, if_neg, atBase, p, perform,
-    Caller.frame, Nat.add_assoc, Nat.add_sub_add_left, Nat.add_sub_cancel_left, Int.toNat_add,
-    List.getElem?_cons_zero]
+  simp (disch := decide) [setup, beginSite, runOps, change, pushAt n, fixedSlot n _ fits,
+    perform, Caller.frame, Nat.add_assoc, List.getElem?_cons_zero]
   rfl
 
 private theorem flag (n : Nat) (fits : n + 80 < 2^64)
@@ -87,14 +85,12 @@ private theorem flag (n : Nat) (fits : n + 80 < 2^64)
       stack := f.locals
       skip := 0}⟩ := by
   have decoded : Xeno.decode branch = some [.test, .jz 9] := rfl
-  have p := address (n + 56) (by omega)
-  have slot : ((n : Int) + 56 + -24).toNat = n + 32 := by omega
   by_cases zero : f.exclusive.toInt = 0
   · have eq : f.exclusive = 0 := BitVec.eq_of_toInt_eq zero
     simp [chooseFlag, decoded, Xeno.run, Xeno.step, perform, eq, flagsAfter, Caller.locals, Caller.request,
       writeFlag, Op.bytes]
-  · simp (disch := omega) [chooseFlag, decoded, Xeno.run, Xeno.step, perform, zero, flagsAfter, Caller.locals,
-      Caller.request, runOps, writeFlag, change, atBase, p, slot, if_neg, List.set_cons_zero]
+  · simp (disch := decide) [chooseFlag, decoded, Xeno.run, Xeno.step, perform, zero, flagsAfter, Caller.locals,
+      Caller.request, runOps, writeFlag, change, fixedSlot n _ fits, List.set_cons_zero]
     rfl
 
 private theorem placed (n : Nat) (fits : n + 80 < 2^64)
@@ -103,12 +99,8 @@ private theorem placed (n : Nat) (fits : n + 80 < 2^64)
     some ⟨n + 8, word (n + 56), {cpu with
       rax := f.hold
       stack := f.hold :: f.request :: f.active :: f.locals}⟩ := by
-  have p := address (n + 56) (by omega)
-  have active : ((n : Int) + 56 + -16).toNat = n + 40 := by omega
-  have request : ((n : Int) + 56 + -24).toNat = n + 32 := by omega
-  simp (disch := omega) [place, runOps, change, push, if_neg, atBase, p, perform, active, request,
-    Caller.locals, Caller.frame, Nat.add_assoc, Nat.add_sub_add_left, Nat.add_sub_cancel_left,
-    Int.toNat_add, List.getElem?_cons_zero]
+  simp (disch := decide) [place, runOps, change, pushAt n, fixedSlot n _ fits, perform,
+    Caller.locals, Caller.frame, List.getElem?_cons_zero]
 
 def preparedCPU (f : Caller) (cpu : CPU) : CPU := {cpu with
   rax := f.hold
