@@ -265,7 +265,7 @@ fn same_name(s: &Vec<i64>, a: i64, b: i64) -> bool {
 
 // Type numbers index the layout table before the function signatures.
 // Slots 1..3 keep the end of user text, first record and package count.
-// Slots 8..15 give integer sizes. Package metadata precedes the records.
+// Slot 5 marks file operations. Slots 8..15 give integer sizes. Package metadata precedes the records.
 // Each struct stores size, alignment, depth, visibility, name, field count
 // and field start. Each field stores its name, type, offset and bucket link.
 fn first_field(types: &Vec<i64>, ty: i64) -> i64 {
@@ -974,7 +974,8 @@ fn layout_query(s: &Vec<i64>, name: i64, member: i64) -> bool {
 
 // Application calls name a module. A library may call its own helpers by
 // name. Scan tokens without entering strings, comments or field selections.
-fn references(s: &Vec<i64>, module: i64, start: i64, stop: i64, needed: &mut Vec<i64>) {
+fn references(s: &Vec<i64>, module: i64, start: i64, stop: i64, needed: &mut Vec<i64>) -> bool {
+    let mut files = false;
     let mut p = start;
     if module != 0 {
         // An entry capture named old is not a call to a library helper.
@@ -986,6 +987,7 @@ fn references(s: &Vec<i64>, module: i64, start: i64, stop: i64, needed: &mut Vec
     let mut previous = p;
     while p < stop && byte(s, p) >= 0 {
         let next = skip(s, end(s, p));
+        if matches(s, p, "fs") && matches(s, next, "::") { files = true; }
         if module == 0 {
             if matches(s, next, "::") {
                 let id = library(s, p);
@@ -1005,7 +1007,7 @@ fn references(s: &Vec<i64>, module: i64, start: i64, stop: i64, needed: &mut Vec
         previous = p;
         p = next;
     }
-    return;
+    return files;
 }
 
 fn imported(needed: &Vec<i64>, module: i64) -> bool {
@@ -1037,7 +1039,7 @@ fn link_libraries(s: &Vec<i64>, functions: &Vec<i64>, roots: Vec<i64>, types: &m
         let f = lookup(s, functions, module, name);
         if f >= 0 && vec::get(&keep, f) == 0 {
             vec::set(&mut keep, f, 1);
-            references(s, module, vec::get(functions, f + 2), function_stop(s, functions, f), &mut pending);
+            if references(s, module, vec::get(functions, f + 2), function_stop(s, functions, f), &mut pending) { vec::set(types, 5, 1); }
         }
     }
     let mut f = vec::get(functions, 0);
@@ -1077,7 +1079,7 @@ fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
     let count = vec::get(types, 3);
     if count == 0 {
         declarations(s, types, &mut functions, 0, 0);
-        references(&s, 0, skip(&s, 0), vec::len(&s), &mut needed);
+        if references(&s, 0, skip(&s, 0), vec::len(&s), &mut needed) { vec::set(types, 5, 1); }
     }
     let mut package = 0;
     while package < count {
@@ -1087,7 +1089,7 @@ fn signatures(s: &mut Vec<i64>, types: &mut Vec<i64>) {
         let token = skip(s, start);
         check(byte(s, token) >= 0 || module == application(types), start, "expected a function");
         declarations(s, types, &mut functions, token, module);
-        references(&s, 0, token, vec::len(&s), &mut needed);
+        if references(&s, 0, token, vec::len(&s), &mut needed) { vec::set(types, 5, 1); }
         package = package + 1;
     }
     let mut base = vec::len(s) + 1;
@@ -3229,7 +3231,7 @@ fn end_function(out: &mut Vec<i64>, ret: i64) {
 }
 
 fn begin_program(out: &mut Vec<i64>, functions: &Vec<i64>, entry: i64) {
-    io::println("#ifdef __linux__\n#define xeno_rt_files 1\n#endif");
+    if vec::get(functions, 5) != 0 { io::println("#define xeno_rt_files 1"); }
     io::println("#include \"runtime.h\"");
     let mut ty = vec::get(functions, 2);
     while ty < vec::get(functions, 0) {
